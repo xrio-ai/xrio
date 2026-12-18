@@ -553,13 +553,16 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * read after the default wait: its `load` event and then its network going
    * quiet as Chrome measures it, at most two of the requests its main
    * document makes in flight for half a second. With no actions either, a
-   * page quiet so but with one of them still in flight is then waited on
-   * until none has been in flight for half a second, for at most 5 seconds,
-   * or a quarter of the page's time left if less, and read again, so that a
-   * page an app draws from data it asks for after its load is read once
-   * that data has come; so is a page it goes on to meanwhile, within the
-   * same 5 seconds. With one, it is read once the condition holds, checked
-   * from the end of the default wait on.
+   * page judged `ok` and quiet so, but with one of them still in flight, is
+   * then waited on until none has been in flight for half a second and no
+   * navigation it started is under way, for at most 5 seconds, or a quarter
+   * of the page's time left if less, and read again once its network is idle
+   * or that wait ends, so that a page an app draws from data it asks for
+   * after its load is read once that data has come; a page it goes on to
+   * meanwhile is read by the end of the same wait, and waited on so in turn
+   * when judged `ok`. A page judged `empty` is waited on by the Retry Rules'
+   * own wait for its content instead (see `RetryRules`). With one, it is read
+   * once the condition holds, checked from the end of the default wait on.
    *
    * The condition is waited for once the page's Verdict is not a block, so a
    * block is judged, and the Retry Rules act on it, as without one; the page

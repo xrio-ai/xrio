@@ -61,6 +61,7 @@ import {
   type ScriptResult,
   Timeout,
   toErrorBody,
+  Verdict as Verdicts,
   type Verdict as VerdictName
 } from "xrio-contract"
 import * as Action from "./Action.ts"
@@ -3259,17 +3260,22 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
 
 /**
  * Waits until the page's document `loaderId`, at `revision`, is idle, none
- * of its requests in flight for half a second (`networkIdle`), or until the
+ * of its requests in flight for half a second (`networkIdle`), with no
+ * navigation to another document under way (`navigating`), or until the
  * page has gone on to another document, or until `by`; checked at least
- * once. The page's document when the wait ends. A check the browser holds
- * past a command's limit is made again (`HeldRead.untilAnswered`), so a
- * caller bounds the wait by `by` itself.
+ * once. A page that idles as it waits for the answer to a navigation it
+ * started, as a script's redirect once its data has come, is waited on until
+ * that navigation commits, so that the page it is leaving is not read. The
+ * page's document when the wait ends. A check the browser holds past a
+ * command's limit is made again (`HeldRead.untilAnswered`), so a caller
+ * bounds the wait by `by` itself.
  */
 const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
     readonly loaderId: string
     readonly revision: number
     readonly networkIdle: boolean
+    readonly navigating: boolean
   },
   E extends { readonly _tag: string },
   R
@@ -3281,7 +3287,9 @@ const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
 ) {
   while (true) {
     const current = yield* HeldRead.untilAnswered(snapshot())
-    if (current.networkIdle || current.loaderId !== loaderId || current.revision !== revision) return current
+    if (
+      (current.networkIdle && !current.navigating) || current.loaderId !== loaderId || current.revision !== revision
+    ) return current
     const left = by - (yield* Monotonic.now)
     if (left <= 0) return current
     yield* Effect.sleep(Duration.millis(Math.min(100, left)))
@@ -3289,9 +3297,9 @@ const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
 })
 
 /**
- * How long at most a page with no wait condition and no actions, once it
- * has loaded and its network has gone quiet, at most two of the requests
- * its document makes in flight for half a second, is waited on until its
+ * How long at most a page with no wait condition and no actions, judged
+ * `ok` once it has loaded and its network has gone quiet, at most two of the
+ * requests its document makes in flight for half a second, is waited on until its
  * network goes idle, none in flight for half a second (`idleRead`): an app
  * that draws its page from data it asks for after its load can hold two
  * such requests open, and is read before it has drawn the page. A page
@@ -3306,6 +3314,9 @@ export const idleWaitMs = 5_000
  * the rest is left to the Retry Rules' actions and to reading the page.
  */
 const idleShare = 0.25
+
+/** The Verdicts other than `ok`, after which an action of the Retry Rules can follow. */
+const retriedVerdicts = Verdicts.literals.filter((verdict) => verdict !== "ok")
 
 /** How often an attempt looks, while its page loads, for a CAPTCHA the page draws over its viewport. */
 const captchaLookMs = 500
@@ -5423,28 +5434,34 @@ export const make = Effect.fn("Fetcher.make")(function*(
     }
     // The documents already waited on until their network went idle, each at most once an attempt (`idleRead`).
     const idledOn = new Set<string>()
-    // Whether `idleRead` waits on `read`: a page that has loaded and whose network has gone quiet, at most two
-    // requests of its document in flight for half a second, but is not idle, none in flight for half a second; that
-    // is no block, as the Retry Rules wait on a block themselves; an HTML page, which a script of the site's fills
-    // (`fillsItself`); not waited on so before; and not with actions or a wait condition, which say themselves when
-    // the page is ready.
+    // Whether `idleRead` waits on `read`: a page judged `ok` that has loaded and whose network has gone quiet, at
+    // most two requests of its document in flight for half a second, but is not idle, none in flight for half a
+    // second; an HTML page, which a script of the site's fills (`fillsItself`); not waited on so before; and not
+    // with actions or a wait condition, which say themselves when the page is ready. A page of any other Verdict
+    // has a wait of the Retry Rules' own: an empty one, a wait for its content (`contentWait`), and a block, a wait
+    // on its check (`waitForCheck`); so the idle wait takes none of the time those waits, and the actions after
+    // them, are given.
     const waitsForIdle = (read: Read) =>
-      actions === undefined && ready === undefined && !isBlock(read.verdict) && !read.navigation.errorPage &&
+      actions === undefined && ready === undefined && read.verdict === "ok" && !read.navigation.errorPage &&
       !read.pdf && fillsItself(read.response) && isSettledRead(read) && !read.navigation.networkIdle &&
       !idledOn.has(read.navigation.loaderId)
-    // A page `waitsForIdle` takes is waited on until its network is idle, or until `idleWaitMs`, or `idleShare` of
-    // the page's time left, has passed, and judged again: an app that draws its page from data it asks for after
-    // its load can hold two such requests open, and is read before it has drawn the page. A document the page went
-    // on to meanwhile is given its time to settle (`settledUnlessBlock`), and waited on in turn, should it be one
-    // too, until the same end. The reads after the waits, and the settling, end by `readBy`: by the page's
-    // deadline, and, while an action of the Retry Rules could follow the page's Verdict, after half the time left
-    // after the wait (`holdByOf`), so that the rest is left to that action; the page is otherwise taken as the last
-    // judgement that ended.
+    // A page `waitsForIdle` takes is waited on until its network is idle, with no navigation under way, or until
+    // `idleWaitMs`, or `idleShare` of the page's time left, has passed (`idleBy`), and judged again: an app that
+    // draws its page from data it asks for after its load can hold two such requests open, and is read before it
+    // has drawn the page. A document the page went on to meanwhile is given its time to settle
+    // (`settledUnlessBlock`) until the same end, `idleBy`, and waited on in turn, should it be judged `ok` too and
+    // not idle; one of another Verdict is left to the Retry Rules' waits, as any page judged so is. The reads after
+    // the waits end by `readBy`: while an action of the Retry Rules could follow a Verdict other than `ok`, which a
+    // read after the wait may give, after half the time left after `idleBy`, so that the rest is left to the rules'
+    // waits and actions; otherwise by the page's deadline. A read that does not end by then leaves the page as the
+    // last judgement that ended.
     const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen) {
       if (!waitsForIdle(read)) return read
       const now = yield* Monotonic.now
       const idleBy = Monotonic.at(Math.min(now + idleWaitMs, now + Math.max(0, deadline - now) * idleShare))
-      const readBy = Monotonic.at(Math.min(deadline, holdByOf(read.verdict, idleBy)))
+      const readBy = retriedVerdicts.some(plan.retryActionCanFollow)
+        ? Monotonic.at(Math.min(deadline, idleBy + Math.max(0, deadline - idleBy) * answerShare))
+        : deadline
       let current = read
       while (waitsForIdle(current)) {
         const shown = current.navigation
@@ -5454,7 +5471,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           Effect.timeoutOption(Duration.millis(Math.max(0, idleBy - (yield* Monotonic.now))))
         )
         const waitedMs = Math.round(yield* took)
-        const idle = Option.isSome(reached) && reached.value.loaderId === shown.loaderId && reached.value.networkIdle
+        const idle = Option.isSome(reached) && reached.value.loaderId === shown.loaderId &&
+          reached.value.networkIdle && !reached.value.navigating
         const again = yield* judged(request, opened, keep).pipe(
           Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
         )
@@ -5464,7 +5482,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         })
         if (Option.isNone(again)) return current
         yield* seen(again.value)
-        current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy: readBy, readBy })
+        current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy: idleBy, readBy })
       }
       return current
     })

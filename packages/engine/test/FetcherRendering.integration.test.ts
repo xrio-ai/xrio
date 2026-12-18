@@ -52,6 +52,21 @@ const clearsMs = checkWaitMs - 500 * timeScale
  */
 const afterCheckMs = 3_000
 
+/**
+ * How long the site takes on `/leaves-after-data` to answer the request for
+ * data after which the page goes on to `/arrives-late`: past that page's
+ * network going quiet, in every variant, and, with `arrivesMs`, within the 5
+ * seconds the attempt waits at most for its network to go idle.
+ */
+const leaveDataMs = Math.min(1_500 * timeScale, 2_500)
+
+/**
+ * How long the site takes to answer the navigation to `/arrives-late`: past
+ * the half second after which the page it leaves, its own requests ended,
+ * goes idle.
+ */
+const arrivesMs = 2_000
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -79,7 +94,15 @@ const appScript = (data: string) =>
  * load and goes on to `/held`; and `/check-clears-in-place` is a check that,
  * `clearsMs` after its load, long after its network went idle, puts the
  * app's frame in its place in the same document and asks for the app's data,
- * which the site answers `afterCheckMs` later.
+ * which the site answers `afterCheckMs` later. `/blank-held` is a blank
+ * page that holds a request the site never answers, the first time it is
+ * asked for, and `/static`'s page after it; `/goes-to-blank`, the first time,
+ * is drawn in its own document, holds such a request, and goes on `goMs`
+ * after its load to `/blank-loading`, a blank page whose picture never comes,
+ * so that it never loads, and is `/static`'s page after it; and
+ * `/leaves-after-data` is drawn in its own document, asks for data that the
+ * site answers `leaveDataMs` later, and then goes on to `/arrives-late`,
+ * whose answer takes `arrivesMs`.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -90,8 +113,12 @@ const makeAppSite = Effect.gen(function*() {
     "/soon-data": soonMs,
     "/after-check-data": afterCheckMs
   }
+  // How many times each page was asked for.
+  const asked = new Map<string, number>()
   const server = createServer((incoming, response) => {
     const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
+    const times = (asked.get(pathname) ?? 0) + 1
+    asked.set(pathname, times)
     const answer = (body: string, head = "", status = 200) =>
       response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(page(body, head))
     const [, data, item] = /^(\/[a-z-]+)\/(title|posts)$/.exec(pathname) ?? []
@@ -106,6 +133,33 @@ const makeAppSite = Effect.gen(function*() {
       answer(`${sideBox}<main id="main"></main><script>${appScript("/data")}</script>`, "<title>Loading</title>")
     } else if (pathname === "/app-soon") {
       answer(`${sideBox}<main id="main"></main><script>${appScript("/soon-data")}</script>`, "<title>Loading</title>")
+    } else if ((pathname === "/blank-held" || pathname === "/goes-to-blank") && times > 1) {
+      answer(`${sideBox}${article}`, "<title>Rivers of Europe</title>")
+    } else if (pathname === "/blank-held") {
+      answer(`<script>fetch("/never")</script>`)
+    } else if (pathname === "/goes-to-blank") {
+      answer(
+        `${sideBox}${article}<script>fetch("/never"); addEventListener("load", () => setTimeout(() => location.replace("/blank-loading"), ${goMs}))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/blank-loading") {
+      answer(`<img src="/never" alt="">`)
+    } else if (pathname === "/leaves-after-data") {
+      answer(
+        `${sideBox}${article}<script>fetch("/leave-data").then((answered) => answered.text()).then(() => location.replace("/arrives-late"))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/leave-data") {
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end("go"), leaveDataMs)
+    } else if (pathname === "/arrives-late") {
+      setTimeout(
+        () =>
+          answer(
+            `<article><h1>Harbours of the North</h1><p>${paragraph.repeat(8)}</p></article>`,
+            "<title>Harbours of the North</title>"
+          ),
+        arrivesMs
+      )
     } else if (pathname === "/static") {
       answer(`${sideBox}${article}`, "<title>Rivers of Europe</title>")
     } else if (pathname === "/held") {
@@ -264,6 +318,58 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // the wait on that page's network.
             assert.isBelow(checks?.longestMs ?? Infinity, check + 1_000 * timeScale)
             yield* playbooks.reset(local)
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "leaves an empty page to the Retry Rules, though it keeps a request open, with no wait on its network",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/blank-held`, {
+              retryRules: { empty: ["new-session"] }
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
+            assert.include(data.markdown ?? "", "Rivers of Europe")
+            // Neither the blank page, which the rules' new Session followed at once, nor the page after it, idle as
+            // soon as it is quiet, was waited on.
+            assert.deepStrictEqual(idleWaits, [])
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "settles a page the idle wait goes on to by the wait's own end, leaving the rest to the Retry Rules",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const timeoutMs = 30_000 * timeScale
+            const { idleWaits, result: { data, meta }, tookMs } = yield* fetchTimed(`${origin}/goes-to-blank`, {
+              retryRules: { empty: ["new-session"] },
+              timeoutMs
+            })
+            // The blank page, which never loads, was read by the end of the 5 s wait and judged empty, and the
+            // rules' new Session then got the page.
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
+            assert.include(data.markdown ?? "", "Rivers of Europe")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
+            assert.isBelow(tookMs, timeoutMs / 2)
+          }),
+        { timeout: 90_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on a page that idles as it leaves for another until the other arrives, and reads that one",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/leaves-after-data`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Harbours of the North")
+            assert.include(data.markdown ?? "", "Harbours of the North")
+            // The wait on the page it left ended as the other arrived, not as the page it left went idle.
+            assert.strictEqual(idleWaits[0]?.["idle"], false)
           }),
         { timeout: 60_000 * timeScale }
       )
