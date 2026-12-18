@@ -555,9 +555,11 @@ describe("judge", () => {
     assert.strictEqual(signInAt("https://example.com/login?next=%2Faccount", "https://example.com/account"), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt("https://example.com/sign-in", "https://example.com/account", 401), "blocked")
-    // A thin page with a password field that leads nowhere, at an address and under a title that name no sign-in.
+    // A thin page with a password field that leads nowhere, at an address that names the page to return to, and
+    // under a title and at a path that name no sign-in.
+    const bare = { words: thin, links: few }
     assert.strictEqual(
-      signInAt("https://example.com/session/new", "https://example.com/acme", 200, { words: thin, links: few }),
+      signInAt("https://example.com/session/new?return_to=%2Facme", "https://example.com/acme", 200, bare),
       "blocked"
     )
     // Led on by the page renaming its own address, as `history.replaceState` does: its sign-in page is shown in
@@ -568,14 +570,17 @@ describe("judge", () => {
   it("keeps a page the site led the page asked for to its own, when it is no sign-in page, or when the page is not moved", () => {
     const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
     // A deep page sent to the site's home page, with a sign-in box in its header and the site's name as its title,
-    // long or short, as long as it leads on into the site.
-    for (const words of [full, 65]) {
+    // long or short, with a large menu or a small one: no address says where to return.
+    for (const [words, links] of [[full, many], [65, many], [48, 6]] as const) {
       assert.strictEqual(
-        signInAt("https://news.example.com/", "https://news.example.com/2026/12/a-long-story", 200, { words }),
+        signInAt("https://news.example.com/", "https://news.example.com/2026/12/a-long-story", 200, { words, links }),
         "ok",
-        String(words)
+        `${words} words, ${links} links`
       )
     }
+    // So too a thin page with a password field that leads nowhere and names no page to return to, as a short home
+    // page with a small menu may be: a stated limit, which a title or an address that names signing in lifts.
+    assert.strictEqual(signInAt("https://example.com/", "https://example.com/acme", 200, { words: 48, links: 6 }), "ok")
     // Sent to its secure or canonical address, with a trailing slash, a query or a fragment of the site's: the page
     // asked for, however much it reads as a sign-in page.
     assert.strictEqual(pageAt("https://www.example.com/a/?ref=x#top", "http://example.com/a", 200, signInPage), "ok")
@@ -600,7 +605,13 @@ describe("judge", () => {
     // An article about signing in, with a search form, reached from its short link: its slug holds other words,
     // one of them past an encoded slash.
     for (
-      const address of ["https://example.com/help/how-to-log-in", "https://example.com/kb/login%2Ftroubleshooting"]
+      const address of [
+        "https://example.com/help/how-to-log-in",
+        "https://example.com/kb/login%2Ftroubleshooting",
+        "https://example.com/kb/login.php%2Ftroubleshooting",
+        "https://example.com/kb/login.aspx%2Ftroubleshooting",
+        "https://example.com/kb/login-%E6%95%85%E9%9A%9C%E6%8E%92%E9%99%A4"
+      ]
     ) {
       assert.strictEqual(pageAt(address, "https://example.com/?p=7", 200, { form: true }), "ok", address)
     }
@@ -624,7 +635,7 @@ describe("judge", () => {
       Schema.Literals(["", "-", "_", " "]),
       Schema.Literals(["", ".php", ".html", ".aspx"]),
       Schema.Literals(["", "accounts/", "u/"]),
-      Schema.Literals(["", "-help", "how-to-", "/help"])
+      Schema.Literals(["", "-help", "how-to-", "/help", "-故障排除"])
     ],
     ([verb, particle, joiner, extension, folder, otherWords]) => {
       const named = `${verb}${joiner}${particle}`

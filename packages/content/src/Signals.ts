@@ -167,9 +167,10 @@ export const PageSignals = Schema.Struct({
    * "log on" or "sign on", apart, with a hyphen or run together, as "Login"
    * or "Sign-In", and their common translations, as "登录", "ログイン",
    * "로그인", "Anmelden", "Connexion", "Iniciar sesión" or "Войти". Each
-   * stands as a word of its own, with no letter or digit beside it, but in
-   * the scripts that set no space between words, Chinese, Japanese and
-   * Korean. So "Log In or Sign Up", "Sign in - Example", "Example Login" and
+   * stands as a word of its own, with no letter or digit beside it, but for
+   * the Chinese, Japanese and Korean ones, which may have letters beside
+   * them: Chinese and Japanese set no space between words, and Korean joins
+   * a word to the endings after it, as "로그인하기". So "Log In or Sign Up", "Sign in - Example", "Example Login" and
    * "登录_Example" name it, and "How to log in to your router" does not. A
    * site names a page so when the page asks its visitor to sign in. Its
    * limits: a site's own page whose title starts or ends so, as a help page
@@ -708,8 +709,9 @@ const signInWords = [
   "войти",
   "вход"
 ].join("|")
-// The same in the scripts that set no space between words, where a letter
-// beside the word ends none: Chinese, Japanese and Korean.
+// The same in Chinese, Japanese and Korean, read with letters beside them:
+// Chinese and Japanese set no space between words, and Korean joins a word
+// to the endings after it, as "로그인하기".
 const signInWordsWithoutSpaces = ["登录", "登入", "登錄", "ログイン", "로그인"].join("|")
 const letterOrDigit = "[\\p{L}\\p{N}]"
 

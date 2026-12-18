@@ -212,7 +212,7 @@ const checkNamedBy = (name: string): "captcha" | "check" | undefined => {
 }
 
 /** Whether two addresses name the same document, whatever their fragments. */
-const sameDocument = (one: string, other: string): boolean => {
+export const sameDocument = (one: string, other: string): boolean => {
   const [a, b] = [URL.parse(one), URL.parse(other)]
   if (a === null || b === null) return one === other
   a.hash = ""
@@ -248,10 +248,16 @@ const signInParts: ReadonlySet<string> = new Set(
 
 /**
  * Whether `part`, a host's label or a path's segment, names a sign-in page:
- * its words, but for an extension after its last dot, are words for signing
- * in alone (`signInParts`), as `login`, `sign-in`, `signIn` or `login.php`.
+ * but for an extension of ASCII letters and digits after its last dot, it is
+ * written in ASCII alone, and its words are words for signing in alone
+ * (`signInParts`), as `login`, `sign-in`, `signIn` or `login.php`. A part
+ * with letters beside them that `wordsOf` does not split, as another
+ * script's, as `login-故障排除`, or a decoded slash, is about more.
  */
-const namesSignIn = (part: string): boolean => signInParts.has(wordsOf([part.replace(/\.[^.]*$/, "")]).join(" "))
+const namesSignIn = (part: string): boolean => {
+  const name = part.replace(/\.[a-z0-9]+$/i, "")
+  return /^\p{ASCII}*$/u.test(name) && !name.includes("/") && signInParts.has(wordsOf([name]).join(" "))
+}
 
 /**
  * Whether `address` names a sign-in page: a label of its host, as
@@ -280,14 +286,23 @@ const placeOf = (address: string): string => {
 }
 
 /**
+ * Whether `address`, led on to from `askedFor`, says where to return once
+ * signed in: a parameter it has that `askedFor` did not (`newParametersOf`)
+ * has a value that names a place (`namesAPlace`), as `?next=%2Facme` does.
+ */
+const returnsTo = (address: string, askedFor: string): boolean =>
+  newParametersOf(address, askedFor).some(([, value]) => namesAPlace(value, address, askedFor))
+
+/**
  * Whether the page is a sign-in page the site sent its visitor to in place
  * of the page asked for: the site led the page asked for to it (`ledOnFrom`),
  * to another place (`placeOf`), from an address that names no sign-in page
  * itself (`addressNamesSignIn`); and it asks to sign in: it has a form or a
  * password field, and its title or its address names signing in
  * (`PageSignals.titleNamesSignIn`, `addressNamesSignIn`), or it shows a
- * password field and next to nothing else, thin and leading nowhere, as a
- * short page of the site's with its menus does not. Not when the request's
+ * password field and next to nothing else, thin and leading nowhere, at an
+ * address that says where to return once signed in (`returnsTo`), as a
+ * short home page of the site's with a small menu does not. Not when the request's
  * actions are still to run, which may sign in, nor when the response asks
  * for HTTP authentication, which asks for credentials in its own way.
  */
@@ -298,7 +313,7 @@ const sentToSignIn = (attempt: Loaded): boolean => {
   if (placeOf(url) === placeOf(from) || addressNamesSignIn(from)) return false
   if (!signals.form && !signals.passwordField) return false
   return signals.titleNamesSignIn || addressNamesSignIn(url) ||
-    (signals.passwordField && isThin(signals) && leadsNowhereIn(signals))
+    (signals.passwordField && isThin(signals) && leadsNowhereIn(signals) && returnsTo(url, from))
 }
 
 /**
@@ -530,16 +545,18 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   each segment decoded apart, as `/accounts/login/`, whose words, split as
  *   a query's are above, but for an extension after its last dot, are
  *   "login", "signin", "logon" or "signon", run together or apart, and
- *   nothing else; or it shows a password field and is thin and leads
- *   nowhere.
+ *   nothing else, written in ASCII alone; or it shows a password field, is
+ *   thin, leads nowhere, and its address says where to return once signed
+ *   in, by a parameter the address asked for did not have whose value names
+ *   a place, as `?next=%2Facme` does.
  * - The request has no actions still to run on it, which may sign in
  *   themselves; and its response asks for no HTTP authentication, which
  *   asks for credentials in its own way.
  *
  * A content page with a sign-in box in its header, titled with the site's
- * name, at an address that names no sign-in, is the site's own, wherever the
- * site led the page asked for, however short, as long as it leads on into
- * the site. Its limits: a page only members may read, whose site sends every
+ * name, at an address that names no sign-in and says nowhere to return to,
+ * is the site's own, wherever the site led the page asked for, however short
+ * and however few its links. Its limits: a page only members may read, whose site sends every
  * visitor to sign in, is read as a block too, and so tried again in another
  * Session; a site's own page that the site leads on to, at an address or
  * under a title that names signing in, as a help page titled "Login
@@ -547,10 +564,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  * no form and no password field in the document read, as one a script
  * builds in `http` Mode, or one whose address and title name signing in in
  * no words above, as `/account` titled with the site's name alone, is not,
- * unless it is thin, leads nowhere and has a password field; and a sign-in
- * page shown in a frame that fills a page the site led on to is read as the
- * frame's own document, led on from the frame's own address, and so not as
- * sent to sign in.
+ * unless it is thin, leads nowhere, has a password field and says where to
+ * return. A sign-in page shown in a frame that fills the page is read as the
+ * Fetcher reads such a frame (`Attempt`'s `askedFor`): led on from the
+ * address asked for when the site led the page there, and otherwise from
+ * the frame's own address.
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no

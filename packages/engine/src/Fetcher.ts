@@ -4011,7 +4011,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
    *   given itself since, so that only a frame the site led on from there, by
    *   a redirect or by replacing it, is read as one the site sent its visitor
    *   to (`Verdict.Attempt`'s `askedFor`); a frame with no `src`, or once the
-   *   caller's input has begun, as asked for nowhere;
+   *   caller's input has begun, as asked for nowhere; but a frame that fills
+   *   a page the site led on to from the address asked for, by a redirect or
+   *   by replacing itself, as asked for at that address, since it stands in
+   *   place of the page asked for, as a sign-in page shown so does;
    * - and, when the page's status refuses it and its own document is a
    *   block, as that block, unless the frame's is one too: a page the site
    *   refused stays refused, however long the notice its frame shows, the
@@ -4084,9 +4087,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const judgedBy = Verdict.refusesBy(response.status) && !Verdict.refusesBy(framesOwn.status)
             ? response
             : framesOwn
+          // A frame that fills a page the site led on to stands in place of the page asked for, and is read as led
+          // on from it; one that fills the page asked for, as led on from its own `src`.
+          const framedFrom = Verdict.sameDocument(navigation.url, request.url) ? frame.requested : request.url
           const framed = yield* inspect(
             shown,
-            inputHasBegun ? undefined : frame.requested,
+            inputHasBegun ? undefined : framedFrom,
             judgedBy,
             "headless",
             drawnSizes,

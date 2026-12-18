@@ -1164,6 +1164,13 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     answer: (response) => send(response, 200, fillingFramePage("/sign-in?tenant=robot"))
   },
   {
+    path: "/members-portal",
+    about:
+      "a page for members only, which redirects its visitor to the portal above, whose frame as large as the page shows its sign-in page in place of the page",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 302, "", { location: "/portal" })
+  },
+  {
     path: "/sign-in-with-a-captcha",
     about: "an ordinary sign-in page with a CAPTCHA, served",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
