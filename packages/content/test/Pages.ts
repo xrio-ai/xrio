@@ -1089,7 +1089,7 @@ export interface ListingOptions {
    */
   readonly cardLink?: "heading" | "div" | "text"
   /** What a card that is one link shows before its title: a badge naming its section, or its byline. */
-  readonly beforeTitle?: "badge" | "byline"
+  readonly beforeTitle?: "badge" | "byline" | undefined
   /** The advertisement among the items as a card that is one link on its own, with no element around it. */
   readonly bareAdvert?: boolean
   /** The items as the body's own children, with no element around them. */
