@@ -518,6 +518,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const engine = yield* Layer.build(engineLayer({
             browser: yield* browserWith(executablePath ?? "", [`--ignore-certificate-errors-spki-list=${hinting.pin}`]),
             echoEndpoint: `${echo.origin}/trace`,
+            // Every Session checks its Exit IP, so that the checks count them.
+            directExitIpMaxAgeMs: 0,
             // auto tries http first, so that its http attempt reads the
             // script's page as empty and escalates to headless in its Session.
             playbooks: { probeShare: 1 }

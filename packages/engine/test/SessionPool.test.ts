@@ -884,6 +884,9 @@ const firstOf = (...answers: ReadonlyArray<Answer>): Answer => (command, browser
     (given, answer) => given === undefined ? answer(command, browser) : Effect.succeed(given)
   )
 
+/** The IP echo endpoint the pools of `poolOn` ask: an address, which no name lookup precedes. */
+const poolEndpoint = "https://1.1.1.1/cdn-cgi/trace"
+
 /** How a pool on a stand-in differs from the default one. */
 interface PoolOptions {
   /** Its browsers' limits, each one given in place of the default's. */
@@ -898,6 +901,8 @@ interface PoolOptions {
   readonly buildReads?: SessionPool.BuildReads
   /** Its browser's environment: none by default. */
   readonly environment?: Readonly<Record<string, string>>
+  /** How long a Direct Session reuses the last Direct Exit IP: the pool's default by default. */
+  readonly directExitIpMaxAgeMs?: number
 }
 
 /**
@@ -923,10 +928,11 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
         environment: options.environment ?? {}
       },
       launch: options.launchOf?.(browser) ?? browser.launch,
-      echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+      echoEndpoint: poolEndpoint,
       browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
       ...(proxySource === undefined ? {} : { proxySource }),
-      ...(options.buildReads === undefined ? {} : { buildReads: options.buildReads })
+      ...(options.buildReads === undefined ? {} : { buildReads: options.buildReads }),
+      ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs })
     }).pipe(Effect.provide(provided))
     return { browser, pool }
   })
@@ -934,6 +940,10 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
 /** The commands of `method` received so far. */
 const receivedOf = (browser: StandInBrowser, method: string) =>
   browser.received().filter((command) => command.method === method)
+
+/** The requests the browser was asked to send the IP echo endpoint so far. */
+const echoRequests = (browser: StandInBrowser) =>
+  receivedOf(browser, "Page.navigate").filter((command) => command.params["url"] === poolEndpoint).length
 
 /**
  * How long each Session's check may take: long enough for an exit's whole
@@ -1029,7 +1039,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     )
 
     it.effect(
-      "hands out the Exit IP its check learned though the browser's languages are not read by the check's time, and reads them again for the next Session",
+      "hands out the Exit IP its check learned though the browser's languages are not read by the check's time, and reads them again for the next Session, which reuses that Exit IP",
       () =>
         Effect.gen(function*() {
           // The world the languages are read in, which the Exit IP check does not use, answered only once released.
@@ -1040,8 +1050,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           // No languages read, so nothing kept of the exit.
           assert.isUndefined(yield* pool.lastExit)
           const before = receivedOf(browser, "Page.createIsolatedWorld").length
-          yield* freshClosed(pool)
+          const contexts = receivedOf(browser, "Target.createBrowserContext").length
+          const next = yield* freshClosed(pool)
+          // Read again in the next Session's own BrowserContext, the one BrowserContext it made.
           assert.isAbove(receivedOf(browser, "Page.createIsolatedWorld").length, before)
+          assert.strictEqual(receivedOf(browser, "Target.createBrowserContext").length, contexts + 1)
+          // The first Session's Exit IP, with no request to the endpoint past the first Session's.
+          assert.deepStrictEqual(next.exitIp, session.exitIp)
+          assert.strictEqual(echoRequests(browser), 1)
           yield* hold.release
         }).pipe(Effect.scoped)
     )
@@ -1199,6 +1215,200 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* hold.release
         }).pipe(Effect.scoped)
     )
+  }
+)
+
+/**
+ * Answers the read of the browser's own languages in an isolated world, as a
+ * browser whose languages are US English: its world, its global object, its
+ * runner, and the value the expression gives, as the world writes it.
+ */
+const ownLanguages: Answer = (command) => {
+  switch (command.method) {
+    case "Page.createIsolatedWorld":
+      return Effect.succeed({ executionContextId: 1 })
+    case "Runtime.evaluate":
+      return Effect.succeed(
+        command.params["contextId"] === 1 ? { result: { type: "object", objectId: "G1" } } : undefined
+      )
+    case "Runtime.callFunctionOn":
+      return Effect.succeed(
+        command.params["awaitPromise"] === true
+          ? { result: { type: "string", value: JSON.stringify(["en-US"]) } }
+          : { result: { type: "function", objectId: "W1" } }
+      )
+    default:
+      return Effect.succeed(undefined)
+  }
+}
+
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, of Direct Sessions one after another",
+  (it) => {
+    it.effect(
+      "reuses the Exit IP an earlier Direct check learned, and what follows from it, with no check of its own",
+      () =>
+        Effect.gen(function*() {
+          const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+            places: [["1.1.1.0/24", berlin]]
+          })
+          const first = yield* freshClosed(pool)
+          assert.deepStrictEqual(first.exitIp, { address: "1.1.1.1", country: undefined })
+          assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+          const contexts = receivedOf(browser, "Target.createBrowserContext").length
+          const second = yield* freshClosed(pool)
+          assert.deepStrictEqual(second.exitIp, first.exitIp)
+          assert.strictEqual(second.exitCountry, "DE")
+          assert.strictEqual(second.location.timezone, "Europe/Berlin")
+          // Its own BrowserContext alone, and no request to the endpoint past the first Session's.
+          assert.strictEqual(receivedOf(browser, "Target.createBrowserContext").length, contexts + 1)
+          assert.strictEqual(echoRequests(browser), 1)
+        }).pipe(Effect.scoped)
+    )
+
+    it.effect("checks every Direct Session with 0", () =>
+      Effect.gen(function*() {
+        const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 0
+        })
+        yield* freshClosed(pool)
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, { address: "1.1.1.1", country: undefined })
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("checks again once the Exit IP learned is as old as the time it is reused for", () =>
+      Effect.gen(function*() {
+        const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 100
+        })
+        yield* freshClosed(pool)
+        yield* Effect.sleep("150 millis")
+        yield* freshClosed(pool)
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("never reuses a check that learned no Exit IP, and reuses the next that learns one", () =>
+      Effect.gen(function*() {
+        let echoed = "no address here"
+        const { browser, pool } = yield* poolOn(
+          firstOf(ownLanguages, (command, standIn) => echoing(echoed)(command, standIn))
+        )
+        assert.isUndefined((yield* freshClosed(pool)).exitIp)
+        echoed = "ip=1.1.1.1"
+        assert.deepStrictEqual((yield* freshClosed(pool)).exitIp, { address: "1.1.1.1", country: undefined })
+        assert.deepStrictEqual((yield* freshClosed(pool)).exitIp, { address: "1.1.1.1", country: undefined })
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("checks again once the wall clock says the Exit IP learned is as old, as after the machine slept", () =>
+      Effect.gen(function*() {
+        // The monotonic clock stands still while the machine sleeps; the wall clock goes on, here by an hour.
+        const wall = steppedBy(yield* Clock.Clock, hour)
+        const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")))
+        yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        wall.step()
+        yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("says until when the exit a reused Exit IP shows is the exit's own, and nothing of it for a Session that checked", () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 60_000
+        })
+        yield* freshClosed(pool)
+        const checked = yield* pool.lastExit
+        assert.isDefined(checked)
+        assert.notProperty(checked, "until")
+        yield* freshClosed(pool)
+        const reused = yield* pool.lastExit
+        // A minute from the first Session's check, which came before that Session was made, and still ahead, on each clock.
+        const until = reused?.until
+        assert.isAtMost(until?.now ?? Infinity, (checked?.at ?? 0) + 60_000)
+        assert.isAbove(until?.now ?? 0, reused?.at ?? Infinity)
+        assert.isAtMost(until?.wallNow ?? Infinity, (checked?.wallAt ?? 0) + 60_000)
+        assert.isAbove(until?.wallNow ?? 0, reused?.wallAt ?? Infinity)
+      }).pipe(Effect.scoped))
+
+    it.effect("counts the Exit IP's age from the check's answer, not from the end of the wait for the browser's languages", () =>
+      Effect.gen(function*() {
+        // The languages read, held past the reuse's 300 ms until the first Session's check's time runs out.
+        const hold = yield* holding((command) =>
+          command.method === "Runtime.callFunctionOn" && command.params["awaitPromise"] === true
+        )
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 300
+        })
+        const first = yield* freshClosed(pool)
+        assert.deepStrictEqual(first.exitIp, { address: "1.1.1.1", country: undefined })
+        yield* freshClosed(pool)
+        assert.strictEqual(echoRequests(browser), 2)
+        yield* hold.release
+      }).pipe(Effect.scoped))
+
+    it.effect("reuses the Exit IP for a Direct Session made while the Session whose check learned it still reads the browser's languages", () =>
+      Effect.gen(function*() {
+        // The first Session's languages read, held until its check's time runs out.
+        const hold = yield* holding((command) => command.method === "Page.createIsolatedWorld")
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")))
+        const first = yield* Effect.forkScoped(freshClosed(pool))
+        // Its check answered, which the stand-in does at once, while its languages are still read.
+        yield* until(() => echoRequests(browser) === 1)
+        yield* Effect.sleep("500 millis")
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, { address: "1.1.1.1", country: undefined })
+        assert.strictEqual(echoRequests(browser), 1)
+        assert.deepStrictEqual((yield* Fiber.join(first)).exitIp, second.exitIp)
+        yield* hold.release
+      }).pipe(Effect.scoped))
+
+    it.effect("hands out a Session that reuses an Exit IP by its check's time though the page its languages are read in is not open yet", () =>
+      Effect.gen(function*() {
+        // The first Session's languages read, held, so that the next reads them; then every page's opening.
+        const read = yield* holding((command) => command.method === "Page.createIsolatedWorld")
+        let opensHeld = false
+        const opening = yield* holding((command) => opensHeld && command.method === "Target.createTarget", Infinity)
+        const { browser, pool } = yield* poolOn(
+          firstOf(read.answer, opening.answer, ownLanguages, echoing("ip=1.1.1.1"))
+        )
+        const first = yield* freshClosed(pool)
+        opensHeld = true
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, first.exitIp)
+        assert.strictEqual(echoRequests(browser), 1)
+        yield* read.release
+        yield* opening.release
+      }).pipe(Effect.scoped))
+
+    it.effect("keeps the browser's languages one Session read though another that read them beside it ends with none", () =>
+      Effect.gen(function*() {
+        // The first Session's read, and the second's, each held until its check's time runs out.
+        const hold = yield* holding((command) => command.method === "Page.createIsolatedWorld", 2)
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")))
+        const worlds = () => receivedOf(browser, "Page.createIsolatedWorld").length
+        yield* freshClosed(pool)
+        const unread = yield* Effect.forkScoped(freshClosed(pool))
+        yield* until(() => worlds() === 2)
+        // The third reads them while the second still waits.
+        yield* freshClosed(pool)
+        assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+        yield* Fiber.join(unread)
+        const before = worlds()
+        yield* freshClosed(pool)
+        assert.strictEqual(worlds(), before)
+        assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+        yield* hold.release
+      }).pipe(Effect.scoped))
+
+    it.effect("checks every Session through a Proxy Source, each on its own exit", () =>
+      Effect.gen(function*() {
+        const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), nowhereSource)
+        yield* freshClosed(pool)
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, { address: "1.1.1.1", country: undefined })
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
   }
 )
 
