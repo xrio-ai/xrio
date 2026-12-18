@@ -34,6 +34,14 @@ export interface MainContent {
    */
   readonly fromFooter: boolean
   /**
+   * Whether most of its text is the page's frame's (`framePartsOf`): its
+   * header, menus and side panels, with its footer, as on a store's front
+   * page that has drawn little more than its top, where Readability can take
+   * the header for the page's content when nothing below it holds a
+   * paragraph.
+   */
+  readonly fromFrame: boolean
+  /**
    * Whether the page marks its main content (`mainRegionsOf`) and most of
    * this text is outside it, as a cookie notice with no dialog's role is,
    * which Readability can take for the content of a page whose own main
@@ -45,10 +53,19 @@ export interface MainContent {
 /**
  * Why `main` is not the page's content, as Markdown and text read it, which
  * then give the whole page: its text is mostly a dialog's, the page's
- * footer's, or outside the main region the page marks. None when it is.
+ * footer's, outside the main region the page marks, or the page's frame's.
+ * None when it is.
  */
-export const notContentBecause = (main: MainContent): "dialog" | "footer" | "outsideMain" | undefined =>
-  main.fromDialog ? "dialog" : main.fromFooter ? "footer" : main.outsideMain ? "outsideMain" : undefined
+export const notContentBecause = (main: MainContent): "dialog" | "footer" | "outsideMain" | "frame" | undefined =>
+  main.fromDialog
+    ? "dialog"
+    : main.fromFooter
+    ? "footer"
+    : main.outsideMain
+    ? "outsideMain"
+    : main.fromFrame
+    ? "frame"
+    : undefined
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
 // carries attributes over when it changes a tag (`_setNodeTag` in
@@ -285,7 +302,15 @@ const footerTextMark = "data-xrio-footer-text"
 // moved with it.
 const outsideMainMark = "data-xrio-outside-main"
 const outsideMainTextMark = "data-xrio-outside-main-text"
-const textMarks = [dialogTextMark, footerTextMark, outsideMainTextMark]
+
+// Marks each element of the page's frame, and the text each `<div>` of it
+// holds itself, as `outsideMainMark` and `outsideMainTextMark` do, for the
+// same reason: wrapping the frame's every text in a `<span>`, as a footer's
+// gets, changes the tree Readability scores, and moved its pick on real
+// pages, while a mark on each element moved none.
+const frameMark = "data-xrio-frame"
+const frameTextMark = "data-xrio-frame-text"
+const textMarks = [dialogTextMark, footerTextMark, outsideMainTextMark, frameTextMark]
 
 /** Whether an element is a `<span>` that `markTexts` wrapped a text in. */
 const isTextMark = (element: Element | null): element is Element =>
@@ -405,6 +430,21 @@ const isPageFooter = (element: Element, pageLength: number): boolean =>
   isSmallPart(element, pageLength)
 
 /**
+ * The parts of the page's frame (`isFrame`) among `elements`: each one that
+ * is inside no other, holds no `<h1>`, article or main region
+ * (`holdsContent`), and is inside no section (`isSection`), as
+ * `isPageFooter` reads a footer, but however much of the page's text it
+ * shows. A page that draws little more than its top shows little but its
+ * header, so that a part of the frame showing most of the page is the very
+ * case to read, while a layout that wraps the page's content in a `<nav>` or
+ * a `<header>` holds its main heading or main region there, and is no frame.
+ */
+const framePartsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> =>
+  elements.filter((element) =>
+    isFrame(element) && !hasAncestor(element, isFrame) && !holdsContent(element) && !hasAncestor(element, isSection)
+  )
+
+/**
  * Whether an inline style hides an element, read as the style finally gives
  * it (`inlineValueOf`): its `display` is `none` or its `visibility` is
  * `hidden`.
@@ -493,12 +533,36 @@ const markText = (document: Document, parts: ReadonlyArray<Element>, mark: strin
   markTexts(document, parts.flatMap((part) => descendantsOf(part, isHidden)), mark)
 
 /**
+ * Gives each of `elements` the attribute `mark`, and wraps the text each
+ * `<div>` among them holds itself, or the `<span>` a dialog's or the
+ * footer's text is in already, in a `<span>` with `textMark`
+ * (`markTexts`), which Readability moves with the text when it puts it in a
+ * new paragraph.
+ */
+const markElements = (
+  document: Document,
+  elements: ReadonlyArray<Element>,
+  mark: string,
+  textMark: string
+): void => {
+  for (const element of elements) element.setAttribute(mark, "")
+  const ownTexts = elements
+    .filter((element) => element.localName === "div")
+    .flatMap((div) =>
+      childrenOf(div).flatMap((child) => isElement(child) && isTextMark(child) ? childrenOf(child) : [child])
+    )
+  markTexts(document, ownTexts, textMark)
+}
+
+/**
  * Marks the text of every dialog a reader sees in `document` with
  * `dialogTextMark`, the text of the page's footer (`isPageFooter`) with
- * `footerTextMark`, every element outside its main regions (`mainRegionsOf`)
- * and around none of them with `outsideMainMark`, and the text each such
- * `<div>` holds itself with `outsideMainTextMark`, each read as the page is
- * now. Returns whether the page has a main region.
+ * `footerTextMark`, every element of its frame (`framePartsOf`) with
+ * `frameMark`, every element outside its main regions (`mainRegionsOf`) and
+ * around none of them with `outsideMainMark`, and the text each such `<div>`
+ * holds itself with `frameTextMark` or `outsideMainTextMark`
+ * (`markElements`), each read as the page is now. Returns whether the page
+ * has a main region.
  */
 const markParts = (document: Document): boolean => {
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
@@ -510,17 +574,11 @@ const markParts = (document: Document): boolean => {
     elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element)),
     footerTextMark
   )
+  const frame = framePartsOf(elements).flatMap((part) => [part, ...part.querySelectorAll("*")])
+  markElements(document, frame, frameMark, frameTextMark)
   if (mains.length === 0) return false
   const outside = elements.filter((element) => !mains.some((main) => main.contains(element) || element.contains(main)))
-  for (const element of outside) element.setAttribute(outsideMainMark, "")
-  // A text a `<div>` holds itself, or the `<span>` a dialog's or the footer's
-  // text is in already.
-  const ownTexts = outside
-    .filter((element) => element.localName === "div")
-    .flatMap((div) =>
-      childrenOf(div).flatMap((child) => isElement(child) && isTextMark(child) ? childrenOf(child) : [child])
-    )
-  markTexts(document, ownTexts, outsideMainTextMark)
+  markElements(document, outside, outsideMainMark, outsideMainTextMark)
   return true
 }
 
@@ -528,12 +586,21 @@ const markParts = (document: Document): boolean => {
 interface Shares {
   readonly mostlyDialog: boolean
   readonly mostlyFooter: boolean
+  readonly mostlyFrame: boolean
   readonly mostlyOutsideMain: boolean
 }
 
 /**
+ * Whether a text is marked `textMark`, or is inside an element marked
+ * `mark`, as `markElements` marks them.
+ */
+const isMarked = (text: Text, mark: string, textMark: string): boolean =>
+  text.parentElement?.hasAttribute(textMark) === true || text.parentElement?.closest(`[${mark}]`) != null
+
+/**
  * Whether more than half of the text of `content` came from dialogs, whether
- * more than half came from the page's footer, and whether more than half came
+ * more than half came from the page's footer, whether more than half came
+ * from its frame, the footer's text with it, and whether more than half came
  * from outside its main regions, by the spans `markTexts` wrapped it in and
  * the elements `markParts` marked, each text node counted once by its own
  * length; then puts each such span's text back in its place, and takes the
@@ -543,20 +610,20 @@ const sharesOf = (content: Element): Shares => {
   let total = 0
   let fromDialogs = 0
   let fromFooter = 0
+  let fromFrame = 0
   let fromOutsideMain = 0
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
-    if (node.parentElement?.hasAttribute(footerTextMark) === true) fromFooter += length
-    if (
-      node.parentElement?.hasAttribute(outsideMainTextMark) === true ||
-      node.parentElement?.closest(`[${outsideMainMark}]`) != null
-    ) fromOutsideMain += length
+    const footer = node.parentElement?.hasAttribute(footerTextMark) === true
+    if (footer) fromFooter += length
+    if (footer || isMarked(node, frameMark, frameTextMark)) fromFrame += length
+    if (isMarked(node, outsideMainMark, outsideMainTextMark)) fromOutsideMain += length
   }
-  for (const element of [content, ...content.querySelectorAll(`[${outsideMainMark}]`)]) {
-    element.removeAttribute(outsideMainMark)
+  for (const mark of [frameMark, outsideMainMark]) {
+    for (const element of [content, ...content.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
   }
   for (const span of content.querySelectorAll(textMarks.map((mark) => `[${mark}]`).join(", "))) {
     span.replaceWith(...childrenOf(span))
@@ -564,6 +631,7 @@ const sharesOf = (content: Element): Shares => {
   return {
     mostlyDialog: fromDialogs * 2 > total,
     mostlyFooter: fromFooter * 2 > total,
+    mostlyFrame: fromFrame * 2 > total,
     mostlyOutsideMain: fromOutsideMain * 2 > total
   }
 }
@@ -694,11 +762,11 @@ const removeTextareas = (document: Document): void => {
  * `aria-hidden="true"` behind a modal dialog is shown, as `showBehindModal`
  * says; its modal dialogs go, as `removeModals` says; its closed dialogs and
  * what an inline style hides go, as `removeUnseenToReadability` says; and
- * the text of its shown dialogs, of its footer and of its main regions is
- * marked, as `markParts` says, so that the result says whether its text is
- * mostly a dialog's (`fromDialog`), the footer's (`fromFooter`), or outside
- * the main regions the page marks (`outsideMain`); the marks are gone from
- * the content returned.
+ * the text of its shown dialogs, of its footer, of its frame and of its main
+ * regions is marked, as `markParts` says, so that the result says whether
+ * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
+ * the frame's (`fromFrame`), or outside the main regions the page marks
+ * (`outsideMain`); the marks are gone from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -723,7 +791,7 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const { mostlyDialog, mostlyFooter, mostlyOutsideMain } = sharesOf(content)
+  const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain } = sharesOf(content)
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
@@ -734,6 +802,7 @@ export const mainContentOf = (
     title: title === "" ? undefined : title,
     fromDialog,
     fromFooter: mostlyFooter,
+    fromFrame: mostlyFrame,
     outsideMain: hasMain && mostlyOutsideMain
   }
 }
