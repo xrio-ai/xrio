@@ -1520,7 +1520,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(yield* took, drawnCaptchaWaitMs + 10_000 * timeScale)
         }))
 
-      it.effect("logs no negative time for a wait on a drawn CAPTCHA skipped past the page's time", () =>
+      it.effect("logs no negative time for a wait on a drawn CAPTCHA that a diagnosis skips past the page's time", () =>
         Effect.gen(function*() {
           // Both visits draw a CAPTCHA that never goes; the second's load waits on a picture the site never sends,
           // so a diagnosis reads that page only once the request's time has run out.
