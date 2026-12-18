@@ -18,9 +18,13 @@
   <a href="https://xrio.com/docs/rest-api">REST API</a>
 </p>
 
-**Xrio gets the real page where other tools get blocked.** It runs on your machine and gives AI agents fast web search and clean Markdown, even on pages that load their content with JavaScript.
+**Xrio gets the real page where other tools get blocked.** It gives AI agents fast web search and clean Markdown, even from JavaScript apps.
 
-Xrio Browser tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
+> **2x the real pages of the best AI model's fetch**
+>
+> In our December 2026 test, Xrio returned the real page on 95.5% of attempts. Gemini's built-in tool came closest at 47.4%. [How we measured](.github/MEASUREMENTS.md)
+
+Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
 
 ## Try it
 
