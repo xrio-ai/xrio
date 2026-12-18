@@ -697,7 +697,7 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, around a hidden message, and not folded away", () =>
+  it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, around a hidden message, beside a button, and not folded away", () =>
     Effect.gen(function*() {
       const notice = "<h4>Click the button below to continue.</h4><form><button>OK</button></form>"
       // Shown only by a browser that runs no scripts, as `http` Mode reads the page.
@@ -739,6 +739,32 @@ describe("Content.inspect", () => {
       )
       for (const mode of ["headless", "http"] as const) {
         assert.isTrue((yield* inspect(split, mode)).asksToContinue, `split by a hidden message, ${mode}`)
+      }
+      // A link to follow, with no button or submit control beside it: the shop's search box, in its header, with a
+      // field to type in, is no such control.
+      for (
+        const linked of [
+          `To continue, please <a href="/orders">click here</a>.`,
+          `Klicken Sie auf den <a href="/confirm">Best\u00e4tigungslink</a>, um fortzufahren.`
+        ]
+      ) {
+        const linkOnly = Pages.continueNotice(linked, "OK").replace(/<form action="\/continue"[^]*?<\/form>/, "")
+        assert.isFalse((yield* inspect(linkOnly)).asksToContinue, linked)
+      }
+      // Its only button in a search form, beside the field to type in.
+      const searchOnly = Pages.continueNotice("Click the button below to continue.", "OK").replace(
+        /<form action="\/continue"[^]*?<\/form>/,
+        `<form role="search" action="/search"><input type="search" name="q"><button>Search</button></form>`
+      )
+      assert.isFalse((yield* inspect(searchOnly)).asksToContinue, "a search form's button")
+      // A form of hidden fields and a submit button, which sends the visitor on with no field to type in.
+      const hiddenFields = Pages.continueNotice("Click the button below to continue shopping", "OK").replace(
+        /<form action="\/continue"[^]*?<\/form>/,
+        `<form method="get" action="/continue"><input type="hidden" name="token" value="a1b2"><input type="hidden" ` +
+          `name="return" value="/"><button type="submit">Continue shopping</button></form>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(hiddenFields, mode)).asksToContinue, `a form of hidden fields, ${mode}`)
       }
       // Folded in a closed <details>, which a reader opens, as the main content's length leaves it out.
       const folded = Pages.continueNotice("", "OK").replace(

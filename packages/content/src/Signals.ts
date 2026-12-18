@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
-import { shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
+import { isFrame, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -259,13 +259,19 @@ export const PageSignals = Schema.Struct({
    * short notice that asks its visitor to click, tap or press a button to
    * continue: what a reader sees of it, with the heading Markdown and text
    * put above it, shows fewer than `shortMainContent` characters, and a
-   * sentence of it asks so in the words such notices use
-   * (`continuePhrases`), as "To continue, please click the button below",
-   * "Continue shopping", "Klicken Sie auf Weiter" or "点击继续", and asks for
-   * nothing else (`otherRequest`): not to hold a button down, as a check
-   * asks ("press and hold"), not to read, watch or listen on, as a link to
-   * an article's rest asks ("continue reading"), and not to open a link or
-   * an email ("click the link in your email to continue"). A site may stop a
+   * sentence of it asks so in the words such notices use, which name the
+   * act of continuing (`continuePhrases`), as "To continue, please click the
+   * button below", "Continue shopping", "Klicken Sie auf Weiter" or
+   * "点击继续", and asks for nothing else (`otherRequest`): not to hold a
+   * button down, as a check asks ("press and hold"), not to read, watch or
+   * listen on, as a link to an article's rest asks ("continue reading"), and
+   * not to open a link or an email ("click the link in your email to
+   * continue"). And the page offers a button to press (`offersAButton`): a
+   * `<button>`, an `<input>` that submits or is a button, or an element with
+   * a button's role, outside the page's frame, its header, menus, footer and
+   * asides, and outside any form with a field to type in, as a search box
+   * is. A page that asks its visitor to follow a link asks no such thing,
+   * nor does one whose only button is its search box's. A site may stop a
    * visitor it doubts on such a notice, among its full menus and footer,
    * before the page asked for; the menus and footer, however many links they
    * hold, are not read. The main content is the one found before Markdown
@@ -282,7 +288,9 @@ export const PageSignals = Schema.Struct({
    *   told apart by their marks, so two lines with none between them, as a
    *   heading and the text after it, are read as one.
    * - A notice that asks in other words or another language, or whose main
-   *   content shows more than that, asks nothing.
+   *   content shows more than that, asks nothing; so does one that asks to
+   *   click for another end, as "To download your invoice, click the button
+   *   below", and one whose button sits in its header or footer.
    */
   asksToContinue: Schema.Boolean
 })
@@ -952,6 +960,39 @@ const textWithoutScriptsOf = (document: Document): string =>
     ).filter(isText)
   )
 
+// The controls a visitor presses: a `<button>`, an `<input>` that submits or is
+// a button, and any element whose role is a button.
+const controlSelector = "button, input[type=submit i], input[type=button i], input[type=image i], [role~=button i]"
+// The fields a visitor types in, which make a form a search box or a sign-in
+// rather than a notice's button: an `<input>` with no type, or one of text, a
+// search, an address or a password, and a `<textarea>`.
+const typingFieldSelector = "input:not([type]), input[type=text i], input[type=search i], input[type=email i], " +
+  "input[type=password i], textarea"
+
+/** Whether `element` is part of the page's frame or inside it (`isFrame`), as its menus, header and footer are. */
+const inTheFrame = (element: Element): boolean => {
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    if (isFrame(at)) return true
+  }
+  return false
+}
+
+/**
+ * Whether `page` offers a button to press, as a notice that asks its visitor
+ * to click to continue does: a control (`controlSelector`) outside elements
+ * with the `hidden` attribute, outside the page's frame (`inTheFrame`), where
+ * a search box or a newsletter's sign-up sits on nearly every page, and
+ * outside any form with a field to type in (`typingFieldSelector`), as a
+ * search box or a sign-in form has. A link is no such control: a page that
+ * asks its visitor to follow one, as to an order's history or an email's
+ * confirmation, does not stop it before the page asked for.
+ */
+const offersAButton = (page: Document): boolean =>
+  [...page.querySelectorAll(controlSelector)].some((control) =>
+    control.closest("[hidden]") === null && !inTheFrame(control) &&
+    control.closest("form")?.querySelector(typingFieldSelector) == null
+  )
+
 /**
  * Whether `main`, a page's main content as Markdown and text find it, is a
  * short notice that asks its visitor to click a button to continue, as
@@ -1090,12 +1131,12 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
     // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
-    // or the text its Formats read, asks so in some words, since the search reads the whole page again. The page's
-    // own text is read so only when it names continuing somewhere, as every such request does, since that reads an
-    // attribute of every element.
+    // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
+    // and text read, since the search reads the whole page again. The page's own text is read so only when it names
+    // continuing somewhere, as every such request does, since that reads an attribute of every element.
     asksToContinue: ((continueWords.test(text) && continuePhrases.test(statedTextOf(unhiddenTextsUnder(document)))) ||
       (mainContent.formatsParse !== undefined &&
         continuePhrases.test(textWithoutScriptsOf(mainContent.formatsParse)))) &&
-      isANoticeToContinue(mainContent.find())
+      offersAButton(mainContent.formatsParse ?? document) && isANoticeToContinue(mainContent.find())
   }
 }

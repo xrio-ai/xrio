@@ -19,6 +19,7 @@ import {
   frameOnlyErrorPage,
   frameOnlyPage,
   keyboardHelpPage,
+  linkOnlyNoticePage,
   membersPage,
   noErrorsPage,
   pressAndHoldPage,
@@ -708,6 +709,10 @@ describe("judge", () => {
       const productPage = yield* signalsOf(shortProductPage)
       assert.isFalse(productPage.asksToContinue)
       assert.strictEqual(pageAt(product, product, 200, productPage), "ok")
+      // A page that asks its visitor to follow a link, beside its header's search box, which is no button to press.
+      const linkOnly = yield* signalsOf(linkOnlyNoticePage)
+      assert.isFalse(linkOnly.asksToContinue)
+      assert.strictEqual(pageAt("https://shop.example/orders", "https://shop.example/account", 200, linkOnly), "ok")
       // A checkout's next step, whose content runs past the few hundred characters of such a notice.
       const checkout = yield* signalsOf(checkoutStepPage)
       assert.isFalse(checkout.asksToContinue)

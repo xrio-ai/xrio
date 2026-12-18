@@ -592,14 +592,22 @@ const blockOf = (attempt: Loaded): Verdict => {
  * words such notices use, in English and common translations, as "To
  * continue, please click the button below", "Continue shopping", "Klicken
  * Sie auf Weiter" or "点击继续", in a sentence that asks for nothing else, as
- * to hold the button down, to read on or to open a link or an email
- * (`PageSignals.asksToContinue`). The page's menus and footer are not read,
- * however many links they hold. A page the
- * site did not lead on to another place stays the site's own, as a short
- * product page that links on with "Continue reading", or such a notice the
- * site only moves to its secure or canonical address or gives a query; so
- * does a step of a checkout the site leads on to whose content runs past
- * 300 characters, however it asks to continue. Its limits: a site's own
+ * to hold the button down, to read on or to open a link or an email; and the
+ * page offers a button to press, outside its header, menus and footer and
+ * outside any form with a field to type in, as a search box
+ * (`PageSignals.asksToContinue`). The page's menus and footer are not read
+ * for the request, however many links they hold. A page the site did not
+ * lead on to another place stays the site's own, as a short product page
+ * that links on with "Continue reading", or such a notice the site only
+ * moves to its secure or canonical address or gives a query; so does a step
+ * of a checkout the site leads on to whose content runs past 300
+ * characters, however it asks to continue, a page that asks its visitor to
+ * follow a link rather than press a button, and one that asks to click for
+ * another end, as "To download your invoice, click the button below". A
+ * challenge that asks its visitor to hold a button down in words the request
+ * does not set aside, as "Long-press the button to continue", is read as
+ * `blocked` by this rule when no rule above reads it, which is a block of
+ * its visitor either way. Its limits: a site's own
  * short page that the site leads on to and that asks so, as an empty basket
  * that offers "Continue shopping", is read as a block too; and a notice that
  * asks in other words or another language, or whose main content shows more

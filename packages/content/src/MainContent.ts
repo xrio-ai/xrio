@@ -203,7 +203,7 @@ const frameTags: ReadonlySet<string> = new Set(["nav", "header", "footer", "asid
 const frameRoles: ReadonlySet<string> = new Set(["navigation", "banner", "contentinfo", "complementary"])
 
 /** Whether an element is part of the page's frame: a `<nav>`, `<header>`, `<footer>` or `<aside>`, or one with such a role. */
-const isFrame = (element: Element): boolean => frameTags.has(element.localName) || hasRoleIn(element, frameRoles)
+export const isFrame = (element: Element): boolean => frameTags.has(element.localName) || hasRoleIn(element, frameRoles)
 
 /** Whether a reader sees an element: neither it nor an element around it is hidden (`isHidden`). */
 const isShownElement = (element: Element): boolean => {

@@ -323,8 +323,18 @@ const shopPage = (title: string, content: string) =>
  */
 export const continuePage = shopPage(
   "The Shop",
-  `<div class="notice"><h4>To continue, please click the button below.</h4><form action="/item/123" method="post">` +
-    `<button>Continue shopping</button></form></div>`
+  `<div class="notice"><h4>To continue, please click the button below.</h4><form action="/item/123" method="get">` +
+    `<input type="hidden" name="token" value="a1b2"><button type="submit">Continue shopping</button></form></div>`
+)
+
+/**
+ * A shop's order history, with a search box in its header, that asks its
+ * visitor to follow a link to go on. Written for these tests.
+ */
+export const linkOnlyNoticePage = page(
+  `<header><form action="/search"><input name="q"><button>Search</button></form></header>${siteMenu}` +
+    `<div id="content"><h4>To continue, please <a href="/orders/all">click here</a>.</h4></div>${siteMenu}${linksFooter}`,
+  "<title>Your orders - The Shop</title>"
 )
 
 /** A shop's own short product page, whose description links on to read more. Written for these tests. */
