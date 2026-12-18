@@ -521,6 +521,60 @@ export const menuUnderSignInWall = `<!DOCTYPE html><html><head><title>Starboard<
 <button>Sign in</button></div>
 </body></html>`
 
+/** The sign-in wall with a prompt shorter than the page's menu: a heading, a sentence and a button. */
+export const menuUnderShortSignInWall = menuUnderSignInWall.replace(
+  /<h2>Your session has ended<\/h2>\n<p>[^<]*<\/p>/,
+  "<h2>Session expired</h2><p>Sign in again to keep reading.</p>"
+)
+
+/** The profile, shown, under the long consent prompt: nothing behind the prompt is marked `aria-hidden="true"`. */
+export const profileUnderLongPrompt = profileBehindLongPrompt.replace(`<div aria-hidden="true"><main>`, "<div><main>")
+
+const lakeNotes = [
+  "The ice went out of the north bay a week early this spring, and the loons came back two days after it.",
+  "Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.",
+  "On the last morning a heron stood in the shallows for an hour, taking one small fish after another.",
+  "Water samples from the inlet show the same clear readings as last year, well within the usual range."
+]
+
+/**
+ * A long article a reader sees whole, under a modal consent notice,
+ * `aria-modal="true"`, longer still, with nothing marked
+ * `aria-hidden="true"` behind it.
+ */
+export const longArticleUnderLongNotice = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/maps">Maps</a></nav>
+<article><h1>Field notes from the lake</h1>
+${Array.from({ length: 7 }, () => lakeNotes).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+</article>
+<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${Array.from({ length: 8 }, () => longPrompt).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<button>Accept all</button></div>
+</body></html>`
+
+/** The profile with its background inside the page's `<main>`, and its sign-up dialog after `</main>`. */
+export const profileInMainBehindSignUpAfterIt = profileBehindSignUp(true)
+  .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
+  .replace("</main></div>", "</section></div></main>")
+
+/**
+ * The profile behind its sign-up dialog, with a short promotion shown above
+ * it and a footer of many category links, longer than the profile, shown
+ * below it.
+ */
+export const profileBehindSignUpWithLongFooter = profileBehindSignUp(true)
+  .replace(
+    `<div aria-hidden="true"><main>`,
+    `<p class="promo">Members get early access to the spring star party tickets, this week only.</p>
+<div aria-hidden="true"><main>`
+  )
+  .replace(
+    "</main></div>",
+    `</main></div><footer>${
+      Array.from({ length: 60 }, (_, index) => `<a href="/topics/${index}">Topic number ${index + 1}</a>`).join(" ")
+    }</footer>`
+  )
+
 /**
  * The store's front page with its product grids and footer marked
  * `aria-hidden="true"` behind a modal sign-up dialog, `aria-modal="true"`,

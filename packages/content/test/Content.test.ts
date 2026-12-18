@@ -1202,6 +1202,62 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page, prompt included, when a sign-in prompt shorter than the menu is over nothing else", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.menuUnderShortSignInWall, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Sign in again to keep reading", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  for (
+    const [name, page, expected] of [
+      ["a profile", Pages.profileUnderLongPrompt, "rings stayed sharp"],
+      ["a long article", Pages.longArticleUnderLongNotice, "a heron stood in the shallows"]
+    ] as const
+  ) {
+    it.effect(`takes ${name} a reader sees whole under a longer modal notice, without the notice`, () =>
+      Effect.gen(function*() {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+            assert.notInclude(rendered.value[format], "Accept all", `${mode} ${format}`)
+          }
+        }
+      }))
+  }
+
+  it.effect("reads the page behind a modal dialog mounted after the page's main element that holds it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileInMainBehindSignUpAfterIt, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads the page behind a modal dialog though the footer it shows is longer than it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUpWithLongFooter, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
