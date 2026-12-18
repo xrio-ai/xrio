@@ -556,29 +556,48 @@ const pageTextOf = (
 const charactersOf = ({ drawn, title }: PageText): number =>
   codePointsIn(collapseWhiteSpace([title?.textContent ?? "", ...drawn.map((node) => node.data)].join(" ")))
 
+// Elements named for a CAPTCHA by an id, class or name, or a frame by its
+// address, as the selectors below list them.
+const namedForACaptcha = "[id*=captcha i], [class*=captcha i], [name*=captcha i], iframe[src*=captcha i]"
+
+// A hidden form field is never something a person solves.
+const notAHiddenField = ":not(input[type=hidden i])"
+
 /**
  * The elements named for a CAPTCHA, as a CSS selector: an id, class or name
  * containing "captcha", in any case, or the address of a frame, or of an
  * element with an id, class or name, containing it; but not a hidden form
- * field. `PageSignals.captcha` reads a page's HTML with it, and a browser can
- * be asked with it where it draws them.
+ * field. `PageSignals.captcha` reads a page's HTML with it.
  */
-export const captchaSelector =
-  ":is([id*=captcha i], [class*=captcha i], [name*=captcha i], iframe[src*=captcha i], :is([id], [class], [name])[src*=captcha i])" +
-  ":not(input[type=hidden i])"
+export const captchaSelector = `:is(${namedForACaptcha}, :is([id], [class], [name])[src*=captcha i])${notAHiddenField}`
 
 /**
  * The elements named for a CAPTCHA whose drawn sizes a page's Verdict reads,
- * as a CSS selector: those outside the page's forms. A CAPTCHA in a form is
- * the form's own, a checkbox or a picture to read, and the element named for
- * it is often a wrapper as wide as the form, so its size tells nothing. None
- * laid over a page was seen inside one of its forms. A form built without a
- * `<form>` element is not left out, nor is a large element outside any form
- * whose class merely contains the word, such as a page's wrapper. Here, beside
- * `captchaSelector`, so that the Verdict and a script that waits on a page
- * read the one selector.
+ * as a CSS selector: those `captchaSelector` matches outside the page's forms,
+ * but for an element it matches by its address alone, which counts only as a
+ * frame, or as a picture beside a text field in the same parent, as a
+ * picture of letters to type is shown.
+ *
+ * A CAPTCHA in a form is the form's own, a checkbox or a picture to read, and
+ * the element named for it is often a wrapper as wide as the form, so its
+ * size tells nothing. None laid over a page was seen inside one of its forms.
+ * A form built without a `<form>` element is not left out, nor is a large
+ * element outside any form whose class merely contains the word, such as a
+ * page's wrapper.
+ *
+ * A picture's address may hold the word for another reason: a site may name
+ * a post's picture after its title, as a slug, so that the picture of a post
+ * about a CAPTCHA is drawn large in an ordinary page. A picture of letters to
+ * type comes with the field to type them in, which such a post's picture
+ * does not; one whose field is anywhere but beside it, in the same parent, is
+ * not read here.
+ *
+ * Here, beside `captchaSelector`, so that the Verdict and a script that waits
+ * on a page read the one selector.
  */
-export const drawnCaptchaSelector = `${captchaSelector}:not(form, form *)`
+export const drawnCaptchaSelector = `:is(${namedForACaptcha}, ` +
+  ":has(> input:is(:not([type]), [type=text i])) > img:is([id], [class], [name])[src*=captcha i])" +
+  `${notAHiddenField}:not(form, form *)`
 
 /**
  * A CAPTCHA drawn over at least this much of the viewport, in CSS pixels,

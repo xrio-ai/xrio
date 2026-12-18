@@ -1019,6 +1019,51 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       )
   },
   {
+    path: "/post-about-a-captcha",
+    about:
+      "the site's own page whose first post's picture, drawn large and named by its id and class, is named after the post's title, which holds the word CAPTCHA, as a forum names its pictures",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        sitesOwnPage(
+          "<article><h2>Has anyone met this CAPTCHA?</h2>" +
+            "<img id=\"post-image\" class=\"post-picture\" src=\"/pictures/has-anyone-met-this-captcha-v0-k3x9.png\" alt=\"Has anyone met this CAPTCHA?\" style=\"display: block; width: 640px; height: 480px\">" +
+            "</article>"
+        )
+      )
+  },
+  {
+    path: "/picture-captcha-over-the-page",
+    about:
+      "the site's own page with a picture of letters to type laid over it by a script, outside any form, named by its address alone, with its field beside it",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(
+        response,
+        200,
+        sitesOwnPage(
+          laidOver(
+            "<div style=\"background: white\"><img class=\"letters\" src=\"/captcha-image\" alt=\"Letters\" style=\"display: block; width: 300px; height: 100px\"><input aria-label=\"The letters\"></div>"
+          )
+        )
+      )
+  },
+  {
+    path: "/picture-captcha-refusal",
+    about: "a refusal that asks its visitor to type the letters of a picture, named by its address alone, in a form",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) =>
+      send(
+        response,
+        403,
+        page(
+          "<p>Type the characters you see in the picture.</p><form><img class=\"letters\" src=\"/captcha-image\" width=\"240\" height=\"80\" alt=\"Letters\"><input name=\"answer\"><button>Send</button></form>"
+        )
+      )
+  },
+  {
     path: "/refused-in-a-frame",
     about: "a page whose body holds only a frame as large as the page, whose document refuses the page with 403",
     expected: { _tag: "Blocked", verdict: "blocked" },
