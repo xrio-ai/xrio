@@ -7105,14 +7105,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 yield* Effect.sleep("100 millis")
               }
             })
-            readAtEnd = false
-            const seen = yield* assertion.pipe(
-              Effect.timeoutOption(Duration.millis(yield* withinRules(options.assertionTimeoutMs))),
+            // An assertion the rules give no time, as after a wait that left the page a block, looks at nothing, so
+            // the read at that wait's end stays the attempt's last capture.
+            const budget = yield* withinRules(options.assertionTimeoutMs)
+            const seen = budget === 0 ? Option.none() : yield* assertion.pipe(
+              Effect.timeoutOption(Duration.millis(budget)),
               Effect.catch((error) => {
                 operationError = recordFailure(error)
                 return Effect.succeed(Option.some(undefined))
               })
             )
+            if (budget > 0) readAtEnd = false
             if (Option.isNone(seen)) notes.push("assertion did not appear within the wait")
           }
           if (!readAtEnd) yield* capture()
