@@ -2265,7 +2265,7 @@ const watchDocument = (page: Page) =>
         if (type === "Document" && frameId === frame.id) documentRequests.set(requestId, loaderId)
         // A WebSocket's handshake is no request the page waits on, and a data or blob URL none of the network's.
         if (frameId === frame.id && type !== "WebSocket" && /^https?:/i.test(request.url)) {
-          counted(loaderId).sent(requestId, request.method, monotonicMs())
+          counted(loaderId).sent(requestId, type, monotonicMs())
         }
         return
       }
@@ -2400,18 +2400,18 @@ const watchDocument = (page: Page) =>
          * open long after it is quiet. The driver counts them from the page's
          * network, as `RequestCount` says: a request stops counting once it
          * ends, once its response has come and no data has for a second, or,
-         * other than a GET or a HEAD, once it has been open two seconds; so a
-         * body the page never reads, or a ping the site never answers, holds
-         * it no longer, where Chrome counts either in flight for good.
+         * a beacon or a CORS preflight, once it has been open two seconds; so
+         * a body the page never reads, or a beacon the site never answers,
+         * holds it no longer, where Chrome counts either in flight for good.
          */
         networkIdle: reached.lifecycle.has("load") && (count?.idle(now) ?? true),
         /**
-         * Whether no GET or HEAD of the document's has counted in flight for
-         * half a second, as `networkIdle` counts them: none of the requests
-         * an app draws its data from is under way, nor about to be followed
-         * by the next of a chain of them.
+         * Whether no request of the document's but a beacon or a preflight
+         * has counted in flight for half a second, as `networkIdle` counts
+         * them: none of the requests an app draws its data from is under way,
+         * nor about to be followed by the next of a chain of them.
          */
-        getsIdle: count?.getsIdle(now) ?? true,
+        dataIdle: count?.dataIdle(now) ?? true,
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another
