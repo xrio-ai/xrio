@@ -6,12 +6,12 @@
 
 **2x the real pages of the best AI model's fetch**
 
-| Tool     | Real pages returned |
-| -------- | ------------------: |
-| **Xrio** |           **95.5%** |
-| Gemini   |               47.4% |
-| Claude   |               41.0% |
-| ChatGPT  |               14.7% |
+| Tool     | Real pages returned | Compared to Xrio |
+| -------- | ------------------: | ---------------: |
+| **Xrio** |           **95.5%** |                - |
+| Gemini   |               47.4% |        Xrio 2.0× |
+| Claude   |               41.0% |        Xrio 2.3× |
+| ChatGPT  |               14.7% |        Xrio 6.5× |
 
 December 2026 · [How we measured](https://github.com/xrio-ai/xrio/blob/main/.github/MEASUREMENTS.md)
 

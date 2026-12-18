@@ -13,4 +13,4 @@ Each attempt was judged automatically on whether it returned the real page. A bl
 | Claude  |                                41.0% |
 | ChatGPT |                                14.7% |
 
-The 2x comparison divides Xrio's success rate by the highest rate among the AI models' tools, Gemini's, and rounds the result. It describes these pages and test conditions. Results can vary by site and connection.
+We divided Xrio's success rate by each tool's success rate and rounded each ratio to one decimal place. Results can vary by site and connection.
