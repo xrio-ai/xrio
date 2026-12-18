@@ -3108,18 +3108,31 @@ const answeringSite = (answer: SiteAnswer, name?: string) =>
     stream.end(gzipSync(body))
   }, name)
 
-/** The Engine's own client, trusting `certificates`, keeping to `politeness`, with a Relay for its Routes. */
-const clientTrusting = (certificates: string, politeness: Politeness.Politeness["Service"]) => {
+/**
+ * The Engine's own client, trusting `certificates`, keeping to `politeness`,
+ * with a Relay for its Routes, resolving names on the machine by `resolve`
+ * when given.
+ */
+const clientTrusting = (
+  certificates: string,
+  politeness: Politeness.Politeness["Service"],
+  resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
+) => {
   const guard = Guard.layer({ allow: ["127.0.0.1"] })
-  return PageClient.make({ browserVersion: "159.0.8154.59", certificates }).pipe(
-    Effect.provide(Layer.mergeAll(
-      guard,
-      Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
-        Layer.provide(Layer.merge(guard, NodeServices.layer))
-      ),
-      Layer.succeed(Politeness.Politeness, politeness)
-    ))
-  )
+  return PageClient.make({
+    browserVersion: "159.0.8154.59",
+    certificates,
+    ...(resolve === undefined ? {} : { resolve })
+  })
+    .pipe(
+      Effect.provide(Layer.mergeAll(
+        guard,
+        Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
+          Layer.provide(Layer.merge(guard, NodeServices.layer))
+        ),
+        Layer.succeed(Politeness.Politeness, politeness)
+      ))
+    )
 }
 
 /**
@@ -3172,7 +3185,9 @@ const credentialsOf = (route: Relay.Route) => {
  * Session that showed the exit, as `exit` gives it for the proxy's Route:
  * as `Searcher.DirectPages` of an Engine whose Sessions leave through a
  * Proxy Source, its traffic priced at as much a gigabyte as a gigabyte has
- * bytes, so that a page's price is its bytes; with the proxy and its Route.
+ * bytes, so that a page's price is its bytes; with the proxy, its Route, and
+ * each name the client resolved on the machine, which nothing through the
+ * proxy does.
  */
 const proxiedSite = (
   answer: SiteAnswer,
@@ -3184,7 +3199,12 @@ const proxiedSite = (
     const proxy = yield* makeFakeProxy({ tunnels: { [`${proxiedHost}:443`]: Number(new URL(site.origin).port) } })
     const route = routeThrough(proxy.port)
     const politeness = yield* Politeness.make(limits)
-    const client = yield* clientTrusting(site.certificates, politeness)
+    const resolved: Array<string> = []
+    const client = yield* clientTrusting(
+      site.certificates,
+      politeness,
+      (host) => Effect.sync(() => resolved.push(host)).pipe(Effect.as([]))
+    )
     const direct: Searcher.DirectPages = {
       read: (url, ask) => {
         const page = new URL(url)
@@ -3199,6 +3219,7 @@ const proxiedSite = (
       direct,
       politeness,
       proxy,
+      resolved,
       route,
       site: Site.of(Schema.decodeSync(HttpUrl)(`https://${proxiedHost}`))
     }
@@ -3756,6 +3777,7 @@ describe("A proxied Search's first page read without a browser", () => {
       const second = yield* searcher.search(search())
       assert.strictEqual(requests.length, 0)
       assert.strictEqual(first.data.results.length, 10)
+      assert.deepStrictEqual(site.resolved, [])
       // Each through the proxy with the Session's own credentials, which name its sticky session.
       assert.deepStrictEqual(site.proxy.exits(), [credentialsOf(site.route)])
       assert.strictEqual(site.proxy.accepted(), 2)
@@ -3776,6 +3798,7 @@ describe("A proxied Search's first page read without a browser", () => {
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 0)
       assert.strictEqual(site.proxy.accepted(), 0)
+      assert.deepStrictEqual(site.resolved, [])
       assert.strictEqual(requests.length, 2)
     })))
 
