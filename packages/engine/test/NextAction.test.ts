@@ -145,19 +145,25 @@ describe("NextAction.next", () => {
     )
   })
 
-  it("takes new exits alone after an error page in a browser Mode under the default rule, left out or given", () => {
+  it("takes new exits alone after an error page in a browser Mode when the request gives no error rule", () => {
+    const afterNewExit = throughProxy(2, false, true, new Set(["new-exit"]), "headless")
+    assert.strictEqual(NextAction.next(defaults, "error", new Set(), afterNewExit), "new-exit")
+    const direct = { ...throughProxy(3, false, true, new Set(), "headless"), direct: true }
+    assert.isUndefined(NextAction.next(defaults, "error", new Set(), direct))
+  })
+
+  it("follows an error rule a request gives in every Mode as it orders, the default's actions included", () => {
     const given = new RetryRules({ error: ["new-exit", "escalate"] })
-    for (const rules of [defaults, given]) {
-      const afterNewExit = throughProxy(2, false, true, new Set(["new-exit"]), "headless")
-      assert.strictEqual(NextAction.next(rules, "error", new Set(), afterNewExit), "new-exit")
-      const direct = { ...throughProxy(3, false, true, new Set(), "headless"), direct: true }
-      assert.isUndefined(NextAction.next(rules, "error", new Set(), direct))
-    }
-    // A request's own rule escalates as it orders, from headless to headed too.
-    const own = new RetryRules({ error: ["escalate", "new-exit"] })
+    // From headless to headed once a new exit was taken in the Mode, and at once where Sessions go Direct.
+    const afterNewExit = throughProxy(2, false, true, new Set(["new-exit"]), "headless")
+    assert.strictEqual(NextAction.next(given, "error", new Set(), afterNewExit), "escalate")
+    const direct = { ...throughProxy(3, false, true, new Set(), "headless"), direct: true }
+    assert.strictEqual(NextAction.next(given, "error", new Set(), direct), "escalate")
+    // A rule without `escalate` never escalates, from http either.
+    const newExitAlone = new RetryRules({ error: ["new-exit"] })
     assert.strictEqual(
-      NextAction.next(own, "error", new Set(), throughProxy(3, false, true, new Set(), "headless")),
-      "escalate"
+      NextAction.next(newExitAlone, "error", new Set(), throughProxy(2, false, true, new Set(["new-exit"]))),
+      "new-exit"
     )
   })
 

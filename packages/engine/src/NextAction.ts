@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type ResolvedMode, type RetryAction, RetryRules, type Verdict } from "xrio-contract"
+import { errorRuleByDefault, type ResolvedMode, type RetryAction, RetryRules, type Verdict } from "xrio-contract"
 
 /** What decides which actions of the Retry Rules can run after an attempt. */
 export interface Situation {
@@ -30,29 +30,30 @@ export interface Situation {
   readonly takenInMode: ReadonlySet<RetryAction>
 }
 
-/** The default rules, as the contract gives them. */
-const defaultRules = new RetryRules({})
+/** The default `empty` rule, as the contract gives it. */
+const defaultEmptyRule = new RetryRules({}).empty
 
 /** The rule the default `empty` rule is in `http` (see `next`). */
 const escalateAlone: ReadonlyArray<RetryAction> = ["escalate"]
 
-/** The rule the default `error` rule is in a browser Mode (see `next`): its actions but `escalate`. */
-const errorRuleInBrowser: ReadonlyArray<RetryAction> = defaultRules.error.filter((action) => action !== "escalate")
+/** The rule for an `error` page a request gives none for, in a browser Mode (see `next`): it does not escalate. */
+const errorRuleInBrowser: ReadonlyArray<RetryAction> = errorRuleByDefault.filter((action) => action !== "escalate")
 
-/** Whether `rule` is `other`, the same actions in the same order. */
-const isSameRule = (rule: ReadonlyArray<RetryAction>, other: ReadonlyArray<RetryAction>) =>
-  rule.length === other.length && rule.every((action, index) => action === other[index])
+/** Whether `rule` is the default `empty` rule, the same actions in the same order. */
+const isDefaultEmptyRule = (rule: ReadonlyArray<RetryAction>) =>
+  rule.length === defaultEmptyRule.length && rule.every((action, index) => action === defaultEmptyRule[index])
 
 /**
  * The rule `next` follows for a page whose Verdict is `verdict`, in `mode`:
- * the request's own, but for two defaults the Engine reads by Mode, whether
- * a request leaves them out or gives them (see `next`).
+ * the request's own, but for the default `empty` rule in `http`, and for an
+ * `error` page whose rule the request leaves out, which the Engine reads by
+ * Mode (see `next`).
  */
 const ruleFor = (rules: RetryRules, verdict: Exclude<Verdict, "ok">, mode: ResolvedMode): ReadonlyArray<RetryAction> =>
-  verdict === "empty" && mode === "http" && isSameRule(rules.empty, defaultRules.empty)
+  verdict === "error"
+    ? rules.error ?? (mode === "http" ? errorRuleByDefault : errorRuleInBrowser)
+    : verdict === "empty" && mode === "http" && isDefaultEmptyRule(rules.empty)
     ? escalateAlone
-    : verdict === "error" && mode !== "http" && isSameRule(rules.error, defaultRules.error)
-    ? errorRuleInBrowser
     : rules[verdict]
 
 /**
@@ -107,19 +108,19 @@ const canRun = (action: RetryAction, verdict: Verdict, situation: Situation): bo
  * Site again for it in `http`. A request's own `empty` rule, any other, is
  * followed in `http` as it orders.
  *
- * The default `error` rule, `new-exit` then `escalate`, escalates only from
- * `http`: in a browser Mode, whether a request leaves it out or gives it, it
- * takes `new-exit` alone. A page that a browser loads and that says it
- * failed has run its scripts, as it would in the other browser Mode, so the
- * Engine takes it that another browser would show it the same, while a page
- * read in `http`, which runs none, may say it failed where a browser shows
- * the page. In `http`, the rule takes one new exit first, since a page that
- * could not be loaded, or a site that failed for one exit, is most often
- * cured by another, at the cost of one more request in `http`, and then
- * escalates, since an earlier attempt in the Mode took `new-exit`. Where
- * Sessions go Direct, which have no other exit, it escalates at once. A
- * request's own `error` rule, any other, is followed in every Mode as it
- * orders.
+ * An `error` page whose rule the request leaves out takes
+ * `errorRuleByDefault`, `new-exit` then `escalate`, from `http` alone: in a
+ * browser Mode it takes `new-exit` alone. A page that a browser loads and
+ * that says it failed has run its scripts, as it would in the other
+ * browser Mode, so the Engine takes it that another browser would show it
+ * the same, while a page read in `http`, which runs none, may say it failed
+ * where a browser shows the page. In `http`, the rule takes one new exit
+ * first, since a page that could not be loaded, or a site that failed for
+ * one exit, can be reached through another, at the cost of one more
+ * request in `http`, and then escalates, since an earlier attempt in the
+ * Mode took `new-exit`. Where Sessions go Direct, which have no other exit,
+ * it escalates at once. An `error` rule the request gives, the same actions
+ * included, is followed in every Mode as it orders.
  */
 export const next = (
   rules: RetryRules,
