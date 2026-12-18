@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio-ai/engine/Settings"
-import { Duration, Effect, type FileSystem, Option, Path, Predicate, Redacted, Schema } from "effect"
+import { Duration, Effect, type FileSystem, type LogLevel, Option, Path, Predicate, Redacted, Schema } from "effect"
 import { GlobalFlag } from "effect/cli"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
@@ -480,6 +480,12 @@ export interface FindOptions {
    * too long for a child's environment (`VariableTooLong`).
    */
   readonly variables?: Readonly<Record<string, string>>
+  /**
+   * The level an Engine started logs at, over the one the caller's
+   * `--log-level` gives (`serveArguments`), as for one started in the place
+   * of another that logged at it.
+   */
+  readonly logLevel?: LogLevel.LogLevel
 }
 
 /**
@@ -621,14 +627,18 @@ interface StartedEngine {
 /**
  * The arguments after `serve` of an Engine a client starts on
  * `stateDirectory`, which has no standard error anyone reads: its log goes
- * to `LogFile.fileName` there, at the level `--log-level` gave the caller's
- * command, or `LogFile.defaultLevel` when it gave none. An Engine already
- * running keeps the level it was started with.
+ * to `LogFile.fileName` there, at `logLevel` where the caller gives one,
+ * else at the level `--log-level` gave the caller's command, or
+ * `LogFile.defaultLevel` when it gave none. An Engine already running keeps
+ * the level it was started with.
  */
-const serveArguments = Effect.fn("Finder.serveArguments")(function*(stateDirectory: string) {
+const serveArguments = Effect.fn("Finder.serveArguments")(function*(
+  stateDirectory: string,
+  logLevel: LogLevel.LogLevel | undefined
+) {
   const path = yield* Path.Path
   const given = Option.flatten(yield* Effect.serviceOption(GlobalFlag.LogLevel))
-  const level = Option.getOrElse(given, () => LogFile.defaultLevel)
+  const level = logLevel ?? Option.getOrElse(given, () => LogFile.defaultLevel)
   return ["--log-file", path.join(stateDirectory, LogFile.fileName), "--log-level", LogFile.levelWord(level)]
 })
 
@@ -648,7 +658,7 @@ const startEngine = Effect.fn("Finder.startEngine")(function*(
   options: FindOptions
 ) {
   const xrio = options.xrio ?? thisXrio()
-  const serve = ["serve", ...yield* serveArguments(stateDirectory)]
+  const serve = ["serve", ...yield* serveArguments(stateDirectory, options.logLevel)]
   return yield* Effect.sync(() => {
     const [command = process.execPath, ...args] = xrio
     let state: Started = { _tag: "Running" }

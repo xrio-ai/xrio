@@ -136,6 +136,12 @@ const ofRelease = (
   }
 }
 
+/** What a client-started Engine of 0.4.0 with `settings` says of itself, logging at `logLevel`. */
+const logging = (logLevel: string, settings: EngineSettings): EngineAsked.Asked => {
+  const read = ofRelease("0.4.0", true, settings)
+  return read._tag === "Read" ? { _tag: "Read", description: { ...read.description, logLevel } } : read
+}
+
 describe("RunningEngine.releaseVerdict", () => {
   const ours = settingsOf({ maxAge: 5, proxy: digest("A"), newer: true })
   const command = Option.some(ours)
@@ -158,10 +164,31 @@ describe("RunningEngine.releaseVerdict", () => {
   it("starts again an Engine of another release a client started, whose settings are the command's where both have them", () => {
     // `older` is one the older release had and the newer has not; `newer` the reverse.
     const asked = ofRelease("0.4.0", true, settingsOf({ maxAge: 5, proxy: digest("A"), older: 3 }))
-    assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Restart", theirs: "0.4.0" })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), {
+      _tag: "Restart",
+      theirs: "0.4.0",
+      logLevel: undefined
+    })
     // A newer release's Engine, as after a downgrade, the same way.
     const newer = ofRelease("0.5.0", true, ours)
-    assert.deepStrictEqual(RunningEngine.releaseVerdict(newer, "0.4.1", command), { _tag: "Restart", theirs: "0.5.0" })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(newer, "0.4.1", command), {
+      _tag: "Restart",
+      theirs: "0.5.0",
+      logLevel: undefined
+    })
+  })
+
+  it("gives the level its log is written at with the restart, and refuses one at a level this xrio does not know", () => {
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(logging("debug", ours), "0.4.1", command), {
+      _tag: "Restart",
+      theirs: "0.4.0",
+      logLevel: "Debug"
+    })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(logging("verbose", ours), "0.4.1", command), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "it logs at verbose, a level this xrio does not know"
+    })
   })
 
   it("refuses an Engine of another release xrio serve started, naming its release", () => {
@@ -211,17 +238,22 @@ describe("RunningEngine.releaseVerdict", () => {
 describe("RunningEngine.portInPlaceOf", () => {
   const url = "http://127.0.0.1:43017"
 
-  it("gives the one started in its place the running one's port where the command gives none", () => {
-    for (const given of [undefined, ""]) {
+  it("gives the one started in its place the running one's port where the command gives none, or 0, which asks for any", () => {
+    for (const given of [undefined, "", "0"]) {
       assert.deepStrictEqual(RunningEngine.portInPlaceOf(url, given), {
         _tag: "Variables",
         variables: { XRIO_PORT: "43017" }
       })
     }
+    // HTTP's own port, which a URL parser leaves out of the URL.
+    assert.deepStrictEqual(RunningEngine.portInPlaceOf("http://127.0.0.1:80", undefined), {
+      _tag: "Variables",
+      variables: { XRIO_PORT: "80" }
+    })
   })
 
-  it("gives it nothing of its own where the command gives 0 or the same port, which it then has", () => {
-    for (const given of ["0", "43017", "043017"]) {
+  it("gives it nothing of its own where the command gives the same port, which it then has", () => {
+    for (const given of ["43017", "043017"]) {
       assert.deepStrictEqual(RunningEngine.portInPlaceOf(url, given), { _tag: "Variables", variables: {} })
     }
   })

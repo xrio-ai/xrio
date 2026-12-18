@@ -363,8 +363,12 @@ export const mcpCommand = Command.make(
           : Option.none()
         const comparableWith = (key: Redacted.Redacted) =>
           Option.map(options, (engineOptions) => comparable(reads, key, Option.some(engineOptions)))
-        const find = (beside: Readonly<Record<string, string>>) =>
-          Finder.findOrStart(stateDirectory, { variables: { ...variables, ...beside }, onStart }).pipe(
+        const find = (inPlace: RunningEngine.InPlace) =>
+          Finder.findOrStart(stateDirectory, {
+            variables: { ...variables, ...inPlace.variables },
+            ...(inPlace.logLevel === undefined ? {} : { logLevel: inPlace.logLevel }),
+            onStart
+          }).pipe(
             Effect.provideContext(services),
             Effect.mapError((problem) =>
               new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })

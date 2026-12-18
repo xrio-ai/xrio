@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Effect, Layer, Option, type Redacted } from "effect"
+import { Effect, Layer, LogLevel, Option, type Redacted } from "effect"
 import { timingSafeEqual } from "node:crypto"
 import * as http from "node:http"
 import * as https from "node:https"
@@ -18,6 +18,7 @@ import {
 } from "./EngineConnection.ts"
 import * as EngineLines from "./EngineLines.ts"
 import * as Finder from "./Finder.ts"
+import * as LogFile from "./LogFile.ts"
 import { valueCut, warn } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { comparable, engineOptionsFor, engineVariables, nameTheBrowser, type Reads, valuesOf } from "./Settings.ts"
@@ -61,7 +62,7 @@ export const differingSettings = (ours: EngineSettings, theirs: EngineSettings):
 export type ReleaseVerdict =
   | { readonly _tag: "Use" }
   | { readonly _tag: "Unanswered" }
-  | { readonly _tag: "Restart"; readonly theirs: string }
+  | { readonly _tag: "Restart"; readonly theirs: string; readonly logLevel: LogLevel.LogLevel | undefined }
   | { readonly _tag: "Refuse"; readonly theirs?: string; readonly why: string }
 
 /**
@@ -78,7 +79,10 @@ export type ReleaseVerdict =
  * a person or a service started, and only where it runs with this command's
  * settings, each it gives that this command has, so that the Engine started
  * in its place keeps them: one of the newer release may have settings the
- * older one has not, and the reverse. Any other is refused, saying why.
+ * older one has not, and the reverse. The level of its log goes with the
+ * verdict, for the one started in its place; one this `xrio` does not know
+ * is refused, since that one could not keep it. Any other is refused, saying
+ * why.
  */
 export const releaseVerdict = (
   asked: EngineAsked.Asked,
@@ -90,7 +94,7 @@ export const releaseVerdict = (
   if (asked._tag === "Unreadable") {
     return { _tag: "Refuse", why: "its answer, when asked what it is, is not one this xrio reads" }
   }
-  const { version: theirs, startedByClient, settings: running } = asked.description
+  const { version: theirs, startedByClient, logLevel: logged, settings: running } = asked.description
   if (theirs === ours) return { _tag: "Use" }
   const named = theirs === undefined ? {} : { theirs }
   if (theirs === undefined || startedByClient === undefined) {
@@ -110,19 +114,23 @@ export const releaseVerdict = (
   const differing = Object.keys(running.values).filter((name) =>
     name in settings.value.values && !sameValue(settings.value.values[name], running.values[name])
   )
-  return differing.length > 0
-    ? { _tag: "Refuse", ...named, why: `it runs with other settings than this command's: ${differing.join(", ")}` }
-    : { _tag: "Restart", theirs }
+  if (differing.length > 0) {
+    return { _tag: "Refuse", ...named, why: `it runs with other settings than this command's: ${differing.join(", ")}` }
+  }
+  const logLevel = LogLevel.values.find((level) => LogFile.levelWord(level) === logged)
+  return logged !== undefined && logLevel === undefined
+    ? { _tag: "Refuse", ...named, why: `it logs at ${logged}, a level this xrio does not know` }
+    : { _tag: "Restart", theirs, logLevel }
 }
 
 /**
  * The variables an Engine started in place of the one at `url` is given
  * beside the command's, where `given` is the `XRIO_PORT` the command gives
- * an Engine it starts, if any: with none, the port the running one listens
- * on, so that a client that reaches it there still does; with `0`, or the
- * same port, none of its own; with another port, none at all, since the one
- * started would not listen where the running one does, and why
- * (`Differs`).
+ * an Engine it starts, if any: with none, or `0`, which asks for any, the
+ * port the running one listens on, so that a client that reaches it there
+ * still does, HTTP's 80 where its URL names none; with the same port, none
+ * of its own; with another port, none at all, since the one started would
+ * not listen where the running one does, and why (`Differs`).
  */
 export const portInPlaceOf = (
   url: string,
@@ -131,11 +139,12 @@ export const portInPlaceOf = (
   readonly _tag: "Differs"
   readonly why: string
 } => {
-  const running = new URL(url).port
-  if (given === undefined || given === "") {
-    return { _tag: "Variables", variables: running === "" ? {} : { XRIO_PORT: running } }
+  // A URL parser leaves out a scheme's default port, which is the one an Engine's `http:` URL with none listens on.
+  const running = new URL(url).port || "80"
+  if (given === undefined || given === "" || Number(given) === 0) {
+    return { _tag: "Variables", variables: { XRIO_PORT: running } }
   }
-  return Number(given) === 0 || Number(given) === Number(running)
+  return Number(given) === Number(running)
     ? { _tag: "Variables", variables: {} }
     : { _tag: "Differs", why: `it listens on port ${running}, and this command gives XRIO_PORT ${given}` }
 }
@@ -146,14 +155,21 @@ const unanswered = (found: Finder.FoundEngine) =>
     reason: `The Engine at ${valueCut(found.url)} did not answer when asked which release of xrio it runs`
   })
 
+/** What an Engine started in the place of another keeps of it: its port, as a variable, and its log's level. */
+export interface InPlace {
+  readonly variables: Readonly<Record<string, string>>
+  readonly logLevel?: LogLevel.LogLevel
+}
+
 /** What `findOfThisRelease` needs of its caller. */
 export interface ReleaseCheck<E, R, Said> {
   /**
    * Finds the Engine on the state directory, or starts one, as
-   * `Finder.findOrStart` does, giving one it starts `variables` beside the
-   * command's.
+   * `Finder.findOrStart` does, giving one it starts the variables of
+   * `inPlace` beside the command's, and its log level, where it gives one,
+   * over the command's: what one started in the place of another keeps of it.
    */
-  readonly find: (variables: Readonly<Record<string, string>>) => Effect.Effect<Finder.FoundEngine, E, R>
+  readonly find: (inPlace: InPlace) => Effect.Effect<Finder.FoundEngine, E, R>
   /** The state directory, as the command's settings name it. */
   readonly stateDirectory: string
   /** The `XRIO_PORT` an Engine the command starts is given, none where none (`Finder.givenPort`). */
@@ -174,7 +190,7 @@ export interface ReleaseCheck<E, R, Said> {
  * standard error (`check.say`) at once, so that what follows, a start that
  * fails among it, is read with it; then `find` is run again, which starts
  * one of this release on the port the stopped one listened on, unless the
- * command gives one (`portInPlaceOf`). Any other of another release ends
+ * command gives one (`portInPlaceOf`), and at the level it logged at. Any other of another release ends
  * the command (`EngineOfAnotherRelease`), and so does one that cannot be
  * stopped, or one found in its place that is not of this release either;
  * one that did not answer, within `EngineAsked.describeTimeout`, is not
@@ -188,7 +204,7 @@ export const findOfThisRelease = Effect.fn("RunningEngine.findOfThisRelease")(fu
   const { stateDirectory } = check
   const refused = (theirs: string | undefined, why: string) =>
     new EngineOfAnotherRelease({ stateDirectory, ...(theirs === undefined ? {} : { theirs }), ours: version, why })
-  const found = yield* check.find({})
+  const found = yield* check.find({ variables: {} })
   const asked = yield* EngineAsked.ask(found)
   const verdict = releaseVerdict(asked, version, check.settings(found.key))
   if (verdict._tag === "Use") return { found, asked }
@@ -200,7 +216,10 @@ export const findOfThisRelease = Effect.fn("RunningEngine.findOfThisRelease")(fu
     Effect.catchTag("Ending", (ending) => refused(verdict.theirs, `it could not be stopped: ${ending.message}`))
   )
   yield* check.say(EngineLines.restartedLine(stateDirectory, verdict.theirs, found.pid, version))
-  const started = yield* check.find(port.variables)
+  const started = yield* check.find({
+    variables: port.variables,
+    ...(verdict.logLevel === undefined ? {} : { logLevel: verdict.logLevel })
+  })
   const askedAgain = yield* EngineAsked.ask(started)
   // An Engine of another release again, as one another client of that release started in the instant between, is
   // refused: stopping Engines in turn with another client is no way to end.
@@ -365,9 +384,10 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
   // be found by its process; at the default level nothing is written, so that a command's output is as it was.
   const runInBackground = Effect.runForkWith(yield* Effect.context())
   const variables = engineVariables(config, reads)
-  const find = (beside: Readonly<Record<string, string>>) =>
+  const find = (inPlace: InPlace) =>
     Finder.findOrStart(settings.stateDirectory, {
-      variables: { ...variables, ...beside },
+      variables: { ...variables, ...inPlace.variables },
+      ...(inPlace.logLevel === undefined ? {} : { logLevel: inPlace.logLevel }),
       onStart: (pid) => {
         started.push(pid)
         void runInBackground(Effect.logDebug(EngineLines.startedInBackground(settings.stateDirectory, pid)))

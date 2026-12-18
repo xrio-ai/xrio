@@ -194,6 +194,8 @@ export interface Describing {
    * unless given.
    */
   readonly startedByClient?: boolean | undefined
+  /** The level of the log the Engine writes, as `--log-level` names it (`LogFile.levelWord`); none unless given. */
+  readonly logLevel?: string | undefined
   readonly settings?: EngineSettings | undefined
   /** Whether `request` is given the settings, and the start warnings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
@@ -298,6 +300,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
                 data: {
                   ...(describing.version === undefined ? {} : { version: describing.version }),
                   ...(describing.startedByClient === undefined ? {} : { startedByClient: describing.startedByClient }),
+                  ...(describing.logLevel === undefined ? {} : { logLevel: describing.logLevel }),
                   browser,
                   releaseCheck: found,
                   ...(lastBrowserCheck === undefined

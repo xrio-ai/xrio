@@ -1137,15 +1137,15 @@ const releaseSettings: EngineSettings = { form: 1, values: { maxAge: 5 } }
 
 /**
  * A held Engine's answers, as `engineAnswer` gives them, but for what it says
- * of itself: that it runs `release`, that a client started it, and
- * `releaseSettings`.
+ * of itself: that it runs `release`, that a client started it, that it logs
+ * at `debug`, and `releaseSettings`.
  */
 const ofRelease = (release: string) => (asked: Asked): Answered =>
   asked.keyed && asked.url === "/v1/engine"
     ? {
       status: 200,
       body: JSON.stringify({
-        data: { ...description, version: release, startedByClient: true, settings: releaseSettings },
+        data: { ...description, version: release, startedByClient: true, logLevel: "debug", settings: releaseSettings },
         meta: { requestId: "r6" }
       })
     }
@@ -1165,12 +1165,12 @@ describe("RunningEngine.findOfThisRelease, on an Engine that holds the state dir
         const older = yield* standIn(directory, ofRelease("0.0.1-older"))
         yield* standIn(replacement, ofRelease(version))
         const said: Array<string> = []
-        const finds: Array<Readonly<Record<string, string>>> = []
+        const finds: Array<RunningEngine.InPlace> = []
         const current = yield* RunningEngine.findOfThisRelease({
           // The first look finds the older Engine; the one after its stop, the Engine of this release.
-          find: (variables) =>
+          find: (inPlace) =>
             Effect.suspend(() => {
-              finds.push(variables)
+              finds.push(inPlace)
               return foundOn(finds.length === 1 ? directory : replacement)
             }),
           stateDirectory: directory,
@@ -1189,10 +1189,44 @@ describe("RunningEngine.findOfThisRelease, on an Engine that holds the state dir
           `Stopped the Engine of xrio 0.0.1-older on ${directory}, process ${older.holder.child.pid}, which a client `
           + `had started, to start one of this release, xrio ${version}, in its place`
         ])
-        // The one started in its place is given the port the older one listened on.
-        assert.deepStrictEqual(finds, [{}, { XRIO_PORT: String(older.port) }])
+        // The one started in its place is given the port the older one listened on, and the level it logged at.
+        assert.deepStrictEqual(finds, [{ variables: {} }, {
+          variables: { XRIO_PORT: String(older.port) },
+          logLevel: "Debug"
+        }])
         assert.notStrictEqual(current.found.pid, older.holder.child.pid)
         assert.strictEqual(current.asked._tag === "Read" ? current.asked.description.version : undefined, version)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "has named both releases on standard error before a start in its place that fails",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const older = yield* standIn(directory, ofRelease("0.0.1-older"))
+        const said: Array<string> = []
+        const finds = { count: 0 }
+        const ended = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          // The first look finds the older Engine; the start after its stop fails.
+          find: () =>
+            Effect.suspend(() => {
+              finds.count += 1
+              return finds.count === 1
+                ? foundOn(directory).pipe(Effect.orDie)
+                : Effect.fail("no Engine could be started" as const)
+            }),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        }))
+        assert.strictEqual(ended, "no Engine could be started")
+        assert.deepStrictEqual(said, [
+          `Stopped the Engine of xrio 0.0.1-older on ${directory}, process ${older.holder.child.pid}, which a client `
+          + `had started, to start one of this release, xrio ${version}, in its place`
+        ])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     mcpCaseLimit
   )

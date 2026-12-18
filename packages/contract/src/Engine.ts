@@ -265,6 +265,13 @@ export const EngineDescription = Schema.Struct({
         + "stop it and start its own; absent from an Engine older than this field"
     )
   ),
+  logLevel: Schema.optionalKey(
+    described(
+      Schema.String,
+      "The lowest level of the log lines the Engine writes, as xrio serve's --log-level names it, such as warn, so "
+        + "that one a client starts in its place writes the same; absent from an Engine older than this field"
+    )
+  ),
   browser: described(
     EngineBrowser,
     "The browser the Engine started first, its headless one, which the release check compares with"

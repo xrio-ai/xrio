@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, FileSystem, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { keyFileName } from "xrio-contract"
+import * as EngineAsked from "../src/EngineAsked.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as ProcessState from "../src/ProcessState.ts"
@@ -33,6 +34,16 @@ const recordedPort = (stateDirectory: string): string => {
   const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
   return Schema.is(EngineRecord.EngineRecord)(record) && record.url !== undefined ? new URL(record.url).port : ""
 }
+
+/** The level the Engine on `stateDirectory` says it logs at, asked as a command of this machine asks it. */
+const loggedAt = (stateDirectory: string) =>
+  Effect.gen(function*() {
+    const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
+    if (!Schema.is(EngineRecord.EngineRecord)(record) || record.url === undefined) return undefined
+    const key = Redacted.make(readFileSync(join(stateDirectory, keyFileName), "utf8").trim())
+    const said = yield* EngineAsked.describe({ url: record.url, pid: record.pid, key, instance: record.instance ?? "" })
+    return Option.getOrUndefined(said)?.logLevel
+  })
 
 /** A release no Engine of this checkout's runs, which `OtherRelease.ts` makes `xrio` say it is. */
 const older = "0.0.1-older"
@@ -338,6 +349,8 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
           assert.isDefined(replacement, `${command[0]}: the Engine started in its place`)
           assert.notStrictEqual(replacement, engine, command[0])
           assert.strictEqual(recordedPort(stateDirectory), port, `${command[0]}: the port it listens on`)
+          // The level the older Engine logged at, debug, and not this command's.
+          assert.strictEqual(yield* loggedAt(stateDirectory), "debug", `${command[0]}: the level it logs at`)
           assert.isTrue(yield* ProcessState.hasEnded(engine ?? 0), `${command[0]}: the older Engine has ended`)
         }
         assert.strictEqual(recordedPid(stateDirectory), yield* note, "the Engine of this release, still running")
