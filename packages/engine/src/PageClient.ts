@@ -47,8 +47,8 @@ export interface PageAsk {
    * How the page leaves the machine: Direct, on the connection the client
    * keeps to its origin; or through a Proxy Source, by a Session's Route, on
    * a connection of its own through a Relay port of its own, both closed
-   * with the page, so that it leaves from that Session's Exit IP and holds
-   * no sticky session open between pages.
+   * with the page, so that it leaves from that Session's Exit IP while the
+   * proxy keeps that sticky session, and holds none open between pages.
    */
   readonly route: Route
 }
@@ -85,7 +85,8 @@ export interface ClientPage {
  *   once and checked, as a Direct Session's connections are; through a
  *   Proxy Source, asks the Relay for a tunnel by the page's Route, as a
  *   Session's browser does, which the Relay checks with the Guard and the
- *   source resolves, so that no name is resolved on the machine;
+ *   source resolves, so that the site's name is not resolved on the
+ *   machine, though the source's own may be, as for every Session;
  * - sends one plain set of headers, a desktop Chrome's `user-agent` of the
  *   installed browser's version, any type accepted, gzip and US English, and
  *   no client hints, `sec-fetch-*` or cookie, so that the page's language and

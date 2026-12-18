@@ -102,8 +102,8 @@ const SearchQuery = Schema.String.check(
  * connection to the backend's site across Searches; through one, it opens a
  * connection of its own for each page, through the proxy with the sticky
  * proxy session of the Session that showed the exit (below), so that the
- * page leaves from that Session's Exit IP and no proxy session is held open
- * between pages. It sends a Windows desktop Chrome's
+ * page leaves from that Session's Exit IP while the proxy keeps that
+ * session, and no proxy session is held open between pages. It sends a Windows desktop Chrome's
  * `user-agent` of the installed browser's version, whatever system the
  * Engine runs on, by the choice of Xrio's maintainer, asks
  * in US English, sends no cookie and keeps none, keeps to the Site's limits

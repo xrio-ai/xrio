@@ -1427,7 +1427,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // until a Session has shown them, so that the page is asked for in a
     // Session, and none is asked for in a language and a country guessed.
     // It leaves by the Route of the Session that showed the exit, from the
-    // same Exit IP; Direct, from the machine, also before any Session has,
+    // same Exit IP while the proxy keeps that sticky session; Direct, from the machine, also before any Session has,
     // and through a Proxy Source by no other Route, so that no page leaves
     // from the machine.
     const reads = firstAsSent && direct !== undefined && query.country === undefined &&
@@ -1744,8 +1744,9 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
  * priced by `rates`, closed with the scope, with what `pool`'s Sessions show
  * of their exit (`SessionPool.lastExit`), learned from the Sessions that
  * serve pages, with none of its own. Through a Proxy Source, each page
- * leaves by the Route of the Session that showed the exit, from its Exit IP,
- * so none is read before a Session has shown one.
+ * leaves by the Route of the Session that showed the exit, from its Exit IP
+ * while the proxy keeps that sticky session, so none is read before a
+ * Session has shown one.
  */
 export const directPages = Effect.fn("Searcher.directPages")(function*(
   pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion" | "lastExit">,
