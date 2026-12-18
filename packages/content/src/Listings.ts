@@ -332,14 +332,14 @@ const childLists = () => {
   }
 }
 
-/** The element at `path` (`pathTo`) under `root`, each element's children read by `childrenOf`, or undefined when there is none. */
+/** The element at `path` (`pathTo`) under `root`, each element's children read by `elementsOf`, or undefined when there is none. */
 const elementAt = (
   root: Element,
   path: ReadonlyArray<number>,
-  childrenOf: (parent: Element) => ReadonlyArray<Element>
+  elementsOf: (parent: Element) => ReadonlyArray<Element>
 ): Element | undefined => {
   let node: Element | undefined = root
-  for (const index of path) node = node === undefined ? undefined : childrenOf(node)[index]
+  for (const index of path) node = node === undefined ? undefined : elementsOf(node)[index]
   return node !== undefined && isElement(node) ? node : undefined
 }
 
