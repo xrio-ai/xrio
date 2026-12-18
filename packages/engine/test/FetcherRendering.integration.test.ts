@@ -95,6 +95,36 @@ const pictureMs = 1_500
  */
 const shellDataMs = 1_000
 
+/**
+ * How long the site takes to begin the answer of `/silent-body`'s request,
+ * whose body it then holds open with no more data: past that page's network
+ * going quiet, so that the attempt waits on it.
+ */
+const silentAfterMs = 1_000
+
+/**
+ * How long the site takes to answer each link of `/chain-app`'s chain of
+ * requests for its data, each sent once the one before it has ended: a slow
+ * first call, then two quick ones, all within the 5 seconds the attempt waits
+ * at most, from the half second after its load the attempt waits first.
+ */
+const chainMs = [3_200, 500, 500] as const
+
+/**
+ * The time `/late-feed` is given: enough that its page's time left is
+ * under 20 seconds when its network is first waited on, so that a quarter
+ * of it is under the 5 seconds the wait takes at most.
+ */
+const feedTimeoutMs = 12_000 * timeScale
+
+/**
+ * How long the site takes to answer `/late-feed`'s request for its posts,
+ * sent at its load: past a quarter of that page's time left as the wait on
+ * its network begins, half a second or more after its load, and within half
+ * of it and the 5 seconds the wait takes at most.
+ */
+const feedMs = 4_000
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -153,7 +183,13 @@ const frameLater = (then: string) =>
  * and `/fills-then-refused` is blank until it draws its
  * frame `goMs` after its load, holding a request the site never answers, and
  * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
- * to `/static` `refusalClearsMs` after its load.
+ * to `/static` `refusalClearsMs` after its load. `/silent-body` is drawn in
+ * its own document and, at its load, asks for `/silent`, whose answer the
+ * site begins `silentAfterMs` later and then holds open with no more data;
+ * `/hung-post` is drawn so too and, at its load, sends a POST the site never
+ * answers; `/chain-app` draws its main content from the last of a chain of
+ * requests it makes from its load, answered `chainMs` later each; and
+ * `/late-feed` is `/app` whose data comes `feedMs` later.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -164,7 +200,8 @@ const makeAppSite = Effect.gen(function*() {
     "/soon-data": soonMs,
     "/after-check-data": afterCheckMs,
     "/leave-check-data": leaveDataMs,
-    "/shell-data": shellDataMs
+    "/shell-data": shellDataMs,
+    "/feed-data": feedMs
   }
   // How many times each page was asked for.
   const asked = new Map<string, number>()
@@ -267,6 +304,31 @@ const makeAppSite = Effect.gen(function*() {
           JSON.stringify(`${sideBox}<main id="main"></main>`)
         }; document.title = "Loading"; ${appScript("/after-check-data")} }, ${clearsMs}))</script>`
       )
+    } else if (pathname === "/silent-body") {
+      // A request the page sends and never reads the answer of, which the site begins and then holds open.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => fetch("/silent"))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/silent") {
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).write("x".repeat(512)), silentAfterMs)
+    } else if (pathname === "/hung-post") {
+      // A report of the page's own that the site never answers, as a ping can be.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => fetch("/never", { method: "POST", body: "seen" }))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/chain-app") {
+      // Each request for the app's data is sent once the one before it has ended, the first answered slowly.
+      answer(
+        `${sideBox}<main id="main"></main><script>addEventListener("load", () => fetch("/chain/0").then(() => fetch("/chain/1")).then(() => fetch("/chain/2")).then((answered) => answered.text()).then((posts) => { document.title = "Rivers of Europe"; document.getElementById("main").innerHTML = "<article><h1>Rivers of Europe</h1>" + posts + "</article>" }))</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (/^\/chain\/[0-2]$/.test(pathname)) {
+      const link = Number(pathname.slice("/chain/".length))
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end(posts), chainMs[link])
+    } else if (pathname === "/late-feed") {
+      answer(`${sideBox}<main id="main"></main><script>${appScript("/feed-data")}</script>`, "<title>Loading</title>")
     } else if (pathname === "/never") {
       // Never answered: the request stays open until the test's site closes.
     } else response.writeHead(404).end()
@@ -538,6 +600,66 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
           }),
         { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page that holds a body gone silent once that body has been silent a second, well before the idle wait's bound",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/silent-body`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Its answer begins a second after the load, goes silent, and stops counting a second later.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page whose POST the site never answers once that POST has been open two seconds",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/hung-post`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Sent at the load, the POST stops counting two seconds later, and the network is idle half a second after.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), 2_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for an app's chain of requests for its data behind a slow first one, and reads what it draws from them",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/chain-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits past a quarter of the page's time left for an app's data still under way, and reads what it draws from it",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/late-feed`, {
+              timeoutMs: feedTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
       )
     }
   )

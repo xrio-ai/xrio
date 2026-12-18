@@ -118,6 +118,39 @@ const openPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" }
     }
   })
 
+/**
+ * A page at `https://a.test/` (`L1`), its response come, observed by its
+ * document snapshot, with what tells its network idle: `sent` reports a
+ * request of its, of the main frame (`F1`) unless told otherwise.
+ */
+const countingPage = Effect.gen(function*() {
+  const document = { loaderId: "L1", url: "https://a.test/" }
+  const { browser, lifecycle, page, responded } = yield* openPage({ document })
+  const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+  const snapshot = yield* Page.observeDocument(page)
+  yield* responded(document.url, 200, "L1")
+  const sent = (requestId: string, method = "GET", loaderId = "L1", type = "Fetch", frameId = "F1", url?: string) =>
+    emit("Network.requestWillBeSent", {
+      requestId,
+      loaderId,
+      documentURL: document.url,
+      request: { url: url ?? `https://a.test/data/${requestId}`, method, headers: {} },
+      timestamp: 1,
+      wallTime: 1,
+      initiator: { type: "script" },
+      type,
+      frameId,
+      redirectHasExtraInfo: false
+    })
+  return {
+    emit,
+    lifecycle,
+    sent,
+    idle: Effect.map(snapshot(), ({ networkIdle }) => networkIdle),
+    getsIdle: Effect.map(snapshot(), ({ getsIdle }) => getsIdle)
+  }
+})
+
 type FakeBrowser = Effect.Success<ReturnType<typeof makeFakeBrowser>>
 
 /** Collects the methods sent up to and including the first with this method. */
@@ -2217,37 +2250,19 @@ describe("Page", () => {
       }
     }))
 
-  it.effect("tells a document's network idle again only half a second after the requests it made since Chrome said so ended", () =>
+  it.effect("tells a document's network idle half a second after its counted requests ended, though Chrome never says so", () =>
     Effect.gen(function*() {
-      const document = { loaderId: "L1", url: "https://a.test/" }
-      const { browser, lifecycle, page, responded } = yield* openPage({ document })
-      const emit = (method: string, params: object) => browser.emit(method, params, "S1")
-      const snapshot = yield* Page.observeDocument(page)
-      yield* responded(document.url, 200, "L1")
-      const idle = Effect.map(snapshot(), ({ networkIdle }) => networkIdle)
-      const asked = (requestId: string, frameId = "F1", loaderId = "L1") =>
-        emit("Network.requestWillBeSent", {
-          requestId,
-          loaderId,
-          documentURL: document.url,
-          request: { url: `https://a.test/data/${requestId}`, method: "GET", headers: {} },
-          timestamp: 1,
-          wallTime: 1,
-          initiator: { type: "script" },
-          type: "Fetch",
-          frameId,
-          redirectHasExtraInfo: false
-        })
+      const { emit, idle, lifecycle, sent } = yield* countingPage
+      // Its own document's request, then a GET of its script's; a frame's request, of a document of its own, and a
+      // data URL count for nothing.
+      yield* sent("L1", "GET", "L1", "Document")
       yield* lifecycle("load")
-      yield* lifecycle("networkAlmostIdle")
       assert.isFalse(yield* idle)
-      yield* lifecycle("networkIdle")
-      assert.isTrue(yield* idle)
-      // Chrome says it once a document. The page then asks for more, as an app a check puts in its place in the same
-      // document does; a frame's request, of a document of its own, counts for nothing.
-      yield* asked("R1")
-      yield* asked("R2")
-      yield* asked("R3", "F2", "L9")
+      yield* emit("Network.loadingFinished", { requestId: "L1", timestamp: 1, encodedDataLength: 0 })
+      yield* sent("R1")
+      yield* sent("R2")
+      yield* sent("R3", "GET", "L9", "Fetch", "F2")
+      yield* sent("R4", "GET", "L1", "Fetch", "F1", "data:text/plain,a")
       assert.isFalse(yield* idle)
       yield* emit("Network.loadingFinished", { requestId: "R1", timestamp: 1, encodedDataLength: 0 })
       assert.isFalse(yield* idle)
@@ -2261,6 +2276,44 @@ describe("Page", () => {
       // None is in flight, but the last ended just now.
       assert.isFalse(yield* idle)
       yield* TestClock.adjust("499 millis")
+      assert.isFalse(yield* idle)
+      yield* TestClock.adjust("1 millis")
+      assert.isTrue(yield* idle)
+      // The page asks for more after, as an app a check puts in its place in the same document does.
+      yield* sent("R5")
+      assert.isFalse(yield* idle)
+      yield* emit("Network.loadingFinished", { requestId: "R5", timestamp: 1, encodedDataLength: 0 })
+      yield* TestClock.adjust("500 millis")
+      assert.isTrue(yield* idle)
+    }))
+
+  it.effect("tells a document idle that holds a body gone silent, or a request other than a GET open two seconds", () =>
+    Effect.gen(function*() {
+      const { emit, getsIdle, idle, lifecycle, sent } = yield* countingPage
+      yield* lifecycle("load")
+      // A fetch() whose response and first data came, and then nothing; and a ping the site never answers.
+      yield* sent("R1")
+      yield* emit("Network.responseReceived", {
+        requestId: "R1",
+        loaderId: "L1",
+        timestamp: 1,
+        type: "Fetch",
+        response: { url: "https://a.test/data/R1", status: 200 },
+        hasExtraInfo: false,
+        frameId: "F1"
+      })
+      yield* TestClock.adjust("400 millis")
+      yield* emit("Network.dataReceived", { requestId: "R1", timestamp: 1, dataLength: 10, encodedDataLength: 10 })
+      yield* sent("R2", "POST")
+      assert.isFalse(yield* getsIdle)
+      // The body has been silent a second: no GET counts, but the ping does, until it has been open two seconds.
+      yield* TestClock.adjust("1 second")
+      assert.isFalse(yield* getsIdle)
+      yield* TestClock.adjust("500 millis")
+      assert.isTrue(yield* getsIdle)
+      assert.isFalse(yield* idle)
+      // The ping, sent at 400 ms, stops counting at 2.4 s, and the network is idle half a second later.
+      yield* TestClock.adjust("999 millis")
       assert.isFalse(yield* idle)
       yield* TestClock.adjust("1 millis")
       assert.isTrue(yield* idle)
