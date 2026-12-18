@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import { Effect, Result, Schema, Struct } from "effect"
+import { Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
 import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
@@ -473,6 +473,35 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   return page(parsedHere, found.outcome)
 })
 
+/**
+ * The main content Markdown and text would find in `document`, a page parsed
+ * as its Formats parse it, read as `mode` reads it, left as it is: found as
+ * `renderPage` finds it, in a cleaned copy, before Markdown and text give the
+ * whole page for a sliver of it (`leastMainContentCharacters`). None when the
+ * search finds none, or finds what `coverOf` does not take for the page's
+ * content, mostly a dialog's text, the page's footer's, or outside the main
+ * region the page marks; and none for a page too large or too deep to search
+ * (`largestPageForMainContent`, measured here on the HTML as it came, and
+ * `deepestPageForMainContent`), or whose search fails, which leaves its
+ * signals as they are.
+ */
+const mainContentFoundIn = (document: Document, source: Source, pageUrl: URL, mode: ResolvedMode) => {
+  if (source.html.length > largestPageForMainContent || deeperThan(document, deepestPageForMainContent)) {
+    return undefined
+  }
+  const scriptsRan = mode !== "http"
+  const found = Option.liftThrowable(() => {
+    const copy = document.cloneNode(true)
+    if (!isDocument(copy)) return undefined
+    const baseElement = baseOf(copy, { scripting: scriptsRan })
+    const base = baseUrlOf(baseElement, pageUrl)
+    if (!clean(copy, base, baseElement, maxFormatsLength)) return undefined
+    const main = mainContentOf(copy, base, { scriptsRan })
+    return main === undefined || main.fromDialog || main.fromFooter || main.outsideMain ? undefined : main.element
+  })()
+  return Option.getOrUndefined(found)
+}
+
 /** A page's signals, and the parse they were read from when it can serve the page's Formats too. */
 interface InspectedPage {
   readonly signals: PageSignals
@@ -498,7 +527,7 @@ interface InspectedPage {
  * its Formats read it, and keeps that parse for them.
  */
 export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: Source, mode: ResolvedMode) {
-  yield* pageUrlOf(source)
+  const pageUrl = yield* pageUrlOf(source)
   const { document, mayParseOtherwise: parsesOtherwise } = yield* parse(source.html, { scripting: true })
   // A page its Formats parse again with scripting off is parsed so here, as
   // they will parse it, shadow roots and all, and the parse is kept for
@@ -516,7 +545,9 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
   // The signals read the page's shown text as one string, normalized, which
   // a page within the bound can make longer than JavaScript holds: a single
   // character can normalize to 18.
-  const signals = yield* Effect.try({ try: () => signalsOf(document), catch: madeTooLong("verdictText") })
+  const mainContent = () =>
+    formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, source, pageUrl, mode)
+  const signals = yield* Effect.try({ try: () => signalsOf(document, mainContent), catch: madeTooLong("verdictText") })
   const inspected: InspectedPage = { signals, parsed: formatsParse }
   return inspected
 })

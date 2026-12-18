@@ -307,6 +307,47 @@ export const membersPage = page(
   "<title>Members - The Shop</title>"
 )
 
+// A shop's footer of many links, which leads on into the site, as a shop's own pages do at their foot.
+const linksFooter = `<footer><ul>${
+  Array.from({ length: 30 }, (_, index) => `<li><a href="/help/${index}">Help topic ${index}</a></li>`).join("")
+}</ul></footer>`
+
+/** A shop's page that shows `content` among its menus and its footer of links. Written for these tests. */
+const shopPage = (title: string, content: string) =>
+  page(`${siteMenu}<div id="content">${content}</div>${siteMenu}${linksFooter}`, `<title>${title}</title>`)
+
+/**
+ * A page a shop shows in place of the one asked for, among its menus and
+ * footer, that asks its visitor to click a button to go on to it. Written for
+ * these tests.
+ */
+export const continuePage = shopPage(
+  "The Shop",
+  `<div class="notice"><h4>To continue, please click the button below.</h4><form action="/item/123" method="post">` +
+    `<button>Continue shopping</button></form></div>`
+)
+
+/** A shop's own short product page, whose description links on to read more. Written for these tests. */
+export const shortProductPage = shopPage(
+  "Linen tote - The Shop",
+  `<h1>Linen tote</h1><p>A tote of washed linen, with two handles and a pocket inside.</p>` +
+    `<p><a href="/item/123/story">Continue reading</a></p>`
+)
+
+/**
+ * A step of a shop's checkout, whose order summary runs past a few hundred
+ * characters, that asks its visitor to click a button to go on. Written for
+ * these tests.
+ */
+export const checkoutStepPage = shopPage(
+  "Checkout - The Shop",
+  `<h1>Review your order</h1><p>Linen tote, washed linen, one, sent to 12 Harbor Road, Springfield 12345, by ` +
+    `standard post, arriving between Monday and Wednesday next week. The order is paid by the card ending in ` +
+    `4242, and its receipt goes to the address on your account once it ships.</p><p>Gift wrapping is free this ` +
+    `month, and a note of up to 200 characters can go with it, written by hand at our workshop.</p>` +
+    `<p>Click the button below to continue.</p><button>Continue</button>`
+)
+
 /**
  * A page whose body is only a frame as large as the page, whose fallback,
  * for a browser without frames, says the request failed. The frame's
@@ -1182,6 +1223,46 @@ export const blockPages: ReadonlyArray<BlockPage> = [
           "<form><input name=\"user\"><input name=\"password\" type=\"password\"><div class=\"captcha\"></div><button>Sign in</button></form>"
         )
       )
+  },
+  {
+    path: "/item/123",
+    about:
+      "a shop's product page that redirects its visitor to a page of the shop's menus and footer around a line that asks it to click a button to continue",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 302, "", { location: "/continue" })
+  },
+  {
+    path: "/continue",
+    about:
+      "the page that asks its visitor to click a button to continue, asked for itself, which is the site's own page",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, continuePage)
+  },
+  {
+    path: "/item/124",
+    about:
+      "a shop's product page that redirects its visitor to the same address with a query added, which shows a line that asks it to click a button to continue",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 302, "", { location: "/item/124?ref=continue" })
+  },
+  {
+    path: "/item/124?ref=continue",
+    about: "the page above, at its address with a query added",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, continuePage)
+  },
+  {
+    path: "/checkout",
+    about:
+      "a shop's checkout that redirects its visitor to its next step, whose order summary runs past 300 characters",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 302, "", { location: "/checkout/review" })
+  },
+  {
+    path: "/checkout/review",
+    about: "the checkout's next step, asked for itself",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 200, checkoutStepPage)
   }
 ]
 

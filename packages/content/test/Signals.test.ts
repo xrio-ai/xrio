@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
+import type { ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { refreshDelayOf } from "../src/Signals.ts"
 import * as Pages from "./Pages.ts"
 
-const inspect = (html: string) =>
+const inspect = (html: string, mode: ResolvedMode = "headless") =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode: "headless" })))
-      .signals
+    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode }))).signals
   }).pipe(Effect.provide(Content.layer))
 
 /** Whether a page titled `title` names signing in, as `PageSignals.titleNamesSignIn` reads it. */
@@ -17,6 +17,10 @@ const titleNamesSignIn = (title: string) =>
   inspect(`<head><title>${title}</title></head><body><p>Hello.</p></body>`).pipe(
     Effect.map((signals) => signals.titleNamesSignIn)
   )
+
+/** `text` in upper case, in lower case, or as written. */
+const casedAs = (letterCase: "upper" | "lower" | "as written", text: string) =>
+  letterCase === "upper" ? text.toUpperCase() : letterCase === "lower" ? text.toLowerCase() : text
 
 /** A page that refreshes with the given `content`. */
 const refreshingPage = (content: string) =>
@@ -45,7 +49,8 @@ describe("Content.inspect", () => {
         playsMedia: false,
         statesItIsForbidden: false,
         namesAnError: false,
-        onlyAFrame: false
+        onlyAFrame: false,
+        asksToContinue: false
       })
     }))
 
@@ -656,6 +661,96 @@ describe("Content.inspect", () => {
         assert.isTrue(yield* titleNamesSignIn(`${words} or Sign Up${separator}${site}`), named)
         const about = `${site}${separator}Help with how we ${words} every reader today`
         assert.isFalse(yield* titleNamesSignIn(about), about)
+      })
+  )
+
+  it.effect("reads a short main content that asks its visitor to click a button to continue, whatever menus and footer surround it", () =>
+    Effect.gen(function*() {
+      const notice = Pages.continueNotice(
+        "To continue, please click the \u201cContinue shopping\u201d button below.",
+        "Continue shopping"
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const signals = yield* inspect(notice, mode)
+        // The shop's menus lead everywhere, and with its footer make the page long.
+        assert.isAtLeast(signals.links, 50, mode)
+        assert.isAtLeast(signals.characters, 2_000, mode)
+        assert.isTrue(signals.asksToContinue, mode)
+      }
+    }))
+
+  it.effect("reads no request to continue in a short main content that asks for none, a long one, or the page's frame alone", () =>
+    Effect.gen(function*() {
+      for (
+        const [page, about] of [
+          [Pages.shortProductPage, "a short product page that links on with \"Continue reading\""],
+          [Pages.checkoutStep, "a checkout step past 300 characters that asks to click the button below to continue"],
+          [Pages.articleWithBasketDrawer, "a long article whose empty basket's drawer says \"Continue shopping\""],
+          [
+            Pages.continueNotice("Press and hold the button to continue.", "Hold"),
+            "a check that asks its visitor to hold a button down"
+          ],
+          [Pages.continueNotice("Your order is on its way.", "Track it"), "a short notice that asks for nothing"]
+        ] as const
+      ) {
+        assert.isFalse((yield* inspect(page)).asksToContinue, about)
+      }
+    }))
+
+  it.effect.prop(
+    "reads a request to click a button to continue in any letter case and in common languages, and never a link to read on",
+    [
+      Schema.Literals([
+        "To continue, please click the \u201cContinue\u201d button below.",
+        "Click the button below to continue.",
+        "Press the button to continue",
+        "Please tap here to continue!",
+        "Click to continue.",
+        "Click on the button below.",
+        "Continue shopping",
+        "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
+        "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
+        "Klicken Sie auf \u201eWeiter\u201c.",
+        "Weiter einkaufen",
+        "Cliquez sur le bouton ci-dessous pour continuer.",
+        "Pour continuer, veuillez cliquer sur le bouton.",
+        "Continuer mes achats",
+        "Haga clic en el bot\u00f3n para continuar.",
+        "Para continuar, haga clic en el bot\u00f3n.",
+        "Seguir comprando",
+        "Clique no bot\u00e3o abaixo para continuar.",
+        "Continuar comprando",
+        "Fai clic sul pulsante per continuare.",
+        "Continua lo shopping",
+        "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
+        "\u70b9\u51fb\u7ee7\u7eed",
+        "\u7ee7\u7eed\u8d2d\u7269",
+        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "\u8cb7\u3044\u7269\u3092\u7d9a\u3051\u308b"
+      ]),
+      Schema.Literals([
+        "Continue reading",
+        "Click here to continue reading.",
+        "Press and hold the button to continue.",
+        "Press & hold to continue",
+        "Weiter lesen",
+        "Continuer la lecture",
+        "Seguir leyendo",
+        "Haga clic aqu\u00ed para continuar leyendo.",
+        "Cliquez ici pour continuer la lecture.",
+        "\u7ee7\u7eed\u9605\u8bfb",
+        "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
+        "Your order is on its way."
+      ]),
+      Schema.Literals(["as written", "upper", "lower"]),
+      Schema.Literals(["", "Your visit has paused. "])
+    ],
+    ([asking, notAsking, letterCase, before]) =>
+      Effect.gen(function*() {
+        const asks = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, asking)}`, "OK"))
+        assert.isTrue(asks.asksToContinue, asking)
+        const doesNotAsk = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, notAsking)}`, "OK"))
+        assert.isFalse(doesNotAsk.asksToContinue, notAsking)
       })
   )
 

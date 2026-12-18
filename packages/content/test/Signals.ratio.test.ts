@@ -47,7 +47,7 @@ describe("signalsOf, on long text with no sentence end", () => {
       for (let round = 0; round < 3; round++) {
         for (const length of ["short", "long"] as const) {
           const before = process.cpuUsage()
-          const signals = signalsOf(pages[length])
+          const signals = signalsOf(pages[length], () => undefined)
           const spent = process.cpuUsage(before)
           fastest[length] = Math.min(fastest[length], spent.user + spent.system)
           assert.isFalse(signals.suspectsABot, repeated)
@@ -75,7 +75,7 @@ describe("signalsOf, on deep pages", () => {
     for (let round = 0; round < 3; round++) {
       for (const depth of ["shallow", "deep"] as const) {
         const before = process.cpuUsage()
-        const signals = signalsOf(pages[depth])
+        const signals = signalsOf(pages[depth], () => undefined)
         const spent = process.cpuUsage(before)
         fastest[depth] = Math.min(fastest[depth], spent.user + spent.system)
         assert.deepStrictEqual([signals.words, signals.passwordField], [1, true])

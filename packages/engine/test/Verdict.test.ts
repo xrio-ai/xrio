@@ -7,6 +7,8 @@ import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
   botSuspicionPage,
+  checkoutStepPage,
+  continuePage,
   deviceHelpPage,
   emptyCheckPage,
   failedPage,
@@ -26,6 +28,7 @@ import {
   reportTitled,
   restrictedRefusalPage,
   robotHelpPage,
+  shortProductPage,
   statusReferencePage,
   titledRefusalPage,
   titledRefusalWithNewsletterPage,
@@ -61,7 +64,8 @@ const sitesOwnPage: Content.PageSignals = {
   playsMedia: false,
   statesItIsForbidden: false,
   namesAnError: false,
-  onlyAFrame: false
+  onlyAFrame: false,
+  asksToContinue: false
 }
 
 const loaded = (
@@ -146,7 +150,8 @@ const AnySignals = Schema.Struct({
   playsMedia: Schema.Boolean,
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
-  onlyAFrame: Schema.Boolean
+  onlyAFrame: Schema.Boolean,
+  asksToContinue: Schema.Boolean
 })
 
 // An address's fragment, if it has one.
@@ -682,8 +687,38 @@ describe("judge", () => {
     }
   )
 
+  it.effect("calls a page that asks its visitor to click a button to continue, which the site sent the page asked for to, blocked, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const notice = yield* signalsOf(continuePage)
+      // Among the shop's menus and footer, which lead everywhere in the site.
+      assert.isAtLeast(notice.links, 10)
+      assert.isTrue(notice.asksToContinue)
+      const product = "https://shop.example/item/123"
+      for (const status of [200, 403]) {
+        assert.strictEqual(pageAt("https://shop.example/continue", product, status, notice), "blocked", String(status))
+      }
+      // On another host too.
+      assert.strictEqual(pageAt("https://checkpoint.example.net/", product, 200, notice), "blocked")
+      // Asked for itself, led to by the caller's own input, or moved only to the address asked for with a query: the
+      // site's own page.
+      assert.strictEqual(pageAt("https://shop.example/continue", "https://shop.example/continue", 200, notice), "ok")
+      assert.strictEqual(pageAt("https://shop.example/continue", undefined, 200, notice), "ok")
+      assert.strictEqual(pageAt(`${product}?ref=continue`, product, 200, notice), "ok")
+      // A short product page that links on to read more, at the address asked for.
+      const productPage = yield* signalsOf(shortProductPage)
+      assert.isFalse(productPage.asksToContinue)
+      assert.strictEqual(pageAt(product, product, 200, productPage), "ok")
+      // A checkout's next step, whose content runs past the few hundred characters of such a notice.
+      const checkout = yield* signalsOf(checkoutStepPage)
+      assert.isFalse(checkout.asksToContinue)
+      assert.strictEqual(
+        pageAt("https://shop.example/checkout/review", "https://shop.example/checkout", 200, checkout),
+        "ok"
+      )
+    }).pipe(Effect.provide(Content.layer)))
+
   it.prop(
-    "never reads a sign-in page as one the site sent its visitor to when only the scheme, a default port, `www.`, a trailing slash, the query or the fragment changed",
+    "never reads a sign-in page, or one that asks to click a button to continue, as one the site sent its visitor to when only the scheme, a default port, `www.`, a trailing slash, the query or the fragment changed",
     [Schema.Literals(["", "a", "company/acme", "accounts/sign-in"]), AnyWriting, AnyWriting],
     ([path, from, to]) => {
       const written = ({ fragment, port, query, scheme, slash, www }: typeof AnyWriting.Type) =>
@@ -692,6 +727,7 @@ describe("judge", () => {
         }${query}${fragment}`
       const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
       assert.strictEqual(pageAt(written(to), written(from), 200, signInPage), "ok", written(to))
+      assert.strictEqual(pageAt(written(to), written(from), 200, { asksToContinue: true }), "ok", written(to))
     }
   )
 

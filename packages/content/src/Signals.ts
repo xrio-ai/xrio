@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
+import { shownTextLengthOf } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -252,7 +253,30 @@ export const PageSignals = Schema.Struct({
    * `characters`': text a page hides in a way this does not know, as a style
    * does, counts, and an element hidden so counts too.
    */
-  onlyAFrame: Schema.Boolean
+  onlyAFrame: Schema.Boolean,
+  /**
+   * Whether the page's main content, as Markdown and text find it, is a
+   * short notice that asks its visitor to click, tap or press a button to
+   * continue: it shows fewer than `shortMainContent` characters, and asks so
+   * in the words such notices use (`continuePhrases`), as "To continue,
+   * please click the button below", "Continue shopping", "Klicken Sie auf
+   * Weiter" or "点击继续". A site may stop a visitor it doubts on such a
+   * notice, among its full menus and footer, before the page asked for; the
+   * menus and footer, however many links they hold, are not read. The main
+   * content is the one found before Markdown and text give the whole page
+   * for a sliver of it, and none is found, as for them, when it is mostly a
+   * dialog's text, the page's footer's, or outside the main region the page
+   * marks, or when the page is too large or too deep to search. It is
+   * searched for only on a page whose text holds such words somewhere. The
+   * limits:
+   * - A site's own short page that asks so, as an empty basket that offers
+   *   "Continue shopping", asks it too.
+   * - A link to read on, "Continue reading", and a check that asks its
+   *   visitor to hold a button down, "press and hold", ask nothing.
+   * - A notice that asks in other words or another language, or whose main
+   *   content shows more than that, asks nothing.
+   */
+  asksToContinue: Schema.Boolean
 })
 export type PageSignals = typeof PageSignals.Type
 
@@ -769,6 +793,70 @@ const errorPhrases = new RegExp("\\b(?:" + errorPhraseList.join("|") + ")\\b")
 // The last word of each phrase, which `namesAnError` looks for first.
 const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(phrase.lastIndexOf(" ") + 1)).join("|"))
 
+// A main content that shows fewer characters than this is a short notice. One
+// that asks its visitor to click a button to continue shows a line or two, its
+// button, and perhaps a countdown or the site's legal links beside them; a
+// step of a checkout that asks the same also says what is being ordered, and
+// runs past it.
+const shortMainContent = 300
+
+// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
+const wordStart = `(?<!${letterOrDigit})`
+const wordEnd = `(?!${letterOrDigit})`
+// Not reading or watching on, as "click here to continue reading" asks of a
+// link, in the languages below: a button's label may follow "to continue"
+// directly, since a page's text is read with a space between its elements'.
+const notReadingOn = "(?! (?:reading|watching|listening|la lecture|à lire|leyendo|lendo|a leggere|la lettura))"
+// Up to `characters` characters between a verb and what it asks for, within one sentence.
+const withinASentence = (characters: number) => `[^.!?。！？]{0,${characters}}`
+const sameSentence = withinASentence(80)
+// Not "press and hold", "tap & hold" or "click-and-hold": a button held down, not clicked.
+const notHeld = "(?![- ](?:and|&)[- ]hold)"
+
+// What a notice says when it asks its visitor to click, tap or press a button
+// to continue, in the words such notices use, in lower case: in English, and
+// common translations. A general list in several languages, which names no
+// site. Not holding a button down, "press and hold", which a check asks of a
+// visitor to tell a person from a program; nor a link to read on, as
+// "continue reading" or "继续阅读".
+const continuePhrases = new RegExp(
+  [
+    `(?:click|tap|press)${notHeld}${wordEnd}${sameSentence}${wordStart}to continue${notReadingOn}`,
+    `to continue,? (?:please )?(?:click|tap|press)${notHeld}`,
+    `(?:click|tap|press)(?: on)? the button below`,
+    "continue shopping",
+    `(?:klicken|tippen|drücken)${wordEnd}${sameSentence}${wordStart}um fortzufahren`,
+    "um fortzufahren,? (?:klicken|tippen|drücken)",
+    `(?:klicken|tippen) sie (?:bitte )?auf ["„“]?weiter`,
+    "weiter einkaufen",
+    `(?:cliquez|appuyez(?! et maintenez)|touchez)${wordEnd}${sameSentence}${wordStart}pour continuer${notReadingOn}`,
+    "pour continuer,? (?:veuillez )?(?:cliquer|cliquez|appuyer|appuyez|toucher|touchez)",
+    `cliquez sur ["«“]? ?continuer`,
+    "continuer (?:mes|vos) achats",
+    `(?:haga clic|haz clic|clique|pulse|presione|toque)${wordEnd}${sameSentence}${wordStart}para continuar${notReadingOn}`,
+    "para continuar,? (?:por favor,? )?(?:haga clic|haz clic|clique)",
+    "(?:seguir|continuar) comprando",
+    `(?:fai clic|fare clic|clicca)${wordEnd}${sameSentence}${wordStart}per continuare${notReadingOn}`,
+    "continua (?:lo )?shopping"
+  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+    // Chinese and Japanese, which set no space between words.
+    `(?:点击|點擊|单击|單擊)${withinASentence(20)}(?:继续|繼續)(?!阅读|閱讀)`,
+    "(?:继续|繼續)(?:购物|購物)",
+    `続行するには${withinASentence(30)}(?:クリック|タップ|押)`,
+    "(?:買い物|ショッピング)を続ける"
+  ]).join("|"),
+  "u"
+)
+
+/**
+ * Whether `main`, a page's main content as Markdown and text find it, is a
+ * short notice that asks its visitor to click a button to continue, as
+ * `PageSignals.asksToContinue` reads it.
+ */
+const asksToContinueIn = (main: Element | undefined): boolean =>
+  main !== undefined && shownTextLengthOf(main) < shortMainContent &&
+  continuePhrases.test(statedTextOf(shownUnder(main).filter(isText)))
+
 /**
  * The text nodes under `root` that a page shows and does not hide with the
  * `hidden` attribute, in one walk as `shownUnder` makes, skipping a hidden
@@ -843,9 +931,12 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
  * what else it leaves out, so that the same document can then be cleaned for
  * the Formats without being parsed again.
  * Its URLs are as the page wrote them, so the page's own address cannot name
- * a CAPTCHA.
+ * a CAPTCHA. `mainContent` finds the page's main content, as Markdown and
+ * text find it, for `asksToContinue`, which calls it only when the page's
+ * text asks to click a button to continue somewhere, since the search reads
+ * the whole page again.
  */
-export const signalsOf = (document: Document): PageSignals => {
+export const signalsOf = (document: Document, mainContent: () => Element | undefined): PageSignals => {
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
   const text = statedTextOf(shown.filter(isText))
@@ -888,6 +979,7 @@ export const signalsOf = (document: Document): PageSignals => {
     // unhidden text is in one node, which the page's text also holds: a page
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
-    onlyAFrame: drawsOnlyAFrame(body, pageText.drawn)
+    onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
+    asksToContinue: continuePhrases.test(text) && asksToContinueIn(mainContent())
   }
 }
