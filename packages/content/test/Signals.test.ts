@@ -830,10 +830,22 @@ describe("Content.inspect", () => {
 
   it.effect("reads no request to continue on a help page whose request is folded in a closed <details>", () =>
     Effect.gen(function*() {
-      for (const mode of ["headless", "http"] as const) {
-        assert.isFalse((yield* inspect(Pages.helpPageWithDetails(false), mode)).asksToContinue, `closed, ${mode}`)
-        // Opened, the details show the request, and the page asks for it.
-        assert.isTrue((yield* inspect(Pages.helpPageWithDetails(true), mode)).asksToContinue, `open, ${mode}`)
+      const request = "<p>Click the button below to continue.</p>"
+      for (
+        const answer of [
+          request,
+          // In blocks of its own, one of which Readability can pick, leaving out the `<details>` around it.
+          `<div>${request}<p>Your order number is on the receipt.</p></div>`,
+          `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>`
+        ]
+      ) {
+        for (const mode of ["headless", "http"] as const) {
+          const closed = yield* inspect(Pages.helpPageWithDetails(false, answer), mode)
+          assert.isFalse(closed.asksToContinue, `closed, ${mode}: ${answer}`)
+          // Opened, the details show the request, and the page asks for it.
+          const opened = yield* inspect(Pages.helpPageWithDetails(true, answer), mode)
+          assert.isTrue(opened.asksToContinue, `open, ${mode}: ${answer}`)
+        }
       }
     }))
 

@@ -128,27 +128,47 @@ const isUnseen = (node: Node, behindModal: ReadonlySet<Element> = noElements): b
     (node.localName === "dialog" && !node.hasAttribute("open"))
   )
 
-// Marks each closed `<details>` in the copy Readability reads, which can turn
-// one into a `<div>` when it keeps it beside the element it builds the main
-// content around (`_grabArticle` in Readability.js). It carries attributes
-// over when it changes a tag (`_setNodeTag`), and reads the page again from
-// what linkedom writes, so the mark, unlike the element itself, reaches the
-// content, where `isFolded` still finds what the details fold. The content
-// keeps it: Markdown and text write no attribute of a `<div>`.
+// Marks what each closed `<details>` folds in the copy Readability reads: the
+// details themselves, whose own text outside the `<summary>` they fold, and
+// every element they fold, each of their children but the `<summary>` with
+// all inside it. Readability can turn the details into a `<div>`, when it
+// keeps them beside the element it builds the main content around
+// (`_grabArticle` in Readability.js), or build the content around an element
+// inside them, leaving them out. It carries attributes over when it changes a
+// tag (`_setNodeTag`), and, when its pick is shorter than its threshold of
+// characters, reads the page again from what linkedom wrote of it before its
+// first try, as new elements; so the marks, unlike the elements themselves,
+// reach the content, where
+// `isFolded` still finds what the details fold. The content keeps them:
+// Markdown and text write no attribute of a `<div>` or a paragraph.
 const closedDetailsMark = "data-xrio-closed-details"
+const foldedMark = "data-xrio-folded"
 
-/** Whether an element is a closed `<details>`, or one `mainContentOf` marked so before Readability renamed it. */
+/** Whether an element is a closed `<details>`, or one `markFolded` marked so before Readability renamed it. */
 const isClosedDetails = (element: Element): boolean =>
   (element.localName === "details" && !element.hasAttribute("open")) || element.hasAttribute(closedDetailsMark)
 
 /**
  * Whether a node is what a closed `<details>` keeps folded
  * (`isClosedDetails`): any of its children but its `<summary>`, which a
- * browser shows alone until the details are opened.
+ * browser shows alone until the details are opened; or an element
+ * `markFolded` marked as folded, wherever Readability has put it since.
  */
 const isFolded = (node: Node): boolean => {
+  if (isElement(node) && node.hasAttribute(foldedMark)) return true
   const parent = node.parentElement
   return parent !== null && isClosedDetails(parent) && !(isElement(node) && node.localName === "summary")
+}
+
+/** Marks each closed `<details>` in `document`, and every element it folds (`isFolded`), as `closedDetailsMark` says. */
+const markFolded = (document: Document): void => {
+  for (const details of document.querySelectorAll("details:not([open])")) {
+    details.setAttribute(closedDetailsMark, "")
+    for (const child of details.children) {
+      if (child.localName === "summary") continue
+      for (const element of [child, ...child.querySelectorAll("*")]) element.setAttribute(foldedMark, "")
+    }
+  }
 }
 
 /**
@@ -806,9 +826,10 @@ const removeTextareas = (document: Document): void => {
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
- * (`outsideMain`); the marks are gone from the content returned. Each closed
- * `<details>` is marked too, and keeps its mark there, as `closedDetailsMark`
- * says, so that what it folds stays unseen to `shownTextsUnder`.
+ * (`outsideMain`); the marks are gone from the content returned. What each
+ * closed `<details>` folds is marked too, and keeps its marks there, as
+ * `closedDetailsMark` says (`markFolded`), so that it stays unseen to
+ * `shownTextsUnder`.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -826,7 +847,7 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  for (const details of document.querySelectorAll("details:not([open])")) details.setAttribute(closedDetailsMark, "")
+  markFolded(document)
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)

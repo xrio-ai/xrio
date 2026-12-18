@@ -967,11 +967,12 @@ export const continueNotice = (notice: string, button: string) =>
 /**
  * A store's help page, short, whose answer in a `<details>`, closed unless
  * `open`, asks its visitor to click the button below to continue, with a
- * button to contact the store under it.
+ * button to contact the store under it. `answer` is the markup of the
+ * answer, a paragraph by default.
  */
-export const helpPageWithDetails = (open: boolean) =>
+export const helpPageWithDetails = (open: boolean, answer = "<p>Click the button below to continue.</p>") =>
   `<!DOCTYPE html><html><head><title>Store help</title></head><body><main><h1>Order help</h1>` +
-  `<details${open ? " open" : ""}><summary>Paying by card</summary><p>Click the button below to continue.</p>` +
+  `<details${open ? " open" : ""}><summary>Paying by card</summary>${answer}` +
   `</details><button>Contact us</button></main></body></html>`
 
 /** A shop's short product page, whose description ends in a link to read on. */
