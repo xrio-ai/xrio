@@ -623,6 +623,7 @@ describe("settingKinds", () => {
       webhookAllow: "relaxes",
       webhookSecret: "destination",
       minFreeBytes: "relaxes",
+      directExitIpMaxAgeMs: "relaxes",
       contentWorkers: "relaxes",
       "jobs.maxStoredBytes": "relaxes",
       "siteLimits.maxInFlight": "relaxes",
