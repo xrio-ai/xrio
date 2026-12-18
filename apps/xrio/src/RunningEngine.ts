@@ -67,11 +67,12 @@ export type ReleaseVerdict =
  * What a command of the release `ours` does with the Engine that said
  * `asked` of itself, where its own settings, as `GET /v1/engine` gives an
  * Engine's, are `settings`, none where it cannot make them. An Engine of the
- * same release is used, and so is one that did not answer or is older than
- * its state directory's database, which the checks after this one end the
- * command for. One of another release, or one that says none, as one older
- * than the field, or whose answer this `xrio` cannot read, is never used: a
- * request may give a field it does not know, which it would refuse. It is
+ * same release is used, and so is one that did not answer, is older than
+ * its state directory's database, or gave an answer this `xrio` cannot read,
+ * which the checks after this one end the command for, or `xrio mcp` reads
+ * as it did before. One of another release, or one that says none, as one
+ * older than the field, is never used: a request may give a field it does
+ * not know, which it would refuse. It is
  * stopped and started again on this release only where it says a client
  * started it, so never one `xrio serve` run by a person or a service started,
  * and only where it runs with this command's settings, each it gives that
@@ -84,10 +85,7 @@ export const releaseVerdict = (
   ours: string,
   settings: Option.Option<EngineSettings>
 ): ReleaseVerdict => {
-  if (asked._tag === "NoAnswer" || asked._tag === "Outdated") return { _tag: "Use" }
-  if (asked._tag === "Unreadable") {
-    return { _tag: "Refuse", why: "its answer, when asked what it is, is not one this xrio reads" }
-  }
+  if (asked._tag !== "Read") return { _tag: "Use" }
   const { version: theirs, startedByClient, settings: running } = asked.description
   if (theirs === ours) return { _tag: "Use" }
   const named = theirs === undefined ? {} : { theirs }

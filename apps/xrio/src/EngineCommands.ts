@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Storage } from "@xrio-ai/engine"
+import { Storage } from "@xrio-ai/engine/Settings"
 import { Duration, Effect, Option, Path, Schema } from "effect"
 import { Command } from "effect/cli"
 import { lstat } from "node:fs/promises"

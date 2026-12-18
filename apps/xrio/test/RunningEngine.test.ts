@@ -147,9 +147,10 @@ describe("RunningEngine.releaseVerdict", () => {
     }
   })
 
-  it("leaves an Engine that did not answer, or is older than its database, to the checks that follow", () => {
+  it("leaves an Engine that did not answer, is older than its database or gave no answer it reads to the checks after", () => {
     const error = new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
-    for (const asked of [{ _tag: "NoAnswer" } as const, { _tag: "Outdated", error } as const]) {
+    const unanswered = [{ _tag: "NoAnswer" }, { _tag: "Outdated", error }, { _tag: "Unreadable" }] as const
+    for (const asked of unanswered) {
       assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Use" })
     }
   })
@@ -180,10 +181,6 @@ describe("RunningEngine.releaseVerdict", () => {
       _tag: "Refuse",
       theirs: "0.4.0",
       why: "it does not say whether a client started it"
-    })
-    assert.deepStrictEqual(RunningEngine.releaseVerdict({ _tag: "Unreadable" }, "0.4.1", command), {
-      _tag: "Refuse",
-      why: "its answer, when asked what it is, is not one this xrio reads"
     })
   })
 
