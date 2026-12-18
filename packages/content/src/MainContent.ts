@@ -789,6 +789,29 @@ const removeTextareas = (document: Document): void => {
   for (const textarea of document.querySelectorAll("textarea")) textarea.remove()
 }
 
+// Readability's pick is taken for a page's main content only when it holds a
+// fair part of what the page shows. On a page that is no article, such as a
+// store's front page, a profile or a listing, it can pick a sliver: a
+// promotion, the links that skip to the content, one video's caption, from a
+// page of hundreds of products or posts. A pick shorter than this, in
+// characters of the text it shows, that is also less than this share of the
+// text the whole page shows (`shownTextLengthOf`, so that a menu the page
+// keeps hidden does not count, while what it hides from screen readers
+// behind a modal dialog, `behindModalOf`, does, and the modal dialogs shown
+// over it, `modalTextLengthOf`, do not, since the pick leaves them out as
+// well) gives the whole page instead, as a reader who asked for the page
+// would rather have all of it than a sliver. Measured on real pages of
+// every kind, articles, documentation, forums, products and
+// listings: no article, documentation page or forum thread measured had a
+// pick so small, while the listings and store pages that did had most of
+// their own content outside it. An article shorter than this on a page that
+// shows more than four times as much, such as a news brief under long link
+// lists, is read whole too.
+/** The fewest characters a pick shows to be taken for the main content, unless it is a fair share of the page. */
+export const leastMainContentCharacters = 1_000
+/** The share of the page's text a pick shorter than `leastMainContentCharacters` shows to be taken all the same. */
+export const leastMainContentShare = 0.25
+
 /**
  * How much text each element under `root` that a reader sees shows, as
  * `partLengthOf` counts it, read in one walk: what a reader does not see
@@ -825,20 +848,29 @@ const holdsPageHeading = (element: Element): boolean =>
  * its frame, footer, dialogs or outside the main regions it marks, as
  * `markParts` marked them: a menu is a list of links too, and no listing a
  * reader came to the page for. An item that holds the page's own content
- * (`holdsPageHeading`) is none of a listing's items.
+ * (`holdsPageHeading`) is none of a listing's items. A listing none of whose
+ * items shows half the text a pick needs to be taken for the main content,
+ * of a page that shows `pageLength` characters (`leastMainContentCharacters`,
+ * `leastMainContentShare`), is left out too: a pick mostly from one of its
+ * items gives the whole page, which holds the listing, and marking and
+ * copying the many such lists a page holds, as an article whose every
+ * paragraph holds a link, costs memory for nothing.
  */
-const listingsIn = (document: Document): ReadonlyArray<Listing> => {
+const listingsIn = (document: Document, pageLength: number): ReadonlyArray<Listing> => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
+  // A pick mostly from one item shows at most twice its text, and one shorter
+  // than these bounds gives the whole page, which holds the listing.
+  const leastItemLength = Math.min(leastMainContentCharacters, leastMainContentShare * pageLength) / 2
   const elements = [...body.querySelectorAll("*")].filter((element) =>
     (lengths.get(element) ?? 0) > 0 &&
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  return listingsOf(elements, (element) => lengths.get(element) ?? 0).map((listing) => ({
-    ...listing,
-    items: listing.items.filter((item) => !holdsPageHeading(item))
-  }))
+  return listingsOf(elements, (element) => lengths.get(element) ?? 0).flatMap((listing) => {
+    const items = listing.items.filter((item) => !holdsPageHeading(item))
+    return items.some((item) => (lengths.get(item) ?? 0) >= leastItemLength) ? [{ ...listing, items }] : []
+  })
 }
 
 /**
@@ -982,7 +1014,7 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
-  const listings = listingsIn(document)
+  const listings = listingsIn(document, pageLength)
   markItems(listings)
   const listingCopies = copiesOf(listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()

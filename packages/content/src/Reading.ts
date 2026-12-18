@@ -8,6 +8,8 @@ import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
+  leastMainContentCharacters,
+  leastMainContentShare,
   type MainContent,
   mainContentOf,
   modalTextLengthOf,
@@ -136,27 +138,6 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // as the page did. 128 is twice the depth of the deepest real page measured,
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
-
-// Readability's pick is taken for a page's main content only when it holds a
-// fair part of what the page shows. On a page that is no article, such as a
-// store's front page, a profile or a listing, it can pick a sliver: a
-// promotion, the links that skip to the content, one video's caption, from a
-// page of hundreds of products or posts. A pick shorter than this, in
-// characters of the text it shows, that is also less than this share of the
-// text the whole page shows (`shownTextLengthOf`, so that a menu the page
-// keeps hidden does not count, while what it hides from screen readers
-// behind a modal dialog, `behindModalOf`, does, and the modal dialogs shown
-// over it, `modalTextLengthOf`, do not, since the pick leaves them out as
-// well) gives the whole page instead, as a reader who asked for the page
-// would rather have all of it than a sliver. Measured on real pages of
-// every kind, articles, documentation, forums, products and
-// listings: no article, documentation page or forum thread measured had a
-// pick so small, while the listings and store pages that did had most of
-// their own content outside it. An article shorter than this on a page that
-// shows more than four times as much, such as a news brief under long link
-// lists, is read whole too.
-const leastMainContentCharacters = 1_000
-const leastMainContentShare = 0.25
 
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
 const wholePage = (
