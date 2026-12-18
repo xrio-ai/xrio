@@ -553,17 +553,20 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * read after the default wait: its `load` event and then its network going
    * quiet as Chrome measures it, at most two of the requests its main
    * document makes in flight for half a second. With no actions either, a
-   * page judged `ok` and quiet so, but with one of them still in flight, is
-   * then waited on until none has been in flight for half a second and no
-   * navigation it started is under way, for at most 5 seconds, or a quarter
-   * of the page's time left if less, and read again once its network is idle
-   * or that wait ends, so that a page an app draws from data it asks for
-   * after its load is read once that data has come; a page it goes on to
+   * page judged `ok` and quiet so, but with one of them still in flight or a
+   * navigation it started under way, is then waited on until none has been
+   * in flight for half a second and no navigation it started is under way,
+   * for at most 5 seconds, or a quarter of the page's time left if less, and
+   * read again once its network is idle or that wait ends, so that a page
+   * an app draws from data it asks for after its load is read once that
+   * data has come; a page it goes on to
    * meanwhile is given until the end of the same wait to load, is then read
    * by a deadline of its own, which leaves the Retry Rules time for their
    * actions, and is waited on so in turn when judged `ok`. A page judged
    * `empty` is first waited on by the Retry Rules' own wait for its content
-   * (see `RetryRules`), and then so, once that wait reads it `ok`. A block
+   * (see `RetryRules`), and then so, once that wait reads it `ok`; a page
+   * that wait goes on to, read `ok` before it has loaded and gone quiet, is
+   * first given until the end of the same 5-second wait to do so. A block
    * met before or during these waits is given the Retry Rules' wait on it,
    * once an attempt. With one, it is read once the condition holds, checked
    * from the end of the default wait on.

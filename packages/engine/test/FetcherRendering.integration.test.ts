@@ -81,6 +81,20 @@ const refuseMs = 1_000 * timeScale
 /** How long after its load `/refused-then-clears` goes on to `/static`: past the read that finds the refusal. */
 const refusalClearsMs = 2_000 * timeScale
 
+/**
+ * How long the site takes to answer the picture of `/shell-app`, which holds
+ * its load: past the Retry Rules' wait for content's first read of its shell,
+ * read every quarter of a second.
+ */
+const pictureMs = 1_500
+
+/**
+ * How long the site takes to answer each of the requests for its data that
+ * `/shell-app` makes once it has loaded: with `pictureMs`, within the 5
+ * seconds the attempt waits at most for its network to go idle.
+ */
+const shellDataMs = 1_000
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -132,7 +146,11 @@ const frameLater = (then: string) =>
  * whose answer takes `arrivesMs`. `/blank-app` is blank until `goMs` after
  * its load, then draws its frame and asks for `/app`'s data;
  * `/check-then-blank-app` is a check that passes 3 s after its load and goes
- * on to `/blank-app`; and `/fills-then-refused` is blank until it draws its
+ * on to `/blank-app`; `/blank-then-shell` is blank until `goMs` after its
+ * load, and then goes on to `/shell-app`, which shows its frame in its own
+ * document, holds its load on a picture the site answers `pictureMs` later,
+ * and asks for its data, answered `shellDataMs` later, once it has loaded;
+ * and `/fills-then-refused` is blank until it draws its
  * frame `goMs` after its load, holding a request the site never answers, and
  * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
  * to `/static` `refusalClearsMs` after its load.
@@ -145,7 +163,8 @@ const makeAppSite = Effect.gen(function*() {
     "/data": dataMs,
     "/soon-data": soonMs,
     "/after-check-data": afterCheckMs,
-    "/leave-check-data": leaveDataMs
+    "/leave-check-data": leaveDataMs,
+    "/shell-data": shellDataMs
   }
   // How many times each page was asked for.
   const asked = new Map<string, number>()
@@ -199,6 +218,19 @@ const makeAppSite = Effect.gen(function*() {
       answer(`<script>${frameLater(appScript("/data"))}</script>`)
     } else if (pathname === "/check-then-blank-app") {
       answer("<h1>Checking</h1><script>setTimeout(() => location.replace('/blank-app'), 3000)</script>", "", 403)
+    } else if (pathname === "/blank-then-shell") {
+      answer(
+        `<script>addEventListener("load", () => setTimeout(() => location.replace("/shell-app"), ${goMs}))</script>`
+      )
+    } else if (pathname === "/shell-app") {
+      answer(
+        `${sideBox}<main id="main"></main><img src="/slow-picture" alt=""><script>addEventListener("load", () => { ${
+          appScript("/shell-data")
+        } })</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/slow-picture") {
+      setTimeout(() => response.writeHead(404).end(), pictureMs)
     } else if (pathname === "/fills-then-refused") {
       answer(
         `<script>${
@@ -400,8 +432,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               retryRules: { empty: ["new-session"] },
               timeoutMs
             })
-            // The blank page, which never loads, was read by the end of the 5 s wait and judged empty, and the
-            // rules' new Session then got the page.
+            // The blank page, which never loads, was settled until the end of the 5 s wait, then read by its read's
+            // own deadline and judged empty, and the rules' new Session then got the page.
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
             assert.include(data.markdown ?? "", "Rivers of Europe")
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
@@ -461,6 +493,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The wait on the check, then the wait for the blank app's content, which ends on its frame.
             assert.deepStrictEqual(ruleWaits.map(({ outcome }) => outcome), ["cleared", "cleared"])
             assert.strictEqual(ruleWaits[1]?.["verdict"], "empty")
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "settles and waits on the network of an app a blank page goes on to while the Retry Rules wait for its content, though they read its frame before it loaded",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}/blank-then-shell`, {
+              timeoutMs: 60_000 * timeScale
+            })
+            // The wait for content ends on the app's frame, read while its picture held its load.
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.strictEqual(data.metadata?.title, "Rivers of Europe")
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
