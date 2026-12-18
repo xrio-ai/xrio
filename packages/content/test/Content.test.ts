@@ -1165,6 +1165,43 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads the page behind a modal dialog that shares the page's main element with it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUpInMain, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page, prompt included, when a modal dialog over nothing but a menu shows more than the pick", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.menuUnderSignInWall, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Sign in again to keep reading", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("takes the page behind a modal dialog whole, though the dialog shows several times its text", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindLongNotice, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Accept all", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

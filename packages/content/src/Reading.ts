@@ -6,7 +6,14 @@ import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
-import { behindModalOf, type MainContent, mainContentOf, removedHeadingOf, shownTextLengthOf } from "./MainContent.ts"
+import {
+  behindModalOf,
+  type MainContent,
+  mainContentOf,
+  modalTextLengthOf,
+  removedHeadingOf,
+  shownTextLengthOf
+} from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -123,10 +130,11 @@ const deepestPageForMainContent = 128
 // characters of the text it shows, that is also less than this share of the
 // text the whole page shows (`shownTextLengthOf`, so that a menu the page
 // keeps hidden does not count, while what it hides from screen readers
-// behind a modal dialog, `behindModalOf`, does) gives the whole page
-// instead, as a reader who asked for the page would rather have all of it
-// than a sliver. Measured on
-// real pages of every kind, articles, documentation, forums, products and
+// behind a modal dialog, `behindModalOf`, does, and the modal dialogs shown
+// over it, `modalTextLengthOf`, do not, since the pick leaves them out as
+// well) gives the whole page instead, as a reader who asked for the page
+// would rather have all of it than a sliver. Measured on real pages of
+// every kind, articles, documentation, forums, products and
 // listings: no article, documentation page or forum thread measured had a
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
@@ -259,7 +267,7 @@ const coverOf = (main: MainContent | undefined, page: Document) => {
   const length = shownTextLengthOf(main.element)
   if (
     length < leastMainContentCharacters &&
-    length < leastMainContentShare * shownTextLengthOf(bodyOf(page), behindModalOf(page))
+    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
   ) {
     return wholePage("tooLittle")
   }

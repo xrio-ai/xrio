@@ -19,7 +19,10 @@ export interface MainContent {
   /**
    * Whether most of its text is a dialog's, shown over the page, such as the
    * page's cookie settings, which Readability can take for the page's
-   * content when they are its longest paragraphs.
+   * content when they are its longest paragraphs; or whether the modal
+   * dialogs taken out of the page before the search showed more text than
+   * it, with no page found behind them, as a sign-in prompt over nothing
+   * but a menu does, so that the prompt is not lost.
    */
   readonly fromDialog: boolean
 }
@@ -169,7 +172,8 @@ const isContent = (element: Element): boolean =>
  * (`isShownModal`), its candidates are the elements outside every such
  * dialog that have `aria-hidden="true"` and are inside no other that has it,
  * that nothing else hides, they and the elements around them (`isHidden`),
- * and that are inside no `<main>` or `<article>` (`isContent`). They are the
+ * and that are inside no `<main>` or `<article>` (`isContent`) that does not
+ * also hold the dialog. They are the
  * page behind the dialog when, together, they show more text than the page
  * shows outside them and the dialogs. A page hides what lies behind a modal
  * dialog from screen readers so, whole or in parts, as a sign-up prompt over
@@ -185,7 +189,10 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   if (modals.length === 0) return noElements
   const candidates = elements.filter((element) => {
     if (!isAriaHidden(element) || hasAncestor(element, isAriaHidden)) return false
-    if (modals.some((modal) => modal.contains(element)) || hasAncestor(element, isContent)) return false
+    if (modals.some((modal) => modal.contains(element))) return false
+    if (hasAncestor(element, (around) => isContent(around) && !modals.some((modal) => around.contains(modal)))) {
+      return false
+    }
     const self: ReadonlySet<Element> = new Set([element])
     for (let node: Element | null = element; node !== null; node = node.parentElement) {
       if (isHidden(node, self)) return false
@@ -242,20 +249,33 @@ const removeUnseenToReadability = (document: Document): void => {
  * (`isShownModal`), as Readability itself leaves out an element with the
  * `dialog` role and `aria-modal="true"`, but not a `<dialog>` nor one with
  * the `alertdialog` role: a modal dialog is shown over the page's content,
- * not as part of it.
+ * not as part of it. Returns how much text the dialogs removed showed.
  */
-const removeModals = (document: Document): void => {
+const removeModals = (document: Document): number => {
+  const length = modalTextLengthOf(document)
   for (const modal of [...document.querySelectorAll("*")].filter(isShownModal)) modal.remove()
+  return length
 }
+
+/**
+ * How much text the modal dialogs a reader sees in `document` show
+ * (`isShownModal`), each counted once, a dialog inside another with it.
+ */
+export const modalTextLengthOf = (document: Document): number =>
+  [...document.querySelectorAll("*")]
+    .filter((modal) => isShownModal(modal) && !hasAncestor(modal, isShownModal))
+    .reduce((sum, modal) => sum + shownTextLengthOf(modal), 0)
 
 /**
  * Takes `aria-hidden="true"` off what the page marks so behind a modal
  * dialog (`behindModalOf`), so that Readability, which leaves out what has
  * it as unseen, reads what a reader sees behind the dialog. The dialog
- * itself then goes (`removeModals`).
+ * itself then goes (`removeModals`). Returns whether any was shown.
  */
-const showBehindModal = (document: Document): void => {
-  for (const element of behindModalOf(document)) element.removeAttribute("aria-hidden")
+const showBehindModal = (document: Document): boolean => {
+  const behind = behindModalOf(document)
+  for (const element of behind) element.removeAttribute("aria-hidden")
+  return behind.size > 0
 }
 
 /** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
@@ -425,14 +445,14 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  showBehindModal(document)
-  removeModals(document)
+  const shownBehind = showBehindModal(document)
+  const modalLength = removeModals(document)
   removeUnseenToReadability(document)
   markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content)
+  const fromDialog = isMostlyDialog(content) || (!shownBehind && modalLength > shownTextLengthOf(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)

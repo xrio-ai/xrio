@@ -418,6 +418,17 @@ ${
 )
 
 /**
+ * The profile behind a modal consent notice, `aria-modal="true"`, several
+ * times as long as the profile, which is the whole of the page's content.
+ */
+export const profileBehindLongNotice = profileBehindSignUp(false).replace(
+  "</body>",
+  `<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${Array.from({ length: 8 }, () => longPrompt).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<button>Accept all</button></div></body>`
+)
+
+/**
  * An article a reader sees whole, beside a modal sign-up dialog, that keeps
  * an inactive gallery slide marked `aria-hidden="true"` whose caption is
  * longer than the article's own text.
@@ -491,6 +502,23 @@ ${
 }
 <footer><a href="/stores">Find a store</a> <a href="/returns">Returns and exchanges</a> Long Bench, makers' tools and goods</footer>
 <div role="dialog" aria-modal="true"><h2>Join Long Bench</h2><p>Sign up for early sales.</p><button>Sign up</button></div>
+</body></html>`
+
+/** The profile with its background and its sign-up dialog side by side inside the page's `<main>`. */
+export const profileBehindSignUpInMain = profileBehindSignUp(true)
+  .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
+  .replace("</main></div>", "</section></div>")
+  .replace("</body>", "</main></body>")
+
+/**
+ * A page that shows only its menu and a modal `alertdialog`, `aria-modal="true"`, that says the reader's session
+ * has ended, with nothing behind it.
+ */
+export const menuUnderSignInWall = `<!DOCTYPE html><html><head><title>Starboard</title></head><body>
+<nav>${profileMenu.map((item) => `<a href="/${item.toLowerCase()}">${item}</a>`).join(" ")}</nav>
+<div role="alertdialog" aria-modal="true"><h2>Your session has ended</h2>
+<p>Sign in again to keep reading. Your drafts and your saved posts are kept for you until you come back.</p>
+<button>Sign in</button></div>
 </body></html>`
 
 /**
