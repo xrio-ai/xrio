@@ -653,15 +653,72 @@ ${open}${legalNotices.map((notice) => `<p>${notice}</p>`).join("\n")}${close}
 </body></html>`
 
 /**
- * A store's front page of two product grids, and a cookie notice that an
- * inline style fixes over the page, with no dialog's role:
- * the notice's paragraphs, which Readability takes for the main content, are
- * less than 1,000 characters but more than a quarter of what the page shows.
+ * A store's front page whose `<main>` holds two product grids under a
+ * heading, and a cookie notice outside it, with no dialog's role, that an
+ * inline style fixes over the page: the notice's paragraphs, which
+ * Readability takes for the main content, are less than 1,000 characters but
+ * more than a quarter of what the page shows. With `hiddenGrids`, the page
+ * marks the grids `aria-hidden="true"`, which leaves them out of what it
+ * shows, so the notice is more than half of it.
  */
-export const tilesUnderFixedNotice = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+export const tilesUnderNotice = (hiddenGrids: boolean) => {
+  const grid = (names: ReadonlyArray<string>, from: number) =>
+    `<ul${hiddenGrids ? ` aria-hidden="true"` : ""}>${
+      names.map((name, index) => productTile(name, index + from)).join("\n")
+    }</ul>`
+  return `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
-<main><ul>${products.map(productTile).join("\n")}</ul>
-<ul>${products.toReversed().map((name, index) => productTile(name, index + 20)).join("\n")}</ul></main>
+<main><h2>Picked for you</h2>${grid(products, 0)}
+${grid(products.toReversed(), 20)}</main>
 <div class="consent" style="display: block; position: fixed; bottom: 0; z-index: 1000">
 ${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div>
+</body></html>`
+}
+
+const archive = `<nav>${
+  Array.from({ length: 40 }, (_, index) => `<a href="/archive/${index}">Archive entry number ${index + 1}</a>`).join(
+    " "
+  )
+}</nav>`
+
+/**
+ * A guide inside `open` and `close`, beside an archive of links with more
+ * text than the guide, as a documentation site's navigation tree is.
+ */
+export const guideBesideLongerArchive = (open: string, close: string) =>
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+${archive}
+${open}<h1>Reading a tide table</h1>
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}${close}
+</body></html>`
+
+/**
+ * A short article whose own footer, with the `contentinfo` role, is an
+ * author's note longer than the article, beside an archive of links.
+ */
+export const articleWithLongOwnFooter = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+${archive}
+<article><h1>Low water</h1>
+${paragraph("The tide went out further than anyone remembered.")}
+<footer role="contentinfo">
+${paragraph("The author has walked this coast for thirty years, and writes about it every week.")}
+${paragraph("Letters to the author are answered in the column, though not all of them.")}
+</footer></article>
+</body></html>`
+
+/**
+ * A post's paragraphs in a wrapper whose class names the footer it keeps in
+ * view, beside a short menu, and an archive of links in `<noscript>`, longer
+ * than the post, that a browser running the page's scripts does not show.
+ */
+export const postBesideHiddenArchive = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/about">About</a></nav>
+<div class="post-body has-sticky-footer">
+${paragraph("The tide came in slowly over the flats.")}
+${paragraph("By evening the water had reached the dunes.")}
+${paragraph("At night it turned again, and the flats came back.")}
+</div>
+<noscript>${archive}${archive}</noscript>
 </body></html>`

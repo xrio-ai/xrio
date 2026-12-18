@@ -888,31 +888,72 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("gives the whole page when Readability's pick is a notice fixed over the page, as dialog", () =>
+  it.effect("gives the whole page when Readability's pick is outside the main region the page marks, as outsideMain", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.tilesUnderFixedNotice, ["markdown", "text"], { mode }))
-        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        // With the grids marked aria-hidden too, the notice is more than half of what the page shows.
+        for (const hiddenGrids of [false, true]) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.tilesUnderNotice(hiddenGrids), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["outsideMain"], `${mode} ${hiddenGrids}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], "Picked for you", `${mode} ${hiddenGrids} ${format}`)
+          }
+        }
         for (const format of ["markdown", "text"] as const) {
+          const rendered = yield* render(Pages.tilesUnderNotice(false), [format], { mode })
           for (const expected of ["Canvas tote bag", "Pewter compass"]) {
-            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+            assert.include(rendered[format], expected, `${mode} ${format}`)
           }
         }
       }
     }))
 
-  it.effect("keeps an article inside a wrapper of the whole page that names a footer or is fixed over it", () =>
+  it.effect("keeps a guide in the main region the page marks, fixed in place or named after a footer", () =>
     Effect.gen(function*() {
-      const wrappers = [
-        `<div class="page has-sticky-footer">`,
-        `<div style="position: fixed; inset: 0; overflow: auto">`
-      ]
+      const regions = [
+        [`<main style="position: fixed; inset: 64px 0 0 280px; overflow: auto">`, "</main>"],
+        [`<main class="main-content has-sticky-footer">`, "</main>"],
+        [`<div class="main-content has-sticky-footer"><article>`, "</article></div>"]
+      ] as const
       for (const mode of ["http", "headless"] as const) {
-        for (const wrapper of wrappers) {
-          const page = Pages.article.replace("<body>", `<body>${wrapper}`).replace("</body>", "</div></body>")
-          const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
-          assert.deepStrictEqual(rendered.outcomes, ["found"], `${mode} ${wrapper}`)
+        for (const [open, close] of regions) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.guideBesideLongerArchive(open, close), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${mode} ${open}`)
+          assert.notInclude(rendered.value.text, "Archive entry number", `${mode} ${open}`)
         }
+      }
+    }))
+
+  it.effect("keeps an article whose own footer, with the contentinfo role, is longer than the article", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleWithLongOwnFooter, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.include(rendered.value.text, "The author has walked this coast", mode)
+        assert.notInclude(rendered.value.text, "Archive entry number", mode)
+      }
+    }))
+
+  it.effect("weighs a part against what the page shows, not the text a <noscript> holds after its scripts ran", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(
+        render(Pages.postBesideHiddenArchive, ["text"], { mode: "headless" })
+      )
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      assert.notInclude(rendered.value.text, "Archive entry number")
+    }))
+
+  it.effect("keeps an article inside a wrapper of the whole page that names a footer", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const page = Pages.article.replace("<body>", `<body><div class="page has-sticky-footer">`)
+          .replace("</body>", "</div></body>")
+        const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
       }
     }))
 
