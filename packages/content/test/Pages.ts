@@ -444,21 +444,30 @@ const shopShelves = [
     "Cast iron skillet, ten inch",
     "Walnut cutting board",
     "Enamel kettle in sage",
-    "Linen tea towels, set of three"
+    "Linen tea towels, set of three",
+    "Stoneware mixing bowls",
+    "Copper measuring cups",
+    "Olive wood spoons, pair"
   ],
   [
     "Garden",
     "Galvanized watering can",
     "Cedar raised bed kit",
     "Pruning shears with holster",
-    "Seed starting trays, set of six"
+    "Seed starting trays, set of six",
+    "Canvas kneeling pad",
+    "Ash handled hand trowel",
+    "Jute twine on a spool"
   ],
   [
     "Workshop",
     "Japanese pull saw",
     "Brass marking gauge",
     "Block plane, low angle",
-    "Bench hook in maple, left or right"
+    "Bench hook in maple",
+    "Set of four bench chisels",
+    "Card scraper in a case",
+    "Waxed canvas tool roll"
   ]
 ]
 
