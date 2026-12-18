@@ -247,19 +247,27 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   return hiddenLength > rest ? behind : noElements
 }
 
-// Wraps each piece of a shown dialog's text, of the page's footer's, or of its
-// main region's, in a `<span>` with these marks, so that the main content
-// shows which of its text came from where, and none that only repeats it.
+// Wraps each piece of a shown dialog's text, or of the page's footer's, in a
+// `<span>` with these marks, so that the main content shows which of its text
+// came from a dialog or the footer, and none that only repeats it.
 // Readability moves text into new paragraphs, puts a paragraph in place of a
 // block that holds only it, and may read the page again from what linkedom
 // writes, so neither an element of the dialog's nor a text node itself need
 // reach the content; a `<span>` is moved with its text, and its attributes
-// are written and read again with it. A text in more than one is wrapped
-// once, with each mark.
+// are written and read again with it. A text both in a dialog and in the
+// footer is wrapped once, with both marks.
 const dialogTextMark = "data-xrio-dialog-text"
 const footerTextMark = "data-xrio-footer-text"
-const mainTextMark = "data-xrio-main-text"
-const textMarks = [dialogTextMark, footerTextMark, mainTextMark]
+const textMarks = [dialogTextMark, footerTextMark]
+
+// Marks each element of the page's main regions, so that the main content
+// shows which of its text came from them. A mark on every element, rather
+// than a `<span>` around every text, leaves the tree Readability scores as
+// it was, as no span around a dialog's or a footer's text does, which only a
+// few pages have, for the main regions many pages have: Readability carries
+// an element's attributes when it changes its tag, and the paragraphs it
+// makes of an element's text stay inside that element.
+const mainMark = "data-xrio-main"
 
 /** Whether an element is a `<span>` that `markText` wrapped a text in. */
 const isTextMark = (element: Element | null): element is Element =>
@@ -441,8 +449,8 @@ const markText = (document: Document, parts: ReadonlyArray<Element>, mark: strin
 /**
  * Marks the text of every dialog a reader sees in `document` with
  * `dialogTextMark`, the text of the page's footer (`isPageFooter`) with
- * `footerTextMark`, and the text of its main regions (`mainRegionsOf`) with
- * `mainTextMark`, each read as the page is now. Returns whether the page has
+ * `footerTextMark`, and every element of its main regions (`mainRegionsOf`)
+ * with `mainMark`, each read as the page is now. Returns whether the page has
  * a main region.
  */
 const markParts = (document: Document): boolean => {
@@ -455,11 +463,13 @@ const markParts = (document: Document): boolean => {
     elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element)),
     footerTextMark
   )
-  markText(document, mains, mainTextMark)
+  for (const element of mains.flatMap((main) => [main, ...main.querySelectorAll("*")])) {
+    element.setAttribute(mainMark, "")
+  }
   return mains.length > 0
 }
 
-/** Where most of a main content's text came from, by the marks `markParts` gave it. */
+/** Where most of a main content's text came from, by the marks `markParts` gave the page. */
 interface Shares {
   readonly mostlyDialog: boolean
   readonly mostlyFooter: boolean
@@ -469,9 +479,10 @@ interface Shares {
 /**
  * Whether more than half of the text of `content` came from dialogs, whether
  * more than half came from the page's footer, and whether more than half came
- * from outside its main regions, by the spans `markText` wrapped it in, each
- * text node counted once by its own length; then puts each such span's text
- * back in its place.
+ * from outside its main regions, by the spans `markText` wrapped it in and
+ * the elements `markParts` marked, each text node counted once by its own
+ * length; then puts each such span's text back in its place, and takes the
+ * marks off.
  */
 const sharesOf = (content: Element): Shares => {
   let total = 0
@@ -484,8 +495,9 @@ const sharesOf = (content: Element): Shares => {
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
     if (node.parentElement?.hasAttribute(footerTextMark) === true) fromFooter += length
-    if (node.parentElement?.hasAttribute(mainTextMark) === true) fromMain += length
+    if (node.parentElement?.closest(`[${mainMark}]`) != null) fromMain += length
   }
+  for (const element of [content, ...content.querySelectorAll(`[${mainMark}]`)]) element.removeAttribute(mainMark)
   for (const span of content.querySelectorAll(textMarks.map((mark) => `[${mark}]`).join(", "))) {
     span.replaceWith(...childrenOf(span))
   }
