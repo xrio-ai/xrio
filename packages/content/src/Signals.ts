@@ -165,8 +165,8 @@ export const PageSignals = Schema.Struct({
    * page's own, as in "Example: Log In or Sign Up") or the title's ends,
    * starts or ends with words for signing in. Those are "log in", "sign in",
    * "log on" or "sign on", apart, with a hyphen or run together, as "Login"
-   * or "Sign-In", and their common translations, as "登录", "ログイン",
-   * "로그인", "Anmelden", "Connexion", "Iniciar sesión" or "Войти". Each
+   * or "Sign-In", the hyphen ASCII's or a typographic one, and their
+   * common translations, as "登录", "ログイン", "로그인", "Anmelden", "Connexion", "Iniciar sesión" or "Войти". Each
    * stands as a word of its own, with no letter or digit beside it, but for
    * the Chinese, Japanese and Korean ones, which may have letters beside
    * them: Chinese and Japanese set no space between words, and Korean joins
@@ -693,11 +693,12 @@ const titleSeparatorOrColon = new RegExp(`${titleSeparator.source}|:\\s*`, "u")
 
 // Words for signing in, as a title written in lower case says them: in
 // English, "log in", "sign in", "log on" and "sign on", apart, with a hyphen
-// or run together; and common translations. Each is a word of its own, with
+// or run together, the hyphen ASCII's or the typographic one, U+2010, as which
+// `statedTextOf` reads a nonbreaking one, U+2011; and common translations. Each is a word of its own, with
 // no letter or digit beside it. A general list in several languages, which
 // names no site.
 const signInWords = [
-  "(?:log|sign)[- ]?(?:in|on)",
+  "(?:log|sign)[-\u2010 ]?(?:in|on)",
   "anmelden",
   "connexion",
   "se connecter",

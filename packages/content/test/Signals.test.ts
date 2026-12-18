@@ -587,6 +587,9 @@ describe("Content.inspect", () => {
           "Sign in - Example",
           "Example Login",
           "Example | Sign-In",
+          // A typographic hyphen, and a nonbreaking one.
+          "Example | Sign\u2010In",
+          "Acme: Sign\u2011in",
           "Log on.",
           "Example — Iniciar sesión",
           "Example - Zaloguj się",

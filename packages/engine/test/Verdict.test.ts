@@ -178,9 +178,11 @@ const AnyAddress = Schema.Struct({
   fragment: AnyFragment
 })
 
-// How a site may write the address of the same page anew: its scheme, `www.`, a trailing slash, a query and a fragment.
+// How a site may write the address of the same page anew: its scheme, a port either scheme takes by default, `www.`,
+// a trailing slash, a query and a fragment.
 const AnyWriting = Schema.Struct({
   scheme: Schema.Literals(["http", "https"]),
+  port: Schema.Literals(["", ":80", ":443"]),
   www: Schema.Boolean,
   slash: Schema.Boolean,
   query: Schema.Literals(["", "?ref=x", "?next=%2Fa", "?utm_source=mail&lang=en"]),
@@ -583,6 +585,11 @@ describe("judge", () => {
     // Sent to its secure or canonical address, with a trailing slash, a query or a fragment of the site's: the page
     // asked for, however much it reads as a sign-in page.
     assert.strictEqual(pageAt("https://www.example.com/a/?ref=x#top", "http://example.com/a", 200, signInPage), "ok")
+    // So too an upgrade to HTTPS from an address that names HTTPS's port.
+    assert.strictEqual(
+      pageAt("https://portal.example/account", "http://portal.example:443/account", 200, signInPage),
+      "ok"
+    )
     // A sign-in page asked for, and led on to its next step.
     for (
       const [address, from] of [
@@ -626,7 +633,7 @@ describe("judge", () => {
     assert.strictEqual(toSignIn(false, false), "blocked")
   })
 
-  it("keeps a short home page with a sign-in box in its header the site's own, whatever its query holds", () => {
+  it("keeps a short home page with a sign-in box in its header the site's own, whatever place its query names", () => {
     // A club's old page redirected to its home page of 48 words and six links, whose header holds a sign-in box,
     // with a query whose value holds a slash, as a time zone or a campaign does.
     for (
@@ -676,11 +683,13 @@ describe("judge", () => {
   )
 
   it.prop(
-    "never reads a sign-in page as one the site sent its visitor to when only the scheme, `www.`, a trailing slash, the query or the fragment changed",
+    "never reads a sign-in page as one the site sent its visitor to when only the scheme, a default port, `www.`, a trailing slash, the query or the fragment changed",
     [Schema.Literals(["", "a", "company/acme", "accounts/sign-in"]), AnyWriting, AnyWriting],
     ([path, from, to]) => {
-      const written = ({ fragment, query, scheme, slash, www }: typeof AnyWriting.Type) =>
-        `${scheme}://${www ? "www." : ""}example.com/${path}${slash && path !== "" ? "/" : ""}${query}${fragment}`
+      const written = ({ fragment, port, query, scheme, slash, www }: typeof AnyWriting.Type) =>
+        `${scheme}://${www ? "www." : ""}example.com${port}/${path}${
+          slash && path !== "" ? "/" : ""
+        }${query}${fragment}`
       const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
       assert.strictEqual(pageAt(written(to), written(from), 200, signInPage), "ok", written(to))
     }

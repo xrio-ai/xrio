@@ -274,15 +274,22 @@ const addressNamesSignIn = (address: string): boolean => {
   return url.hostname.split(".").some(namesSignIn) || segments.some(namesSignIn)
 }
 
+// The ports HTTP and HTTPS take by default, which an address may also name, as `http://example.com:443/` does.
+const defaultPorts: ReadonlySet<string> = new Set(["", "80", "443"])
+
 /**
  * Where `address` leads, without what does not move a page: its scheme, a
- * leading `www.`, a trailing slash, its query and its fragment. A site that
- * sends a page to its own address written so, as to its secure or canonical
- * form or with a query of its own added, shows the page asked for.
+ * port either scheme takes by default, a leading `www.`, a trailing slash,
+ * its query and its fragment. A site that sends a page to its own address
+ * written so, as to its secure or canonical form, from
+ * `http://example.com:443/` too, or with a query of its own added, shows the
+ * page asked for.
  */
 const placeOf = (address: string): string => {
   const url = URL.parse(address)
-  return url === null ? address : `${url.host.replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}`
+  if (url === null) return address
+  const port = defaultPorts.has(url.port) ? "" : `:${url.port}`
+  return `${url.hostname.replace(/^www\./, "")}${port}${url.pathname.replace(/\/+$/, "")}`
 }
 
 /**
@@ -521,9 +528,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  * the page asked for all the same; on any host; and all of these hold:
  *
  * - It is at another place than the one asked for, the two compared without
- *   their schemes, a leading `www.`, a trailing slash, their queries and
- *   their fragments, so that a page sent on to its secure or canonical
- *   address, or with a query added, is no such page.
+ *   their schemes, a port 80 or 443, a leading `www.`, a trailing slash,
+ *   their queries and their fragments, so that a page sent on to its secure
+ *   or canonical address, or with a query added, is no such page.
  * - The address asked for names no sign-in page itself, by the words below,
  *   so that a sign-in page asked for and led on to its next step, as
  *   `/login` to `/login/?next=/`, stays the site's own.
@@ -540,9 +547,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   asks for credentials in its own way.
  *
  * A content page with a sign-in box in its header, titled with the site's
- * name, at an address that names no sign-in, is the site's own, wherever the
- * site led the page asked for, whatever its query holds, however short and
- * however few its links. Its limits: a page only members may read, whose
+ * name, at an address that names no sign-in, is the site's own by this
+ * rule, which reads no query, wherever the site led the page asked for,
+ * however short and however few its links. Its limits: a page only members may read, whose
  * site sends every visitor to sign in, is read as a block too, and so tried again in another
  * Session; a site's own page that the site leads on to, at an address or
  * under a title that names signing in, as a help page titled "Login
@@ -552,10 +559,12 @@ const blockOf = (attempt: Loaded): Verdict => {
  * no words above, as `/account` titled with the site's name alone, or
  * `/session/new?return_to=%2Facme`, however little else it shows, is not;
  * and a sign-in page inside a frame that fills the page isn't read as a
- * redirect to sign-in: the frame is read as the Fetcher reads such a frame,
- * led on from its own address (`Attempt`'s `askedFor`), so a site that
- * redirects the page asked for to a portal whose frame loads its sign-in
- * page directly is not read so.
+ * redirect to sign-in when the frame loads it directly: the frame is read
+ * as the Fetcher reads such a frame, led on from its own address
+ * (`Attempt`'s `askedFor`), so a site that redirects the page asked for to
+ * a portal whose frame loads its sign-in page at the frame's own address is
+ * not read so, while a frame whose own address the site led on to its
+ * sign-in page is.
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no
