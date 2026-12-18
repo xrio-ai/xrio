@@ -697,6 +697,29 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, and not folded away", () =>
+    Effect.gen(function*() {
+      const notice = "<h4>Click the button below to continue.</h4><form><button>OK</button></form>"
+      // Shown only by a browser that runs no scripts, as `http` Mode reads the page.
+      const inNoscript = Pages.continueNotice("", "OK").replace("<h4></h4>", `<noscript>${notice}</noscript>`)
+      assert.isTrue((yield* inspect(inNoscript, "http")).asksToContinue, "http")
+      assert.isFalse((yield* inspect(inNoscript, "headless")).asksToContinue, "headless")
+      // A script of 6 MiB, which Markdown and text leave out before they measure the page.
+      const weighty = Pages.continueNotice("Click the button below to continue.", "OK").replace(
+        "</head>",
+        `<script>var data = "${"x".repeat(6 * 1024 * 1024)}"</script></head>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(weighty, mode)).asksToContinue, mode)
+      }
+      // Folded in a closed <details>, which a reader opens, as the main content's length leaves it out.
+      const folded = Pages.continueNotice("", "OK").replace(
+        "<h4></h4>",
+        "<h4>Order help</h4><details><summary>Paying by card</summary><p>Click the button below to continue.</p></details>"
+      )
+      assert.isFalse((yield* inspect(folded)).asksToContinue)
+    }))
+
   it.effect.prop(
     "reads a request to click a button to continue in any letter case and in common languages, and never a link to read on",
     [
@@ -738,6 +761,12 @@ describe("Content.inspect", () => {
         "Seguir leyendo",
         "Haga clic aqu\u00ed para continuar leyendo.",
         "Cliquez ici pour continuer la lecture.",
+        "Click the button below to continue reading.",
+        "Click the button below to download your invoice.",
+        "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
+        "Appuyez et maintenez le bouton pour continuer.",
+        "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
+        "To continue, press and hold the button.",
         "\u7ee7\u7eed\u9605\u8bfb",
         "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
         "Your order is on its way."

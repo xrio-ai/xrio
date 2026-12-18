@@ -11,6 +11,7 @@ import {
   type MainContent,
   mainContentOf,
   modalTextLengthOf,
+  notContentBecause,
   removedHeadingOf,
   shownTextLengthOf
 } from "./MainContent.ts"
@@ -275,9 +276,8 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  */
 const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
-  if (main.fromDialog) return wholePage("dialog")
-  if (main.fromFooter) return wholePage("footer")
-  if (main.outsideMain) return wholePage("outsideMain")
+  const notContent = notContentBecause(main)
+  if (notContent !== undefined) return wholePage(notContent)
   const length = shownTextLengthOf(main.element)
   if (
     length < leastMainContentCharacters &&
@@ -478,26 +478,24 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * as its Formats parse it, read as `mode` reads it, left as it is: found as
  * `renderPage` finds it, in a cleaned copy, before Markdown and text give the
  * whole page for a sliver of it (`leastMainContentCharacters`). None when the
- * search finds none, or finds what `coverOf` does not take for the page's
- * content, mostly a dialog's text, the page's footer's, or outside the main
- * region the page marks; and none for a page too large or too deep to search
- * (`largestPageForMainContent`, measured here on the HTML as it came, and
- * `deepestPageForMainContent`), or whose search fails, which leaves its
- * signals as they are.
+ * search finds none, or finds what they do not take for the page's content
+ * (`notContentBecause`); for a page too large or too deep to search, cleaned
+ * (`largestPageForMainContent`, `deepestPageForMainContent`); and for one
+ * whose search fails, which leaves its signals as they are.
  */
-const mainContentFoundIn = (document: Document, source: Source, pageUrl: URL, mode: ResolvedMode) => {
-  if (source.html.length > largestPageForMainContent || deeperThan(document, deepestPageForMainContent)) {
-    return undefined
-  }
+const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode) => {
   const scriptsRan = mode !== "http"
   const found = Option.liftThrowable(() => {
     const copy = document.cloneNode(true)
     if (!isDocument(copy)) return undefined
     const baseElement = baseOf(copy, { scripting: scriptsRan })
     const base = baseUrlOf(baseElement, pageUrl)
-    if (!clean(copy, base, baseElement, maxFormatsLength)) return undefined
+    if (!clean(copy, base, baseElement, maxFormatsLength) || deeperThan(copy, deepestPageForMainContent)) {
+      return undefined
+    }
+    if (serializeWithin(copy, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
     const main = mainContentOf(copy, base, { scriptsRan })
-    return main === undefined || main.fromDialog || main.fromFooter || main.outsideMain ? undefined : main.element
+    return main === undefined || notContentBecause(main) !== undefined ? undefined : main.element
   })()
   return Option.getOrUndefined(found)
 }
@@ -545,8 +543,10 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
   // The signals read the page's shown text as one string, normalized, which
   // a page within the bound can make longer than JavaScript holds: a single
   // character can normalize to 18.
-  const mainContent = () =>
-    formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, source, pageUrl, mode)
+  const mainContent = {
+    showsNoscript: mode === "http",
+    find: () => formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, pageUrl, mode)
+  }
   const signals = yield* Effect.try({ try: () => signalsOf(document, mainContent), catch: madeTooLong("verdictText") })
   const inspected: InspectedPage = { signals, parsed: formatsParse }
   return inspected
