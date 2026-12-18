@@ -1024,3 +1024,322 @@ export const articleWithBasketDrawer = shopPage(
         .repeat(12)
     }</article>`
 )
+
+/** The titles of the items each listing below lists, the long one first. */
+export const listedTitles = [
+  "A month of tide readings from the north jetty",
+  "Which gauge for a small harbor?",
+  "Moorings lost in the November storm",
+  "Kelp counts are up this year",
+  "Ferry timetable changes in spring",
+  "Selling a used sounding line"
+]
+
+/**
+ * The shape of a listing, as sites build theirs: the element that holds the
+ * items and the element of each item, with its class.
+ */
+export interface ListingShape {
+  readonly name: string
+  readonly open: string
+  readonly close: string
+  readonly item: string
+  readonly itemClass: string
+  /** What goes between two items, as the rule a feed draws between its posts. */
+  readonly between: string
+}
+
+export const listingShapes: ReadonlyArray<ListingShape> = [
+  // A feed of posts, each an article, with a rule between them.
+  { name: "feed", open: `<div class="feed">`, close: "</div>", item: "article", itemClass: "post", between: "<hr>" },
+  // A forum board's threads, as rows of a table.
+  {
+    name: "board",
+    open: `<table class="topics"><tbody>`,
+    close: "</tbody></table>",
+    item: "tr",
+    itemClass: "topic",
+    between: ""
+  },
+  // A site's search results, as an ordered list.
+  { name: "search", open: `<ol class="results">`, close: "</ol>", item: "li", itemClass: "result", between: "" },
+  // A store's grid of products.
+  { name: "grid", open: `<ul class="grid">`, close: "</ul>", item: "li", itemClass: "card", between: "" }
+]
+
+/**
+ * The text a listed item shows below its title: four paragraphs for the
+ * first, or three when it is `shortened`, and one for the others.
+ */
+const listedText = (title: string, index: number, shortened: boolean) =>
+  index === 0
+    ? [
+      paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
+      paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
+      paragraph("Wind from the west, held for two days or more, raised every reading I took."),
+      paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
+    ].slice(0, shortened ? 3 : 4).join("")
+    : paragraph(`A short note on ${title.toLowerCase()}.`)
+
+/** How a listing's items are drawn, beside the listing's shape. */
+export interface ListingOptions {
+  /**
+   * Each item one link around its whole card, with its title in a heading or
+   * a styled `<div>`, or written in the link itself, before the card's blocks.
+   */
+  readonly cardLink?: "heading" | "div" | "text"
+  /**
+   * What a card that is one link shows before its title: a badge naming its
+   * section, its byline, or a byline longer than its title.
+   */
+  readonly beforeTitle?: "badge" | "byline" | "longByline" | undefined
+  /** Each item's text but the first's a preview in a `<div class="summary">`, longer than its title, not a paragraph. */
+  readonly summaries?: boolean
+  /** The advertisement among the items as a card that is one link on its own, with no element around it. */
+  readonly bareAdvert?: boolean
+  /** The items as the body's own children, with no element around them. */
+  readonly bare?: boolean
+  /** The items in two adjacent groups of three, as a feed that loads its later posts into an element of their own. */
+  readonly split?: boolean
+  /**
+   * Two more items of the same template in a box of their own beside the
+   * listing: an `<aside>`, a `<section>`, or a `<div>` marked as one by its
+   * role, `complementary`.
+   */
+  readonly recommended?: "aside" | "section" | "complementary"
+  /** A box of recommended posts between the second item and the third, a `<div>` whose role is `complementary`. */
+  readonly recommendedBetween?: boolean
+  /**
+   * The first item's text a paragraph shorter, too short to be taken for the
+   * page's main content, beside a directory of the site's departments that
+   * shows more than the listing.
+   */
+  readonly shortPickBesideDirectory?: boolean
+}
+
+/**
+ * What an item shows: its title as a link, a byline, its picture, its text
+ * in blocks of its own, nested as a feed's post body is, and on the last, a
+ * closed `<details>` of shipping notes written straight after its summary.
+ * The first item's picture is loaded lazily from its `data-original`, and
+ * its text ends in a tracking pixel in `<noscript>`, and a figure loaded
+ * lazily from its own `data-src`; the second item's picture is loaded lazily
+ * from its `data-src`, the third's is a thumbnail in a figure that links to
+ * the picture at full size, and the fourth's has its real picture in
+ * `<noscript>`. With `cardLink`, one link wraps the title,
+ * byline and text, as a clickable card does, with `beforeTitle` before the
+ * title.
+ */
+const listedCard = (title: string, index: number, options: ListingOptions) => {
+  const { beforeTitle, cardLink } = options
+  const picture = index === 0
+    ? `<img class="lazy" src="/images/blank.gif" data-original="/images/harbor.jpg" alt="The harbor at noon">`
+    : index === 1
+    ? `<img src="/images/blank.gif" data-src="/images/tides.jpg" class="lazy" alt="Tides at dawn">`
+    : index === 2
+    ? `<a href="/images/full/moorings.jpg"><figure><img src="/images/moorings.jpg" alt="Moorings after the storm"></figure></a>`
+    : index === 3
+    ? `<img src="/images/blank.gif" class="lazy" alt=""><noscript><img src="/images/kelp.jpg" alt="Kelp at low tide"></noscript>`
+    : ""
+  const details = index === listedTitles.length - 1
+    ? "<details><summary>Shipping</summary>Folded shipping notes for the sounding line.</details>"
+    : ""
+  const pixel = index === 0
+    ? `<noscript><img src="/images/pixel.gif" width="1" height="1" alt=""></noscript>` +
+      `<figure data-src="/images/sounding.jpg"><figcaption>A sounding line</figcaption></figure>`
+    : ""
+  const byline = `<span>by harbor_${index}, ${index + 2} hours ago</span>`
+  // As deep as a feed's post body sits, past the ancestors Readability credits a paragraph's score to.
+  const text = options.summaries === true && index > 0
+    ? `<div class="summary">${listedText(title, index, false).replace(/<\/?p>/g, "")}</div>`
+    : `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
+      listedText(title, index, options.shortPickBesideDirectory === true)
+    }</div></div></div></div>${pixel}`
+  if (cardLink === undefined) {
+    return `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+  }
+  const heading = cardLink === "heading"
+    ? `<h3>${title}</h3>`
+    : cardLink === "div"
+    ? `<div class="title">${title}</div>`
+    : title
+  const longByline = "<span>By Eleanor Morgan, coastal affairs correspondent for the harbor</span>"
+  const before = beforeTitle === "badge"
+    ? "<span>Local News</span>"
+    : beforeTitle === "byline"
+    ? byline
+    : beforeTitle === "longByline"
+    ? longByline
+    : ""
+  const after = beforeTitle === "byline" || beforeTitle === "longByline" ? "" : byline
+  return `<a href="/items/${index}">${before}${heading}${after}${text}</a>${picture}${details}`
+}
+
+const listedItem = (shape: ListingShape, title: string, index: number, options: ListingOptions) => {
+  const card = listedCard(title, index, options)
+  const cell = shape.item === "tr" ? `<td>${card}</td><td>${index * 3} replies</td>` : card
+  return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
+}
+
+/** An advertisement among a listing's items, a card that is one link, as a promoted post is. */
+const advertCard =
+  `<a href="https://ads.example/boats"><h4>Buy a boat today</h4><p>Sponsored. Hulls, sails and moorings, delivered.</p></a>`
+
+/** The description a listing shows above its items, as a community's or a board's. */
+export const listingDescription = "Tide pools: photos, counts and questions from the shore."
+
+/**
+ * What a listing holds beside its items: a sort menu and a description above
+ * them, and an advertisement among them.
+ */
+const listingExtras = (shape: ListingShape, bareAdvert: boolean) =>
+  shape.item === "tr"
+    ? {
+      above: `<tr class="sort"><td>Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></td></tr>` +
+        `<tr class="description"><td><div><div><div><p>${listingDescription}</p></div></div></div></td></tr>`,
+      advert: `<tr class="advert"><td>${advertCard}</td></tr>`
+    }
+    : {
+      above: `<div class="sort">Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></div>` +
+        `<div class="description"><div><div><div><p>${listingDescription}</p></div></div></div></div>`,
+      advert: bareAdvert ? advertCard : `<div class="advert">${advertCard}</div>`
+    }
+
+/** A line of the directory of departments beside a listing (`ListingOptions.shortPickBesideDirectory`). */
+export const departmentLine = "Department of harbor works, number 7: moorings, slipways and the north jetty's gauge."
+
+/** A directory of a site's departments, in plain lines, longer than a listing beside it. */
+const departmentDirectory = `<ul class="departments">${
+  Array.from({ length: 30 }, (_, index) => `<li>${departmentLine.replace("7", String(index))}</li>`).join("")
+}</ul>`
+
+/** The titles of the items a box beside the listing recommends (`ListingOptions.recommended`). */
+export const recommendedTitles = ["Recommended: rock pools of the north shore", "Recommended: a guide to limpets"]
+
+/**
+ * A listing page of `shape`, as a subreddit, a forum board, a search or a
+ * store shows one: a header with the page's heading, then the listing, a
+ * sort menu above its items and an advertisement among them, whose first
+ * item shows several paragraphs of its text and the others one, which
+ * Readability takes for the page's main content, and a footer. `options`
+ * say how its items are drawn (`ListingOptions`).
+ */
+export const listingWithLongItem = (shape: ListingShape, options: ListingOptions = {}) => {
+  const extras = listingExtras(shape, options.bareAdvert === true)
+  const between = options.recommendedBetween === true
+    ? `<div role="complementary" aria-label="Recommended"><h2>Recommended posts</h2><p><a href="/recommended/0">` +
+      `${recommendedTitles[0]}</a> A short preview of the rock pools along the north shore.</p></div>`
+    : ""
+  const drawn = listedTitles.map((title, index) =>
+    `${index === 2 ? `${between}${extras.advert}` : ""}${listedItem(shape, title, index, options)}`
+  )
+  const items = options.split === true
+    ? `<div class="batch">${drawn.slice(0, 3).join(shape.between)}</div><div class="batch">${
+      drawn.slice(3).join(shape.between)
+    }</div>`
+    : drawn.join(shape.between)
+  const listing = options.bare === true
+    ? items
+    : `<div class="page">${shape.open}${extras.above}\n${items}\n${shape.close}</div>`
+  const box = options.recommended === "complementary"
+    ? { open: `<div role="complementary" aria-label="Recommended">`, close: "</div>" }
+    : { open: `<${options.recommended}>`, close: `</${options.recommended}>` }
+  const recommended = options.recommended === undefined ?
+    "" :
+    `${box.open}<h2>Recommended</h2>${
+      recommendedTitles.map((title, index) => listedItem(shape, title, 10 + index, options)).join("")
+    }${box.close}`
+  const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
+  return `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
+${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
+<footer>Copyright Tidepools. <a href="/about">About</a></footer>
+</body></html>`
+}
+
+/**
+ * An article that holds lists of links of its own: the steps of a how-to,
+ * each a link with a line of text, but for one step that runs to several
+ * paragraphs, and a list of further reading after it.
+ */
+export const howToWithLinkedSteps = `<!DOCTYPE html><html><head><title>Reading a tide gauge</title></head><body>
+<nav><a href="/">Home</a> <a href="/guides">Guides</a></nav>
+<article><h1>Reading a tide gauge</h1>
+${paragraph("A tide gauge is simple to read once you know where to look.")}
+${paragraph("Most harbors keep one on the end of a pier, painted in tenths of a meter.")}
+<ol class="steps">${
+  ["Find the datum", "Note the time", "Read the staff", "Correct for waves", "Log the reading"].map((step, index) =>
+    `<li class="step"><a href="/steps/${index}">${step}</a>: ${
+      index === 2
+        ? `${paragraph("Read the staff at eye level, three times a minute apart.")}${
+          paragraph("Write down the middle one.")
+        }`
+        : "one step of the reading, done in order."
+    }</li>`
+  ).join("")
+}</ol>
+${paragraph("Keep the log dry, and keep it in one place.")}
+${paragraph("Compare your readings with the published tables at the end of each month.")}
+<h2>Further reading</h2>
+<ul class="links">${
+  ["Tides", "Datums", "Gauges", "Logs", "Waves"].map((name) => `<li class="link"><a href="/${name}">${name}</a></li>`)
+    .join("")
+}</ul>
+</article>
+<footer>Copyright Coastal Notes.</footer>
+</body></html>`
+
+/**
+ * An article laid out beside the page's other parts in alike blocks, as some
+ * sites build every page, each other block a list of stories elsewhere on the
+ * site. With `headingInBlock`, the article's block holds the page's heading;
+ * otherwise the heading is in the page's header, above the blocks. With
+ * `previews`, each story shows a sentence of its text, so that the stories
+ * together show more than the article.
+ */
+export const articleAmongAlikeBlocks = (headingInBlock: boolean, previews = false) =>
+  `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
+${headingInBlock ? "" : "<header><h1>How tides work</h1></header>"}
+<main><div class="layout">
+<div class="block lead">${headingInBlock ? "<h1>How tides work</h1>" : ""}${
+    paragraph("The Moon pulls on the oceans.")
+  }${paragraph("The Sun pulls too, about half as strongly.")}${paragraph("Local geography shapes every tide.")}${
+    paragraph("Storms add a surge on top.")
+  }<p>See <a href="/moon">the Moon</a>.</p></div>
+${
+    ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
+      `<div class="block"><h2>${name}</h2><ul>${
+        [1, 2, 3, 4, 5].map((index) =>
+          `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a>${
+            previews
+              ? ` <span>What the harbor master saw at dawn on the north jetty, and what the gulls did next.</span>`
+              : ""
+          }</li>`
+        ).join("")
+      }</ul></div>`
+    ).join("\n")
+  }
+</div></main></body></html>`
+
+/**
+ * A short notice that asks its visitor to click the button below it to
+ * continue, in the first of a row of alike cards, the others each a help
+ * topic with its links, as a shop's confirmation page lays them out:
+ * Readability takes the notice's card for the page's main content, and the
+ * cards are a listing whose items it is one of, which together run past a
+ * short notice's length.
+ */
+export const continueNoticeAmongHelpCards = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<main><div class="cards">
+<div class="card"><h3><a href="/orders/1042">Order 1042 is ready</a></h3>
+<p>Your order of a linen tote and two tea towels is packed and ready to leave our workshop today. Click the button
+below to continue.</p>
+<form action="/continue" method="post"><button>Continue</button></form></div>
+${
+  ["Returns", "Delivery", "Payments", "Your account", "Gift cards"].map((topic, index) =>
+    `<div class="card"><h3><a href="/help/${index}">${topic}</a></h3><ul>` +
+    `<li><a href="/help/${index}/start">Start with the basics of ${topic.toLowerCase()}</a></li>` +
+    `<li><a href="/help/${index}/more">Read the questions asked most</a></li></ul></div>`
+  ).join("\n")
+}
+</div></main></body></html>`

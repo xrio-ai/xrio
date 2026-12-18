@@ -5,6 +5,7 @@ import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import { mainContentOf } from "../src/MainContent.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -846,6 +847,203 @@ describe("Content.render, how deep a page is searched for its main content", () 
           assert.notInclude(searched.value[format], "Copyright", `${mode} ${format}`)
           assert.include(deeper.value[format], "How tides work", `${mode} ${format}`)
           assert.include(deeper.value[format], "Copyright", `${mode} ${format}`)
+        }
+      }
+    }))
+})
+
+// The listing's items as Markdown and text give them: each title a link to its item, under the page's heading.
+const assertListed = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
+  const { markdown = "", text = "" } = rendered
+  assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
+  Pages.listedTitles.forEach((title, index) => {
+    assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
+    assert.include(text, title, label)
+  })
+  // The listing's description, content of its own beside the items.
+  for (
+    const shown of [
+      "A short note on selling a used sounding line.",
+      "I logged the north jetty's gauge",
+      Pages.listingDescription
+    ]
+  ) {
+    assert.include(text, shown, label)
+  }
+  // The real pictures the first, second and fourth items load lazily, not their placeholders, and no tracking pixel.
+  assert.include(markdown, "![The harbor at noon](https://example.com/images/harbor.jpg)", label)
+  assert.include(markdown, "![Tides at dawn](https://example.com/images/tides.jpg)", label)
+  assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
+  assert.notInclude(markdown, "blank.gif", label)
+  assert.notInclude(markdown, "pixel.gif", label)
+  // The picture a figure loads lazily from its own attribute, and the full-size picture a thumbnail links to.
+  assert.include(markdown, "(https://example.com/images/sounding.jpg)", label)
+  assert.include(markdown, "](https://example.com/images/full/moorings.jpg)", label)
+  // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
+  for (const left of ["Copyright Tidepools", "Popular", "Sort by", "Buy a boat today", "Folded shipping notes"]) {
+    assert.notInclude(text, left, label)
+  }
+}
+
+describe("Content.render, a listing's page", () => {
+  it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.listingWithLongItem(shape), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          assertListed(rendered.value, label)
+        }
+      }
+    }))
+
+  it.effect("gives a listing whose items are each one link around a whole card as title links above their text", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          for (
+            const [cardLink, beforeTitle, summaries] of [
+              ["heading", undefined, false],
+              ["div", undefined, false],
+              ["div", "badge", false],
+              ["div", "byline", false],
+              ["div", "longByline", false],
+              ["div", undefined, true],
+              ["text", undefined, false]
+            ] as const
+          ) {
+            const about = `${label}, title in ${cardLink}${beforeTitle === undefined ? "" : ` after a ${beforeTitle}`}${
+              summaries ? ", with summaries" : ""
+            }`
+            const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink, beforeTitle, summaries }), [
+              "markdown",
+              "text"
+            ], { mode })
+            assertListed(rendered, about)
+            // No link's text runs on past its title into the card's byline and text, nor is a badge the link.
+            assert.notMatch(rendered.markdown ?? "", /\[[^\]]{100,}\]\(/, about)
+            assert.notInclude(rendered.markdown ?? "", "[Local News]", about)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives a listing whose items are the page's body's own children", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const page = Pages.listingWithLongItem(Pages.listingShapes[0]!, { bare: true })
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+        Pages.listedTitles.forEach((title, index) =>
+          assert.include(markdown, `[${title}](https://example.com/items/${index})`, mode)
+        )
+      }
+    }))
+
+  it.effect("gives a feed that draws its posts in two groups of three", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, { split: true }), [
+          "markdown",
+          "text"
+        ], { mode })
+        assertListed(rendered, mode)
+      }
+    }))
+
+  it.effect("leaves out items of the listing's template in a box of their own beside it", () =>
+    Effect.gen(function*() {
+      for (const box of ["aside", "section", "complementary", "between"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${box} in ${mode}`
+          const options = box === "between" ? { recommendedBetween: true } : { recommended: box }
+          const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, options), [
+            "markdown",
+            "text"
+          ], { mode })
+          assertListed(rendered, label)
+          for (const title of Pages.recommendedTitles) assert.notInclude(rendered.text ?? "", title, label)
+        }
+      }
+    }))
+
+  it.effect("leaves out an advertisement among the items that is one link around its card, with no element around it", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes.filter((each) => each.item !== "tr")) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const rendered = yield* render(Pages.listingWithLongItem(shape, { bareAdvert: true }), ["markdown", "text"], {
+            mode
+          })
+          assertListed(rendered, label)
+          assert.notInclude(rendered.text ?? "", "Buy a boat today", label)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page when the item Readability picks is too short to be taken, not the listing", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.listingWithLongItem(Pages.listingShapes[0]!, { shortPickBesideDirectory: true }), ["text"], {
+            mode
+          })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        const { text = "" } = rendered.value
+        assert.include(text, "Selling a used sounding line", mode)
+        assert.include(text, Pages.departmentLine.replace("7", "29"), mode)
+      }
+    }))
+
+  it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
+    for (const listings of [false, true]) {
+      const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
+      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings })
+      const text = main?.element.textContent ?? ""
+      assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
+      if (listings) assert.include(text, "Selling a used sounding line", "listings: true")
+      else assert.notInclude(text, "Selling a used sounding line", "listings: false")
+    }
+  })
+
+  it.effect("keeps an article that holds lists of links, a long step among its steps and its further reading", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.howToWithLinkedSteps, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        const { text = "" } = rendered.value
+        for (
+          const shown of [
+            "A tide gauge is simple to read",
+            "three times a minute apart",
+            "Log the reading",
+            "Keep the log dry"
+          ]
+        ) {
+          assert.include(text, shown, mode)
+        }
+        assert.notInclude(text, "Copyright Coastal Notes", mode)
+      }
+    }))
+
+  it.effect("keeps an article laid out in one of the alike blocks of a page, the others lists of stories", () =>
+    Effect.gen(function*() {
+      for (const [headingInBlock, previews] of [[true, false], [false, false], [false, true]] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${headingInBlock ? "heading in its block" : "heading above"}${
+            previews ? ", stories with previews," : ""
+          } in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.articleAmongAlikeBlocks(headingInBlock, previews), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          const { text = "" } = rendered.value
+          assert.include(text, "Storms add a surge on top.", label)
+          assert.notInclude(text, "A story about the coast", label)
         }
       }
     }))

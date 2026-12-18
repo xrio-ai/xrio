@@ -712,6 +712,13 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads a request to continue in a short notice that is one of a row of alike cards, not their listing", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(Pages.continueNoticeAmongHelpCards, mode)).asksToContinue, mode)
+      }
+    }))
+
   it.effect("reads no request to continue in a short main content that asks for none, a long one, or the page's frame alone", () =>
     Effect.gen(function*() {
       for (

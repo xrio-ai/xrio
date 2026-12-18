@@ -8,6 +8,8 @@ import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
+  leastMainContentCharacters,
+  leastMainContentShare,
   type MainContent,
   mainContentOf,
   modalTextLengthOf,
@@ -136,27 +138,6 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // as the page did. 128 is twice the depth of the deepest real page measured,
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
-
-// Readability's pick is taken for a page's main content only when it holds a
-// fair part of what the page shows. On a page that is no article, such as a
-// store's front page, a profile or a listing, it can pick a sliver: a
-// promotion, the links that skip to the content, one video's caption, from a
-// page of hundreds of products or posts. A pick shorter than this, in
-// characters of the text it shows, that is also less than this share of the
-// text the whole page shows (`shownTextLengthOf`, so that a menu the page
-// keeps hidden does not count, while what it hides from screen readers
-// behind a modal dialog, `behindModalOf`, does, and the modal dialogs shown
-// over it, `modalTextLengthOf`, do not, since the pick leaves them out as
-// well) gives the whole page instead, as a reader who asked for the page
-// would rather have all of it than a sliver. Measured on real pages of
-// every kind, articles, documentation, forums, products and
-// listings: no article, documentation page or forum thread measured had a
-// pick so small, while the listings and store pages that did had most of
-// their own content outside it. An article shorter than this on a page that
-// shows more than four times as much, such as a news brief under long link
-// lists, is read whole too.
-const leastMainContentCharacters = 1_000
-const leastMainContentShare = 0.25
 
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
 const wholePage = (
@@ -305,7 +286,10 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean
 ) {
-  return yield* Effect.try({ try: () => coverOf(mainContentOf(copy, base, { scriptsRan }), page), catch: unreadable })
+  return yield* Effect.try({
+    try: () => coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page),
+    catch: unreadable
+  })
     .pipe(
       Effect.catch((error) =>
         Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
@@ -483,9 +467,10 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * as its Formats parse it, read as `mode` reads it, left as it is, with the
  * heading they would put above it: found as `renderPage` finds it, in a
  * cleaned copy, before Markdown and text give the whole page for a sliver of
- * it (`leastMainContentCharacters`), but without what closed `<details>`
- * fold (`removeFolded`), in the copy searched and in the page the heading is
- * read from, so that both hold only what a reader sees. None when the search finds none, or
+ * it (`leastMainContentCharacters`), and Readability's pick even where they
+ * give the listing that pick is one item of, but without what closed
+ * `<details>` fold (`removeFolded`), in the copy searched and in the page the
+ * heading is read from, so that both hold only what a reader sees. None when the search finds none, or
  * finds what they do not take for the page's content (`notContentBecause`),
  * but for a pick that is mostly the page's frame (`frame`): a short notice
  * that a page puts in its header is what it asks of its visitor, though
@@ -516,7 +501,8 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
     removeFolded(page)
     removeTitles(page)
-    const main = mainContentOf(copy, base, { scriptsRan })
+    // Readability's pick, before a listing takes its place: the Verdict asks of it whether it is a short notice.
+    const main = mainContentOf(copy, base, { scriptsRan, listings: false })
     if (main === undefined) return undefined
     const notContent = notContentBecause(main)
     if (notContent !== undefined && notContent !== "frame") return undefined
