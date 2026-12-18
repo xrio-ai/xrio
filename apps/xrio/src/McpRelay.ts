@@ -482,9 +482,10 @@ const problemMessage = (problem: EngineGone | EngineRefused | AnswerTooLong | En
  * one that could not open it, its `notifications/initialized` refused
  * among the ways, gives each its refusal, and the next request tries again.
  * A session the client's own `initialize` opens meanwhile is the one kept,
- * and the reopening's is ended. Every `initialize` of the client's but its
- * first, which goes to the Engine just found, finds the Engine again first
- * too. The relay sends only to an Engine it has checked since it last found
+ * and the reopening's is ended. Every `initialize` of the client's, its first
+ * among them, finds the Engine again first too, since the Engine found when
+ * the relay started may have been replaced on its address before the client
+ * sent it. The relay sends only to an Engine it has checked since it last found
  * it, and holds it on only after a send to it that ended in one of the
  * transport's own answers to the message sent (`keepsAfterPost`,
  * `keepsAfterDelete`), and when a send ends interrupted once the relay has
@@ -501,18 +502,18 @@ const problemMessage = (problem: EngineGone | EngineRefused | AnswerTooLong | En
  * the time between a check and its use: the requests already sent on the
  * exchange with an Engine that was then replaced, up to `maxInFlight`,
  * reach the replacement before an answer that does not keep it tells the
- * relay; and an Engine replaced after the check `connect` made at the start
- * and before the client's first `initialize`, which goes to the Engine that
- * check found, gets that session. Whether a call not safe to run twice may
+ * relay. Whether a call not safe to run twice may
  * have run is read from the Engine that answered it: one that opened the
  * session may have run it, another cannot have. Once the relay has begun to
  * end, nothing more is sent: no reopening's message, no request again, and
- * no reconnect. A valid `notifications/cancelled` (`cancelledOf`) of a valid
- * request still in flight (`cancellableOf`), other than the `initialize`,
- * stops that request, aborting its `POST`, before the cancellation waits for
- * room among those in flight, and so before it is sent: each message goes on
- * a connection of its own, so the cancellation could otherwise reach the
- * Engine first. A reopening or a reconnect that the request began runs on in
+ * no reconnect; but a client's `initialize` whose finding began before the
+ * end is sent once that finding gives the Engine, as it would have been had
+ * it not waited for one. A valid `notifications/cancelled` (`cancelledOf`)
+ * of a valid request still in flight (`cancellableOf`), other than the
+ * `initialize`, stops that request, aborting its `POST`, before the
+ * cancellation waits for room among those in flight, and so before it is
+ * sent: each message goes on a connection of its own, so the cancellation
+ * could otherwise reach the Engine first. A reopening or a reconnect that the request began runs on in
  * a fiber of the relay's own, for the others that wait on it.
  *
  * When the Engine cannot be reached before a message is sent, it is found or
@@ -540,8 +541,6 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
   let connecting: Deferred.Deferred<Exchange, EngineGone | EngineRefused> | undefined
   // Set once the relay ends, so that nothing opens a session or is sent after its DELETE.
   let ended = false
-  // Whether the client's `initialize` to come is its first, sent to the Engine just found and checked.
-  let firstInitialize = true
   // How many sessions the client's own `initialize` has opened, so that a reopening the client overtook gives way.
   let clientOpenings = 0
   // The client's own `initialize` while it is answered, which the client's other messages wait for.
@@ -582,7 +581,7 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
   })
 
   // Holds `via` no more, if it still is held: the Engine it reaches may have stopped, and another taken its address,
-  // so the next message waits for a finding, the client's first `initialize` too, which makes none of its own.
+  // so the next message waits for a finding.
   const letGo = (via: Exchange) =>
     Effect.sync(() => {
       if (exchange === via) exchange = undefined
@@ -607,17 +606,11 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
     }
   )
 
-  // Sends `line`, and once more, to an Engine found or started again, when it could not be sent at all; gives the
-  // answer with the exchange it came by.
-  // Once the relay has begun to end it sends nothing more, here, the one place every message is sent from: no
-  // message not yet sent, none again to an Engine found again, and no Engine found again.
-  const post = Effect.fn("McpRelay.post")(
-    function*(line: string, headers: Record<string, string>, request: string | undefined) {
-      if (ended) return yield* new Ending()
-      // While a finding is under way, or after one failed, no Engine is held: this waits for that finding, or makes
-      // one, and sends only to the Engine it checked.
-      const tried = exchange ?? (yield* reconnect(undefined))
-      if (ended) return yield* new Ending()
+  // Sends `line` on `tried`, and once more, to an Engine found or started again, when it could not be sent at all;
+  // gives the answer with the exchange it came by. Once the relay has begun to end, it neither finds the Engine
+  // again nor sends the line again.
+  const postOn = Effect.fn("McpRelay.postOn")(
+    function*(tried: Exchange, line: string, headers: Record<string, string>, request: string | undefined) {
       return yield* sendOn(tried, line, headers, request).pipe(
         Effect.catchIf(
           (problem): problem is EngineGone => problem._tag === "EngineGone" && !problem.mayHaveArrived,
@@ -629,6 +622,20 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
             )
         )
       )
+    }
+  )
+
+  // Sends `line` to the Engine held, as `postOn` does.
+  // Once the relay has begun to end it sends nothing more, here, the place every message but a client's `initialize`
+  // is sent from: no message not yet sent, none again to an Engine found again, and no Engine found again.
+  const post = Effect.fn("McpRelay.post")(
+    function*(line: string, headers: Record<string, string>, request: string | undefined) {
+      if (ended) return yield* new Ending()
+      // While a finding is under way, or after one failed, no Engine is held: this waits for that finding, or makes
+      // one, and sends only to the Engine it checked.
+      const tried = exchange ?? (yield* reconnect(undefined))
+      if (ended) return yield* new Ending()
+      return yield* postOn(tried, line, headers, request)
     }
   )
 
@@ -759,16 +766,18 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
         if (initializing === done) initializing = undefined
         Deferred.doneUnsafe(done, Effect.void)
       })
-      // The first `initialize` goes to the Engine `connect` has just found and checked, unless a finding has begun
-      // since, or a send to that Engine has ended in an answer that does not keep it (`keepsAfterPost`), after which
-      // `post` waits for the finding, or makes one. A later one, a client that starts over, may come after that Engine
-      // was replaced by another on the same address and state directory, with nothing failed between: so the Engine is
-      // found again first, and checked, as for a reopening. Once the relay has begun to end, nothing is found again,
-      // and `post` refuses the line.
-      const found = firstInitialize || ended ? Effect.void : reconnect(exchange)
-      firstInitialize = false
+      // Each `initialize`, the first too, may come after the Engine last found was replaced by another on the same
+      // address and state directory, with nothing failed between, as by a command of a newer release that keeps the
+      // address: so the Engine is found again first, and checked, as for a reopening, and the line is sent on the
+      // Engine that finding gives, though the relay has begun to end since, as a message sent before the end would
+      // be: so that a client that writes its `initialize` and ends its standard input at once, as a script does, gets
+      // its answer, and the end ends its session. Once the relay has begun to end, nothing is found again, and
+      // `post` refuses the line.
       const request = requestOf(envelope)
-      const initialized = yield* found.pipe(Effect.andThen(post(line, {}, request)), Effect.onError(() => letThrough))
+      const sent = ended
+        ? post(line, {}, request)
+        : Effect.flatMap(reconnect(exchange), (found) => postOn(found, line, {}, request))
+      const initialized = yield* sent.pipe(Effect.onError(() => letThrough))
       const given = mcpSessionOf(initialized)
       if (given !== undefined) {
         // A client that starts over leaves no MCP session of its earlier one held.
@@ -883,7 +892,8 @@ export const make = Effect.fn("McpRelay.make")(function*(options: RelayOptions) 
     /** Fails once standard output cannot be written, so that the relay ends. */
     closed: Deferred.await(closed),
     /**
-     * Ends the relay: no session is opened after it; it waits up to
+     * Ends the relay: no session is opened after it, but by a client's
+     * `initialize` whose finding began before it; it waits up to
      * `endWaitMs` for the messages in flight, stops those still in flight,
      * and ends the session with a `DELETE`, a reopening's stopped among them,
      * all within one `deleteWaitMs`; a session set in the one turn of the

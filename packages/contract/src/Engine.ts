@@ -250,6 +250,28 @@ export const startWarningsOf = (lines: ReadonlyArray<string>): ReadonlyArray<str
 
 /** What the Engine says of itself, `GET /v1/engine`'s answer. */
 export const EngineDescription = Schema.Struct({
+  version: Schema.optionalKey(
+    described(
+      Schema.String,
+      "The release of xrio the Engine runs, as xrio --version gives it, so that a client can tell an Engine of another "
+        + "release from its own; absent from an Engine older than this field"
+    )
+  ),
+  startedByClient: Schema.optionalKey(
+    described(
+      Schema.Boolean,
+      "Whether a client started the Engine in the background, as xrio fetch does when none runs on its state "
+        + "directory, rather than xrio serve run by a person or a service, so that a client of another release may "
+        + "stop it and start its own; absent from an Engine older than this field"
+    )
+  ),
+  logLevel: Schema.optionalKey(
+    described(
+      Schema.String,
+      "The lowest level of the log lines the Engine writes, as xrio serve's --log-level names it, such as warn, so "
+        + "that one a client starts in its place writes the same; absent from an Engine older than this field"
+    )
+  ),
   browser: described(
     EngineBrowser,
     "The browser the Engine started first, its headless one, which the release check compares with"

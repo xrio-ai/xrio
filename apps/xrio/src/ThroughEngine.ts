@@ -8,9 +8,11 @@ import { configFlag } from "./ConfigFile.ts"
 import {
   EngineConnection,
   type EngineNotReached,
+  type EngineOfAnotherRelease,
   type SettingsDiffer,
   type SettingsRefused
 } from "./EngineConnection.ts"
+import * as EngineLines from "./EngineLines.ts"
 import { engineUnavailable, type Exit, exitCodeOf } from "./ExitCode.ts"
 import { failToStart, failWith, failWithBody, type WrittenErrorBody } from "./Output.ts"
 import {
@@ -116,7 +118,8 @@ export const settingsDifferLine = (error: SettingsDiffer, alsoInProcess: boolean
 
 /**
  * Ends `xrio` for why a connection gave no Engine, under `requestId`: no
- * Engine reached, with `engineUnavailable`; an Engine older than its state
+ * Engine reached, or one of another release not stopped, with
+ * `engineUnavailable`; an Engine older than its state
  * directory's database, with its `engine_outdated`; a setting no Engine can run with,
  * as an invalid request, saying why; and a running Engine whose settings are
  * not the command's, as an invalid request, saying to run `xrio stop` and try
@@ -124,12 +127,15 @@ export const settingsDifferLine = (error: SettingsDiffer, alsoInProcess: boolean
  * use `--in-process`.
  */
 export const failToConnect = (
-  error: EngineNotReached | EngineOutdated | SettingsDiffer | SettingsRefused,
+  error: EngineNotReached | EngineOfAnotherRelease | EngineOutdated | SettingsDiffer | SettingsRefused,
   requestId: string,
   json: boolean,
   alsoInProcess: boolean
 ) => {
   if (error._tag === "EngineNotReached") return failToStart(error.reason, requestId, json, engineUnavailable)
+  if (error._tag === "EngineOfAnotherRelease") {
+    return failToStart(EngineLines.anotherReleaseLine(error), requestId, json, engineUnavailable)
+  }
   if (error._tag === "EngineOutdated") return failWith(error, requestId, json)
   if (error._tag === "SettingsRefused") return failWith(new InvalidRequest({ message: error.message }), requestId, json)
   return failWith(new InvalidRequest({ message: settingsDifferLine(error, alsoInProcess) }), requestId, json)

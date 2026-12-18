@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, type Effect, type Option, Schema } from "effect"
+import { Context, type Effect, type Option, Schema, type Stdio } from "effect"
 import type { EngineOutdated } from "xrio-contract"
 import type { XrioClient } from "xrio-sdk/effect"
 import type { Reads } from "./Settings.ts"
@@ -38,6 +38,25 @@ export class SettingsDiffer extends Schema.TaggedError<SettingsDiffer>()("Settin
   }
 }
 
+/**
+ * The running Engine is of another release of `xrio` than the command's, and
+ * was not stopped for one of the command's release to start in its place,
+ * for the reason `why` gives: so that no command sends it requests it may
+ * refuse, as one that gives a field it does not know.
+ */
+export class EngineOfAnotherRelease extends Schema.TaggedError<EngineOfAnotherRelease>()("EngineOfAnotherRelease", {
+  /** The state directory it runs on, as the command's settings name it. */
+  stateDirectory: Schema.String,
+  /** The release it says it runs, none where it says none this `xrio` reads. */
+  theirs: Schema.optionalKey(Schema.String),
+  /** The command's own release. */
+  ours: Schema.String,
+  /** Why it was not stopped, as a clause. */
+  why: Schema.String,
+  /** Set where it is of a later release than the command's, which is then the one to start again. */
+  newer: Schema.optionalKey(Schema.Literal(true))
+}) {}
+
 /** A setting the command gives that no Engine can run with, as a browser that is not there: refused before any start. */
 export class SettingsRefused extends Schema.TaggedError<SettingsRefused>()("SettingsRefused", {
   reason: Schema.String
@@ -59,6 +78,7 @@ export class EngineConnection extends Context.Service<EngineConnection, {
     config: Option.Option<string>
   ) => Effect.Effect<
     XrioClient.XrioClient["Service"],
-    EngineNotReached | EngineOutdated | SettingsDiffer | SettingsRefused
+    EngineNotReached | EngineOfAnotherRelease | EngineOutdated | SettingsDiffer | SettingsRefused,
+    Stdio.Stdio
   >
 }>()("xrio/xrio/EngineConnection") {}

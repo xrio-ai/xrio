@@ -890,8 +890,11 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * Searcher, Mapper, Batcher, Crawler, Jobs, Playbooks, Session Pool and release
  * check's status (`EngineServices`), reads of jobs' results, parts' answers and
  * followers' events, sent as `sending` says (`RestHandlers.Sending`), its
- * default unless given, and the settings it runs with, `options.settings`,
- * and the warnings the Engine gave as it started of what it did not load,
+ * default unless given, the release of `xrio` it runs, `options.version`,
+ * whether a client started it, `options.startedByClient`, and the level of
+ * its log, `options.logLevel`, in
+ * `GET /v1/engine`'s answer to every request, and the settings it runs with,
+ * `options.settings`, and the warnings the Engine gave as it started of what it did not load,
  * `options.startWarnings`, in `GET /v1/engine`'s answer to a request
  * `fromThisMachine` admits, which gives every request it answers the build
  * `autoUpdate` made the default, as `options.lastAutoUpdate` reads it; its
@@ -904,6 +907,9 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
 export const routes = (
   options: Access & {
     readonly sending?: RestHandlers.Sending
+    readonly version?: string | undefined
+    readonly startedByClient?: boolean | undefined
+    readonly logLevel?: string | undefined
     readonly settings?: EngineSettings
     readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
     readonly startWarnings?: ReadonlyArray<string> | undefined
@@ -921,6 +927,9 @@ export const routes = (
           RestHandlers.layer({
             sending: options.sending,
             describing: {
+              version: options.version,
+              startedByClient: options.startedByClient,
+              logLevel: options.logLevel,
               settings: options.settings,
               showsSettings: fromThisMachine(options),
               lastAutoUpdate: options.lastAutoUpdate,
@@ -1142,6 +1151,12 @@ export type ServerOptions = Access & {
   readonly port: number
   /** How reads of jobs' results, parts' answers and followers' events, are sent, `RestHandlers.layer`'s default unless given. */
   readonly sending?: RestHandlers.Sending
+  /** The release of `xrio` the Engine runs (`Version.version`), for `GET /v1/engine`; none unless given. */
+  readonly version?: string | undefined
+  /** Whether a client started the Engine in the background (`Finder.startedByClient`), for `GET /v1/engine`. */
+  readonly startedByClient?: boolean | undefined
+  /** The level of the log the Engine writes, as `--log-level` names it, for `GET /v1/engine`; none unless given. */
+  readonly logLevel?: string | undefined
   /** The settings the Engine runs with (`Settings.comparable`), for `GET /v1/engine`; none unless given. */
   readonly settings?: EngineSettings
   /**

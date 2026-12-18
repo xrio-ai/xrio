@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Storage } from "@xrio-ai/engine/Settings"
-import { Duration, Effect, type FileSystem, Option, Path, Predicate, Redacted, Schema } from "effect"
+import { Duration, Effect, type FileSystem, type LogLevel, Option, Path, Predicate, Redacted, Schema } from "effect"
 import { GlobalFlag } from "effect/cli"
 import { spawn } from "node:child_process"
 import { request } from "node:http"
@@ -57,6 +57,18 @@ export const neverPassed: ReadonlySet<string> = new Set([
   "XRIO_NO_AUTHENTICATION",
   "XRIO_CDP_PORT"
 ])
+
+/**
+ * The variable an Engine a client starts is given, set to `1`, so that it
+ * says in `GET /v1/engine` that a client started it (`startedByClient`): a
+ * client of another release may then stop it and start its own, which it
+ * never does to an Engine `xrio serve` run by a person or a service started.
+ */
+const startedByClientVariable = "XRIO_STARTED_BY_CLIENT"
+
+/** Whether `environment`, an Engine's own, says that a client started it (`startedByClientVariable`). */
+export const startedByClient = (environment: Readonly<Record<string, string | undefined>>): boolean =>
+  environment[startedByClientVariable] === "1"
 
 /**
  * Whether `name` has a variable's form: letters, digits and `_`, not
@@ -468,6 +480,12 @@ export interface FindOptions {
    * too long for a child's environment (`VariableTooLong`).
    */
   readonly variables?: Readonly<Record<string, string>>
+  /**
+   * The level an Engine started logs at, over the one the caller's
+   * `--log-level` gives (`serveArguments`), as for one started in the place
+   * of another that logged at it.
+   */
+  readonly logLevel?: LogLevel.LogLevel
 }
 
 /**
@@ -519,7 +537,8 @@ const thisXrio = (): ReadonlyArray<string> => engineCommand(process.execPath, pr
  * whatever its caller's environment holds (`neverPassed`); `XRIO_PORT`
  * stays. Then `variables`, the caller's settings (`FindOptions.variables`),
  * are set over it, none of those four among them, which `findOrStart`
- * refuses before it starts anything.
+ * refuses before it starts anything; and `startedByClientVariable` last, so
+ * that the Engine says a client started it.
  */
 const engineEnvironment = (
   stateDirectory: string,
@@ -530,8 +549,16 @@ const engineEnvironment = (
       name !== "NODE_OPTIONS" && !neverPassed.has(name)
     )
   ),
-  XRIO_STATE_DIRECTORY: stateDirectory
+  XRIO_STATE_DIRECTORY: stateDirectory,
+  [startedByClientVariable]: "1"
 })
+
+/**
+ * The `XRIO_PORT` an Engine a client starts with `variables` is given
+ * (`engineEnvironment`), none where none.
+ */
+export const givenPort = (variables: Readonly<Record<string, string>> = {}): string | undefined =>
+  engineEnvironment("", variables)["XRIO_PORT"]
 
 /**
  * What a wait has been told once a look has given `found`, `told` being what
@@ -600,14 +627,18 @@ interface StartedEngine {
 /**
  * The arguments after `serve` of an Engine a client starts on
  * `stateDirectory`, which has no standard error anyone reads: its log goes
- * to `LogFile.fileName` there, at the level `--log-level` gave the caller's
- * command, or `LogFile.defaultLevel` when it gave none. An Engine already
- * running keeps the level it was started with.
+ * to `LogFile.fileName` there, at `logLevel` where the caller gives one,
+ * else at the level `--log-level` gave the caller's command, or
+ * `LogFile.defaultLevel` when it gave none. An Engine already running keeps
+ * the level it was started with.
  */
-const serveArguments = Effect.fn("Finder.serveArguments")(function*(stateDirectory: string) {
+const serveArguments = Effect.fn("Finder.serveArguments")(function*(
+  stateDirectory: string,
+  logLevel: LogLevel.LogLevel | undefined
+) {
   const path = yield* Path.Path
   const given = Option.flatten(yield* Effect.serviceOption(GlobalFlag.LogLevel))
-  const level = Option.getOrElse(given, () => LogFile.defaultLevel)
+  const level = logLevel ?? Option.getOrElse(given, () => LogFile.defaultLevel)
   return ["--log-file", path.join(stateDirectory, LogFile.fileName), "--log-level", LogFile.levelWord(level)]
 })
 
@@ -627,7 +658,7 @@ const startEngine = Effect.fn("Finder.startEngine")(function*(
   options: FindOptions
 ) {
   const xrio = options.xrio ?? thisXrio()
-  const serve = ["serve", ...yield* serveArguments(stateDirectory)]
+  const serve = ["serve", ...yield* serveArguments(stateDirectory, options.logLevel)]
   return yield* Effect.sync(() => {
     const [command = process.execPath, ...args] = xrio
     let state: Started = { _tag: "Running" }

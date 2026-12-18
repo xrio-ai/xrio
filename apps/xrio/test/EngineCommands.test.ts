@@ -14,9 +14,10 @@ import type { Socket } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
-import { EngineOutdated, toErrorBody } from "xrio-contract"
+import { EngineOutdated, type EngineSettings, toErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
-import { logFileLine, runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
+import { EngineOfAnotherRelease } from "../src/EngineConnection.ts"
+import { anotherReleaseLine, logFileLine, runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
@@ -25,7 +26,9 @@ import * as KeyFile from "../src/KeyFile.ts"
 import * as LogFile from "../src/LogFile.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
+import * as RunningEngine from "../src/RunningEngine.ts"
 import { settingValue } from "../src/SettingsDigest.ts"
+import { version } from "../src/Version.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 import { readFailedReason, readsFailing } from "./FileSystemChange.ts"
 import {
@@ -175,19 +178,14 @@ const mcpCaseLimit = 90_000
 const answeringSettings = (answer: Answered) => (each: Asked): Answered =>
   each.keyed && each.url === "/v1/engine" ? answer : engineAnswer(each)
 
-/** Why `xrio mcp` says an Engine's settings cannot be compared where its answer is not one this xrio reads. */
-const unreadable = "its answer, when asked them, is not one this xrio reads"
-
 /**
- * An Engine that says no settings, one newer whose form of them this xrio
- * does not read, and an answer that is no description, each with why
- * `xrio mcp` says its settings cannot be compared.
+ * Answers this `xrio` cannot read, of an Engine that says its settings in a
+ * newer form and of one that gives no description, which `xrio mcp` uses
+ * neither of, whatever its settings.
  */
-const unreadableSettings: ReadonlyArray<readonly [string, string, (each: Asked) => Answered]> = [
-  ["that says no settings", "its answer, when asked them, gives none", engineAnswer],
+const unreadableAnswers: ReadonlyArray<readonly [string, (each: Asked) => Answered]> = [
   [
-    "that says them in a newer form",
-    unreadable,
+    "that says its settings in a newer form",
     answeringSettings({
       status: 200,
       body: JSON.stringify({
@@ -196,7 +194,7 @@ const unreadableSettings: ReadonlyArray<readonly [string, string, (each: Asked) 
       })
     })
   ],
-  ["whose answer is no description", unreadable, answeringSettings({ status: 500, body: "" })]
+  ["whose answer is no description", answeringSettings({ status: 500, body: "" })]
 ]
 
 describe("xrio mcp with an Engine running", () => {
@@ -219,21 +217,43 @@ describe("xrio mcp with an Engine running", () => {
     )
   }
 
-  for (const [which, why, answer] of unreadableSettings) {
+  it.live(
+    "refuses an Engine that says no settings, naming webhookSecret and why, and neither secret",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        yield* standIn(directory, engineAnswer)
+        const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
+        assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+        assert.include(
+          ran.stderr,
+          "The running Engine does not say the settings it runs with in a form this xrio reads, so its webhookSecret "
+            + "could not be compared with this command's: its answer, when asked them, gives none. Run xrio stop with "
+            + "this command's settings"
+        )
+        assert.notInclude(ran.stderr, others.slice("whsec_".length))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  for (const [which, answer] of unreadableAnswers) {
     it.live(
-      `refuses an Engine ${which}, naming webhookSecret and why, and neither secret`,
+      `refuses an Engine ${which}, with a webhooks' secret of its own or none, and sends it no message`,
       () =>
         Effect.gen(function*() {
-          const directory = yield* stateDirectory
-          yield* standIn(directory, answer)
-          const ran = yield* mcp(directory, { XRIO_WEBHOOK_SECRET: others })
-          assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
-          assert.include(
-            ran.stderr,
-            "The running Engine does not say the settings it runs with in a form this xrio reads, so its webhookSecret "
-              + `could not be compared with this command's: ${why}. Run xrio stop with this command's settings`
-          )
-          assert.notInclude(ran.stderr, others.slice("whsec_".length))
+          for (const variables of [{ XRIO_WEBHOOK_SECRET: others }, {}]) {
+            const directory = yield* stateDirectory
+            const { received } = yield* standIn(directory, answer)
+            const ran = yield* mcp(directory, variables)
+            assert.strictEqual(ran.code, engineUnavailable, ran.stderr)
+            assert.include(
+              ran.stderr,
+              "runs a release of xrio it does not name, and this command is xrio "
+                + `${version}; it was not stopped for one of this release to start, since its answer, when asked what `
+                + "it is, is not one this xrio reads"
+            )
+            assert.notInclude(askedFor(received), "POST /mcp")
+          }
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       mcpCaseLimit
     )
@@ -1109,5 +1129,182 @@ describe("xrio stop, when the Engine does not take the request", () => {
         assert.isNull(holder.child.exitCode)
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     60_000
+  )
+})
+
+/** The settings of each held Engine of another release below, and of the command that finds it. */
+const releaseSettings: EngineSettings = { form: 1, values: { maxAge: 5 } }
+
+/**
+ * A held Engine's answers, as `engineAnswer` gives them, but for what it says
+ * of itself: that it runs `release`, that a client started it, that it logs
+ * at `debug`, and `releaseSettings`.
+ */
+const ofRelease = (release: string) => (asked: Asked): Answered =>
+  asked.keyed && asked.url === "/v1/engine"
+    ? {
+      status: 200,
+      body: JSON.stringify({
+        data: { ...description, version: release, startedByClient: true, logLevel: "debug", settings: releaseSettings },
+        meta: { requestId: "r6" }
+      })
+    }
+    : engineAnswer(asked)
+
+/** A release later than `release`, by one more major number: `version` is a release's in every checkout. */
+const laterThan = (release: string) => `${Number(release.split(".")[0]) + 1}.0.0`
+
+/** The Engine held on `directory`, found as a command finds it. */
+const foundOn = (directory: string) =>
+  Finder.findOrStart(directory, { xrio: [process.execPath, "-e", "process.exit(2)"] })
+
+describe("RunningEngine.findOfThisRelease, on an Engine that holds the state directory", () => {
+  it.live(
+    "stops the Engine of another release a client started, says so, then finds one of this release in its place",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const replacement = yield* stateDirectory
+        const older = yield* standIn(directory, ofRelease("0.0.1-older"))
+        yield* standIn(replacement, ofRelease(version))
+        const said: Array<string> = []
+        const finds: Array<RunningEngine.InPlace> = []
+        const current = yield* RunningEngine.findOfThisRelease({
+          // The first look finds the older Engine; the one after its stop, the Engine of this release.
+          find: (inPlace) =>
+            Effect.suspend(() => {
+              finds.push(inPlace)
+              return foundOn(finds.length === 1 ? directory : replacement)
+            }),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        })
+        assert.deepStrictEqual(askedFor(older.received).slice(-2), [
+          "POST /v1/engine/challenge",
+          "POST /v1/engine/stop"
+        ])
+        yield* EngineRecordProcess.exited(older.holder.child).pipe(
+          Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("the older Engine did not end") })
+        )
+        assert.deepStrictEqual(said, [
+          `Stopped the Engine of xrio 0.0.1-older on ${directory}, process ${older.holder.child.pid}, which a client `
+          + `had started, to start one of this release, xrio ${version}, in its place`
+        ])
+        // The one started in its place is given the port the older one listened on, and the level it logged at.
+        assert.deepStrictEqual(finds, [{ variables: {} }, {
+          variables: { XRIO_PORT: String(older.port) },
+          logLevel: "Debug"
+        }])
+        assert.notStrictEqual(current.found.pid, older.holder.child.pid)
+        assert.strictEqual(current.asked._tag === "Read" ? current.asked.description.version : undefined, version)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "has named both releases on standard error before a start in its place that fails",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const older = yield* standIn(directory, ofRelease("0.0.1-older"))
+        const said: Array<string> = []
+        const finds = { count: 0 }
+        const ended = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          // The first look finds the older Engine; the start after its stop fails.
+          find: () =>
+            Effect.suspend(() => {
+              finds.count += 1
+              return finds.count === 1
+                ? foundOn(directory).pipe(Effect.orDie)
+                : Effect.fail("no Engine could be started" as const)
+            }),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        }))
+        assert.strictEqual(ended, "no Engine could be started")
+        assert.deepStrictEqual(said, [
+          `Stopped the Engine of xrio 0.0.1-older on ${directory}, process ${older.holder.child.pid}, which a client `
+          + `had started, to start one of this release, xrio ${version}, in its place`
+        ])
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "stops no Engine but the one it judged: one of another instance in its place refuses the stop",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const older = yield* standIn(directory, ofRelease("0.0.1-older"))
+        const said: Array<string> = []
+        const refused = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          // The Engine judged is another instance than the one that holds the state directory by the time of the stop.
+          find: () => Effect.map(foundOn(directory), (found) => ({ ...found, instance: "an-earlier-instance" })),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        }))
+        assert.instanceOf(refused, EngineOfAnotherRelease)
+        assert.include(refused instanceof EngineOfAnotherRelease ? refused.why : "", "it could not be stopped: ")
+        assert.deepStrictEqual(said, [])
+        assert.isFalse(yield* ProcessState.hasEnded(older.holder.child.pid ?? 0), "the Engine that holds it still runs")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "stops no Engine of a later release a client started, as one a command left running since an upgrade meets, and refuses it naming both releases",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const later = laterThan(version)
+        const newer = yield* standIn(directory, ofRelease(later))
+        const said: Array<string> = []
+        const finds = { count: 0 }
+        const refused = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          find: () =>
+            Effect.suspend(() => {
+              finds.count += 1
+              return foundOn(directory)
+            }),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        }))
+        assert.instanceOf(refused, EngineOfAnotherRelease)
+        const line = refused instanceof EngineOfAnotherRelease ? anotherReleaseLine(refused) : ""
+        assert.include(line, `runs xrio ${later}, and this command is xrio ${version}`)
+        assert.include(line, "since it is of a later release than this command. Start this command again")
+        assert.deepStrictEqual([finds.count, said], [1, []])
+        assert.notInclude(askedFor(newer.received), "POST /v1/engine/stop")
+        assert.isFalse(yield* ProcessState.hasEnded(newer.holder.child.pid ?? 0), "the Engine of the later release")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "refuses to start one in the place of an Engine on another port than the command gives, and stops none",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const older = yield* standIn(directory, ofRelease("0.0.1-older"))
+        const refused = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          find: () => foundOn(directory),
+          stateDirectory: directory,
+          port: String(older.port === 65535 ? 65534 : older.port + 1),
+          settings: () => Option.some(releaseSettings),
+          say: () => Effect.void
+        }))
+        assert.instanceOf(refused, EngineOfAnotherRelease)
+        assert.include(refused instanceof EngineOfAnotherRelease ? refused.why : "", `it listens on port ${older.port}`)
+        assert.notInclude(askedFor(older.received), "POST /v1/engine/stop")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
   )
 })

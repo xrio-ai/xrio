@@ -57,6 +57,12 @@ const recorded = (stateDirectory: string): Launched | undefined => {
 /** `xrio` with what an Engine it starts writes kept (`KeepEngineOutput.ts`). */
 const keepEngineOutput = fileURLToPath(new URL("KeepEngineOutput.ts", import.meta.url))
 
+/**
+ * `xrio` as `keepEngineOutput` runs it, of the release `OTHER_RELEASE`
+ * names, where it is set (`OtherRelease.ts`), for `run`'s `script`.
+ */
+export const otherRelease = fileURLToPath(new URL("OtherRelease.ts", import.meta.url))
+
 /** The finder's failure for an Engine a command started that exited before it was found (`Finder.failure`). */
 const exitedBeforeFound = /the Engine started there exited with .* before it was found running/u
 
@@ -81,7 +87,8 @@ export const recordedPid = (stateDirectory: string) => recorded(stateDirectory)?
  * runs, each Engine recorded and signalled only while it is still that
  * process. `run` runs `xrio` there as `xrioProcess` does, taking each Engine
  * a command starts as the command writes its debug line, while it runs, by
- * its process and its start read then; `note` records the record's Engine.
+ * its process and its start read then, as `keepEngineOutput` or the
+ * `script` given, as `otherRelease`; `note` records the record's Engine.
  * For test files that are skipped without a browser, as each that uses it
  * is: the limits its finalizer states hold only where one is named.
  */
@@ -183,9 +190,10 @@ export const placesWithEngine = Effect.gen(function*() {
   const run = (
     args: ReadonlyArray<string>,
     env: Readonly<Record<string, string | undefined>> = {},
-    input?: ReadonlyArray<string>
+    input?: ReadonlyArray<string>,
+    script: string = keepEngineOutput
   ) =>
-    xrioProcess(where, args, { KEEP_ENGINE_OUTPUT: engineOutput, ...env }, input, seenBy(), keepEngineOutput).pipe(
+    xrioProcess(where, args, { KEEP_ENGINE_OUTPUT: engineOutput, ...env }, input, seenBy(), script).pipe(
       Effect.map((ran) =>
         exitedBeforeFound.test(ran.stderr) ? { ...ran, stderr: `${ran.stderr}${keptOutput(engineOutput)}` } : ran
       )

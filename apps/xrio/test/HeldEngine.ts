@@ -15,6 +15,7 @@ import { EngineProofRequest, EngineStopRequest } from "xrio-contract"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import * as KeyFile from "../src/KeyFile.ts"
+import { version } from "../src/Version.ts"
 import * as EngineRecordProcess from "./EngineRecordProcess.ts"
 
 /** A key as an Engine writes its key file: 32 random bytes, in base64url, and a line break. */
@@ -129,8 +130,13 @@ export const unauthorized = {
   body: JSON.stringify({ error: { type: "unauthorized", message: "no key" } })
 }
 
-/** What a stand-in Engine says of itself: Xrio Browser, and a newer build its release check warns of. */
+/**
+ * What a stand-in Engine says of itself: this release of `xrio`, started by
+ * `xrio serve`, Xrio Browser, and a newer build its release check warns of.
+ */
 export const description = {
+  version,
+  startedByClient: false,
   browser: { product: "HeadlessChrome/156.0.8078.80", version: "156.0.8078.80", xrioBrowser: true },
   releaseCheck: {
     state: "newer",

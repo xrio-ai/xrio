@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Engine, SessionPool, Storage } from "@xrio-ai/engine"
-import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted } from "effect"
+import { Config, Deferred, Duration, Effect, FileSystem, Layer, Option, Path, Redacted, References } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -38,6 +38,7 @@ import {
   valuesOf
 } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
+import { version } from "./Version.ts"
 import { widevineAtStart, withWidevineModule } from "./WidevineCommand.ts"
 import { EngineLoadsWidevine, ServeTakesWidevine } from "./WidevineRelease.ts"
 
@@ -347,10 +348,18 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
       // hold what every client of this user on this machine reads, and be given what only the key file's key is given, as the
       // Engine's settings (`Server.fromThisMachine`).
       if (Option.isSome(given) && isKeyFilesKey(given.value, key)) return yield* refuseSetting(serverKeyIsKeyFiles)
+      // The level the log is written at: `--log-level`'s, or the command's default.
+      const logLevel = yield* References.MinimumLogLevel
       const listener = Server.layer({
         host: input.host,
         port: input.port,
         key,
+        // What `GET /v1/engine` gives every client, to tell an Engine of another release from its own, and whether it
+        // may stop it to start its own: only one a client started.
+        version,
+        startedByClient: Finder.startedByClient(process.env),
+        // The level it logs at, so that one a client starts in its place logs at it too.
+        logLevel: LogFile.levelWord(logLevel),
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no
