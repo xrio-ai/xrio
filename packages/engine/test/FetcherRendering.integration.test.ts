@@ -95,6 +95,62 @@ const pictureMs = 1_500
  */
 const shellDataMs = 1_000
 
+/**
+ * How long the site takes to begin the answer of `/silent-body`'s request,
+ * whose body it then holds open with no more data: past that page's network
+ * going quiet, so that the attempt waits on it.
+ */
+const silentAfterMs = 1_000
+
+/**
+ * How long the site takes to answer `/post-app`'s POST for its data, sent at
+ * its load: past the two seconds a beacon counts, as an app's API can be
+ * slow, and within the 5 seconds the wait takes at most, about two and a
+ * half seconds into it.
+ */
+const postDataMs = 3_000
+
+/**
+ * How long the site takes to answer each link of `/chain-app`'s chain of
+ * requests for its data, each sent once the one before it has ended: a slow
+ * first call, then two quick ones, all within the 5 seconds the attempt waits
+ * at most, from the half second after its load the attempt waits first.
+ */
+const chainMs = [3_200, 500, 500] as const
+
+/**
+ * The time `/late-feed` and `/feed-then-leaves` are given: enough that the
+ * page's time left is under 20 seconds when its network is first waited on,
+ * in a release or DCHECK run, so that a quarter of it is under the 5 seconds
+ * the wait takes at most; in an ASan run, whose pages load slower, as much
+ * again thrice, so the cases still read the page, though the quarter may not
+ * come before the app's data there.
+ */
+const feedTimeoutMs = 12_000 * timeScale
+
+/**
+ * How long the site takes to answer `/late-feed`'s request for its posts,
+ * sent at its load: past a quarter of that page's time left as the wait on
+ * its network begins, half a second or more after its load, and within half
+ * of it and the 5 seconds the wait takes at most.
+ */
+const feedMs = 4_000
+
+/**
+ * How long the site takes to answer `/feed-then-leaves`'s request for its
+ * data, after which the app goes on to `/drawn-on-load`: past a quarter of
+ * that page's time left as the wait on its network begins, so that the wait
+ * goes past it for the request.
+ */
+const leaveFeedMs = 3_400
+
+/**
+ * How long the site takes to answer `/drawn-on-load`, and then its picture,
+ * which holds its load: so that the page commits during the wait on the
+ * network of the page it replaces and loads after that wait has ended.
+ */
+const drawnOnLoadMs = 300
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -153,7 +209,19 @@ const frameLater = (then: string) =>
  * and `/fills-then-refused` is blank until it draws its
  * frame `goMs` after its load, holding a request the site never answers, and
  * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
- * to `/static` `refusalClearsMs` after its load.
+ * to `/static` `refusalClearsMs` after its load. `/silent-body` is drawn in
+ * its own document and, at its load, asks for `/silent`, whose answer the
+ * site begins `silentAfterMs` later and then holds open with no more data;
+ * `/hung-beacon` is drawn so too and, at its load, sends a beacon the site
+ * never answers; `/post-app` draws its main content from a POST its script
+ * sends at its load, which the site answers `postDataMs` later; `/chain-app` draws its main content from the last of a chain of
+ * requests it makes from its load, answered `chainMs` later each; and
+ * `/late-feed` is `/app` whose data comes `feedMs` later; and
+ * `/feed-then-leaves` is `/app` whose data comes `leaveFeedMs` later, after
+ * which it goes on to `/drawn-on-load`, which shows its frame and draws its
+ * content at its load, both its answer and its picture's `drawnOnLoadMs`
+ * late; `/feed-then-leaves-late` is the same, but goes on to
+ * `/arrives-late`, whose answer takes `arrivesMs`.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -164,7 +232,10 @@ const makeAppSite = Effect.gen(function*() {
     "/soon-data": soonMs,
     "/after-check-data": afterCheckMs,
     "/leave-check-data": leaveDataMs,
-    "/shell-data": shellDataMs
+    "/shell-data": shellDataMs,
+    "/feed-data": feedMs,
+    "/leave-feed-data": leaveFeedMs,
+    "/post-data": postDataMs
   }
   // How many times each page was asked for.
   const asked = new Map<string, number>()
@@ -267,6 +338,65 @@ const makeAppSite = Effect.gen(function*() {
           JSON.stringify(`${sideBox}<main id="main"></main>`)
         }; document.title = "Loading"; ${appScript("/after-check-data")} }, ${clearsMs}))</script>`
       )
+    } else if (pathname === "/silent-body") {
+      // A request the page sends and never reads the answer of, which the site begins and then holds open.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => fetch("/silent"))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/silent") {
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).write("x".repeat(512)), silentAfterMs)
+    } else if (pathname === "/hung-beacon") {
+      // A report of the page's own that the site never answers.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => navigator.sendBeacon("/never", "seen"))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/post-app") {
+      // As an app that asks its site's API for its data by POST.
+      answer(
+        `${sideBox}<main id="main"></main><script>addEventListener("load", () => fetch("/post-data/posts", { method: "POST", body: "{}" }).then((answered) => answered.text()).then((posts) => { document.title = "Rivers of Europe"; document.getElementById("main").innerHTML = "<article><h1>Rivers of Europe</h1>" + posts + "</article>" }))</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/chain-app") {
+      // Each request for the app's data is sent once the one before it has ended, the first answered slowly.
+      answer(
+        `${sideBox}<main id="main"></main><script>addEventListener("load", () => fetch("/chain/0").then(() => fetch("/chain/1")).then(() => fetch("/chain/2")).then((answered) => answered.text()).then((posts) => { document.title = "Rivers of Europe"; document.getElementById("main").innerHTML = "<article><h1>Rivers of Europe</h1>" + posts + "</article>" }))</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (/^\/chain\/[0-2]$/.test(pathname)) {
+      const link = Number(pathname.slice("/chain/".length))
+      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end(posts), chainMs[link])
+    } else if (pathname === "/feed-then-leaves") {
+      answer(
+        `${sideBox}<main id="main"></main><script>${
+          appScript("/leave-feed-data", `location.replace("/drawn-on-load")`)
+        }</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/feed-then-leaves-late") {
+      answer(
+        `${sideBox}<main id="main"></main><script>${
+          appScript("/leave-feed-data", `location.replace("/arrives-late")`)
+        }</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/drawn-on-load") {
+      // Shows its frame at once and draws its content at its load, which its picture holds.
+      setTimeout(
+        () =>
+          answer(
+            `${sideBox}<main id="main"></main><img src="/quick-picture" alt=""><script>addEventListener("load", () => { document.title = "Harbours of the North"; document.getElementById("main").innerHTML = ${
+              JSON.stringify(`<article><h1>Harbours of the North</h1><p>${paragraph.repeat(8)}</p></article>`)
+            } })</script>`,
+            "<title>Loading</title>"
+          ),
+        drawnOnLoadMs
+      )
+    } else if (pathname === "/quick-picture") {
+      setTimeout(() => response.writeHead(404).end(), drawnOnLoadMs)
+    } else if (pathname === "/late-feed") {
+      answer(`${sideBox}<main id="main"></main><script>${appScript("/feed-data")}</script>`, "<title>Loading</title>")
     } else if (pathname === "/never") {
       // Never answered: the request stays open until the test's site closes.
     } else response.writeHead(404).end()
@@ -336,7 +466,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/held`)
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.include(data.markdown ?? "", "Rivers of Europe")
-            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
+            // A GET with no answer keeps it until its 5 s, the cap, which the log names.
+            assert.deepStrictEqual(idleWaits.map(({ endedBy, idle }) => [idle, endedBy]), [[false, "cap"]])
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs + 1_000 * timeScale)
           }),
         { timeout: 60_000 * timeScale }
@@ -538,6 +669,117 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
           }),
         { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page that holds a body gone silent once that body has been silent a second, well before the idle wait's bound",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/silent-body`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Its answer begins a second after the load, goes silent, and stops counting a second later.
+            assert.deepStrictEqual(
+              idleWaits.map(({ endedBy, idle }) => [idle, endedBy]),
+              [[true, "idle"]],
+              JSON.stringify(idleWaits)
+            )
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page whose beacon the site never answers once that beacon has been open two seconds",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/hung-beacon`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Sent at the load, the beacon stops counting two seconds later, and the network is idle half a second
+            // after, if it was waited on at all.
+            assert.isTrue(idleWaits.every(({ idle }) => idle === true), JSON.stringify(idleWaits))
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"] ?? 0), 2_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the answer to an app's POST for its data, past the two seconds a beacon is given, and reads what it draws",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/post-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for an app's chain of requests for its data behind a slow first one, and reads what it draws from them",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/chain-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits past a quarter of the page's time left for an app's data still under way, and reads what it draws from it",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/late-feed`, {
+              timeoutMs: feedTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "settles a page an app goes on to once its late data has come by the end the wait on that data had",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/feed-then-leaves`, {
+              timeoutMs: feedTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            // The page it went on to is read once it has loaded and drawn its content.
+            assert.strictEqual(data.metadata?.title, "Harbours of the North", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "Harbours of the North")
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the page an app goes on to once its late data has come, though that page's answer comes late",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/feed-then-leaves-late`, {
+              timeoutMs: feedTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            // The navigation, under way past the first bound, keeps the wait until it commits.
+            assert.strictEqual(data.metadata?.title, "Harbours of the North", JSON.stringify(idleWaits))
+            assert.strictEqual(idleWaits[0]?.["endedBy"], "navigation", JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
       )
     }
   )
