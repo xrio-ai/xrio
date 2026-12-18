@@ -6,7 +6,7 @@
 #   list at least one bundled package with its license's text, and its
 #   character maps' LICENSE is the one pdf.js ships with them;
 # - its packed files are each one the list below allows, and none else: the
-#   manifest and the notices; in dist/, the command and the five worker
+#   manifest, README and notices; in dist/, the command and the five worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
 #   Persona library, file for file as the Engine holds it; pdf.js's character
 #   maps and their license, Adobe's, and none of pdf.js's other data, which
@@ -21,9 +21,9 @@
 #   as a character map is what this list cannot tell from the build's own;
 # - the location database's notice gives DB-IP's credit and its license's
 #   link, which a release gives with the database;
-# - no string of its code, and no line of its skill file, names a path of
-#   the repository, which a user of the installed package does not have
-#   (repository-paths.mjs);
+# - no string of its code or line of its Markdown tells a user to rely on a
+#   path of the repository, which an install does not have. The README can
+#   link to files on GitHub (repository-paths.mjs);
 # - no file of it holds what only the Widevine download names
 #   (widevine-marks.sh): no package carries that download, whatever
 #   widevineShips in apps/xrio/src/WidevineRelease.ts says, until the change
@@ -68,7 +68,7 @@ source "$here/widevine-marks.sh"
 
 # The files the package may hold, as patterns of their paths in the packed
 # file; and those it must hold, each one also a file it may hold, by its path
-# as written, not as a pattern: the manifest, the third-party notices the
+# as written, not as a pattern: the manifest, README, third-party notices the
 # build writes, the location database's notice, the command, the five worker
 # scripts it starts by path, the bundle its startup snapshot is built from
 # and the script that builds it, the character maps' license and the skill
@@ -87,6 +87,7 @@ allowed=(
 )
 required=(
   package/package.json
+  package/README.md
   package/THIRD_PARTY_NOTICES.txt
   package/LOCATION_DATABASE_NOTICE.txt
   package/dist/main.js
@@ -151,14 +152,14 @@ check_packed() {
       }
     done
   fi
-  # What the package tells a user: its code, and its skill file, which the script reads of the files unpacked.
+  # What the package tells a user: its code and Markdown, which the script reads of the files unpacked.
   code="$(mktemp -d)" || return 1
   if tar -xzf "$tarball" -C "$code"; then
     # The folder above package/, so that each file is named by its path in the packed file.
     node "$here/repository-paths.mjs" "$root" "$code" || problems=1
     check_no_widevine_download "$code/package" || problems=1
   else
-    echo "the package cannot be unpacked to read its code and its skill file" >&2
+    echo "the package cannot be unpacked to read its code and Markdown" >&2
     problems=1
   fi
   rm -rf "$code"

@@ -8,7 +8,7 @@
 # it there; and each broken version of it below fails, saying what is wrong
 # with it: a source map, a source file, a test or a fixture among its files,
 # nested or not; the third-party notices, a worker script, the character
-# maps' license, the LICENSE or the NOTICE, one Persona or the whole library
+# maps' license, the README, LICENSE or NOTICE, one Persona or the whole library
 # missing, or a file beside a Persona named like one; the NOTICE without its
 # text, the third-party notices cut to their heading, or without each
 # package's `License:` line, or with no text under each license or notice
@@ -18,7 +18,7 @@
 # decoders; the location
 # database's notice missing, or without DB-IP's credit or its license's link;
 # a string of the code, the startup snapshot's bundle's among it, in a
-# template or in quotes, or a line of the skill file, that names a script or
+# template or in quotes, or a line of Markdown, that names a script or
 # a folder of the repository, with Windows'
 # separators in a raw template, a separator written twice, or a file at its
 # top from its root, through a `..` too, though a comment that names one
@@ -174,6 +174,7 @@ cases=(
   'fixture||the package holds a file it may not: package/personas/fixtures/phone.json|mkdir personas/fixtures && touch personas/fixtures/phone.json'
   'flat-test||the package holds a file it may not: package/dist/test.js|touch dist/test.js'
   'flat-fixture||the package holds a file it may not: package/personas/test-phone.json|touch personas/test-phone.json'
+  'readme-missing||the package lacks package/README.md|rm README.md'
   'notices-missing||the package lacks package/THIRD_PARTY_NOTICES.txt|rm THIRD_PARTY_NOTICES.txt'
   "notices-heading||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|awk '/^=+\$/ { exit } { print }' THIRD_PARTY_NOTICES.txt > cut && mv cut THIRD_PARTY_NOTICES.txt"
   "notices-no-license-line||THIRD_PARTY_NOTICES.txt lists no bundled package with its license's text|sed -i '/^License: /d' THIRD_PARTY_NOTICES.txt"
@@ -207,6 +208,7 @@ cases=(
   "script-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|echo 'console.log(\`run packages/engine/tools/fetch-location-database.sh\`)' >> dist/main.js"
   "folder-path||package/dist/Worker.js: a string names the repository's browser/tools|echo 'console.log(\"see ./browser/tools/.\")' >> dist/Worker.js"
   "snapshot-path||package/dist/snapshot.cjs: a string names the repository's packages/engine/tools/fetch-location-database.sh|printf '\\nconsole.log(\`run packages/engine/tools/fetch-location-database.sh\`)\\n' >> dist/snapshot.cjs"
+  "readme-path||package/README.md: a line names the repository's packages/engine/tools/fetch-location-database.sh|echo '[Link](https://github.com/xrio-ai/xrio/blob/main/apps/xrio/LICENSE) Run packages/engine/tools/fetch-location-database.sh' >> README.md"
   "skill-path||package/skill/SKILL.md: a line names the repository's packages/engine/tools/fetch-location-database.sh|echo 'Run packages/engine/tools/fetch-location-database.sh first.' >> skill/SKILL.md"
   "windows-path||package/dist/main.js: a string names the repository's packages/engine/tools/fetch-location-database.sh|cat \"\$fixture/windows-path.js\" >> dist/main.js"
   "rooted-path||package/dist/main.js: a string names the repository's pnpm-workspace.yaml|cat \"\$fixture/rooted-path.js\" >> dist/main.js"
@@ -239,7 +241,7 @@ if PATH="$fixture/failing-tar:$PATH" bash "$here/check-command.sh" --packed "$co
   cat "$fixture/unpack.log"
   fail 'the xrio package passes the check when it cannot be unpacked to be read'
 fi
-expected='the package cannot be unpacked to read its code and its skill file'
+expected='the package cannot be unpacked to read its code and Markdown'
 says unpack "$fixture/unpack.log" "$expected" 'the check of the xrio package that cannot be unpacked'
 echo "ok: a package that cannot be unpacked to be read fails the check, which says: $expected"
 

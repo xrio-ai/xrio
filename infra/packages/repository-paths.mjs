@@ -44,6 +44,10 @@ try {
 const paths = repositoryPaths(tracked.split("\0").filter((file) => file !== ""), own)
 /** At most this many characters of a text are shown around the path it names. */
 const shown = 60
+// The README links to files a reader can open without a checkout. Leave link
+// labels and the rest of each line in the check, including relative links.
+const githubLink =
+  /\]\(https:\/\/(?:github\.com\/xrio-ai\/xrio\/blob|raw\.githubusercontent\.com\/xrio-ai\/xrio)\/main\/[\w./-]+\)/gu
 let found = 0
 let unreadable = 0
 for (const name of readdirSync(folder, { recursive: true, encoding: "utf8" }).toSorted()) {
@@ -53,7 +57,8 @@ for (const name of readdirSync(folder, { recursive: true, encoding: "utf8" }).to
   if (source === undefined) continue
   let named
   if (name.endsWith(".md")) {
-    named = source.split("\n").flatMap((text) => pathsIn(text, paths).map((path) => ({ path, text })))
+    const markdown = name === join("package", "README.md") ? source.replaceAll(githubLink, "]") : source
+    named = markdown.split("\n").flatMap((text) => pathsIn(text, paths).map((path) => ({ path, text })))
   } else {
     const read = namedIn(source, paths)
     // The Result's tag, read as it is, since `effect` and its Result.isFailure do not resolve from this folder:
