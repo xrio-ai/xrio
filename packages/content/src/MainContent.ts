@@ -23,9 +23,18 @@ export interface MainContent {
    * dialogs taken out of the page before the search and no page found
    * behind them, it is mostly links, the page's menus rather than its
    * content, as is all a sign-in prompt over nothing but a menu leaves, so
-   * that the prompt is not lost.
+   * that the prompt is not lost. An element an inline style fixes over the
+   * page, as a cookie notice with no dialog's role is, counts as a dialog
+   * while it shows less than half of the page's text (`isFixedOverPage`).
    */
   readonly fromDialog: boolean
+  /**
+   * Whether most of its text is the page's footer's (`isPageFooter`), such
+   * as the legal notices a home page of cards and links ends with, which
+   * Readability can take for the page's content when they are its only
+   * paragraphs.
+   */
+  readonly fromFooter: boolean
 }
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
@@ -233,14 +242,80 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   return hiddenLength > rest ? behind : noElements
 }
 
-// Wraps each piece of a shown dialog's text in a `<span>` with this mark, so
-// that the main content shows which of its text came from a dialog, and none
-// that only repeats it. Readability moves text into new paragraphs, puts a
-// paragraph in place of a block that holds only it, and may read the page
-// again from what linkedom writes, so neither an element of the dialog's nor
-// a text node itself need reach the content; a `<span>` is moved with its
-// text, and its attribute is written and read again with it.
+// Wraps each piece of a shown dialog's text, or of the page's footer's, in a
+// `<span>` with these marks, so that the main content shows which of its text
+// came from a dialog or the footer, and none that only repeats it.
+// Readability moves text into new paragraphs, puts a paragraph in place of a
+// block that holds only it, and may read the page again from what linkedom
+// writes, so neither an element of the dialog's nor a text node itself need
+// reach the content; a `<span>` is moved with its text, and its attributes
+// are written and read again with it. A text both in a dialog and in the
+// footer is wrapped once, with both marks.
 const dialogTextMark = "data-xrio-dialog-text"
+const footerTextMark = "data-xrio-footer-text"
+const textMarks = [dialogTextMark, footerTextMark]
+
+/** Whether an element is a `<span>` that `markText` wrapped a text in. */
+const isTextMark = (element: Element | null): element is Element =>
+  element !== null && textMarks.some((mark) => element.hasAttribute(mark))
+
+/**
+ * Whether an inline style fixes an element over the page, as the style
+ * finally gives it (`inlineValueOf`): its `position` is `fixed`, as a page
+ * keeps a cookie notice or a chat box in view while the page scrolls under
+ * it.
+ */
+const isFixedByStyle = (element: Element): boolean => inlineValueOf(element, "position") === "fixed"
+
+/**
+ * Whether `element` shows less than half of the text the page shows,
+ * `pageLength`: a part of the page, such as a notice over it or its footer,
+ * and no wrapper around the whole page, which a page can fix in place or
+ * name after the footer it keeps in view.
+ */
+const isSmallPart = (element: Element, pageLength: number): boolean => shownTextLengthOf(element) * 2 < pageLength
+
+/**
+ * Whether an element is shown over the page as a dialog is, without a
+ * dialog's role: fixed in place by its inline style (`isFixedByStyle`), and
+ * a part of the page (`isSmallPart`).
+ */
+const isFixedOverPage = (element: Element, pageLength: number): boolean =>
+  isFixedByStyle(element) && isSmallPart(element, pageLength)
+
+// The sections, by tag or role, whose own header or footer a `<footer>`
+// inside them is, as a browser maps them: only a footer outside all of them
+// is the page's content info.
+const sectionTags: ReadonlySet<string> = new Set(["article", "aside", "main", "nav", "section"])
+const sectionRoles: ReadonlySet<string> = new Set(["article", "complementary", "main", "navigation", "region"])
+
+/** Whether an element is a section whose own footer a `<footer>` inside it is. */
+const isSection = (element: Element): boolean => sectionTags.has(element.localName) || hasRoleIn(element, sectionRoles)
+
+// The role a browser gives the page's footer.
+const contentInfoRoles: ReadonlySet<string> = new Set(["contentinfo"])
+
+// A class or an id that names a footer, as Readability reads one among the
+// blocks unlikely to be content (`unlikelyCandidates` in Readability.js),
+// such as "site-footer" or "SiteFooter".
+const footerName = /footer/i
+
+/**
+ * Whether an element is the page's footer, or part of it, and shows less than
+ * half of the page's text, `pageLength` (`isSmallPart`): one with the
+ * `contentinfo` role, or a `<footer>`, or an element whose class or id names
+ * a footer, inside no section (`isSection`), whose footer it would be.
+ * Readability leaves a block named so out, but not one whose class also
+ * names the content, such as "SiteFooter main-content", and never a
+ * `<footer>` for its tag.
+ */
+const isPageFooter = (element: Element, pageLength: number): boolean =>
+  (hasRoleIn(element, contentInfoRoles) ||
+    ((element.localName === "footer" ||
+      footerName.test(element.getAttribute("class") ?? "") ||
+      footerName.test(element.id)) &&
+      !hasAncestor(element, isSection))) &&
+  isSmallPart(element, pageLength)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -305,37 +380,68 @@ const showBehindModal = (document: Document): boolean => {
   return behind.size > 0
 }
 
-/** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
-const markDialogText = (document: Document): void => {
-  const texts = [...document.querySelectorAll("*")]
-    .filter((element) => isDialog(element) && isShownDialog(element))
-    .flatMap((dialog) => descendantsOf(dialog, isHidden))
+/**
+ * Wraps every text node a reader sees in each of `parts` in a `<span>` with
+ * `mark`, or gives the mark to the `<span>` it is in already.
+ */
+const markText = (document: Document, parts: ReadonlyArray<Element>, mark: string): void => {
+  const texts = parts
+    .flatMap((part) => descendantsOf(part, isHidden))
     .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
   for (const text of new Set(texts)) {
-    if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
+    if (isTextMark(text.parentElement)) {
+      text.parentElement.setAttribute(mark, "")
+      continue
+    }
     const span = document.createElement("span")
-    span.setAttribute(dialogTextMark, "")
+    span.setAttribute(mark, "")
     text.replaceWith(span)
     span.append(text)
   }
 }
 
 /**
- * Whether more than half of the text of `content` came from dialogs, by the
- * spans `markDialogText` wrapped it in, each text node counted once by its
- * own length; then puts each such span's text back in its place.
+ * Marks the text of every dialog a reader sees in `document`, and of every
+ * element fixed over the page (`isFixedOverPage`), with `dialogTextMark`;
+ * and the text of the page's footer (`isPageFooter`), with
+ * `footerTextMark`. Both read the page's text as it is now.
  */
-const isMostlyDialog = (content: Element): boolean => {
+const markDialogAndFooterText = (document: Document): void => {
+  const pageLength = shownTextLengthOf(document.querySelector("body") ?? document.documentElement)
+  const elements = [...document.querySelectorAll("*")]
+  markText(
+    document,
+    elements.filter((element) => (isDialog(element) || isFixedOverPage(element, pageLength)) && isShownDialog(element)),
+    dialogTextMark
+  )
+  markText(
+    document,
+    elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element)),
+    footerTextMark
+  )
+}
+
+/**
+ * Whether more than half of the text of `content` came from dialogs, and
+ * whether more than half came from the page's footer, by the spans
+ * `markText` wrapped it in, each text node counted once by its own length;
+ * then puts each such span's text back in its place.
+ */
+const sharesOf = (content: Element): { readonly mostlyDialog: boolean; readonly mostlyFooter: boolean } => {
   let total = 0
   let fromDialogs = 0
+  let fromFooter = 0
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
+    if (node.parentElement?.hasAttribute(footerTextMark) === true) fromFooter += length
   }
-  for (const span of content.querySelectorAll(`[${dialogTextMark}]`)) span.replaceWith(...childrenOf(span))
-  return fromDialogs * 2 > total
+  for (const span of content.querySelectorAll(textMarks.map((mark) => `[${mark}]`).join(", "))) {
+    span.replaceWith(...childrenOf(span))
+  }
+  return { mostlyDialog: fromDialogs * 2 > total, mostlyFooter: fromFooter * 2 > total }
 }
 
 /**
@@ -464,9 +570,10 @@ const removeTextareas = (document: Document): void => {
  * `aria-hidden="true"` behind a modal dialog is shown, as `showBehindModal`
  * says; its modal dialogs go, as `removeModals` says; its closed dialogs and
  * what an inline style hides go, as `removeUnseenToReadability` says; and
- * the text of its shown dialogs is marked, as
- * `markDialogText` says, so that the result says whether its text is mostly
- * a dialog's (`fromDialog`); the marks are gone from the content returned.
+ * the text of its shown dialogs and of its footer is marked, as
+ * `markDialogAndFooterText` says, so that the result says whether its text
+ * is mostly a dialog's (`fromDialog`) or the footer's (`fromFooter`); the
+ * marks are gone from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -487,16 +594,17 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
-  markDialogText(document)
+  markDialogAndFooterText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content) || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
+  const { mostlyDialog, mostlyFooter } = sharesOf(content)
+  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
-  return { element: content, title: title === "" ? undefined : title, fromDialog }
+  return { element: content, title: title === "" ? undefined : title, fromDialog, fromFooter: mostlyFooter }
 }
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")

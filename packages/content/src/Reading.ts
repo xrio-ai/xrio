@@ -78,13 +78,13 @@ export type Rendered = typeof Rendered.Type
  * How Markdown and text found what to cover: the whole page as asked
  * (`fullPage`), or its main content, which was `found`, `notFound`, not looked
  * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search,
- * found but too little of the page (`tooLittle`) or a dialog over it
- * (`dialog`), or `failed`, the reason given, so that they cover the whole
- * page.
+ * found but too little of the page (`tooLittle`), a dialog over it
+ * (`dialog`) or its footer (`footer`), or `failed`, the reason given, so
+ * that they cover the whole page.
  */
 export const MainContentOutcome = Schema.Union([
   Schema.TaggedStruct("Outcome", {
-    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound", "tooLittle", "dialog"])
+    outcome: Schema.Literals(["fullPage", "tooLarge", "tooDeep", "found", "notFound", "tooLittle", "dialog", "footer"])
   }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
 ])
@@ -144,7 +144,7 @@ const leastMainContentCharacters = 1_000
 const leastMainContentShare = 0.25
 
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
-const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog") =>
+const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog" | "footer") =>
   ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
 
 /**
@@ -257,13 +257,14 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 /**
  * What Markdown and text of `page` cover, given Readability's pick in it,
  * `main`: the pick, or the whole page when there is none, when the pick is
- * mostly a dialog's text, or when it holds too little of the page's, as
- * `leastMainContentCharacters` says. The whole page's text is read only for
- * a pick short enough to be too little.
+ * mostly a dialog's text or the page's footer's, or when it holds too little
+ * of the page's, as `leastMainContentCharacters` says. The whole page's text
+ * is read only for a pick short enough to be too little.
  */
 const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   if (main.fromDialog) return wholePage("dialog")
+  if (main.fromFooter) return wholePage("footer")
   const length = shownTextLengthOf(main.element)
   if (
     length < leastMainContentCharacters &&

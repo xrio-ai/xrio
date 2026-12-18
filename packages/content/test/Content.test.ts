@@ -865,6 +865,57 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page when Readability's pick is the page's footer, as footer, however long", () =>
+    Effect.gen(function*() {
+      const footers = [
+        ["<footer>", "</footer>"],
+        [`<div role="contentinfo">`, "</div>"],
+        // A class that names a footer, beside words that Readability reads as the content's.
+        [`<div class="SiteFooter main-content">`, "</div>"]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [open, close] of footers) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.homesAboveLegalFooter(open, close), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["footer"], `${mode} ${open}`)
+          for (const format of ["markdown", "text"] as const) {
+            for (const expected of ["Trending homes in Fernvale", "48 Quarry Road, Fernvale", "$289,900"]) {
+              assert.include(rendered.value[format], expected, `${mode} ${open} ${format}`)
+            }
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the whole page when Readability's pick is a notice fixed over the page, as dialog", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.tilesUnderFixedNotice, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps an article inside a wrapper of the whole page that names a footer or is fixed over it", () =>
+    Effect.gen(function*() {
+      const wrappers = [
+        `<div class="page has-sticky-footer">`,
+        `<div style="position: fixed; inset: 0; overflow: auto">`
+      ]
+      for (const mode of ["http", "headless"] as const) {
+        for (const wrapper of wrappers) {
+          const page = Pages.article.replace("<body>", `<body>${wrapper}`).replace("</body>", "</div></body>")
+          const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${mode} ${wrapper}`)
+        }
+      }
+    }))
+
   it.effect("keeps a short article whose page shows little more, though a hidden menu holds far more text", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

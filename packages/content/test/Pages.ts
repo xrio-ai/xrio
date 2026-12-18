@@ -603,3 +603,64 @@ export const articleHoldingDialog = articleWith(
   "Field notes",
   `<div role="dialog"><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></div>`
 )
+
+const homes = [
+  ["12 Alder Lane, Fernvale", "$412,000", 3, 2],
+  ["48 Quarry Road, Fernvale", "$750,000", 5, 4],
+  ["7 Heron Court, Millbrook", "$289,900", 2, 1],
+  ["301 Orchard Street, Millbrook", "$535,000", 4, 3],
+  ["19 Ledge Way, Stonebridge", "$618,500", 4, 2],
+  ["88 Willow Bend, Stonebridge", "$349,000", 3, 2],
+  ["5 Granary Row, Fernvale", "$999,000", 6, 5],
+  ["260 Mill Pond Drive, Millbrook", "$472,250", 3, 3]
+] as const
+
+const homeCard = ([address, price, beds, baths]: (typeof homes)[number], index: number) =>
+  `<li><a href="/home/${index}"><img src="/photos/${index}.jpg" alt="">
+<span>${price}</span> <span>${beds} bds</span> <span>${baths} ba</span> <span>${address}</span></a></li>`
+
+const legalNotices = [
+  "Harrow Homes is committed to making its site usable by everyone, including people with disabilities, and we welcome requests for help.",
+  "Harrow Homes, Inc. holds real estate brokerage licenses in several states, and its agents are licensed where they practice.",
+  "All mortgage products, rates and terms are provided by Harrow Home Loans, LLC, and are subject to approval, credit review and change.",
+  "Listings come from multiple listing services, are deemed reliable but not guaranteed, and may be withdrawn, sold or changed at any time.",
+  "By searching, you agree to the terms of use and the privacy policy, which say how we collect, use and share what you tell us.",
+  "Harrow Homes and the house logo are trademarks of Harrow Homes, Inc., registered or pending, and other marks belong to their owners.",
+  "Equal housing opportunity: we abide by the fair housing laws, and every listing is offered without regard to race, religion or origin.",
+  "If you use a screen reader, or have trouble reading this site, please call our support line, any day of the week, for help."
+]
+
+/**
+ * A home page of listings: a menu, a search box and three grids of homes,
+ * each a card of short labels inside a link, and, at the end, a footer of
+ * legal notices inside `open` and `close`. Its only paragraphs are the
+ * footer's, which Readability takes for the main content, though they are
+ * more than 1,000 characters and a quarter of what the page shows.
+ */
+export const homesAboveLegalFooter = (open: string, close: string) =>
+  `<!DOCTYPE html><html><head><title>Harrow Homes</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/buy">Buy</a> <a href="/rent">Rent</a> <a href="/sell">Sell</a></nav></header>
+<div class="layout"><form role="search"><input name="q" placeholder="Address, city or zip"></form>
+<section><h2>Trending homes in Fernvale</h2><ul>${homes.map(homeCard).join("\n")}</ul></section>
+<section><h2>New listings near you</h2><ul>${
+    homes.toReversed().map((home, index) => homeCard(home, index + 10)).join("\n")
+  }</ul></section>
+<section><h2>Open houses this weekend</h2><ul>${
+    homes.map((home, index) => homeCard(home, index + 20)).join("\n")
+  }</ul></section></div>
+${open}${legalNotices.map((notice) => `<p>${notice}</p>`).join("\n")}${close}
+</body></html>`
+
+/**
+ * A store's front page of two product grids, and a cookie notice that an
+ * inline style fixes over the page, with no dialog's role:
+ * the notice's paragraphs, which Readability takes for the main content, are
+ * less than 1,000 characters but more than a quarter of what the page shows.
+ */
+export const tilesUnderFixedNotice = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
+<main><ul>${products.map(productTile).join("\n")}</ul>
+<ul>${products.toReversed().map((name, index) => productTile(name, index + 20)).join("\n")}</ul></main>
+<div class="consent" style="display: block; position: fixed; bottom: 0; z-index: 1000">
+${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div>
+</body></html>`
