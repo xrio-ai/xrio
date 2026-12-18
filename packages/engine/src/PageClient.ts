@@ -33,7 +33,7 @@ export class PageClientFailed extends Schema.TaggedError<PageClientFailed>()("Pa
   dispatched: Schema.Boolean,
   /** The status the site answered with, for a page it refused by answering with another than 200. */
   status: Schema.optionalKey(Schema.Int),
-  /** The body's bytes received before it failed, as they came over the connection. */
+  /** The bytes it carried before it failed, counted as `ClientPage.bytes` counts them. */
   bytes: Schema.Int
 }) {}
 
@@ -446,6 +446,10 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     const target = new URL(url)
     const sent: Sent = { bytes: 0, dispatched: false, headers: false }
     const timeLeft = Effect.map(Monotonic.now, (now) => Duration.millis(Math.max(0, page.until - now)))
+    // Whether its connection through a Proxy Source is being set up, by the
+    // Route of a Session's sticky session, so that a time that runs out then
+    // is that exit's.
+    let throughProxy = false
     return yield* Effect.scoped(Effect.gen(function*() {
       const ready = yield* Effect.gen(function*() {
         const turn = yield* politeness.turn(Site.of(url), page.until)
@@ -454,11 +458,13 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         // Either is set up before the start, so that its setup takes nothing
         // of the interval.
         const kept = connections.get(target.origin)
+        throughProxy = page.route._tag === "ProxySource"
         const connection = page.route._tag === "ProxySource"
           ? yield* openThrough(target, page.route, sent)
           : isOpen(kept)
           ? kept
           : yield* open(target)
+        throughProxy = false
         // One that closed while the request waited for its start takes no
         // start, and nothing from the site: the page is asked for in a
         // Session, as any this client could not read is.
@@ -466,7 +472,16 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         if (!started) return yield* failed("its connection closed before the page was asked for")
         return { turn, connection }
       }).pipe(
-        Effect.timeoutOrElse({ duration: yield* timeLeft, orElse: () => Effect.fail(failed("it ran out of time")) })
+        Effect.timeoutOrElse({
+          duration: yield* timeLeft,
+          // A tunnel or a handshake through the proxy that did not end in
+          // time leaves the exit unanswered, so that the next page waits for
+          // a Session's new one rather than spend its time on the same.
+          orElse: () =>
+            Effect.fail(
+              throughProxy ? unanswered("its Route set up no connection in time") : failed("it ran out of time")
+            )
+        })
       )
       return yield* ask(target, ready.turn, ready.connection, page, sent).pipe(
         Effect.timeoutOrElse({

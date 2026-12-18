@@ -3855,6 +3855,41 @@ describe("A proxied Search's first page read without a browser", () => {
       }
     })))
 
+  it.live("asks for the page in a Session in time when the Proxy Source never answers its tunnel, and the next Search's at once, until a Session shows another exit", () =>
+    Effect.scoped(Effect.gen(function*() {
+      // A Session's exit whose sticky session has stalled: the proxy takes every connection and never answers.
+      const silent = yield* makeFakeProxy("silent")
+      let shown: SeenExit = yield* exitIn(undefined, routeThrough(silent.port, "stalledexit"))
+      const site = yield* proxiedSite(ok({ results: results(10) }), () => Effect.sync(() => shown))
+      const requests: Array<FetchRequest> = []
+      const searcher = yield* Searcher.make(
+        (request) =>
+          Effect.sync(() => {
+            requests.push(request)
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      // A Search of 10 seconds gives the page without a browser 2 of them.
+      const timed = Effect.gen(function*() {
+        const started = performance.now()
+        const { data } = yield* searcher.search(search({ timeoutMs: 10_000 }))
+        assert.strictEqual(data.results.length, 10)
+        return performance.now() - started
+      })
+      assert.isBelow(yield* timed, 4_000)
+      assert.isBelow(yield* timed, 1_000)
+      assert.strictEqual(silent.accepted(), 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      shown = yield* exitIn(undefined, site.route)
+      yield* timed
+      assert.strictEqual(site.asked.length, 1)
+      assert.strictEqual(requests.length, 2)
+    })))
+
   it.live("ends with the site's 429 when its Retry-After, answered through the Proxy Source, holds the page in a Session past the Search's time", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* proxiedSite(

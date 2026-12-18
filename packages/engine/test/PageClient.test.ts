@@ -395,9 +395,10 @@ describe("PageClient through a Proxy Source", () => {
       const error = yield* Effect.flip(
         client.read(urlAt(`https://${host}`), { ...(yield* askWithin(500)), route: routeThrough(proxy.port) })
       )
-      // Its own half second, not the Relay's half minute to open a tunnel.
+      // Its own half second, not the Relay's half minute to open a tunnel; the exit's, as one that never answered.
       assert.isBelow(performance.now() - started, 2_000)
-      assert.strictEqual(error.reason, "it ran out of time")
+      assert.strictEqual(error.reason, "its Route set up no connection in time")
+      assert.isTrue(error.unanswered)
       assert.isFalse(error.dispatched)
       yield* closedWithin(() => proxy.open(), 1_000)
     })))
@@ -414,7 +415,8 @@ describe("PageClient through a Proxy Source", () => {
         client.read(urlAt(`https://${host}`), { ...(yield* askWithin(500)), route: routeThrough(proxy.port) })
       )
       assert.isBelow(performance.now() - started, 2_000)
-      assert.strictEqual(error.reason, "it ran out of time")
+      assert.strictEqual(error.reason, "its Route set up no connection in time")
+      assert.isTrue(error.unanswered)
       assert.strictEqual(proxy.accepted(), 1)
       yield* closedWithin(() => proxy.open() + silent.size, 1_000)
     })))
