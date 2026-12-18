@@ -1503,6 +1503,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isAtLeast(captchaAttemptTookMs(result.notes[1], 2), drawnCaptchaWaitMs)
         }))
 
+      it.effect("leaves a diagnosis time for a new Session after its drawn CAPTCHA went in place, though its assertion waits longer", () =>
+        Effect.gen(function*() {
+          // The first visit draws a CAPTCHA that goes by itself during the wait, in place, onto a page with no
+          // words; the second gets the site's own page, whose heading the assertion looks for, longer than the
+          // request's whole time.
+          const { origin, visits } = yield* blockedFirst(passingCaptchaOverNothing(Math.round(1_000 * timeScale)))
+          const result = yield* fetcherDiagnose(`${origin}/`, { selector: "h1", assertionTimeoutMs: 30_000 }, {
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { maxAttempts: 2, waitMs: 20_000, drawnCaptchaWaitMs: 3_000 }
+          })
+          assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 2])
+        }))
+
       it.effect("gives a diagnosis's last attempt no more time on a drawn CAPTCHA once a wait on one has expired", () =>
         Effect.gen(function*() {
           // Both visits draw a CAPTCHA that never goes, and the diagnosis looks for a selector neither page has,
