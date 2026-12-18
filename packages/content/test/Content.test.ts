@@ -1270,6 +1270,15 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps the space before an element inside a closed <details> in the Markdown of the main content", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleWithFoldedNote, ["markdown"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.include(rendered.value.markdown, "station setting inlet-depth, in meters", mode)
+      }
+    }))
+
   it.effect("counts what a page marks aria-hidden behind a modal dialog in what it shows, reading a sliver whole", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
