@@ -579,7 +579,10 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * by a deadline of its own, which leaves the Retry Rules time for their
    * actions, and is waited on so in turn when judged `ok`. A page judged
    * `empty` is first waited on by the Retry Rules' own wait for its content
-   * (see `RetryRules`), and then so, once that wait reads it `ok`; a page
+   * (see `RetryRules`), and then so, once that wait reads it `ok`, though
+   * its network is idle then, for half a second at least within the same
+   * bounds, since an app can ask for its data a moment after it draws its
+   * frame; a page
    * that wait goes on to, read `ok` before it has loaded and gone quiet, is
    * first given until the end of the same 5-second wait to do so. A block
    * met before or during these waits is given the Retry Rules' wait on it,

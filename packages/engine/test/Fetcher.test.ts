@@ -1651,6 +1651,45 @@ describe("awaitNetworkIdle", () => {
       yield* Fiber.join(answered)
       assert.isBelow((yield* Monotonic.now) - third, 3_000)
     }))
+
+  it.effect("takes a document read as idle before `idleFrom` for no end, so that a request sent meanwhile keeps the wait", () =>
+    Effect.gen(function*() {
+      // Just drawn, and idle, its last request long ended.
+      let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: false }
+      const snapshot = () => Effect.sync(() => current)
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 5_000), dataBy: Monotonic.after(started, 5_000) }
+      const idleFrom = Monotonic.after(started, 500)
+      // Asking for nothing more, it ends as idle at `idleFrom`, not before.
+      const quiet = yield* Effect.forkChild(awaitNetworkIdle(snapshot, current, bounds, () => false, idleFrom))
+      yield* TestClock.adjust("400 millis")
+      assert.isUndefined(quiet.pollUnsafe())
+      yield* TestClock.adjust("100 millis")
+      assert.deepStrictEqual((yield* Fiber.join(quiet)).endedBy, "idle")
+      assert.strictEqual((yield* Monotonic.now) - started, 500)
+      // It asks for its data 300 ms in, answered a second later and idle half a second after: the wait goes on until then.
+      const again = yield* Monotonic.now
+      const sending = yield* Effect.forkChild(
+        awaitNetworkIdle(
+          snapshot,
+          current,
+          {
+            idleBy: Monotonic.after(again, 5_000),
+            dataBy: Monotonic.after(again, 5_000)
+          },
+          () => !current.networkIdle,
+          Monotonic.after(again, 500)
+        )
+      )
+      yield* TestClock.adjust("300 millis")
+      current = { ...current, networkIdle: false }
+      yield* TestClock.adjust("1500 millis")
+      assert.isUndefined(sending.pollUnsafe())
+      current = { ...current, networkIdle: true }
+      yield* TestClock.adjust("100 millis")
+      assert.deepStrictEqual((yield* Fiber.join(sending)).endedBy, "idle")
+      assert.strictEqual((yield* Monotonic.now) - again, 1_900)
+    }))
 })
 
 describe("awaitNetworkIdle past its first bound", () => {
@@ -1784,6 +1823,13 @@ describe("waitsForIdle", () => {
     assert.isFalse(waitsForIdle(idle, new Set()))
     // Its own requests ended, it reads as idle, but it is the page being left.
     assert.isTrue(waitsForIdle({ ...idle, navigation: { ...idle.navigation, navigating: true } }, new Set()))
+  })
+
+  it("waits on a page the Retry Rules' wait for content has just found drawn, though it reads as idle, once an attempt", () => {
+    assert.isTrue(waitsForIdle(idle, new Set(), true))
+    assert.isFalse(waitsForIdle(idle, new Set(["L1"]), true))
+    // Still loading, it is first given its time to settle, as any page the wait for content goes on to is.
+    assert.isFalse(waitsForIdle({ ...idle, navigation: { ...idle.navigation, networkQuiet: false } }, new Set(), true))
   })
 })
 
