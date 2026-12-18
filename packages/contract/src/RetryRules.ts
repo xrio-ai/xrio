@@ -176,8 +176,9 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * drawn so, and every other wait, lasts `waitMs`. Like `waitMs`, it never
    * waits past the time the request gives the page, and a wait on a block
    * that no action of the rules could follow, such as a refusal with
-   * `maxAttempts: 1`, lasts at most until that time runs out, and ends
-   * sooner if the block clears, whichever of the two settings applies. Left
+   * `maxAttempts: 1`, waits until that time runs out for the page to go on
+   * to another, and ends earlier only when the Engine sees the block clear,
+   * whichever of the two settings applies. Left
    * out, it is `drawnCaptchaWaitMsByDefault`, which the Engine applies, so
    * that a request that leaves it out is sent without it. 15,000 gives the
    * wait of `waitMs`' default; a request that sets `waitMs` sets this to the
@@ -187,7 +188,7 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
     `How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run: ${
       drawnCaptchaWaitMsByDefault.toLocaleString("en-US")
-    } when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts at most until the time the request gives the page runs out, and ends sooner if the block clears, whichever of the two settings applies. No wait waits past the time the request gives the page`
+    } when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, waits until the time the request gives the page runs out for the page to go on to another, and ends earlier only when the Engine sees the block clear, whichever of the two settings applies. No wait waits past the time the request gives the page`
   )),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
   challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
