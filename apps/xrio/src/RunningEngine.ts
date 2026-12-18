@@ -63,7 +63,21 @@ export type ReleaseVerdict =
   | { readonly _tag: "Use" }
   | { readonly _tag: "Unanswered" }
   | { readonly _tag: "Restart"; readonly theirs: string; readonly logLevel: LogLevel.LogLevel | undefined }
-  | { readonly _tag: "Refuse"; readonly theirs?: string; readonly why: string }
+  | { readonly _tag: "Refuse"; readonly theirs?: string; readonly why: string; readonly newer?: true }
+
+/** A release's numbers, as its version starts, `major.minor.patch`; none for a version that does not start so. */
+const releaseNumbers = (release: string): ReadonlyArray<number> | undefined => {
+  const numbers = /^(\d+)\.(\d+)\.(\d+)/u.exec(release)
+  return numbers === null ? undefined : numbers.slice(1).map(Number)
+}
+
+/** Whether `theirs` is a later release than `ours`, by their numbers (`releaseNumbers`); not where either has none. */
+export const isLaterRelease = (theirs: string, ours: string): boolean => {
+  const [their, our] = [releaseNumbers(theirs), releaseNumbers(ours)]
+  if (their === undefined || our === undefined) return false
+  const differs = their.findIndex((number, index) => number !== our[index])
+  return differs !== -1 && (their[differs] ?? 0) > (our[differs] ?? 0)
+}
 
 /**
  * What a command of the release `ours` does with the Engine that said
@@ -75,8 +89,13 @@ export type ReleaseVerdict =
  * says none, as one older than the field, or one whose answer this `xrio`
  * cannot read, is never used: a request may give a field it does not know,
  * which it would refuse. It is stopped and started again on this release
- * only where it says a client started it, so never one `xrio serve` run by
- * a person or a service started, and only where it runs with this command's
+ * only where it is of an earlier release (`isLaterRelease`), so that a
+ * command left running across an upgrade, as an MCP client's `xrio mcp`,
+ * which would start the release now installed in its place and then refuse
+ * that one too, never stops the newer one, and the Engine only moves on to
+ * later releases; only where it says a client started it, so never one
+ * `xrio serve` run by a person or a service started; and only where it runs
+ * with this command's
  * settings, each it gives that this command has, so that the Engine started
  * in its place keeps them: one of the newer release may have settings the
  * older one has not, and the reverse. The level of its log goes with the
@@ -99,6 +118,9 @@ export const releaseVerdict = (
   const named = theirs === undefined ? {} : { theirs }
   if (theirs === undefined || startedByClient === undefined) {
     return { _tag: "Refuse", ...named, why: "it does not say whether a client started it" }
+  }
+  if (isLaterRelease(theirs, ours)) {
+    return { _tag: "Refuse", ...named, why: "it is of a later release than this command", newer: true }
   }
   if (!startedByClient) return { _tag: "Refuse", ...named, why: "xrio serve started it, not a client" }
   if (Option.isNone(settings)) {
@@ -202,14 +224,20 @@ export const findOfThisRelease = Effect.fn("RunningEngine.findOfThisRelease")(fu
   check: ReleaseCheck<E, R, Said>
 ) {
   const { stateDirectory } = check
-  const refused = (theirs: string | undefined, why: string) =>
-    new EngineOfAnotherRelease({ stateDirectory, ...(theirs === undefined ? {} : { theirs }), ours: version, why })
+  const refused = (theirs: string | undefined, why: string, newer?: true) =>
+    new EngineOfAnotherRelease({
+      stateDirectory,
+      ...(theirs === undefined ? {} : { theirs }),
+      ours: version,
+      why,
+      ...(newer === undefined ? {} : { newer })
+    })
   const found = yield* check.find({ variables: {} })
   const asked = yield* EngineAsked.ask(found)
   const verdict = releaseVerdict(asked, version, check.settings(found.key))
   if (verdict._tag === "Use") return { found, asked }
   if (verdict._tag === "Unanswered") return yield* unanswered(found)
-  if (verdict._tag === "Refuse") return yield* refused(verdict.theirs, verdict.why)
+  if (verdict._tag === "Refuse") return yield* refused(verdict.theirs, verdict.why, verdict.newer)
   const port = portInPlaceOf(found.url, check.port)
   if (port._tag === "Differs") return yield* refused(verdict.theirs, port.why)
   yield* EngineCommands.stopFound(stateDirectory, found).pipe(

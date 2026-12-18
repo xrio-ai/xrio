@@ -17,7 +17,7 @@ import { vi } from "vitest"
 import { EngineOutdated, type EngineSettings, toErrorBody } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { EngineOfAnotherRelease } from "../src/EngineConnection.ts"
-import { logFileLine, runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
+import { anotherReleaseLine, logFileLine, runningLine, stoppedLine, storageLine } from "../src/EngineLines.ts"
 import * as EngineProof from "../src/EngineProof.ts"
 import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.ts"
@@ -1151,6 +1151,9 @@ const ofRelease = (release: string) => (asked: Asked): Answered =>
     }
     : engineAnswer(asked)
 
+/** A release later than `release`, by one more major number: `version` is a release's in every checkout. */
+const laterThan = (release: string) => `${Number(release.split(".")[0]) + 1}.0.0`
+
 /** The Engine held on `directory`, found as a command finds it. */
 const foundOn = (directory: string) =>
   Finder.findOrStart(directory, { xrio: [process.execPath, "-e", "process.exit(2)"] })
@@ -1250,6 +1253,37 @@ describe("RunningEngine.findOfThisRelease, on an Engine that holds the state dir
         assert.include(refused instanceof EngineOfAnotherRelease ? refused.why : "", "it could not be stopped: ")
         assert.deepStrictEqual(said, [])
         assert.isFalse(yield* ProcessState.hasEnded(older.holder.child.pid ?? 0), "the Engine that holds it still runs")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    mcpCaseLimit
+  )
+
+  it.live(
+    "stops no Engine of a later release a client started, as one a command left running since an upgrade meets, and refuses it naming both releases",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const later = laterThan(version)
+        const newer = yield* standIn(directory, ofRelease(later))
+        const said: Array<string> = []
+        const finds = { count: 0 }
+        const refused = yield* Effect.flip(RunningEngine.findOfThisRelease({
+          find: () =>
+            Effect.suspend(() => {
+              finds.count += 1
+              return foundOn(directory)
+            }),
+          stateDirectory: directory,
+          port: undefined,
+          settings: () => Option.some(releaseSettings),
+          say: (line) => Effect.sync(() => said.push(line))
+        }))
+        assert.instanceOf(refused, EngineOfAnotherRelease)
+        const line = refused instanceof EngineOfAnotherRelease ? anotherReleaseLine(refused) : ""
+        assert.include(line, `runs xrio ${later}, and this command is xrio ${version}`)
+        assert.include(line, "since it is of a later release than this command. Start this command again")
+        assert.deepStrictEqual([finds.count, said], [1, []])
+        assert.notInclude(askedFor(newer.received), "POST /v1/engine/stop")
+        assert.isFalse(yield* ProcessState.hasEnded(newer.holder.child.pid ?? 0), "the Engine of the later release")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     mcpCaseLimit
   )

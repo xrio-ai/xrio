@@ -255,16 +255,29 @@ export const restartedLine = (path: string, theirs: string, pid: number, ours: s
 /**
  * Why a command does not use the Engine of another release on the state
  * directory, and did not stop it (`EngineOfAnotherRelease`): both releases,
- * the one it runs as it says it, why it was not stopped, and what to do.
+ * the one it runs as it says it, why it was not stopped, and what to do: for
+ * one of a later release, start the command again, as a command left running
+ * across an upgrade, which then runs the release installed.
  */
 export const anotherReleaseLine = (
-  error: { readonly stateDirectory: string; readonly theirs?: string; readonly ours: string; readonly why: string }
+  error: {
+    readonly stateDirectory: string
+    readonly theirs?: string
+    readonly ours: string
+    readonly why: string
+    readonly newer?: true
+  }
 ) =>
   `The Engine on ${valueCut(error.stateDirectory)} runs ${
     error.theirs === undefined ? "a release of xrio it does not name" : `xrio ${valueCut(error.theirs)}`
   }, and this command is xrio ${valueCut(error.ours)}; it was not stopped for one of this release to start, since `
-  + `${error.why}. Run xrio stop with this command's settings, its --state-directory and --config among them, and `
-  + "try again, which starts an Engine of this release"
+  + `${error.why}. `
+  + (error.newer === true
+    ? "Start this command again, as by restarting the MCP client that runs xrio mcp after an upgrade, so that it "
+      + "runs the release installed; or run xrio stop with this command's settings, its --state-directory and "
+      + "--config among them, and try again, which starts an Engine of this release"
+    : "Run xrio stop with this command's settings, its --state-directory and --config among them, and try again, "
+      + "which starts an Engine of this release")
 
 /**
  * The request to stop was answered at the Engine's URL as the Engine answers

@@ -52,7 +52,9 @@ export class EngineOfAnotherRelease extends Schema.TaggedError<EngineOfAnotherRe
   /** The command's own release. */
   ours: Schema.String,
   /** Why it was not stopped, as a clause. */
-  why: Schema.String
+  why: Schema.String,
+  /** Set where it is of a later release than the command's, which is then the one to start again. */
+  newer: Schema.optionalKey(Schema.Literal(true))
 }) {}
 
 /** A setting the command gives that no Engine can run with, as a browser that is not there: refused before any start. */

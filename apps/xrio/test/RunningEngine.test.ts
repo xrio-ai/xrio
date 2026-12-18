@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { unusedPort } from "@xrio-ai/engine/test/Servers"
-import { Effect, Option, Redacted } from "effect"
+import { Effect, Option, Redacted, Schema } from "effect"
 import { EngineOutdated, type EngineSettings } from "xrio-contract"
 import type * as EngineAsked from "../src/EngineAsked.ts"
 import {
@@ -142,6 +142,36 @@ const logging = (logLevel: string, settings: EngineSettings): EngineAsked.Asked 
   return read._tag === "Read" ? { _tag: "Read", description: { ...read.description, logLevel } } : read
 }
 
+/** A release's version, its numbers joined by dots, and `suffix` after them. */
+const releaseOf = (release: ReadonlyArray<number>, suffix: string) => `${release.join(".")}${suffix}`
+
+describe("RunningEngine.isLaterRelease", () => {
+  const Part = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20 }))
+  const Release = Schema.Tuple([Part, Part, Part])
+
+  it.prop(
+    "orders two releases by major, minor and patch, in that order, whatever follows them",
+    [Release, Release, Schema.Literals(["", "-rc.1", "-older"])],
+    ([theirs, ours, suffix]) => {
+      const differs = theirs.findIndex((number, index) => number !== ours[index])
+      const later = differs !== -1 && (theirs[differs] ?? 0) > (ours[differs] ?? 0)
+      assert.strictEqual(RunningEngine.isLaterRelease(releaseOf(theirs, suffix), releaseOf(ours, "")), later)
+      // Never both ways: one release is later than another, or neither is, when they are the same.
+      assert.isFalse(
+        RunningEngine.isLaterRelease(releaseOf(theirs, ""), releaseOf(ours, suffix))
+          && RunningEngine.isLaterRelease(releaseOf(ours, ""), releaseOf(theirs, suffix))
+      )
+    }
+  )
+
+  it("takes no version that does not start as a release's for later, nor any version as later than one", () => {
+    assert.isTrue(RunningEngine.isLaterRelease("0.10.0", "0.9.9"))
+    assert.isFalse(RunningEngine.isLaterRelease("unknown", "0.4.1"))
+    assert.isFalse(RunningEngine.isLaterRelease("0.5.0", "unknown"))
+    assert.isFalse(RunningEngine.isLaterRelease("v1", "0.4.1"))
+  })
+})
+
 describe("RunningEngine.releaseVerdict", () => {
   const ours = settingsOf({ maxAge: 5, proxy: digest("A"), newer: true })
   const command = Option.some(ours)
@@ -169,13 +199,17 @@ describe("RunningEngine.releaseVerdict", () => {
       theirs: "0.4.0",
       logLevel: undefined
     })
-    // A newer release's Engine, as after a downgrade, the same way.
-    const newer = ofRelease("0.5.0", true, ours)
-    assert.deepStrictEqual(RunningEngine.releaseVerdict(newer, "0.4.1", command), {
-      _tag: "Restart",
-      theirs: "0.5.0",
-      logLevel: undefined
-    })
+  })
+
+  it("never stops an Engine of a later release, whoever started it, as one a command left running since an upgrade meets", () => {
+    for (const [theirs, startedByClient] of [["0.5.0", true], ["0.4.2", true], ["1.0.0", false]] as const) {
+      assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease(theirs, startedByClient, ours), "0.4.1", command), {
+        _tag: "Refuse",
+        theirs,
+        why: "it is of a later release than this command",
+        newer: true
+      })
+    }
   })
 
   it("gives the level its log is written at with the restart, and refuses one at a level this xrio does not know", () => {

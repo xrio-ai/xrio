@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, FileSystem, Option, Redacted, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Redacted, Schedule, Schema } from "effect"
+import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { keyFileName } from "xrio-contract"
@@ -10,7 +11,7 @@ import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { version } from "../src/Version.ts"
-import { executablePath, serve } from "./ServeProcess.ts"
+import { environmentFor, executablePath, serve, type Where } from "./ServeProcess.ts"
 import { standIn } from "./StandInEngine.ts"
 import { otherRelease, placesWithEngine, recordedPid } from "./StartedEngines.ts"
 
@@ -47,6 +48,56 @@ const loggedAt = (stateDirectory: string) =>
 
 /** A release no Engine of this checkout's runs, which `OtherRelease.ts` makes `xrio` say it is. */
 const older = "0.0.1-older"
+
+/** A request's line, as an MCP client writes one to `xrio mcp`. */
+const requestLine = (id: number, method: string, params: unknown = {}) =>
+  JSON.stringify({ jsonrpc: "2.0", id, method, params })
+
+/**
+ * `xrio mcp` of the older release, on `where`'s state directory, left
+ * running as an MCP client leaves it while `xrio` is upgraded: a way to send
+ * a line and to wait up to 120 s for the answer under an id, what it wrote to
+ * standard error, and a way to end its standard input and wait for its code.
+ * It is killed when the scope closes, if it still runs, and waited for.
+ */
+const olderMcpLeftRunning = (where: Where) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const child = spawn(process.execPath, [otherRelease, "mcp"], {
+        env: { ...environmentFor(where), OTHER_RELEASE: older },
+        stdio: ["pipe", "pipe", "pipe"]
+      })
+      const written = { stdout: "", stderr: "" }
+      child.stdout.setEncoding("utf8")
+      child.stdout.on("data", (text: string) => void (written.stdout += text))
+      child.stderr.setEncoding("utf8")
+      child.stderr.on("data", (text: string) => void (written.stderr += text))
+      const exited = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)))
+      const send = (line: string) => Effect.sync(() => void child.stdin.write(`${line}\n`))
+      const answerTo = (id: number) =>
+        Effect.suspend(() =>
+          Effect.fromNullishOr(
+            written.stdout.split("\n").find((line) => line.startsWith(`{"jsonrpc":"2.0","id":${id},`))
+          )
+        ).pipe(
+          Effect.retry({ schedule: Schedule.spaced("100 millis") }),
+          Effect.timeoutOrElse({
+            duration: "120 seconds",
+            orElse: () => Effect.die(`no answer to ${id}: ${written.stderr.slice(-2000)}`)
+          })
+        )
+      const close = Effect.promise(() => {
+        child.stdin.end()
+        return exited
+      })
+      return { child, written, send, answerTo, close, exited }
+    }),
+    ({ child, exited }) =>
+      Effect.andThen(
+        Effect.sync(() => child.exitCode === null && child.signalCode === null && child.kill("SIGKILL")),
+        Effect.promise(() => exited).pipe(Effect.timeoutOption(10_000))
+      )
+  )
 
 describe.skipIf(executablePath === undefined)("a command of the CLI and the running Engine", () => {
   it.live(
@@ -378,5 +429,60 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
         assert.isFalse(yield* ProcessState.hasEnded(engine ?? 0), "the Engine xrio serve started, still running")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     120_000
+  )
+
+  it.live(
+    "refuses, from a command of an earlier release, an Engine of a later one xrio serve started, saying to start the command again, and leaves it running",
+    () =>
+      Effect.gen(function*() {
+        const { where, stateDirectory, note, run } = yield* placesWithEngine
+        yield* serve(where, [])
+        const engine = yield* note
+        assert.isDefined(engine, "the Engine xrio serve of this release started")
+        for (const command of [["job", "show", noBatch], ["mcp"]]) {
+          const ran = yield* run(command, { OTHER_RELEASE: older }, [], otherRelease)
+          assert.strictEqual(ran.code, engineUnavailable, `${command[0]}: ${ran.stderr}`)
+          assert.include(ran.stderr, `runs xrio ${version}, and this command is xrio ${older}`, command[0])
+          assert.include(ran.stderr, "since it is of a later release than this command", command[0])
+          assert.include(ran.stderr, "Start this command again", command[0])
+        }
+        assert.strictEqual(recordedPid(stateDirectory), engine, "the Engine xrio serve started, still the record's")
+        assert.isFalse(yield* ProcessState.hasEnded(engine ?? 0), "the Engine xrio serve started, still running")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
+
+  it.live(
+    "leaves running the Engine of a later release that a command started in the place of an xrio mcp's own, when that xrio mcp, left running, finds the Engine again, and refuses it",
+    () =>
+      Effect.gen(function*() {
+        const { stateDirectory, where, note, run } = yield* placesWithEngine
+        // An MCP client's xrio mcp of the older release, which starts an Engine of its release, and stays open.
+        const relay = yield* olderMcpLeftRunning(where)
+        yield* relay.send(requestLine(1, "initialize", {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "xrio-tests", version: "1" }
+        }))
+        assert.include(yield* relay.answerTo(1), `"result":{"protocolVersion":`, relay.written.stderr)
+        yield* relay.send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }))
+        const olderEngine = yield* note
+        assert.isDefined(olderEngine, "the Engine the older xrio mcp started")
+        // After the upgrade, a command of this release starts one of its own in that Engine's place.
+        const ran = yield* run(["job", "show", noBatch], {}, [])
+        assert.strictEqual(ran.code, exitCodes.not_found, ran.stderr)
+        assert.include(ran.stderr, `Stopped the Engine of xrio ${older} on `)
+        const engine = yield* note
+        assert.notStrictEqual(engine, olderEngine)
+        // The older xrio mcp's next request finds the Engine again, which does not have its session, and refuses it.
+        yield* relay.send(requestLine(2, "ping"))
+        const pinged = yield* relay.answerTo(2)
+        assert.include(pinged, `runs xrio ${version}, and this command is xrio ${older}`, relay.written.stderr)
+        assert.include(pinged, "Start this command again")
+        assert.strictEqual(recordedPid(stateDirectory), engine, "the Engine of this release, still the record's")
+        assert.isFalse(yield* ProcessState.hasEnded(engine ?? 0), "the Engine of this release, still running")
+        assert.strictEqual(yield* relay.close, 0, relay.written.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    300_000
   )
 })

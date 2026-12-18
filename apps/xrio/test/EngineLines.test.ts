@@ -267,6 +267,17 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     "which starts an Engine of this release"
   ],
   [
+    "an Engine of a later release not stopped, on standard error",
+    onStderr(Lines.anotherReleaseLine({
+      stateDirectory: path,
+      theirs: "0.5.0",
+      ours: "0.4.1",
+      why: "it is of a later release than this command",
+      newer: true
+    })),
+    "or run xrio stop with this command's settings"
+  ],
+  [
     "the stop was answered and the process has ended, on standard output",
     onStdout(Lines.stoppedLine(path, 4242)),
     "to stop at its URL, and its process 4242 has ended"
