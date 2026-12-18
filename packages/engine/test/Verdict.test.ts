@@ -1003,6 +1003,14 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, yield* signalsOf(headFrameShellPage)), "empty")
     }).pipe(Effect.provide(Content.layer)))
 
+  it.effect("reads an XML page whose only words are the titles its elements hold as the site's own page, read as HTML", () =>
+    Effect.gen(function*() {
+      // Its XHTML image makes the page one a browser renders as a document; the photo's title is the photo's own.
+      const gallery = `<?xml version="1.0" encoding="utf-8"?><gallery><photo><title>Harbour at dusk</title>` +
+        `<img xmlns="http://www.w3.org/1999/xhtml" src="harbour.jpg"/></photo></gallery>`
+      assert.strictEqual(loaded(200, yield* signalsOf(gallery)), "ok")
+    }).pipe(Effect.provide(Content.layer)))
+
   it.effect("reads a drawing whose only words are labels it draws through <use> as the site's own page, from the HTML a server sends", () =>
     Effect.gen(function*() {
       assert.strictEqual(loaded(200, yield* signalsOf(floorPlanPage)), "ok")

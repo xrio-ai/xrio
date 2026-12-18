@@ -6,6 +6,7 @@ import {
   childrenOf,
   collapseWhiteSpace,
   descendantsOf,
+  isAPageTitle,
   isElement,
   isHtmlIn,
   isHtmlInTree,
@@ -24,15 +25,20 @@ import {
  */
 export const PageSignals = Schema.Struct({
   /**
-   * The words of the text a page's body draws, in any language: the text
-   * `characters` reads under the body, and a drawing's `<defs>`, which a
-   * `<use>` draws elsewhere. No HTML `<title>` counts, wherever the parse put
-   * it: a script may put an element, such as a frame, into `<head>` before
-   * the title, which a browser keeps there, but the page's HTML, parsed
-   * again, ends the head at that element and puts the title in the body. The
-   * Formats leave every title out, so a page whose only words are a title's
-   * has none for them. Text an element with the `hidden` attribute holds
-   * counts, as it does for `characters`.
+   * The words of the text a page's body shows, in any language: the text
+   * `characters` reads under the body; the text of a drawing's `<defs>`, which
+   * a `<use>` may draw elsewhere, whether or not one does; and the text of an
+   * HTML `<title>` inside another element than `<head>` or `<body>`, which is
+   * that element's own and which a browser shows, as each entry's title in a
+   * feed or other XML page read as HTML. A page's own title, right inside
+   * `<head>` or `<body>`, never counts, wherever the parse put it: a script
+   * may put an element, such as a frame, into `<head>` before the title,
+   * which a browser keeps there, but the page's HTML, parsed again, ends the
+   * head at that element and puts the title in the body. Markdown and text
+   * leave that title out, so a page whose only words are its title's has
+   * none for them. Nor does a drawing's or a formula's name or description
+   * count, which a browser does not draw. Text an element with the `hidden`
+   * attribute holds counts, as it does for `characters`.
    */
   words: Schema.Int,
   /**
@@ -440,8 +446,13 @@ interface PageText {
   readonly titleHidden: boolean
   /** The text nodes under `root` that a browser draws. */
   readonly drawn: ReadonlyArray<Text>
-  /** Those of `drawn`, and the text of a drawing's `<defs>` under `root`, which a `<use>` draws elsewhere. */
-  readonly drawnOrDefined: ReadonlyArray<Text>
+  /**
+   * The text nodes under `root` whose words `PageSignals.words` counts: those
+   * of `drawn`; the text of a drawing's `<defs>`, which a `<use>` may draw
+   * elsewhere; and the text of an HTML `<title>` inside another element than
+   * `<head>` or `<body>`, that element's own, which a browser shows.
+   */
+  readonly counted: ReadonlyArray<Text>
   /**
    * With `readsShown`, the text nodes a reader may be shown: those of
    * `drawn` that no element with the `hidden` attribute holds, and, on the
@@ -475,7 +486,7 @@ const pageTextOf = (
   let title: Element | undefined
   let titleHidden = false
   const drawn: Array<Text> = []
-  const drawnOrDefined: Array<Text> = []
+  const counted: Array<Text> = []
   const shown: Array<Text> = []
   // Each node's place, whether it is under `root`, whether every element around it draws its children, the
   // same with a drawing's `<defs>` taken as drawn, and whether an element around it has the `hidden`
@@ -501,7 +512,7 @@ const pageTextOf = (
     const underRoot = entry.underRoot || node === root
     if (isText(node)) {
       if (underRoot && entry.drawn) drawn.push(node)
-      if (underRoot && entry.drawnOrDefined) drawnOrDefined.push(node)
+      if (underRoot && entry.drawnOrDefined) counted.push(node)
       if (readsShown && underRoot && entry.drawnOrDefined && !entry.hidden) shown.push(node)
       continue
     }
@@ -516,6 +527,9 @@ const pageTextOf = (
         title = node
         titleHidden = hidden
       }
+      // One inside another element than `<head>` or `<body>` is that element's own, as a feed's entry's, which
+      // a browser shows and the Formats keep. An HTML parser gives a `<title>` text alone.
+      if (underRoot && entry.drawnOrDefined && !isAPageTitle(node)) counted.push(...childrenOf(node).filter(isText))
       continue
     }
     const childrenDrawn = !(html ? fallbackNames.has(node.localName) : notDrawnNames.has(node.localName))
@@ -532,7 +546,7 @@ const pageTextOf = (
       })
     }
   }
-  return { title, titleHidden, drawn, drawnOrDefined, shown }
+  return { title, titleHidden, drawn, counted, shown }
 }
 
 /**
@@ -1117,7 +1131,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
   const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
   const title = pageText.title === undefined ? [] : childrenOf(pageText.title).filter(isText)
   return {
-    words: wordsIn(pageText.drawnOrDefined),
+    words: wordsIn(pageText.counted),
     characters: charactersOf(pageText),
     captcha: elements.some((element) => named.has(element)),
     refreshAfter: refreshAfterOf(elements),

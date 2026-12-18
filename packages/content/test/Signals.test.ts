@@ -138,6 +138,19 @@ describe("Content.inspect", () => {
       assert.strictEqual((yield* inspect(page)).words, 5)
     }))
 
+  it.effect("counts the words of the titles a feed's entries hold, which a browser shows, read as HTML", () =>
+    Effect.gen(function*() {
+      // Read as HTML, a feed's `<title>`s are HTML's inside its elements, each that element's own, and Markdown and
+      // text keep them.
+      const feed = `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Coastal Notes</title>
+<entry><title>How tides work</title><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">` +
+        `<p>The Moon pulls on the oceans.</p></div></content></entry></feed>`
+      for (const mode of ["http", "headless"] as const) {
+        assert.strictEqual((yield* inspect(feed, mode)).words, 11, mode)
+      }
+    }))
+
   it.effect("counts the characters of the text a page shows, its title included, each run of white space as one", () =>
     Effect.gen(function*() {
       // Not its scripts, no-script fallback or other text in its head; text in blocks side by side is not run together.
