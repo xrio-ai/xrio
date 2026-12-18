@@ -3335,9 +3335,9 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
     const now = yield* Monotonic.now
     if (now >= bounds.dataBy) return ended(current, "dataBy")
     // Past `idleBy`, the page is read every `idlePollMs`, a read the browser holds given no longer. The wait ends
-    // once no data has been under way before a read, so that the read tells whether a page whose last request for
-    // data has just stopped counting is idle, as it then is but for a beacon or a preflight, and after it, so that a
-    // request sent while it was read keeps the wait.
+    // once no data is under way after a read, so that a request sent while it was read keeps the wait; and, for a
+    // read the browser answered, before it too, so that the read tells whether a page whose last request for data
+    // has just stopped counting is idle, as it then is but for a beacon or a preflight.
     const past = now >= bounds.idleBy
     const quietBefore = past && !(yield* Effect.sync(awaitingData))
     const next = past ? Math.min(bounds.dataBy, now + idlePollMs) : bounds.idleBy
@@ -3349,11 +3349,36 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
       }
       if (isIdle(current)) return ended(current, "idle")
     }
-    if (quietBefore && !(yield* Effect.sync(awaitingData))) {
-      return ended(current, "idleBy")
+    // A read the browser held tells nothing of the page, so the page's network as it is now ends the wait.
+    const after = yield* Monotonic.now
+    if (past && (quietBefore || Option.isNone(read)) && !(yield* Effect.sync(awaitingData))) {
+      return ended(current, after >= bounds.dataBy ? "dataBy" : "idleBy")
     }
-    yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(idlePollMs, next - (yield* Monotonic.now)))))
+    yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(idlePollMs, next - after))))
   }
+})
+
+/**
+ * After `awaitNetworkIdle` ended with `ended` at `waitEnded`, within
+ * `bounds`: what ended it, as `idleRead` logs it, the bound it reached named
+ * `cap` when that bound is `capBy`, `idleWaitMs` from its start, and
+ * `deadline` when it is a share of the page's time left; and when a page the
+ * wait's page went on to is given until to settle: the bound that governed
+ * the wait, `dataBy` once the page's data kept it past `idleBy`, and
+ * `idleBy` otherwise.
+ */
+export const afterIdleWait = (
+  ended: IdleWaitEnd,
+  waitEnded: number,
+  bounds: IdleBounds,
+  capBy: number
+): { readonly endedBy: "idle" | "navigation" | "cap" | "deadline"; readonly settleBy: Monotonic.Moment } => ({
+  endedBy: ended === "idle" || ended === "navigation"
+    ? ended
+    : (ended === "idleBy" ? bounds.idleBy : bounds.dataBy) >= capBy
+    ? "cap"
+    : "deadline",
+  settleBy: ended === "idleBy" || waitEnded <= bounds.idleBy ? bounds.idleBy : bounds.dataBy
 })
 
 /**
@@ -5604,13 +5629,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const again = yield* judged(request, opened, keep).pipe(
           Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
         )
-        // What ended the wait, as the wait said: its network going idle, its page going on to another document, or
-        // the bound it reached, `idleWaitMs` (`cap`) or the share of the page's time left (`deadline`).
-        const endedBy = ended === "idle" || ended === "navigation"
-          ? ended
-          : (ended === "idleBy" ? bounds.idleBy : bounds.dataBy) >= capBy
-          ? "cap"
-          : "deadline"
+        // What ended the wait, as the wait said, and the bound that governed it.
+        const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, bounds, capBy)
         yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
           idle,
           waitedMs,
@@ -5618,9 +5638,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
         })
         if (Option.isNone(again)) return current
         yield* seen(again.value)
-        // A document the page went on to while a request for data kept the wait past `idleBy` is given until
-        // `dataBy`, the end that wait had, to settle.
-        const settleBy = waitEnded > idleBy ? bounds.dataBy : idleBy
         current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
       }
       return current

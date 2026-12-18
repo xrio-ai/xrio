@@ -466,7 +466,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/held`)
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.include(data.markdown ?? "", "Rivers of Europe")
-            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
+            // A GET with no answer keeps it until its 5 s, the cap, which the log names.
+            assert.deepStrictEqual(idleWaits.map(({ endedBy, idle }) => [idle, endedBy]), [[false, "cap"]])
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs + 1_000 * timeScale)
           }),
         { timeout: 60_000 * timeScale }
@@ -679,7 +680,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
             // Its answer begins a second after the load, goes silent, and stops counting a second later.
-            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+            assert.deepStrictEqual(
+              idleWaits.map(({ endedBy, idle }) => [idle, endedBy]),
+              [[true, "idle"]],
+              JSON.stringify(idleWaits)
+            )
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_500, JSON.stringify(idleWaits))
           }),
         { timeout: 60_000 * timeScale }

@@ -46,6 +46,7 @@ import {
   toErrorBody
 } from "xrio-contract"
 import {
+  afterIdleWait,
   attemptEnd,
   autoModesFrom,
   awaitNetworkIdle,
@@ -1688,12 +1689,28 @@ describe("awaitNetworkIdle past its first bound", () => {
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
       const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => awaiting))
-      yield* TestClock.adjust("3 seconds")
+      // The data stops a millisecond into a held poll, which ends the wait as it ends.
+      yield* TestClock.adjust("3001 millis")
       assert.isUndefined(waiting.pollUnsafe())
       awaiting = false
-      yield* TestClock.adjust("300 millis")
+      yield* TestClock.adjust("99 millis")
       assert.deepStrictEqual(yield* Fiber.join(waiting), { document: pinged, endedBy: "idleBy" })
-      assert.isAtMost((yield* Monotonic.now) - started, 3_300)
+      assert.strictEqual((yield* Monotonic.now) - started, 3_100)
+    }))
+
+  it.effect("names the bound it reached, the last when a held poll runs to it", () =>
+    Effect.gen(function*() {
+      for (const [stopsAt, endsAt, bound] of [[1_899, 1_900, "idleBy"], [1_950, 2_000, "dataBy"]] as const) {
+        let awaiting = true
+        const started = yield* Monotonic.now
+        const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 2_000) }
+        const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => awaiting))
+        yield* TestClock.adjust(Duration.millis(stopsAt))
+        awaiting = false
+        yield* TestClock.adjust(Duration.millis(endsAt - stopsAt))
+        const { endedBy } = yield* Fiber.join(waiting)
+        assert.deepStrictEqual([(yield* Monotonic.now) - started, endedBy], [endsAt, bound], String(stopsAt))
+      }
     }))
 
   it.effect("says which bound ended it, whatever the page does after", () =>
@@ -1719,6 +1736,32 @@ describe("awaitNetworkIdle past its first bound", () => {
       yield* TestClock.adjust("2 seconds")
       assert.strictEqual((yield* Fiber.join(atLast)).endedBy, "dataBy")
     }))
+})
+
+describe("afterIdleWait", () => {
+  const bounds = { idleBy: Monotonic.at(2_500), dataBy: Monotonic.at(5_000) }
+
+  it("names the bound the wait reached the cap when it is the cap, and a deadline otherwise", () => {
+    assert.strictEqual(afterIdleWait("dataBy", 5_000, bounds, 5_000).endedBy, "cap")
+    assert.strictEqual(afterIdleWait("idleBy", 2_600, bounds, 5_000).endedBy, "deadline")
+    assert.strictEqual(afterIdleWait("idleBy", 2_600, { ...bounds, idleBy: Monotonic.at(5_000) }, 5_000).endedBy, "cap")
+    assert.strictEqual(
+      afterIdleWait("dataBy", 4_000, { ...bounds, dataBy: Monotonic.at(4_000) }, 5_000).endedBy,
+      "deadline"
+    )
+    assert.strictEqual(afterIdleWait("idle", 3_000, bounds, 5_000).endedBy, "idle")
+    assert.strictEqual(afterIdleWait("navigation", 3_000, bounds, 5_000).endedBy, "navigation")
+  })
+
+  it("settles a page the wait's page went on to by the bound that governed the wait", () => {
+    // Ended at its first bound, though a moment past it: that bound, not the last.
+    assert.strictEqual(afterIdleWait("idleBy", 2_550, bounds, 5_000).settleBy, bounds.idleBy)
+    // Kept past its first bound by the page's data, and gone on to another document meanwhile: the last.
+    assert.strictEqual(afterIdleWait("navigation", 3_200, bounds, 5_000).settleBy, bounds.dataBy)
+    assert.strictEqual(afterIdleWait("idle", 3_200, bounds, 5_000).settleBy, bounds.dataBy)
+    // Ended before its first bound: that bound.
+    assert.strictEqual(afterIdleWait("navigation", 1_200, bounds, 5_000).settleBy, bounds.idleBy)
+  })
 })
 
 describe("waitsForIdle", () => {
