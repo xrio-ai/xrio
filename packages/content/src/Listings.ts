@@ -117,22 +117,28 @@ const holderOf = (elements: ReadonlyArray<Element>): Element | undefined => {
 }
 
 // The elements that make a part of the page a section of its own, as a
-// "Recommended" box beside a feed is: widening stays inside one.
+// "Recommended" box beside a feed is: widening stays inside one. A page can
+// mark any element so by the landmark role of one of these.
 const sectioningNames: ReadonlySet<string> = new Set(["aside", "main", "nav", "section"])
+const sectioningRoles: ReadonlySet<string> = new Set(["complementary", "main", "navigation", "region"])
 
-/** The innermost sectioning element (`sectioningNames`) that holds `element`, or the page's root. */
+/** Whether an element is a section of the page's own: a sectioning element, or one whose role is a landmark's of them. */
+const isSection = (element: Element): boolean =>
+  sectioningNames.has(element.localName) ||
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => sectioningRoles.has(role))
+
+/** The innermost section (`isSection`) that holds `element`, or the page's root. */
 const sectionAround = (element: Element): Element => {
   let node: Element = element
   for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
     node = parent
-    if (sectioningNames.has(parent.localName)) return parent
+    if (isSection(parent)) return parent
   }
   return node
 }
 
 /** The section a group found in `container` lists in: `container` itself when it is one, or the one around it. */
-const sectionOfGroup = (container: Element): Element =>
-  sectioningNames.has(container.localName) ? container : sectionAround(container)
+const sectionOfGroup = (container: Element): Element => isSection(container) ? container : sectionAround(container)
 
 /**
  * The listing of every item of `kind` among `elements` (`isOfKind`) in the
@@ -399,12 +405,14 @@ const textLengthOf = (element: Element): number => collapseWhiteSpace(element.te
 
 /**
  * Whether an element is, or holds, content (`contentNames`) whose text is not
- * mostly its links': a description or the prose between a document's
- * sections, and not a promoted post among a feed's, whose card is one link.
+ * mostly its links', the element itself counted when it is one: a
+ * description or the prose between a document's sections, and not a
+ * promoted post among a feed's, whose card is one link.
  */
 const holdsContentBlock = (element: Element): boolean => {
   if (!contentNames.has(element.localName) && element.querySelector([...contentNames].join(", ")) === null) return false
-  const linked = [...element.querySelectorAll("a")].filter((link) => link.parentElement?.closest("a") === null)
+  const linked = [element, ...element.querySelectorAll("a")]
+    .filter((link) => link.localName === "a" && link.parentElement?.closest("a") === null)
     .reduce((sum, link) => sum + textLengthOf(link), 0)
   return linked * 2 <= textLengthOf(element)
 }
@@ -455,20 +463,43 @@ const blockNames: ReadonlySet<string> = new Set([
   "table",
   "ul"
 ])
+const blockSelector = [...blockNames].join(", ")
+
+/** Whether an element is a block that holds prose, as a paragraph or a list: any of `blockNames` but a `<div>`. */
+const isProseBlock = (element: Element): boolean => element.localName !== "div" && blockNames.has(element.localName)
 
 /**
  * The part of a card's link that is its title: its first heading, or else
- * its first part that shows text, holds no block and is no paragraph, list
- * or other block of prose, as a title a page styles in a `<span>` or a
- * `<div>`. Undefined when it has none.
+ * its longest part that shows text, holds no block and sits in no block of
+ * prose, a `<div>` aside, as a title a page styles in a `<span>` or a
+ * `<div>`, longer than the badge or byline a card can show before it.
+ * Text written in the link itself, as a title can be, is a part of its own
+ * in a `<span>`. Undefined when it has none.
  */
 const titleOf = (link: Element): Element | undefined => {
+  for (const node of childrenOf(link)) {
+    if (!isText(node) || node.data.trim() === "") continue
+    const part = link.ownerDocument.createElement("span")
+    node.replaceWith(part)
+    part.append(node)
+  }
   const parts = [...link.querySelectorAll("*")]
-  return parts.find((part) => headingNames.has(part.localName)) ??
-    parts.find((part) =>
-      (part.textContent ?? "").trim() !== "" && (part.localName === "div" || !blockNames.has(part.localName)) &&
-      ![...part.querySelectorAll("*")].some((inner) => blockNames.has(inner.localName))
-    )
+  const heading = parts.find((part) => headingNames.has(part.localName))
+  if (heading !== undefined) return heading
+  let title: Element | undefined
+  let titleLength = 0
+  for (const part of parts) {
+    const length = textLengthOf(part)
+    if (length <= titleLength || isProseBlock(part) || part.querySelector(blockSelector) !== null) continue
+    let inProse = false
+    for (let node = part.parentElement; node !== null && node !== link; node = node.parentElement) {
+      if (isProseBlock(node)) inProse = true
+    }
+    if (inProse) continue
+    title = part
+    titleLength = length
+  }
+  return title
 }
 
 /**
@@ -480,7 +511,7 @@ const titleOf = (link: Element): Element | undefined => {
  */
 export const unwrapCardLinks = (root: Element): void => {
   for (const link of root.querySelectorAll("a[href]")) {
-    if (![...link.querySelectorAll("*")].some((part) => blockNames.has(part.localName))) continue
+    if (link.querySelector(blockSelector) === null) continue
     const title = titleOf(link)
     if (title !== undefined) {
       const titleLink = link.ownerDocument.createElement("a")

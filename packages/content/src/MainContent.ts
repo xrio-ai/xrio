@@ -20,7 +20,6 @@ import {
   isElement,
   isHtmlElement,
   isText,
-  replaceWithAll,
   titlesOf
 } from "./Parsing.ts"
 
@@ -934,23 +933,36 @@ const recoverNoscriptImages = (root: Element): void => {
   }
 }
 
+// An attribute's value that is a list of images' addresses with their widths
+// or densities, or one image's address, as Readability reads a lazy image's.
+const lazySourceSet = /\.(jpg|jpeg|png|webp)\s+\d/
+const lazySource = /^\s*\S+\.(jpg|jpeg|png|webp)\S*\s*$/
+
 /**
- * Gives each image under `root` that a page loads lazily, from the address
- * in its `data-src` or `data-srcset`, that address as its own, as
- * Readability does for its pick: the page shows a placeholder in its `src`
- * until a script swaps it. The placeholder's address is kept as
- * `data-placeholder-src`.
+ * Gives each image under `root` that a page loads lazily its real address,
+ * as Readability does for its pick: an image with no address of its own, or
+ * whose class names it lazy, takes the address in any other attribute that
+ * holds one, as `data-src` or `data-original`, as its `src`, or its
+ * `srcset` for a list of them, since the page shows a placeholder until a
+ * script swaps it. A placeholder's address is kept as `data-placeholder-src`.
  */
 const loadLazyImages = (root: Element): void => {
-  for (const image of root.querySelectorAll("img[data-src], img[data-srcset]")) {
-    const lazy = image.getAttribute("data-src")
-    if (lazy !== null && lazy.trim() !== "" && lazy !== image.getAttribute("src")) {
-      const placeholder = image.getAttribute("src")
-      if (placeholder !== null && placeholder !== "") image.setAttribute("data-placeholder-src", placeholder)
-      image.setAttribute("src", lazy)
+  for (const image of root.querySelectorAll("img, picture")) {
+    const placeholder = image.getAttribute("src") ?? ""
+    const ownSet = image.getAttribute("srcset") ?? ""
+    const lazy = (image.getAttribute("class") ?? "").toLowerCase().includes("lazy")
+    if ((placeholder !== "" || (ownSet !== "" && ownSet !== "null")) && !lazy) continue
+    // A fresh list of names, as the loop adds an attribute.
+    for (const name of image.getAttributeNames()) {
+      const value = image.getAttribute(name) ?? ""
+      if (name === "src" || name === "srcset" || name === "alt") continue
+      const copyTo = lazySourceSet.test(value) ? "srcset" : lazySource.test(value) ? "src" : undefined
+      if (copyTo === undefined) continue
+      if (copyTo === "src" && placeholder !== "" && placeholder !== value) {
+        image.setAttribute("data-placeholder-src", placeholder)
+      }
+      image.setAttribute(copyTo, value)
     }
-    const lazySet = image.getAttribute("data-srcset")
-    if (lazySet !== null && lazySet.trim() !== "") image.setAttribute("srcset", lazySet)
   }
 }
 
@@ -972,8 +984,9 @@ const isMostlyAside = (shares: Shares): boolean =>
  *
  * The listing is its copy, made ready as Readability makes its pick: only
  * its items and the headings around them (`pruneToItems`); with the images
- * a `<noscript>` holds recovered (`recoverNoscriptImages`), and what is left
- * of `<noscript>` removed where scripts ran and unwrapped where they did not;
+ * a `<noscript>` holds recovered (`recoverNoscriptImages`), and every
+ * `<noscript>` left removed, as a tracking pixel's, which hold only a single
+ * image once a page that ran no scripts has had the others unwrapped;
  * without what a reader does not see (`isUnseen`) or what a closed
  * `<details>` folds (`isFolded`), its text included; with the images a page
  * loads lazily given their real address (`loadLazyImages`); and with each
@@ -983,8 +996,7 @@ const isMostlyAside = (shares: Shares): boolean =>
 const listedOrPicked = (
   picked: Element,
   page: PageListings,
-  copies: ReadonlyMap<Listing, ListingCopy>,
-  scriptsRan: boolean
+  copies: ReadonlyMap<Listing, ListingCopy>
 ): { readonly content: Element; readonly shares: Shares } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
@@ -998,10 +1010,7 @@ const listedOrPicked = (
   const listed = wrapped(copy.container)
   unmarkItems(listed)
   recoverNoscriptImages(listed)
-  for (const noscript of listed.querySelectorAll("noscript")) {
-    if (scriptsRan) noscript.remove()
-    else replaceWithAll(noscript, childrenOf(noscript))
-  }
+  for (const noscript of listed.querySelectorAll("noscript")) noscript.remove()
   for (const part of listed.querySelectorAll("*")) {
     if (isUnseen(part)) part.remove()
   }
@@ -1075,7 +1084,7 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares } = listedOrPicked(picked, listings, listingCopies, options.scriptsRan)
+  const { content, shares } = listedOrPicked(picked, listings, listingCopies)
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")

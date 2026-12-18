@@ -7,7 +7,7 @@ Markdown and text of a listing's page now give the listing's items where they ga
 Now, when most of that pick comes from one item that shows less than half of what the listing's items show, the main content is the listing. The listing has at least four alike items, each holding a link that shows text, and it is given as follows:
 
 - each item with its title as a link and its text, in the page's order;
-- the headings between the items kept;
+- the headings and text between the items kept, where they are not mostly links;
 - what the listing holds beside its items, such as a sort menu or an advertisement, left out;
 - the pictures a page loads lazily given by their real address.
 
