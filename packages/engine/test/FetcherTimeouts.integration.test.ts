@@ -482,13 +482,20 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const site = yield* ArticleSite
             const timeoutMs = 5_000
             const options = yield* request({ url: site.url("127.0.0.1", "/long"), mode, timeoutMs })
+            const startedAt = yield* Clock.currentTimeMillis
             const fetch = yield* Effect.forkChild(fetcher.fetch(options))
+            // The test clock moves with the live one until the render is entered: a page read in a browser first
+            // waits for its network to stay quiet for a while, measured on the Engine's clock, which would
+            // otherwise never move. The time it moves counts against the Fetch's deadline.
             while (!(yield* fileSystem.exists(entered))) {
               assert.isUndefined(fetch.pollUnsafe(), "Fetch ended before the article entered the worker's render")
               yield* TestClock.withLive(Effect.sleep("10 millis"))
+              yield* TestClock.adjust("10 millis")
             }
+            const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt
+            assert.isBelow(elapsedMs, timeoutMs - 1, "The render was entered only at the Fetch's deadline")
 
-            yield* TestClock.adjust(timeoutMs - 1)
+            yield* TestClock.adjust(timeoutMs - elapsedMs - 1)
             assert.isUndefined(fetch.pollUnsafe(), "Fetch answered before its deadline")
             yield* TestClock.adjust(1)
             const exit = fetch.pollUnsafe()
