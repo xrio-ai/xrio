@@ -4,11 +4,19 @@
 
 > **2x the real pages of the best AI model's fetch**
 >
-> In our December 2026 test, Xrio returned the real page on 95.5% of attempts. Gemini's built-in tool came closest at 47.4%. [How we measured](https://github.com/xrio-ai/xrio/blob/main/.github/MEASUREMENTS.md)
+> In our December 2026 test, Xrio returned the real page on 95.5% of attempts, against Gemini at 47.4%, Claude at 41.0% and ChatGPT at 14.7%. [How we measured](https://github.com/xrio-ai/xrio/blob/main/.github/MEASUREMENTS.md)
+>
+> **Search** returns titles, links and snippets without loading every page.
 
-## Install and fetch a page
+## Try it
 
-Use Linux x64 or macOS on Apple silicon. Check the [Node and system requirements](https://xrio.com/docs/install#requirements) first.
+Give your agent this prompt.
+
+```text
+Set up Xrio for yourself: read https://xrio.com/agents.md and follow it.
+```
+
+To install with npm on Linux x64 or macOS with Apple silicon, check the [Node and system requirements](https://xrio.com/docs/install#requirements) first.
 
 ```sh
 npm install -g xrio-ai
@@ -20,7 +28,7 @@ The last command prints the page's main content as Markdown.
 
 ## Search and read
 
-Search returns titles, links and snippets without loading every page. Fetch the ones you want to read.
+Search for a topic, then fetch a page from the results.
 
 ```sh
 xrio search "Python pathlib documentation"

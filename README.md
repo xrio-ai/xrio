@@ -22,13 +22,21 @@
 
 > **2x the real pages of the best AI model's fetch**
 >
-> In our December 2026 test, Xrio returned the real page on 95.5% of attempts. Gemini's built-in tool came closest at 47.4%. [How we measured](.github/MEASUREMENTS.md)
+> In our December 2026 test, Xrio returned the real page on 95.5% of attempts, against Gemini at 47.4%, Claude at 41.0% and ChatGPT at 14.7%. [How we measured](.github/MEASUREMENTS.md)
+>
+> **Search** returns titles, links and snippets without loading every page.
 
 Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
 
 ## Try it
 
-On Linux x64 or macOS with Apple silicon, install Xrio and its browser.
+Give your agent this prompt.
+
+```text
+Set up Xrio for yourself: read https://xrio.com/agents.md and follow it.
+```
+
+Or install Xrio and its browser yourself on Linux x64 or macOS with Apple silicon.
 
 ```sh
 curl -fsSL https://xrio.com/install.sh | bash
@@ -42,7 +50,7 @@ xrio fetch https://example.com/
 
 ## From a search to a whole site
 
-Search returns titles, links and snippets without loading every page. Pick a result and use **Fetch** to read it. You can wait for text to appear, click a button or take a screenshot.
+Search for a topic, then use **Fetch** to read a result. You can wait for text to appear, click a button or take a screenshot.
 
 ```sh
 xrio search "Python pathlib documentation"
