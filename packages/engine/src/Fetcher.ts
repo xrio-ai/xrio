@@ -3357,7 +3357,10 @@ export type IdleWaitEnd = "idle" | "navigation" | "idleBy" | "dataBy"
  * it. A check the browser holds past a command's limit is made again
  * (`HeldRead.untilAnswered`), until `idleBy`, and past it for `idlePollMs` at
  * a time, so that a read the browser holds keeps no wait more than that past
- * the moment the page is no longer bringing the document its data. A
+ * the moment the page is no longer bringing the document its data. Once the
+ * page has committed another document, as its `revision` tells, `idleBy`
+ * no longer ends the wait: a read the browser held while a navigation
+ * committed is followed by one of the document it committed, which ends it. A
  * document read as idle before `idleFrom` does not end the wait, so that a
  * request the page sends meanwhile is seen and waited for
  * (`drawnQuietMs`); the bounds end it as they would otherwise.
@@ -3372,7 +3375,7 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   E extends { readonly _tag: string },
   R
 >(
-  snapshot: () => Effect.Effect<S, E, R>,
+  snapshot: { (): Effect.Effect<S, E, R>; readonly revision: () => number },
   shown: S,
   bounds: IdleBounds,
   awaitingData: () => boolean,
@@ -3399,8 +3402,13 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
       }
       if (isIdle(current) && (idleFrom === undefined || after >= idleFrom)) return ended(current, "idle")
     }
-    // A read the browser held tells nothing of the page, so the page's network as it is now ends the wait.
-    if (past && (quietBefore || Option.isNone(read)) && !(yield* Effect.sync(awaitingData))) {
+    // A read the browser held tells nothing of the page, so the page's network as it is now ends the wait, unless
+    // the page has committed another document since `shown`: the browser holds reads while a navigation is under
+    // way, and can answer the one held at the commit only once its poll has ended, so the next read gives it.
+    if (
+      past && (quietBefore || Option.isNone(read)) && !(yield* Effect.sync(awaitingData)) &&
+      snapshot.revision() === shown.revision
+    ) {
       return ended(current, after >= bounds.dataBy ? "dataBy" : "idleBy")
     }
     yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(idlePollMs, next - after))))
