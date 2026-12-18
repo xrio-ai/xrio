@@ -123,7 +123,9 @@ const SearchQuery = Schema.String.check(
  * says the search found nothing or that does not answer the query asked is
  * asked for in a Session, as above, in the same Search; one that holds
  * fewer results than the Search wants is
- * asked for as a browser builds it. After a page it reads that is no
+ * asked for as a browser builds it; either where the Search's time and the
+ * Site's limits allow, as a site's `Retry-After` past the Search's time does
+ * not, when the Search ends with that site's refusal. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
  * first page on that backend is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
