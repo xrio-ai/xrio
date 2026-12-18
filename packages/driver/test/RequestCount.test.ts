@@ -108,7 +108,12 @@ describe("RequestCount", () => {
   it.prop(
     "is idle exactly when no request counted at any moment of the last half second, by the rules on each",
     [Requests, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 }))],
-    ([requests, now]) => {
+    ([made, now]) => {
+      // Data for a request comes before it ends, as the page's network reports it.
+      const requests = made.map((request) => ({
+        ...request,
+        heard: request.heard.filter((after) => request.endsAfter === undefined || after < request.endsAfter)
+      }))
       const count = RequestCount.make()
       // Every event up to `now`, in order of time, as the page's network reports them.
       const events = requests.flatMap((request, index) => {

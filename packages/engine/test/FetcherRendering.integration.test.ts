@@ -220,7 +220,8 @@ const frameLater = (then: string) =>
  * `/feed-then-leaves` is `/app` whose data comes `leaveFeedMs` later, after
  * which it goes on to `/drawn-on-load`, which shows its frame and draws its
  * content at its load, both its answer and its picture's `drawnOnLoadMs`
- * late.
+ * late; `/feed-then-leaves-late` is the same, but goes on to
+ * `/arrives-late`, whose answer takes `arrivesMs`.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -370,6 +371,13 @@ const makeAppSite = Effect.gen(function*() {
       answer(
         `${sideBox}<main id="main"></main><script>${
           appScript("/leave-feed-data", `location.replace("/drawn-on-load")`)
+        }</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/feed-then-leaves-late") {
+      answer(
+        `${sideBox}<main id="main"></main><script>${
+          appScript("/leave-feed-data", `location.replace("/arrives-late")`)
         }</script>`,
         "<title>Loading</title>"
       )
@@ -749,6 +757,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The page it went on to is read once it has loaded and drawn its content.
             assert.strictEqual(data.metadata?.title, "Harbours of the North", JSON.stringify(idleWaits))
             assert.include(data.markdown ?? "", "Harbours of the North")
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the page an app goes on to once its late data has come, though that page's answer comes late",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/feed-then-leaves-late`, {
+              timeoutMs: feedTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            // The navigation, under way past the first bound, keeps the wait until it commits.
+            assert.strictEqual(data.metadata?.title, "Harbours of the North", JSON.stringify(idleWaits))
+            assert.strictEqual(idleWaits[0]?.["endedBy"], "navigation", JSON.stringify(idleWaits))
           }),
         { timeout: 60_000 * timeScale }
       )

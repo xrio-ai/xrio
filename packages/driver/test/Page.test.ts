@@ -147,7 +147,8 @@ const countingPage = Effect.gen(function*() {
     lifecycle,
     sent,
     idle: Effect.map(snapshot(), ({ networkIdle }) => networkIdle),
-    dataIdle: Effect.map(snapshot(), ({ dataIdle }) => dataIdle)
+    // After a snapshot, by whose answer the events the browser sent before it are taken.
+    dataIdle: Effect.map(snapshot(), () => !snapshot.awaitingData("L1"))
   }
 })
 
@@ -2252,7 +2253,7 @@ describe("Page", () => {
 
   it.effect("tells a document's network idle half a second after its counted requests ended, though Chrome never says so", () =>
     Effect.gen(function*() {
-      const { emit, idle, lifecycle, sent } = yield* countingPage
+      const { dataIdle, emit, idle, lifecycle, sent } = yield* countingPage
       // Its own document's request, then a GET of its script's; a frame's request, of a document of its own, and a
       // data URL count for nothing.
       yield* sent("L1", "GET", "L1", "Document")
@@ -2285,6 +2286,15 @@ describe("Page", () => {
       yield* emit("Network.loadingFinished", { requestId: "R5", timestamp: 1, encodedDataLength: 0 })
       yield* TestClock.adjust("500 millis")
       assert.isTrue(yield* idle)
+      assert.isTrue(yield* dataIdle)
+      // A navigation the page asks for may still bring it its data, by the document it goes to.
+      yield* emit("Page.frameRequestedNavigation", {
+        frameId: "F1",
+        reason: "scriptInitiated",
+        url: "https://a.test/next",
+        disposition: "currentTab"
+      })
+      assert.isFalse(yield* dataIdle)
     }))
 
   it.effect("tells a document idle that holds a body gone silent, or a beacon open two seconds, but not a POST of a script's", () =>
