@@ -953,7 +953,9 @@ const flaggedSettings = {
     metavar: "string",
     schema: HttpUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpUrlPattern },
-    description: `The IP echo endpoint that tells each Session its Exit IP, an http or https URL: `
+    description:
+      `The IP echo endpoint that a Session asks for its Exit IP, an http or https URL, as each Session through a `
+      + `Proxy Source does, and one without only once directExitIpMaxAgeMs has passed since the last such Session asked: `
       + `${EngineSchemas.defaultExitIpEndpoint} by default, which answers over IPv4 only, so that the Exit IP of a route with `
       + `both kinds of address is its IPv4 one, and a route that cannot reach IPv4 needs an endpoint of your own here`
   }, engineDefault(HttpUrl, EngineSchemas.defaultExitIpEndpoint, "IP echo endpoint")),

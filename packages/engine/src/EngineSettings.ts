@@ -29,9 +29,11 @@ export const defaultDirectExitIpMaxAgeMs = 3_600_000
  * Direct check learned, instead of checking its own: a whole number from 0,
  * where 0 checks every Session. Every Direct Session leaves from the
  * machine's one exit, so a check repeated within the hour almost always
- * learns the same address. A change of the machine's network meanwhile, as
- * a VPN turned on, is not watched for: Sessions keep the Exit IP learned
- * before it until it is this old.
+ * learns the same address. Its age counts the time the machine sleeps, so
+ * that a laptop that wakes on another network after a long sleep checks
+ * again. A change of the machine's network while it runs, as a VPN turned
+ * on, is not watched for: Sessions keep the Exit IP learned before it until
+ * it is this old.
  */
 export const DirectExitIpMaxAgeMs = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })

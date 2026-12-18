@@ -884,6 +884,9 @@ const firstOf = (...answers: ReadonlyArray<Answer>): Answer => (command, browser
     (given, answer) => given === undefined ? answer(command, browser) : Effect.succeed(given)
   )
 
+/** The IP echo endpoint the pools of `poolOn` ask: an address, which no name lookup precedes. */
+const poolEndpoint = "https://1.1.1.1/cdn-cgi/trace"
+
 /** How a pool on a stand-in differs from the default one. */
 interface PoolOptions {
   /** Its browsers' limits, each one given in place of the default's. */
@@ -925,7 +928,7 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
         environment: options.environment ?? {}
       },
       launch: options.launchOf?.(browser) ?? browser.launch,
-      echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+      echoEndpoint: poolEndpoint,
       browserLimits: { checkIntervalMs: 3_600_000, ...options.browserLimits },
       ...(proxySource === undefined ? {} : { proxySource }),
       ...(options.buildReads === undefined ? {} : { buildReads: options.buildReads }),
@@ -937,6 +940,10 @@ const poolOn = (answer: Answer, proxySource?: SessionPool.ProxySource, options: 
 /** The commands of `method` received so far. */
 const receivedOf = (browser: StandInBrowser, method: string) =>
   browser.received().filter((command) => command.method === method)
+
+/** The requests the browser was asked to send the IP echo endpoint so far. */
+const echoRequests = (browser: StandInBrowser) =>
+  receivedOf(browser, "Page.navigate").filter((command) => command.params["url"] === poolEndpoint).length
 
 /**
  * How long each Session's check may take: long enough for an exit's whole
@@ -1032,7 +1039,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     )
 
     it.effect(
-      "hands out the Exit IP its check learned though the browser's languages are not read by the check's time, and reads them again for the next Session",
+      "hands out the Exit IP its check learned though the browser's languages are not read by the check's time, and reads them again for the next Session, which reuses that Exit IP",
       () =>
         Effect.gen(function*() {
           // The world the languages are read in, which the Exit IP check does not use, answered only once released.
@@ -1043,8 +1050,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           // No languages read, so nothing kept of the exit.
           assert.isUndefined(yield* pool.lastExit)
           const before = receivedOf(browser, "Page.createIsolatedWorld").length
-          yield* freshClosed(pool)
+          const next = yield* freshClosed(pool)
           assert.isAbove(receivedOf(browser, "Page.createIsolatedWorld").length, before)
+          // The first Session's Exit IP, with no request to the endpoint past the first Session's.
+          assert.deepStrictEqual(next.exitIp, session.exitIp)
+          assert.strictEqual(echoRequests(browser), 1)
           yield* hold.release
         }).pipe(Effect.scoped)
     )
@@ -1205,13 +1215,6 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   }
 )
 
-/** The IP echo endpoint the pools of `poolOn` ask. */
-const poolEndpoint = "https://1.1.1.1/cdn-cgi/trace"
-
-/** The requests the browser was asked to send the IP echo endpoint so far. */
-const echoRequests = (browser: StandInBrowser) =>
-  receivedOf(browser, "Page.navigate").filter((command) => command.params["url"] === poolEndpoint).length
-
 /**
  * Answers the read of the browser's own languages in an isolated world, as a
  * browser whose languages are US English: its world, its global object, its
@@ -1293,6 +1296,34 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         assert.deepStrictEqual((yield* freshClosed(pool)).exitIp, { address: "1.1.1.1", country: undefined })
         assert.deepStrictEqual((yield* freshClosed(pool)).exitIp, { address: "1.1.1.1", country: undefined })
         assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("checks again once the wall clock says the Exit IP learned is as old, as after the machine slept", () =>
+      Effect.gen(function*() {
+        // The monotonic clock stands still while the machine sleeps; the wall clock goes on, here by an hour.
+        const wall = steppedBy(yield* Clock.Clock, hour)
+        const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")))
+        yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        wall.step()
+        yield* freshClosed(pool).pipe(Effect.provideService(Clock.Clock, wall.clock))
+        assert.strictEqual(echoRequests(browser), 2)
+      }).pipe(Effect.scoped))
+
+    it.effect("says until when the exit a reused Exit IP shows is the exit's own, and nothing of it for a Session that checked", () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 60_000
+        })
+        yield* freshClosed(pool)
+        const checked = yield* pool.lastExit
+        assert.isDefined(checked)
+        assert.notProperty(checked, "until")
+        yield* freshClosed(pool)
+        const reused = yield* pool.lastExit
+        // A minute from the first Session's check, which came before that Session was made, and still ahead.
+        const until = reused?.until ?? 0
+        assert.isAtMost(until, (checked?.at ?? 0) + 60_000)
+        assert.isAbove(until, reused?.at ?? Infinity)
       }).pipe(Effect.scoped))
 
     it.effect("checks every Session through a Proxy Source, each on its own exit", () =>

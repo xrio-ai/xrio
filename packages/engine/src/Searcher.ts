@@ -831,7 +831,8 @@ export const make = Effect.fn("Searcher.make")(function*(
   const firstHeld = Effect.map(Monotonic.now, (now) => firstHeldUntil !== undefined && now < firstHeldUntil)
   /**
    * What a Session showed of the exit, when a Session made within
-   * `exitMaxAgeMs`, and since the last page that went unanswered, showed it;
+   * `exitMaxAgeMs`, and since the last page that went unanswered, showed it,
+   * and the Exit IP it took from an earlier check is still reused (`until`);
    * none otherwise, so that the page is asked for in a Session, which shows
    * it again.
    */
@@ -839,6 +840,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const exit = yield* pages.exit
     const now = yield* Monotonic.now
     const known = exit !== undefined && now - exit.at < exitMaxAgeMs &&
+      (exit.until === undefined || now < exit.until) &&
       (exitForgottenAt === undefined || exit.at > exitForgottenAt)
     return known ? exit : undefined
   })

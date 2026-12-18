@@ -3302,6 +3302,24 @@ describe("A Search's first page read without a browser", () => {
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
     })))
 
+  it.live("asks for the page in a Session once the Exit IP a Session reused from an earlier check is no longer reused", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const now = yield* Monotonic.now
+      // Shown just now, from an Exit IP whose reuse ended a moment ago.
+      let shown: SeenExit = {
+        ...yield* exitIn(Schema.decodeSync(CountryCode)("FR")),
+        until: Monotonic.at(now + 60_000)
+      }
+      const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      shown = { ...shown, until: Monotonic.at(now - 1) }
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
+    })))
+
   it.live("asks for the page in a Session after one went unanswered, until a Session shows the exit again", () =>
     Effect.scoped(Effect.gen(function*() {
       let answering = false
