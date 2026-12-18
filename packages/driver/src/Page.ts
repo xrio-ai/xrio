@@ -2476,10 +2476,10 @@ const watchDocument = (page: Page) =>
          * network, as `RequestCount` says: a request stops counting once it
          * ends, once its response has come and no data has for a second, or,
          * a beacon or a CORS preflight, once it has been open two seconds, as
-         * does a POST to another Site that has had no response in that time;
-         * so a body the page never reads, or a beacon or a report the site
-         * never answers, holds it no longer, where Chrome counts each in
-         * flight for good.
+         * does a POST to another Site that has had no response in that time,
+         * until one comes; so a body the page never reads, or a beacon or a
+         * report the site never answers, holds it no longer, where Chrome
+         * counts each in flight for good.
          */
         networkIdle: reached.lifecycle.has("load") && requests.idle(reached.loaderId, now),
         networkError: failures.get(reached.loaderId),

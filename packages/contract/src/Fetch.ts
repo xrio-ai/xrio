@@ -573,11 +573,11 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * preflight open two seconds, or a POST to another site than the page's,
    * by registrable domain, as one to `example.net` from a page on
    * `www.example.com`, with no answer in two seconds, is no longer in
-   * flight, so that a body the page never reads, or a beacon or a report
-   * the site never answers, does not hold it; any other request waiting for
-   * its answer, a script's POST to the page's own site among them, is,
-   * however long it takes. So a body whose data pauses over a second can
-   * be read before the rest of it comes. The wait also ends once a quarter of
+   * flight until its answer comes, so that a body the page never reads, or
+   * a beacon or a report the site never answers, does not hold it; any
+   * other request waiting for its answer, a script's POST to the page's own
+   * site among them, is, however long it takes. So a body whose data
+   * pauses over a second can be read before the rest of it comes. The wait also ends once a quarter of
    * the page's time left has passed while none of its requests but beacons
    * and preflights is in flight and no navigation it started is under way,
    * and once half of it has passed in any case.

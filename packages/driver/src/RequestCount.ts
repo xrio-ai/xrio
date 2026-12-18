@@ -15,7 +15,8 @@ import { getDomain } from "tldts"
  * for `silentMs`; a beacon or a CORS preflight once it has been open
  * `briefMs`; and a POST to another Site than its document's once it has been
  * open `briefMs` with no response, as an analytics or ad service a page
- * reports to can hold its answer for good. Any other request waiting for its
+ * reports to can hold its answer for good, until a response to it comes.
+ * Any other request waiting for its
  * response counts until it has one, however long that takes: an app's data
  * can come from a chain of requests, each sent once the one before it has
  * ended, the first taking seconds, and a site's own API can answer a POST
@@ -81,9 +82,10 @@ export interface Sent {
  * - `brief`: a beacon or a CORS preflight, `briefMs` at most, whether
  *   answered or not, and never as a request that brings the page data;
  * - `postToOtherSite`: a POST to another Site than its document's, until
- *   `briefMs` has passed with no response. Once its response has come within
- *   that time, it counts as any other request, so that data it brings the
- *   page is waited for;
+ *   `briefMs` has passed with no response. Once its response has come, within
+ *   that time or after it, it counts as any other request from then on, so
+ *   that data it brings the page is waited for, as it is for a body gone
+ *   silent whose data comes again;
  * - `awaited`: any other, until its response comes, however long that
  *   takes. A POST to its document's own Site is one, since a site's own API
  *   can answer a POST with the page's data late.
@@ -160,9 +162,9 @@ export interface RequestCount {
 }
 
 /**
- * When `request` stops counting by its `Kind`, whatever comes after:
- * `briefMs` after it was sent for a beacon or a preflight, and for a POST to
- * another Site that has had no response by then; never for any other.
+ * When `request` stops counting by its `Kind`: `briefMs` after it was sent
+ * for a beacon or a preflight, whatever comes after, and for a POST to
+ * another Site until its response comes; never for any other.
  */
 const cappedAt = (request: Counted): number =>
   request.kind === "brief" || (request.kind === "postToOtherSite" && request.heardAt === undefined)
@@ -207,8 +209,11 @@ export const make = (): RequestCount => {
     heard: (requestId, at) => {
       weigh(at)
       const request = requests.get(requestId)
-      // A response or data that comes once its kind has stopped a request's counting changes nothing.
-      if (request !== undefined && at < cappedAt(request)) request.heardAt = at
+      // Data for a beacon or a preflight past `briefMs` changes nothing; a response to a POST to another Site that
+      // comes after it counts that POST again from then on (`cappedAt`).
+      if (request !== undefined && !(request.kind === "brief" && at >= request.sentAt + briefMs)) {
+        request.heardAt = at
+      }
     },
     ended: (requestId, at) => {
       const request = requests.get(requestId)
