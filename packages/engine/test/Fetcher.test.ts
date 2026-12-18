@@ -51,6 +51,7 @@ import {
   autoModesFrom,
   awaitNetworkIdle,
   awaitOwnNavigation,
+  blanksOnSettling,
   browserFailureOf,
   captureNote,
   captureOfJudged,
@@ -98,6 +99,7 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
+  settlesFirst,
   TextTooLong,
   unreadRefusal,
   verdictOf,
@@ -1865,6 +1867,64 @@ describe("waitsForIdle", () => {
     assert.isFalse(waitsForIdle(idle, new Set(["L1"]), true))
     // Still loading, it is first given its time to settle, as any page the wait for content goes on to is.
     assert.isFalse(waitsForIdle({ ...idle, navigation: { ...idle.navigation, networkQuiet: false } }, new Set(), true))
+  })
+})
+
+describe("settlesFirst", () => {
+  /** A page judged `ok` that has not loaded yet, as a picture holds its load. */
+  const loading = { verdict: "ok" as const, navigation: { loaded: false, networkQuiet: false } }
+
+  it("settles a page the Retry Rules' wait for content read blank and then drew in place before its load", () => {
+    // The same document, read `empty` and then `ok`, before it had loaded: its data may come only after its load.
+    assert.isTrue(settlesFirst(loading, false, true))
+    // One the wait went on to.
+    assert.isTrue(settlesFirst(loading, true, false))
+  })
+
+  it("leaves a page read once it had settled, one of another Verdict, and one that wait did not end on drawn", () => {
+    assert.isFalse(settlesFirst({ ...loading, navigation: { loaded: true, networkQuiet: true } }, false, true))
+    assert.isFalse(settlesFirst({ ...loading, verdict: "empty" }, false, true))
+    assert.isFalse(settlesFirst({ ...loading, verdict: "blocked" }, true, true))
+    assert.isFalse(settlesFirst(loading, false, false))
+  })
+})
+
+describe("blanksOnSettling", () => {
+  /** A frame judged `ok` before its load, as a picture holds it. */
+  const frame = { verdict: "ok" as const, navigation: { loaderId: "L1" } }
+  /** The same document once it has loaded and its network has gone quiet, blank, a request for its data in flight. */
+  const cleared = {
+    verdict: "empty" as const,
+    pdf: false,
+    response: { mimeType: "text/html" },
+    navigation: {
+      loaderId: "L1",
+      errorPage: false,
+      loaded: true,
+      networkQuiet: true,
+      networkIdle: false,
+      navigating: false
+    }
+  }
+
+  it("waits on a frame that went blank at its load while it asks for its data", () => {
+    assert.isTrue(blanksOnSettling(frame, cleared, new Set()))
+  })
+
+  it("leaves a blank page with nothing in flight, another document, an error page and one waited on before", () => {
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, networkIdle: true } }, new Set())
+    )
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, loaderId: "L2" } }, new Set())
+    )
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, errorPage: true } }, new Set())
+    )
+    assert.isFalse(blanksOnSettling(frame, cleared, new Set(["L1"])))
+    // A page that settled `ok`, or as a block, has its own wait: the network's, or the Retry Rules'.
+    assert.isFalse(blanksOnSettling(frame, { ...cleared, verdict: "ok" }, new Set()))
+    assert.isFalse(blanksOnSettling(frame, { ...cleared, verdict: "blocked" }, new Set()))
   })
 })
 
