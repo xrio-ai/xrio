@@ -147,7 +147,7 @@ const countingPage = Effect.gen(function*() {
     lifecycle,
     sent,
     idle: Effect.map(snapshot(), ({ networkIdle }) => networkIdle),
-    getsIdle: Effect.map(snapshot(), ({ getsIdle }) => getsIdle)
+    dataIdle: Effect.map(snapshot(), ({ dataIdle }) => dataIdle)
   }
 })
 
@@ -2287,11 +2287,11 @@ describe("Page", () => {
       assert.isTrue(yield* idle)
     }))
 
-  it.effect("tells a document idle that holds a body gone silent, or a request other than a GET open two seconds", () =>
+  it.effect("tells a document idle that holds a body gone silent, or a beacon open two seconds, but not a POST of a script's", () =>
     Effect.gen(function*() {
-      const { emit, getsIdle, idle, lifecycle, sent } = yield* countingPage
+      const { emit, dataIdle, idle, lifecycle, sent } = yield* countingPage
       yield* lifecycle("load")
-      // A fetch() whose response and first data came, and then nothing; and a ping the site never answers.
+      // A fetch() whose response and first data came, and then nothing; and a beacon the site never answers.
       yield* sent("R1")
       yield* emit("Network.responseReceived", {
         requestId: "R1",
@@ -2304,19 +2304,24 @@ describe("Page", () => {
       })
       yield* TestClock.adjust("400 millis")
       yield* emit("Network.dataReceived", { requestId: "R1", timestamp: 1, dataLength: 10, encodedDataLength: 10 })
-      yield* sent("R2", "POST")
-      assert.isFalse(yield* getsIdle)
-      // The body has been silent a second: no GET counts, but the ping does, until it has been open two seconds.
+      yield* sent("R2", "POST", "L1", "Ping")
+      assert.isFalse(yield* dataIdle)
+      // The body has been silent a second: only the beacon counts, until it has been open two seconds.
       yield* TestClock.adjust("1 second")
-      assert.isFalse(yield* getsIdle)
+      assert.isFalse(yield* dataIdle)
       yield* TestClock.adjust("500 millis")
-      assert.isTrue(yield* getsIdle)
+      assert.isTrue(yield* dataIdle)
       assert.isFalse(yield* idle)
-      // The ping, sent at 400 ms, stops counting at 2.4 s, and the network is idle half a second later.
+      // The beacon, sent at 400 ms, stops counting at 2.4 s, and the network is idle half a second later.
       yield* TestClock.adjust("999 millis")
       assert.isFalse(yield* idle)
       yield* TestClock.adjust("1 millis")
       assert.isTrue(yield* idle)
+      // A POST of the page's script counts until it is answered, as a site's API can answer it with the page's data.
+      yield* sent("R3", "POST")
+      yield* TestClock.adjust("10 seconds")
+      assert.isFalse(yield* idle)
+      assert.isFalse(yield* dataIdle)
     }))
 
   // Live, as the snapshot waits a real moment for a document's response.

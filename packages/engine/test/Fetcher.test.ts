@@ -1563,47 +1563,59 @@ describe("awaitNetworkIdle", () => {
   it.effect("waits past a document read as idle while a navigation it started waits for its answer, until that navigation commits", () =>
     Effect.gen(function*() {
       // `L1` reads as idle, its own requests ended, while the navigation it started still waits for its answer.
-      let current = { loaderId: "L1", revision: 0, networkIdle: true, getsIdle: true, navigating: true }
+      let current = { loaderId: "L1", revision: 0, networkIdle: true, dataIdle: true, navigating: true }
       const snapshot = () => Effect.sync(() => current)
       const deadline = Monotonic.after(yield* Monotonic.now, 5_000)
       const waiting = yield* Effect.forkChild(
-        awaitNetworkIdle(snapshot, "L1", 0, { idleBy: deadline, getsBy: deadline })
+        awaitNetworkIdle(snapshot, current, { idleBy: deadline, dataBy: deadline })
       )
       yield* TestClock.adjust("1 second")
       assert.isUndefined(waiting.pollUnsafe())
       // The navigation commits `L2`, which the wait gives, not the document it left.
-      current = { loaderId: "L2", revision: 0, networkIdle: false, getsIdle: true, navigating: false }
+      current = { loaderId: "L2", revision: 0, networkIdle: false, dataIdle: true, navigating: false }
       yield* TestClock.adjust("100 millis")
       assert.strictEqual((yield* Fiber.join(waiting)).loaderId, "L2")
     }))
 
-  it.effect("waits past its first bound while a GET is under way, until none is or its last bound", () =>
+  it.effect("waits past its first bound while a request for data is under way, until none is or its last bound", () =>
     Effect.gen(function*() {
-      // Not idle, as a ping keeps it, with a GET for the page's data under way.
-      let current = { loaderId: "L1", revision: 0, networkIdle: false, getsIdle: false, navigating: false }
+      // Not idle, as a beacon keeps it, with a request for the page's data under way.
+      let current = { loaderId: "L1", revision: 0, networkIdle: false, dataIdle: false, navigating: false }
       const snapshot = () => Effect.sync(() => current)
       const started = yield* Monotonic.now
-      const bounds = { idleBy: Monotonic.after(started, 2_500), getsBy: Monotonic.after(started, 5_000) }
-      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, "L1", 0, bounds))
+      const bounds = { idleBy: Monotonic.after(started, 2_500), dataBy: Monotonic.after(started, 5_000) }
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, current, bounds))
       yield* TestClock.adjust("3 seconds")
       assert.isUndefined(waiting.pollUnsafe())
-      // The GET has ended half a second since, and the ping still holds the page: the first bound, past, ends it.
-      current = { ...current, getsIdle: true }
+      // That request has ended half a second since, and the beacon still holds the page: the first bound, past, ends it.
+      current = { ...current, dataIdle: true }
       yield* TestClock.adjust("100 millis")
       yield* Fiber.join(waiting)
       assert.strictEqual((yield* Monotonic.now) - started, 3_100)
-      // A GET that never ends is waited on until the last bound.
-      current = { ...current, getsIdle: false }
+      // One that never ends is waited on until the last bound.
+      current = { ...current, dataIdle: false }
       const again = yield* Monotonic.now
       const late = yield* Effect.forkChild(
-        awaitNetworkIdle(snapshot, "L1", 0, {
+        awaitNetworkIdle(snapshot, current, {
           idleBy: Monotonic.after(again, 1_000),
-          getsBy: Monotonic.after(again, 2_000)
+          dataBy: Monotonic.after(again, 2_000)
         })
       )
       yield* TestClock.adjust("2 seconds")
       yield* Fiber.join(late)
       assert.strictEqual((yield* Monotonic.now) - again, 2_000)
+    }))
+
+  it.effect("ends at its first bound with no request for data under way, though the browser holds the read", () =>
+    Effect.gen(function*() {
+      // Not idle, as a beacon keeps it, with no request for data under way; the browser then holds every read, as a busy page can.
+      const pinged = { loaderId: "L1", revision: 0, networkIdle: false, dataIdle: true, navigating: false }
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds))
+      yield* TestClock.adjust("1 second")
+      assert.strictEqual(yield* Fiber.join(waiting), pinged)
+      assert.strictEqual((yield* Monotonic.now) - started, 1_000)
     }))
 })
 
