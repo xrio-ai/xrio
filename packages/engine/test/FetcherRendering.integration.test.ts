@@ -160,6 +160,22 @@ const drawnOnLoadMs = 300
  */
 const askMs = 200
 
+/**
+ * The time `/silent-bodies` and `/silent-app` are given: a page that holds
+ * three bodies the page never reads never goes almost idle by Chrome's
+ * measure, so a navigation that waited for that alone read it only at its
+ * deadline, near all of it.
+ */
+const silentTimeoutMs = 30_000 * timeScale
+
+/**
+ * How long the site takes to answer `/silent-app`'s requests for its data,
+ * sent at its load: past the moment its three silent bodies stop counting,
+ * two seconds after the load, and the half second after it, so that the
+ * page settles only once its data has come.
+ */
+const silentDataMs = 3_000
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -221,8 +237,11 @@ const frameLater = (then: string) =>
  * to `/static` `refusalClearsMs` after its load. `/silent-body` is drawn in
  * its own document and, at its load, asks for `/silent`, whose answer the
  * site begins `silentAfterMs` later and then holds open with no more data;
- * `/hung-beacon` is drawn so too and, at its load, sends a beacon the site
- * never answers; `/post-app` draws its main content from a POST its script
+ * `/silent-bodies` is drawn so too and, at its load, asks for `/silent`
+ * three times; `/silent-app` does so as it asks for its data, answered
+ * `silentDataMs` later, and draws its main content from it;
+ * `/hung-beacon` is drawn in its own document and, at its load, sends a
+ * beacon the site never answers; `/post-app` draws its main content from a POST its script
  * sends at its load, which the site answers `postDataMs` later; `/chain-app` draws its main content from the last of a chain of
  * requests it makes from its load, answered `chainMs` later each; and
  * `/late-feed` is `/app` whose data comes `feedMs` later; and
@@ -247,7 +266,8 @@ const makeAppSite = Effect.gen(function*() {
     "/shell-data": shellDataMs,
     "/feed-data": feedMs,
     "/leave-feed-data": leaveFeedMs,
-    "/post-data": postDataMs
+    "/post-data": postDataMs,
+    "/silent-data": silentDataMs
   }
   // How many times each page was asked for.
   const asked = new Map<string, number>()
@@ -366,6 +386,20 @@ const makeAppSite = Effect.gen(function*() {
       )
     } else if (pathname === "/silent") {
       setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).write("x".repeat(512)), silentAfterMs)
+    } else if (pathname === "/silent-bodies") {
+      // Three requests the page sends and never reads the answers of, which the site begins and then holds open.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch("/silent") })</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/silent-app") {
+      // `/silent-bodies`, as an app that draws its main content from data it asks for at its load.
+      answer(
+        `${sideBox}<main id="main"></main><script>addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch("/silent"); ${
+          appScript("/silent-data")
+        } })</script>`,
+        "<title>Loading</title>"
+      )
     } else if (pathname === "/hung-beacon") {
       // A report of the page's own that the site never answers.
       answer(
@@ -741,6 +775,40 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               JSON.stringify(idleWaits)
             )
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page that holds three bodies gone silent, which Chrome never calls almost idle, once they have stopped counting",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, tookMs } = yield* fetchTimed(`${origin}/silent-bodies`, {
+              timeoutMs: silentTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Their answers begin a second after the load and go silent; they stop counting a second later, and the
+            // navigation settles half a second after that, well before the page's deadline.
+            assert.isBelow(tookMs, silentTimeoutMs / 3, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads an app that holds three bodies gone silent once the data it asks for at its load has come, and what it draws from it",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, tookMs } = yield* fetchTimed(`${origin}/silent-app`, {
+              timeoutMs: silentTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            // The request for its data counts until it is answered, past the moment the silent bodies stop counting.
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.isBelow(tookMs, silentTimeoutMs / 3, JSON.stringify(idleWaits))
           }),
         { timeout: 60_000 * timeScale }
       )
