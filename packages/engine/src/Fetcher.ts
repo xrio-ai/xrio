@@ -36,6 +36,7 @@ import {
   BlockVerdict,
   type Cost as FetchCost,
   cutScriptError,
+  drawnCaptchaWaitMsByDefault,
   type EndedPage,
   FailureMeta,
   failureMetaOf,
@@ -2824,7 +2825,8 @@ interface AttemptPlan {
    * taken; or undefined, when the rules take no `wait` next. A wait on an
    * `empty` page ends after `waitMs` whatever follows it, or at the page's
    * deadline, if sooner. A wait on a page that `drawn` says draws a CAPTCHA
-   * (`Verdict.drawsACaptcha`) lasts `drawnCaptchaWaitMs` in place of `waitMs`.
+   * (`Verdict.drawsACaptcha`) lasts `drawnCaptchaWaitMs` in place of `waitMs`,
+   * or `drawnCaptchaWaitMsByDefault` when the request leaves it out.
    */
   readonly waitUntil: (verdict: BlockVerdict | "empty", drawn: boolean) => Effect.Effect<Monotonic.Moment | undefined>
   /**
@@ -4654,7 +4656,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
             return verdict === "empty" || retryActionCanFollow(verdict)
               ? Monotonic.at(
                 Math.min(
-                  Monotonic.after(yield* Monotonic.now, drawn ? rules.drawnCaptchaWaitMs : rules.waitMs),
+                  Monotonic.after(
+                    yield* Monotonic.now,
+                    drawn ? rules.drawnCaptchaWaitMs ?? drawnCaptchaWaitMsByDefault : rules.waitMs
+                  ),
                   deadline
                 )
               )

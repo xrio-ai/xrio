@@ -61,12 +61,20 @@ const maxAttemptsByDefault = 4
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
 // that has not passed by then is better left for a new Session.
 const waitMsByDefault = 15_000
-// A CAPTCHA drawn over the page that passes by itself was seen to pass within
-// about 6 seconds, all but two of those measured: of 181 waits on one on real
-// sites, 166 ran out the whole 15 seconds without clearing.
-// So a drawn CAPTCHA not gone by 8 seconds is better left for a new Session,
-// which then has more of the request's time.
-const drawnCaptchaWaitMsByDefault = 8_000
+/**
+ * The wait on a CAPTCHA drawn over the page when a request's Retry Rules give
+ * no `drawnCaptchaWaitMs`, which the Engine applies. Of 181 waits on one,
+ * measured on real sites, 166 ran out the whole 15 seconds without clearing;
+ * of the 15 that cleared, 13 were logged as ending within 6 seconds, the
+ * final read of the page included, and 2 later, at 8.8 and 15.2 seconds. So
+ * a drawn CAPTCHA not gone by 8 seconds is better left for a new Session,
+ * which then has more of the request's time.
+ *
+ * The decoder gives the field no default, so that a request that leaves it
+ * out is sent without it, and an Engine of a release before it, which
+ * refuses a field it does not know, still takes the request.
+ */
+export const drawnCaptchaWaitMsByDefault = 8_000
 
 /**
  * The Retry Rules: what a Fetch does when an attempt ends with a Verdict
@@ -167,19 +175,17 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * page but not drawn so, and every other wait, lasts `waitMs`. Like
    * `waitMs`, it never waits past the time the request gives the page, and a
    * wait on a block that no action of the rules could follow, such as a
-   * refusal with `maxAttempts: 1`, lasts until that time runs out, whichever
-   * of the two settings applies. 15,000 gives the wait of `waitMs`' default;
+   * refusal with `maxAttempts: 1`, lasts at most until that time runs out,
+   * and ends sooner if the block clears, whichever of the two settings
+   * applies. Left out, it is `drawnCaptchaWaitMsByDefault`, which the Engine
+   * applies, so that a request that leaves it out is sent without it. 15,000 gives the wait of `waitMs`' default;
    * a request that sets `waitMs` sets this to the same value to keep that
    * wait on a drawn CAPTCHA too.
    */
-  drawnCaptchaWaitMs: described(
+  drawnCaptchaWaitMs: Schema.optionalKey(described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts until the time the request gives the page runs out, whichever of the two settings applies. No wait waits past the time the request gives the page",
-    { default: drawnCaptchaWaitMsByDefault }
-  ).pipe(
-    Schema.withDecodingDefault(Effect.succeed(drawnCaptchaWaitMsByDefault)),
-    Schema.withConstructorDefault(Effect.succeed(drawnCaptchaWaitMsByDefault))
-  ),
+    `How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run: ${drawnCaptchaWaitMsByDefault.toLocaleString("en-US")} when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts at most until the time the request gives the page runs out, and ends sooner if the block clears, whichever of the two settings applies. No wait waits past the time the request gives the page`
+  )),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
   challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
   /**

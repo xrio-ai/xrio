@@ -8,7 +8,6 @@ const decode = Schema.decodeUnknownEffect(FetchRequest)
 const defaults: Readonly<Record<string, unknown>> = {
   maxAttempts: 4,
   waitMs: 15_000,
-  drawnCaptchaWaitMs: 8_000,
   challenge: ["wait", "escalate", "new-session"],
   blocked: ["wait", "new-session", "escalate", "switch-source"],
   captcha: ["wait", "new-session", "escalate"],
@@ -54,9 +53,23 @@ describe("RetryRules", () => {
     (ms) =>
       Effect.gen(function*() {
         const request = yield* decode({ url: "https://example.com/", retryRules: { drawnCaptchaWaitMs: ms } })
-        assert.deepStrictEqual(valuesOf(request.retryRules), { ...defaults, drawnCaptchaWaitMs: ms })
+        assert.deepStrictEqual(valuesOf(request.retryRules), defaults)
+        assert.strictEqual(request.retryRules.drawnCaptchaWaitMs, ms)
+        const sent = yield* Schema.encodeEffect(FetchRequest)(request)
+        assert.strictEqual(sent.retryRules?.drawnCaptchaWaitMs, ms)
       })
   )
+
+  // An Engine of a release before the setting refuses a field it does not know, so a request that leaves it out,
+  // as the command line's own does, is sent without it, and the Engine applies its default.
+  it.effect("leaves the wait on a drawn CAPTCHA out of a request that leaves it out, decoded and sent", () =>
+    Effect.gen(function*() {
+      const request = yield* decode({ url: "https://example.com/" })
+      assert.notProperty(request.retryRules, "drawnCaptchaWaitMs")
+      assert.notProperty(new RetryRules({}), "drawnCaptchaWaitMs")
+      const sent = yield* Schema.encodeEffect(FetchRequest)(request)
+      assert.sameMembers(Object.keys(sent.retryRules ?? {}), Object.keys(defaults))
+    }))
 
   it.effect.each([
     ["no attempt", { maxAttempts: 0 }],

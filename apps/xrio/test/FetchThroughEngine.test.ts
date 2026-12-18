@@ -201,6 +201,27 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.deepStrictEqual(JSON.parse(json.stdout), fetched)
     }))
 
+  it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>
+    Effect.gen(function*() {
+      // That Engine refuses a field it does not know, and a running one is used whatever its version, so a field
+      // added since, which the command line leaves out, is not sent: the Engine applies its default.
+      const previousFields = ["maxAttempts", "waitMs", "challenge", "blocked", "captcha", "empty", "error", "timeout"]
+      const page = (url: string) => ({ url, status: "succeeded", data: fetched.data, meta: fetched.meta })
+      const urls = ["https://a.test/", "https://b.test/"]
+      for (
+        const [args, answer] of [
+          [urls.slice(0, 1), fetched],
+          [[...urls, "--json"], { data: { pages: urls.map(page) }, meta: { requestId: "r" } }]
+        ] as const
+      ) {
+        const engine = yield* standIn(answering(200, answer))
+        const ran = yield* xrio(["fetch", ...args], { engine: { url: engine.url, key } })
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const rules: unknown = Reflect.get(Object(engine.taken[0]?.body), "retryRules")
+        assert.sameMembers(Object.keys(Object(rules)), previousFields, args.join(" "))
+      }
+    }))
+
   it.effect("exports its client span of the request with the route alone, and none of the page's URL", () =>
     Effect.gen(function*() {
       const collector = yield* makeCollector()
