@@ -154,17 +154,15 @@ const hasAncestor = (element: Element, test: (ancestor: Element) => boolean): bo
  * a reader sees (`isShownDialog`) a `<dialog>`, or an element with a
  * dialog's role, that has `aria-modal="true"`, each element outside every
  * such dialog that has `aria-hidden="true"` and is inside no other that has
- * it. A page hides what
- * lies behind a modal dialog from screen readers so, as a sign-up prompt
- * over a profile does, while a reader still sees it behind the dialog; an
- * element marked so inside it, such as an icon's label, the page hides with
- * or without the dialog. Empty when no such dialog is shown.
+ * it. A page hides what lies behind a modal dialog from screen readers so,
+ * as a sign-up prompt over a profile does, while a reader still sees it
+ * behind the dialog; an element marked so inside it, such as an icon's
+ * label, the page hides with or without the dialog. Empty when no such
+ * dialog is shown.
  */
 export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   const elements = [...document.querySelectorAll("*")]
-  const modals = elements.filter((element) =>
-    isDialogByRole(element) && isAriaModal(element) && isShownDialog(element)
-  )
+  const modals = elements.filter((element) => isDialogByRole(element) && isAriaModal(element) && isShownDialog(element))
   if (modals.length === 0) return noElements
   return new Set(elements.filter((element) =>
     isAriaHidden(element) && !hasAncestor(element, isAriaHidden) &&
