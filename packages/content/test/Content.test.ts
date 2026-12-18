@@ -871,7 +871,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
         ["<footer>", "</footer>"],
         [`<div role="contentinfo">`, "</div>"],
         // A class that names a footer, beside words that Readability reads as the content's.
-        [`<div class="SiteFooter main-content">`, "</div>"]
+        [`<div class="SiteFooter main-content">`, "</div>"],
+        // The same, with a heading of its own below the page's h1.
+        [`<div class="SiteFooter main-content"><h2>Legal notices</h2>`, "</div>"]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [open, close] of footers) {
@@ -899,6 +901,14 @@ describe("Content.render, a main content that is not what the page shows", () =>
           assert.deepStrictEqual(rendered.outcomes, ["outsideMain"], `${mode} ${hiddenGrids}`)
           for (const format of ["markdown", "text"] as const) {
             assert.include(rendered.value[format], "Picked for you", `${mode} ${hiddenGrids} ${format}`)
+          }
+        }
+        // A notice whose text is written straight in its element, which Readability puts in a new paragraph.
+        const bare = yield* mainContentOutcomes(render(Pages.productsUnderBareNotice, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(bare.outcomes, ["outsideMain"], `${mode} bare`)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Picked for you", "Canvas tote bag", "Pewter compass"]) {
+            assert.include(bare.value[format], expected, `${mode} bare ${format}`)
           }
         }
         for (const format of ["markdown", "text"] as const) {
@@ -938,7 +948,7 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("keeps a guide whose heading is not an h1 in a wrapper named after the footer it keeps in view", () =>
+  it.effect("keeps a guide whose heading is in a masthead inside a wrapper named after the footer it keeps in view", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         const rendered = yield* mainContentOutcomes(

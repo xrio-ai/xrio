@@ -734,15 +734,14 @@ export const bareGuideInMainRole = `<!DOCTYPE html><html><head><title>Tide guide
 </body></html>`
 
 /**
- * A guide whose `<h1>` is in the page's masthead, and whose `<h2>` and
- * paragraphs are in a wrapper whose class names the footer it keeps in view,
- * beside an archive of links with more text than the guide.
+ * A guide whose only heading, an `<h1>`, is in the page's masthead, inside a
+ * wrapper whose class names the footer it keeps in view, with the guide's
+ * paragraphs, beside an archive of links with more text than the guide.
  */
 export const guideUnderMastheadInStickyFooterWrapper =
   `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
-<header><h1>Coastal Notes</h1></header>
 ${archive}
-<div class="main-content has-sticky-footer"><h2>Reading a tide table</h2>
+<div class="main-content has-sticky-footer"><header><h1>Reading a tide table</h1></header>
 ${paragraph("Each row of a tide table gives one high or low water.")}
 ${paragraph("The heights are measured from chart datum.")}
 ${paragraph("Times are local, and summer time is not always applied.")}</div>
@@ -758,3 +757,29 @@ export const articleBesideMainInNoscript = articleWith("Field notes", "").replac
   `<a href="/archive">The archive</a>
 <noscript><main><p>Continue to the basic site if JavaScript is turned off.</p></main></noscript></body>`
 )
+
+const cookieDetails = [
+  "Strictly necessary cookies keep you signed in, remember what is in your bag, and keep the checkout safe, so they cannot be turned off.",
+  "Preference cookies remember your language, your currency and the size you last chose, so that the site opens as you left it.",
+  "Some partners process your data on the basis of legitimate interest, which you can object to in the settings, at any time."
+]
+
+/**
+ * A store's front page whose `<main>` holds a grid of twelve products, each
+ * a link around a photo and its name, and a cookie notice beside it, with no
+ * dialog's role, that an inline style fixes over the page: the notice's text
+ * is written straight in its `<div>`, with no paragraph of its own, which
+ * Readability puts in a new paragraph in place of the `<div>`, and takes for
+ * the main content.
+ */
+export const productsUnderBareNotice = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
+<main><h2>Picked for you</h2><div class="grid">${
+  products.map((name, index) =>
+    `<a class="card" href="/product/${index}"><img src="/images/${index}.jpg" alt="">${name}</a>`
+  )
+    .join("\n")
+}</div></main>
+<div class="consent" style="position: fixed; bottom: 0; z-index: 1000">
+${[...privacyNotice, ...cookieDetails].join(" ")} <button>Accept all</button></div>
+</body></html>`
