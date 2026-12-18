@@ -1347,6 +1347,60 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         yield* hold.release
       }).pipe(Effect.scoped))
 
+    it.effect("reuses the Exit IP for a Direct Session made while the Session whose check learned it still reads the browser's languages", () =>
+      Effect.gen(function*() {
+        // The first Session's languages read, held until its check's time runs out.
+        const hold = yield* holding((command) => command.method === "Page.createIsolatedWorld")
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")))
+        const first = yield* Effect.forkScoped(freshClosed(pool))
+        // Its check answered, which the stand-in does at once, while its languages are still read.
+        yield* until(() => echoRequests(browser) === 1)
+        yield* Effect.sleep("500 millis")
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, { address: "1.1.1.1", country: undefined })
+        assert.strictEqual(echoRequests(browser), 1)
+        assert.deepStrictEqual((yield* Fiber.join(first)).exitIp, second.exitIp)
+        yield* hold.release
+      }).pipe(Effect.scoped))
+
+    it.effect("hands out a Session that reuses an Exit IP by its check's time though the page its languages are read in is not open yet", () =>
+      Effect.gen(function*() {
+        // The first Session's languages read, held, so that the next reads them; then every page's opening.
+        const read = yield* holding((command) => command.method === "Page.createIsolatedWorld")
+        let opensHeld = false
+        const opening = yield* holding((command) => opensHeld && command.method === "Target.createTarget", Infinity)
+        const { browser, pool } = yield* poolOn(
+          firstOf(read.answer, opening.answer, ownLanguages, echoing("ip=1.1.1.1"))
+        )
+        const first = yield* freshClosed(pool)
+        opensHeld = true
+        const second = yield* freshClosed(pool)
+        assert.deepStrictEqual(second.exitIp, first.exitIp)
+        assert.strictEqual(echoRequests(browser), 1)
+        yield* read.release
+        yield* opening.release
+      }).pipe(Effect.scoped))
+
+    it.effect("keeps the browser's languages one Session read though another that read them beside it ends with none", () =>
+      Effect.gen(function*() {
+        // The first Session's read, and the second's, each held until its check's time runs out.
+        const hold = yield* holding((command) => command.method === "Page.createIsolatedWorld", 2)
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")))
+        const worlds = () => receivedOf(browser, "Page.createIsolatedWorld").length
+        yield* freshClosed(pool)
+        const unread = yield* Effect.forkScoped(freshClosed(pool))
+        yield* until(() => worlds() === 2)
+        // The third reads them while the second still waits.
+        yield* freshClosed(pool)
+        assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+        yield* Fiber.join(unread)
+        const before = worlds()
+        yield* freshClosed(pool)
+        assert.strictEqual(worlds(), before)
+        assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+        yield* hold.release
+      }).pipe(Effect.scoped))
+
     it.effect("checks every Session through a Proxy Source, each on its own exit", () =>
       Effect.gen(function*() {
         const { browser, pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), nowhereSource)
