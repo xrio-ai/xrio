@@ -1016,7 +1016,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
   it.effect("reads the page behind a modal dialog, though the page marks it aria-hidden, as a reader sees it", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.profileBehindSignUp(true), ["markdown", "text"], { mode }))
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUp(true), ["markdown", "text"], { mode })
+        )
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         for (const format of ["markdown", "text"] as const) {
           for (const expected of ["Mara Quill", "rings stayed sharp", "dark dot gone in less than a second"]) {
@@ -1032,7 +1034,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
   it.effect("counts what a page marks aria-hidden behind a modal dialog in what it shows, reading a sliver whole", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.storeFrontBehindSignUp, ["markdown", "text"], { mode }))
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontBehindSignUp, ["markdown", "text"], { mode })
+        )
         assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
         for (const format of ["markdown", "text"] as const) {
           for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass"]) {
@@ -1045,7 +1049,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
   it.effect("leaves out what a page marks aria-hidden when no modal dialog is shown over it", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.profileBehindSignUp(false), ["markdown", "text"], { mode }))
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUp(false), ["markdown", "text"], { mode })
+        )
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         for (const format of ["markdown", "text"] as const) {
           assert.notInclude(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
