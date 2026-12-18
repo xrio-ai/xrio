@@ -282,7 +282,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notInclude(markdown, "The request failed.")
         }))
 
-      it.effect("reads a redirect to a sign-in page a site sends its visitor to as a bot as blocked in http too, and an ordinary one as the site's", () =>
+      it.effect("reads a redirect to a sign-in page a site sends its visitor to as blocked in http too, as a bot or not", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* makeBlockSite
@@ -294,13 +294,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               retryRules: { maxAttempts: 1 }
             })
               .pipe(Effect.flatMap((fetchRequest) => fetcher.fetch(fetchRequest)))
-          const refused = yield* Effect.flip(fetched("/sent-to-sign-in"))
-          assert.deepStrictEqual(
-            refused._tag === "Blocked" ? [refused._tag, refused.verdict] : [refused._tag, refused.message],
-            ["Blocked", "blocked"]
+          for (const path of ["/sent-to-sign-in", "/members"]) {
+            const refused = yield* Effect.flip(fetched(path))
+            assert.deepStrictEqual(
+              refused._tag === "Blocked" ? [refused._tag, refused.verdict] : [refused._tag, refused.message],
+              ["Blocked", "blocked"],
+              path
+            )
+          }
+        }))
+
+      it.effect("runs a request's actions on a sign-in page a site redirects its page to, as they may sign in there, rather than reading it as a block", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/members`,
+              timeoutMs: 20_000 * timeScale,
+              retryRules: { maxAttempts: 1 },
+              actions: [{ type: "type", selector: "input[name=email]", text: "reader@example.com" }]
+            })
           )
-          const members = yield* fetched("/members")
-          assert.deepStrictEqual([members.data.url, members.meta.status, members.meta.verdict], [
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [
             `${origin}/accounts/sign-in?next=%2Fmembers`,
             200,
             "ok"

@@ -788,8 +788,9 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   },
   {
     path: "/members",
-    about: "a page for members only, which redirects its visitor to an ordinary sign-in page that names it",
-    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    about:
+      "a page for members only, which redirects its visitor to an ordinary sign-in page that names it, a sign-in page the site sent its visitor to in place of the page",
+    expected: { _tag: "Blocked", verdict: "blocked" },
     answer: (response) => send(response, 302, "", { location: memberSignInPath })
   },
   {
@@ -1161,6 +1162,13 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     about: "a portal whose body holds only a frame as large as the page, its own sign-in page for a tenant named Robot",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 200, fillingFramePage("/sign-in?tenant=robot"))
+  },
+  {
+    path: "/members-portal",
+    about:
+      "a page for members only, which redirects its visitor to the portal above, whose frame as large as the page loads its sign-in page for a tenant named Robot directly: the frame is read from its own address, so neither the sign-in page nor the tenant's name is read as a reason the site sent its visitor there",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    answer: (response) => send(response, 302, "", { location: "/portal" })
   },
   {
     path: "/sign-in-with-a-captcha",

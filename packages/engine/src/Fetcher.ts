@@ -3164,6 +3164,13 @@ interface OpenedPage {
    */
   readonly inputBegan?: () => boolean
   /**
+   * Whether the request's actions are still to run on the page, as they run
+   * once an attempt, on its first document that is no block: a document
+   * judged before then may be one they sign in on (`Verdict.Attempt`'s
+   * `actionsToRun`). None for a page that runs no actions.
+   */
+  readonly actionsToRun?: () => boolean
+  /**
    * The target of the page's frame `frameId`, which runs in a renderer
    * process apart from the page's, as a frame of another site does; none
    * for any other frame (`Session`'s `targets`).
@@ -3946,7 +3953,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * gives it as inspected, to render from the same parse while the scope
    * stays open. The Verdict reads the page at `judgedAt` when given, the
    * address its document was brought from, where that is not `source.url`,
-   * as for a frame's document that renamed itself.
+   * as for a frame's document that renamed itself. `actionsToRun` says the
+   * request's actions are still to run on the page (`Verdict.Attempt`'s).
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
@@ -3954,7 +3962,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>,
-    judgedAt: string = source.url
+    { actionsToRun = false, judgedAt = source.url }: {
+      readonly actionsToRun?: boolean
+      readonly judgedAt?: string
+    } = {}
   ) {
     const refreshHeader = headerOf(response.headers, "refresh")
     const inspected = yield* content.inspect(source, { mode })
@@ -3966,7 +3977,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       signals: inspected.signals,
       refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader),
       asksForAuthentication: headerOf(response.headers, "www-authenticate") !== undefined,
-      captchasDrawn
+      captchasDrawn,
+      actionsToRun
     })
     return { verdict, inspected }
   })
@@ -4021,7 +4033,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const judged = Effect.fn("Fetcher.judged")(
     function*(
       request: FetchRequest,
-      { bodies, frameTarget, inputBegan, page, snapshot }: OpenedPage,
+      { actionsToRun: actionsToRunNow, bodies, frameTarget, inputBegan, page, snapshot }: OpenedPage,
       keep: KeepRead
     ) {
       for (let reads = 1;; reads++) {
@@ -4045,6 +4057,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const pdf = Page.showsPdf(navigation)
         const source = { html: pdf ? yield* pdfHtmlOf(navigation, bodies) : html, url: navigation.url }
         const inputHasBegun = inputBegan?.() === true
+        const actionsToRun = actionsToRunNow?.() === true
         // The page's document, or the frame's that fills it, read while the page's parse is kept, which is small
         // when the page draws only a frame; none when the page went on meanwhile, to be read again.
         const judgedRead = Effect.gen(function*() {
@@ -4053,7 +4066,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             askedForAPage(response.mimeType, inputHasBegun ? undefined : request.url),
             response,
             "headless",
-            drawnSizes
+            drawnSizes,
+            { actionsToRun }
           )
           if (pdf || !read.inspected.signals.onlyAFrame) return read
           const found = yield* HeldRead.untilAnswered(
@@ -4076,8 +4090,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
             judgedBy,
             "headless",
             drawnSizes,
-            // Where its document was brought from, whatever address it has given itself since.
-            shownAt === undefined ? shown.url : webUrlOf(frame.response?.url ?? "") ?? shownAt
+            {
+              actionsToRun,
+              // Where its document was brought from, whatever address it has given itself since.
+              judgedAt: shownAt === undefined ? shown.url : webUrlOf(frame.response?.url ?? "") ?? shownAt
+            }
           )
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
@@ -5418,7 +5435,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // (`OpenedPage`'s `inputBegan`), where one the site led the page to
     // during a `wait` before it was not.
     let inputBegan = false
-    const opened = { ...openedPage, inputBegan: () => inputBegan }
+    const opened = { ...openedPage, inputBegan: () => inputBegan, actionsToRun: () => actions !== undefined && !acted }
     if (
       navigation instanceof Page.NavigationError || navigation instanceof Page.PageCrashed ||
       navigation instanceof NoAnswer

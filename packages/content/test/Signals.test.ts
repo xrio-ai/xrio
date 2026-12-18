@@ -12,6 +12,12 @@ const inspect = (html: string) =>
       .signals
   }).pipe(Effect.provide(Content.layer))
 
+/** Whether a page titled `title` names signing in, as `PageSignals.titleNamesSignIn` reads it. */
+const titleNamesSignIn = (title: string) =>
+  inspect(`<head><title>${title}</title></head><body><p>Hello.</p></body>`).pipe(
+    Effect.map((signals) => signals.titleNamesSignIn)
+  )
+
 /** A page that refreshes with the given `content`. */
 const refreshingPage = (content: string) =>
   `<head><meta http-equiv="Refresh" content="${content}"></head><body>Wait.</body>`
@@ -35,6 +41,7 @@ describe("Content.inspect", () => {
         suspectsABot: false,
         namesARefusal: false,
         titleRefusesAccess: false,
+        titleNamesSignIn: false,
         playsMedia: false,
         statesItIsForbidden: false,
         namesAnError: false,
@@ -569,6 +576,88 @@ describe("Content.inspect", () => {
         assert.isFalse(signals.titleRefusesAccess, page)
       }
     }))
+
+  it.effect("reads a title that names signing in, by a part of it, and not one about signing in", () =>
+    Effect.gen(function*() {
+      for (
+        const title of [
+          "Example: Log In or Sign Up",
+          "登录",
+          "登录_Example",
+          "Sign in - Example",
+          "Example Login",
+          "Example | Sign-In",
+          // A typographic hyphen, and a nonbreaking one.
+          "Example | Sign\u2010In",
+          "Acme: Sign\u2011in",
+          "Log on.",
+          "Example — Iniciar sesión",
+          "Example - Zaloguj się",
+          "Войти · Example",
+          "회원 로그인"
+        ]
+      ) {
+        assert.isTrue(yield* titleNamesSignIn(title), title)
+      }
+      for (
+        const title of [
+          // The site's name alone, or a slogan.
+          "Example",
+          "Example - Shop the best deals",
+          // About signing in, or words that only hold the letters.
+          "How to log in to your router - Example",
+          "Example | Why signing in keeps you safe",
+          "Design online - Example",
+          "Catalogin - Example",
+          "Sign up - Example",
+          "如何登录您的帐户"
+        ]
+      ) {
+        assert.isFalse(yield* titleNamesSignIn(title), title)
+      }
+      // Not a title in the body, nor one a page has none of.
+      assert.isFalse(
+        (yield* inspect(`<body><h1>Log in</h1><form><input type="password"></form></body>`)).titleNamesSignIn
+      )
+    }))
+
+  it.effect.prop(
+    "reads words for signing in at either end of a title's part, in any case, and never inside it",
+    [
+      Schema.Literals(["Example", "The Shop", "Acme News", "例子"]),
+      Schema.Literals([" - ", " | ", "|", " · ", ": ", " — "]),
+      Schema.Literals([
+        "Log In",
+        "LOGIN",
+        "Sign-In",
+        "signin",
+        "Log on",
+        "Anmelden",
+        "Connexion",
+        "Se connecter",
+        "Iniciar Sesión",
+        "Entrar",
+        "Accedi",
+        "Inloggen",
+        "Zaloguj się",
+        "Войти",
+        "ВХОД",
+        "登录",
+        "登入",
+        "ログイン",
+        "로그인"
+      ]),
+      Schema.Boolean
+    ],
+    ([site, separator, words, siteFirst]) =>
+      Effect.gen(function*() {
+        const named = siteFirst ? `${site}${separator}${words}` : `${words}${separator}${site}`
+        assert.isTrue(yield* titleNamesSignIn(named), named)
+        assert.isTrue(yield* titleNamesSignIn(`${words} or Sign Up${separator}${site}`), named)
+        const about = `${site}${separator}Help with how we ${words} every reader today`
+        assert.isFalse(yield* titleNamesSignIn(about), about)
+      })
+  )
 
   it.effect("reads holding a button as a check only in the words that ask for it, on a page that says 'a human' or denies a robot or a bot", () =>
     Effect.gen(function*() {
