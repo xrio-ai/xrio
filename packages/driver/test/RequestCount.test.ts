@@ -74,6 +74,12 @@ describe("RequestCount", () => {
     count.sent("R1", "Ping", 0)
     for (let at = 100; at <= 3_000; at += 100) count.heard("R1", at)
     assert.isTrue(count.idle(3_000))
+    // Silent a second, it stopped at 1 s; data that comes as its two seconds end changes nothing.
+    const late = RequestCount.make()
+    late.sent("R1", "Ping", 0)
+    late.heard("R1", 0)
+    late.heard("R1", briefMs)
+    assert.isTrue(late.idle(briefMs))
   })
 
   it("counts a request of a script's, a POST among them, until it is answered, as a site's API can answer late", () => {

@@ -125,7 +125,8 @@ export const make = (): RequestCount => {
     },
     heard: (requestId, at) => {
       const request = requests.get(requestId)
-      if (request !== undefined) request.heardAt = at
+      // Data for a beacon or a preflight past `briefMs`, which counts no longer whatever comes, changes nothing.
+      if (request !== undefined && !(request.brief && at >= request.sentAt + briefMs)) request.heardAt = at
     },
     ended: (requestId, at) => {
       const request = requests.get(requestId)
