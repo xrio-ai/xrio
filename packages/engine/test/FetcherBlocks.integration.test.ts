@@ -80,7 +80,7 @@ const makeWaitingSite = Effect.gen(function*() {
       200,
       page(`<h1>Price</h1><p>${paragraph}</p><div id="price" style="visibility: hidden">10 euros</div>`)
     ],
-    // Its data comes in a request that takes `lateMs`, while the default wait allows two open.
+    // Its data comes in a request that takes `lateMs`, while the default wait's quiet allows two open.
     "/data-late": [
       200,
       page(
@@ -1690,7 +1690,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ["/late", { type: "selector", selector: "#late" }, "Late paragraph", undefined],
             ["/late", { type: "text", text: "Late paragraph" }, "Late paragraph", undefined],
             ["/late", { type: "time", ms: lateMs + 500 }, "Late paragraph", undefined],
-            ["/data-late", undefined, ">Loading<", "Data from the server"],
+            // With no condition, a page quiet with a request still open is waited on until its network is idle.
+            ["/data-late", undefined, "Data from the server", ">Loading<"],
             ["/data-late", { type: "networkQuiet" }, "Data from the server", undefined],
             // An attached element holds as soon as it is there, hidden or not.
             ["/shown-late", { type: "selector", selector: "#price" }, ">Loading<", "Price: 10 euros"],

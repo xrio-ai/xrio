@@ -80,7 +80,7 @@ const visibleByDefault = false
  *   fills the page, though the Formats are then made of the frame's document.
  * - `networkQuiet`: none of the requests the page's main document makes, its
  *   subresources and its scripts' requests, in flight for half a second,
- *   where the default wait allows two connections open. The requests of its
+ *   where the default wait allows two in flight. The requests of its
  *   frames, of its own site or another, and of its workers are not counted,
  *   as the default wait counts none either: a page whose content a frame
  *   brings in, or a worker fetches, can be quiet before it is there, so wait
@@ -551,9 +551,25 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   /**
    * When the page is ready to read (see `WaitCondition`). Without one, it is
    * read after the default wait: its `load` event and then its network going
-   * quiet as Chrome measures it, at most two connections open for half a
-   * second. With one, it is read once the condition holds, checked from the
-   * end of the default wait on.
+   * quiet as Chrome measures it, at most two of the requests its main
+   * document makes in flight for half a second. With no actions either, a
+   * page judged `ok` and quiet so, but with one of them still in flight or a
+   * navigation it started under way, is then waited on until none has been
+   * in flight for half a second and no navigation it started is under way,
+   * for at most 5 seconds, or a quarter of the page's time left if less, and
+   * read again once its network is idle or that wait ends, so that a page
+   * an app draws from data it asks for after its load is read once that
+   * data has come; a page it goes on to
+   * meanwhile is given until the end of the same wait to load, is then read
+   * by a deadline of its own, which leaves the Retry Rules time for their
+   * actions, and is waited on so in turn when judged `ok`. A page judged
+   * `empty` is first waited on by the Retry Rules' own wait for its content
+   * (see `RetryRules`), and then so, once that wait reads it `ok`; a page
+   * that wait goes on to, read `ok` before it has loaded and gone quiet, is
+   * first given until the end of the same 5-second wait to do so. A block
+   * met before or during these waits is given the Retry Rules' wait on it,
+   * once an attempt. With one, it is read once the condition holds, checked
+   * from the end of the default wait on.
    *
    * The condition is waited for once the page's Verdict is not a block, so a
    * block is judged, and the Retry Rules act on it, as without one; the page

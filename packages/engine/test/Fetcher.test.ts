@@ -48,6 +48,7 @@ import {
 import {
   attemptEnd,
   autoModesFrom,
+  awaitNetworkIdle,
   awaitOwnNavigation,
   browserFailureOf,
   captureNote,
@@ -99,6 +100,7 @@ import {
   TextTooLong,
   unreadRefusal,
   verdictOf,
+  waitsForIdle,
   withinScreenshotsLength,
   withinTimeLimit,
   withRedirectJudge
@@ -1555,6 +1557,46 @@ describe("awaitOwnNavigation", () => {
       yield* Fiber.join(waiting)
       assert.strictEqual((yield* Monotonic.now) - started, 1_000)
     }))
+})
+
+describe("awaitNetworkIdle", () => {
+  it.effect("waits past a document read as idle while a navigation it started waits for its answer, until that navigation commits", () =>
+    Effect.gen(function*() {
+      // `L1` reads as idle, its own requests ended, while the navigation it started still waits for its answer.
+      let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: true }
+      const snapshot = () => Effect.sync(() => current)
+      const deadline = Monotonic.after(yield* Monotonic.now, 5_000)
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, "L1", 0, deadline))
+      yield* TestClock.adjust("1 second")
+      assert.isUndefined(waiting.pollUnsafe())
+      // The navigation commits `L2`, which the wait gives, not the document it left.
+      current = { loaderId: "L2", revision: 0, networkIdle: false, navigating: false }
+      yield* TestClock.adjust("100 millis")
+      assert.strictEqual((yield* Fiber.join(waiting)).loaderId, "L2")
+    }))
+})
+
+describe("waitsForIdle", () => {
+  /** A page judged `ok` that has loaded, whose network has gone quiet and then idle, its requests all ended. */
+  const idle = {
+    verdict: "ok" as const,
+    pdf: false,
+    response: { mimeType: "text/html" },
+    navigation: {
+      loaderId: "L1",
+      errorPage: false,
+      loaded: true,
+      networkQuiet: true,
+      networkIdle: true,
+      navigating: false
+    }
+  }
+
+  it("waits on a page first read as idle while a navigation it started waits for its answer", () => {
+    assert.isFalse(waitsForIdle(idle, new Set()))
+    // Its own requests ended, it reads as idle, but it is the page being left.
+    assert.isTrue(waitsForIdle({ ...idle, navigation: { ...idle.navigation, navigating: true } }, new Set()))
+  })
 })
 
 /** The request id of every Fetch of several URLs below. */

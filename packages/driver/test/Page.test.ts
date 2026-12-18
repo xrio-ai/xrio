@@ -2217,6 +2217,55 @@ describe("Page", () => {
       }
     }))
 
+  it.effect("tells a document's network idle again only half a second after the requests it made since Chrome said so ended", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/" }
+      const { browser, lifecycle, page, responded } = yield* openPage({ document })
+      const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const idle = Effect.map(snapshot(), ({ networkIdle }) => networkIdle)
+      const asked = (requestId: string, frameId = "F1", loaderId = "L1") =>
+        emit("Network.requestWillBeSent", {
+          requestId,
+          loaderId,
+          documentURL: document.url,
+          request: { url: `https://a.test/data/${requestId}`, method: "GET", headers: {} },
+          timestamp: 1,
+          wallTime: 1,
+          initiator: { type: "script" },
+          type: "Fetch",
+          frameId,
+          redirectHasExtraInfo: false
+        })
+      yield* lifecycle("load")
+      yield* lifecycle("networkAlmostIdle")
+      assert.isFalse(yield* idle)
+      yield* lifecycle("networkIdle")
+      assert.isTrue(yield* idle)
+      // Chrome says it once a document. The page then asks for more, as an app a check puts in its place in the same
+      // document does; a frame's request, of a document of its own, counts for nothing.
+      yield* asked("R1")
+      yield* asked("R2")
+      yield* asked("R3", "F2", "L9")
+      assert.isFalse(yield* idle)
+      yield* emit("Network.loadingFinished", { requestId: "R1", timestamp: 1, encodedDataLength: 0 })
+      assert.isFalse(yield* idle)
+      yield* emit("Network.loadingFailed", {
+        requestId: "R2",
+        timestamp: 1,
+        type: "Fetch",
+        errorText: "net::ERR_FAILED",
+        canceled: false
+      })
+      // None is in flight, but the last ended just now.
+      assert.isFalse(yield* idle)
+      yield* TestClock.adjust("499 millis")
+      assert.isFalse(yield* idle)
+      yield* TestClock.adjust("1 millis")
+      assert.isTrue(yield* idle)
+    }))
+
   // Live, as the snapshot waits a real moment for a document's response.
   it.live("reads the frame again when a document commits while the response of the one it read is waited for", () =>
     Effect.gen(function*() {
