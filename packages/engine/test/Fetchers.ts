@@ -792,6 +792,13 @@ export const fetcherLayer = (
 /** The end of an attempt whose page was not ok, which the Retry Rules try again. */
 export const retryMessage = "The attempt's page was not ok, so the Retry Rules try again"
 
+/**
+ * The line of a wait on a drawn CAPTCHA that the Retry Rules skipped, as one
+ * had expired earlier in the Fetch.
+ */
+const skippedWaitMessage =
+  "The Retry Rules skipped their wait on a drawn CAPTCHA, as one had expired earlier in the Fetch"
+
 /** The end of an attempt the browser failed, which a new Session follows. */
 const browserFailedMessage = "The browser failed the attempt's page, so the Fetch tries again in a new Session"
 
@@ -808,9 +815,9 @@ export const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 /**
  * What the effect `make` makes gives, with each start and end of a Retry
- * Rules wait it logged, and each attempt it logged, as their lines'
- * annotations record them. Each wait carries the attempt that was active for
- * its request. `make` is given the starts as they are logged, so that it can
+ * Rules wait it logged, each wait on a drawn CAPTCHA they skipped, and each
+ * attempt it logged, as their lines' annotations record them. Each wait,
+ * and each one skipped, carries the attempt that was active for its request. `make` is given the starts as they are logged, so that it can
  * act once a wait has begun.
  */
 export const waitsOf = <A, E, R>(
@@ -823,19 +830,34 @@ export const waitsOf = <A, E, R>(
     const notBegun: Array<Readonly<Record<string, unknown>>> = []
     const started: Array<Readonly<Record<string, unknown>>> = []
     const stopped: Array<Readonly<Record<string, unknown>>> = []
+    const skipped: Array<Readonly<Record<string, unknown>>> = []
     const logger = Logger.make((options) => {
       const message = String(options.message)
-      const { action, attempt, drawn, mode, outcome, reason, requestId, startedAfterMs, tookMs, verdict, waitedMs } =
-        options
-          .fiber
-          .getRef(
-            References.CurrentLogAnnotations
-          )
-      if (message === "The Retry Rules' wait began" || message === "The Retry Rules' wait ended") {
-        const waitAttempt = started.findLast((entry) => entry["requestId"] === requestId)?.["attempt"]
-        if (message === "The Retry Rules' wait began") began.push({ attempt: waitAttempt, drawn, verdict })
-        else waits.push({ attempt: waitAttempt, drawn, outcome, verdict, waitedMs })
+      const {
+        action,
+        attempt,
+        drawn,
+        mode,
+        outcome,
+        reason,
+        requestId,
+        skippedMs,
+        startedAfterMs,
+        tookMs,
+        verdict,
+        waitedMs
+      } = options
+        .fiber
+        .getRef(
+          References.CurrentLogAnnotations
+        )
+      // The attempt a line of the Retry Rules' waits is about: the request's latest to begin.
+      const waitAttempt = () => started.findLast((entry) => entry["requestId"] === requestId)?.["attempt"]
+      if (message === "The Retry Rules' wait began") began.push({ attempt: waitAttempt(), drawn, verdict })
+      if (message === "The Retry Rules' wait ended") {
+        waits.push({ attempt: waitAttempt(), drawn, outcome, verdict, waitedMs })
       }
+      if (message === skippedWaitMessage) skipped.push({ attempt: waitAttempt(), drawn, verdict, skippedMs })
       if (message === retryMessage) attempts.push({ action, attempt, mode, tookMs, verdict })
       if (message === "The request's last attempt ended") {
         attempts.push({ attempt, mode, requestId, tookMs, verdict, ...(reason === undefined ? {} : { reason }) })
@@ -852,7 +874,7 @@ export const waitsOf = <A, E, R>(
       }
     })
     const value = yield* make({ began }).pipe(Effect.provide(Logger.layer([logger])))
-    return { value, began, waits, attempts, notBegun, started, stopped }
+    return { value, began, waits, skipped, attempts, notBegun, started, stopped }
   })
 
 /** A FetchRequest decoded from its fields, as the API decodes one. */

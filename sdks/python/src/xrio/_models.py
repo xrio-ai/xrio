@@ -347,9 +347,9 @@ class RetryRules(_Request):
     """The most attempts a Fetch makes, the first included, up to 10: 4 by default."""
     wait_ms: int | None = None
     """How long a ``wait`` lasts when a step after it can still run, and a wait on an empty page at most, in
-    milliseconds: 15,000 by default. A wait on a CAPTCHA drawn over the page lasts ``drawn_captcha_wait_ms`` instead. No
-    wait waits past the page's time, though a read a wait other than on an empty page has begun by then can take until
-    the request's own time runs out."""
+    milliseconds: 15,000 by default. A wait on a CAPTCHA drawn over the page lasts ``drawn_captcha_wait_ms`` instead, or
+    is not taken once such a wait has expired in the fetch. No wait waits past the page's time, though a read a wait
+    other than on an empty page has begun by then can take until the request's own time runs out."""
     drawn_captcha_wait_ms: int | None = None
     """How long a ``wait`` on a page that draws a CAPTCHA over itself lasts when a step after it can still run, in
     milliseconds: 8,000 by default, since Xrio never solves a CAPTCHA, leaving the rest of the page's time for a new
@@ -357,13 +357,18 @@ class RetryRules(_Request):
     a refusal with ``max_attempts`` 1, waits until the page's time runs out for the page to go on to another, and
     ends earlier only when the Engine sees the block clear, whichever of the two applies. 15,000 gives the wait of
     ``wait_ms``' default; a request that sets ``wait_ms`` sets this to the same value to keep that wait on a drawn
-    CAPTCHA too."""
+    CAPTCHA too. It applies to the first drawn CAPTCHA of a fetch, and to each after one whose wait cleared, ending on
+    a page no longer judged a block: once a wait on a drawn CAPTCHA has expired, a later Session that draws one is
+    judged ``captcha`` at once, with no wait, and the next step follows, or the fetch ends as ``captcha`` when none can
+    run. No setting changes this: a larger value lengthens only the waits taken until one expires, and does not bring
+    back a wait after that."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None
     """The steps after a refusal: ``wait``, ``new-session``, ``escalate``, ``switch-source`` by default."""
     captcha: list[RetryAction] | None = None
-    """The steps after a CAPTCHA, which Xrio never solves: ``wait``, ``new-session``, ``escalate`` by default."""
+    """The steps after a CAPTCHA, which Xrio never solves: ``wait``, ``new-session``, ``escalate`` by default. A
+    CAPTCHA drawn over the page is not waited on once such a wait has expired in the fetch."""
     empty: list[RetryAction] | None = None
     """The steps after a page with no content: ``escalate``, ``wait``, ``new-session`` by default."""
     error: list[RetryActionWithoutWait] | None = None

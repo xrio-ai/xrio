@@ -440,6 +440,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * otherwise until the time the request gives the page runs out,
    * `timeoutMs` less a tenth kept for reading and rendering, and less the
    * time a Screenshot keeps for drawing it when the request asks for one.
+   * Once a wait on a drawn CAPTCHA has expired in the Fetch, a page that
+   * draws one is not waited on at all.
    * Chrome's own error page for a refusal without a body runs nothing of the
    * site's, and is not waited for. A page in a browser Mode the Verdict reads
    * as `empty` may not yet be filled by its scripts, so the rules' `wait`
@@ -2827,14 +2829,37 @@ interface AttemptPlan {
    * `empty` page ends after `waitMs` whatever follows it, or at the page's
    * deadline, if sooner. A wait on a page that `drawn` says draws a CAPTCHA
    * (`Verdict.drawsACaptcha`) lasts `drawnCaptchaWaitMs` in place of `waitMs`,
-   * or `drawnCaptchaWaitMsByDefault` when the request leaves it out.
+   * or `drawnCaptchaWaitMsByDefault` when the request leaves it out; and once
+   * such a wait has expired in the Fetch (`drawnWaitExpired`), none is taken
+   * on a drawn CAPTCHA again, so that the page is left as it is for the
+   * rules' next action.
    */
   readonly waitUntil: (verdict: BlockVerdict | "empty", drawn: boolean) => Effect.Effect<Monotonic.Moment | undefined>
+  /**
+   * Tells the rules that a wait on a page that drew a CAPTCHA ran out with
+   * the page still a block (`expired`), after which they wait on no drawn
+   * CAPTCHA of the Fetch again (`waitUntil`). Of the drawn CAPTCHAs measured
+   * on real sites, those that passed by themselves did so in the first wait
+   * of their Fetch; none passed in a later Session of a Fetch whose earlier
+   * wait had expired, so such a wait only takes time from the Sessions after
+   * it.
+   */
+  readonly drawnWaitExpired: Effect.Effect<void>
+  /**
+   * Whether the rules now wait on no drawn CAPTCHA, a wait on one having
+   * expired in the Fetch (`drawnWaitExpired`), so that what else waits on a
+   * page within their wait, as a diagnosis's assertion does, takes no time on
+   * one either.
+   */
+  readonly skipsDrawnWaits: () => boolean
   /**
    * Whether the rules' next action after a page read now as `verdict` would
    * be their `wait`, as `waitUntil` would take it, without taking it. None,
    * as for a diagnosis, reads as never: such an attempt judges its page only
-   * once it has loaded (`drawnCaptchaFirst`).
+   * once it has loaded (`drawnCaptchaFirst`). It reads the rules alone, not
+   * whether a wait on a drawn CAPTCHA has expired in the Fetch, so that a
+   * CAPTCHA drawn after one has is still judged as soon as it is drawn, and
+   * `waitUntil` then takes no wait on it.
    */
   readonly waitsAfter?: ((verdict: BlockVerdict) => boolean) | undefined
   /** Whether an action of the rules could follow, once the page has ended as `verdict`. */
@@ -4141,10 +4166,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * CAPTCHA, so that a wait whose process ends during it, which records no
    * end, still counts; the two are recorded as one, so that a wait stopped as
    * it starts records both. The lines are at the `info` level, which the
-   * command line shows with `--log-level info`.
+   * command line shows with `--log-level info`. `drawnExpired` runs once a
+   * wait on a page that drew a CAPTCHA has ended `expired`.
    */
   const recordedWait = Effect.fn("Fetcher.recordedWait")(
-    function*<E, R>(read: Read, waitFor: Effect.Effect<Read, E, R>, unchanged: (read: Read) => boolean) {
+    function*<E, R>(
+      read: Read,
+      waitFor: Effect.Effect<Read, E, R>,
+      unchanged: (read: Read) => boolean,
+      drawnExpired: Effect.Effect<void> = Effect.void
+    ) {
       const took = yield* Stopwatch.start
       const began = { verdict: read.verdict, drawn: Verdict.drawsACaptcha(read.drawnSizes) }
       return yield* recorded(
@@ -4158,6 +4189,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               ? "interrupted"
               : "failed"
             yield* logRecord("The Retry Rules' wait ended", { ...began, outcome, waitedMs: Math.round(yield* took) })
+            if (began.drawn && outcome === "expired") yield* drawnExpired
           })
       )
     }
@@ -4230,7 +4262,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * page goes on to a document that answers late or never, ends by `holdBy`,
    * the wait otherwise ending with the last judgement that ended. `seen` is
    * told of each document the wait judges. Gives the document it ended on,
-   * recorded as `recordedWait` says.
+   * recorded as `recordedWait` says, with `drawnExpired`.
    */
   const waitForCheck = Effect.fnUntraced(
     function*(
@@ -4241,7 +4273,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       waitEnds: Monotonic.Moment,
       settleBounds: Effect.Effect<SettleBounds>,
       holdBy: Monotonic.Moment,
-      seen: Seen
+      seen: Seen,
+      drawnExpired: Effect.Effect<void>
     ) {
       // A document judged now, its read ending by `by`, and given its time to settle should it be no block and still
       // loading, told to `seen`; none when the read did not end by then, as one the browser held.
@@ -4288,7 +4321,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         }
         return current
       })
-      return yield* recordedWait(read, waitFor, (current) => isBlock(current.verdict))
+      return yield* recordedWait(read, waitFor, (current) => isBlock(current.verdict), drawnExpired)
     }
   )
 
@@ -4711,6 +4744,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const takenInMode = new Set<RetryAction>()
       // The Session an escalation keeps for the next attempt.
       let kept: KeptSession | undefined
+      // Whether a wait on a drawn CAPTCHA has expired in an attempt so far, after which no attempt waits on one
+      // (`AttemptPlan.drawnWaitExpired`).
+      let drawnWaitHasExpired = false
       let before: Omit<Ended<A, E>, "retried"> | undefined
       // The latest attempt the site answered with a response, of those that ended before the current one, and the
       // answer of the attempt before the current one.
@@ -4772,18 +4808,28 @@ export const make = Effect.fn("Fetcher.make")(function*(
               return undefined
             }
             waited.add(kind)
-            return verdict === "empty" || retryActionCanFollow(verdict)
+            const now = yield* Monotonic.now
+            const waitEnds = verdict === "empty" || retryActionCanFollow(verdict)
               ? Monotonic.at(
                 Math.min(
-                  Monotonic.after(
-                    yield* Monotonic.now,
-                    drawn ? rules.drawnCaptchaWaitMs ?? drawnCaptchaWaitMsByDefault : rules.waitMs
-                  ),
+                  Monotonic.after(now, drawn ? rules.drawnCaptchaWaitMs ?? drawnCaptchaWaitMsByDefault : rules.waitMs),
                   deadline
                 )
               )
               : deadline
+            if (!drawn || !drawnWaitHasExpired) return waitEnds
+            // Logged with the time the wait would have taken, so that what skipping it saves can be read: none, on a
+            // page read once its time has run out.
+            yield* logRecord(
+              "The Retry Rules skipped their wait on a drawn CAPTCHA, as one had expired earlier in the Fetch",
+              { verdict, drawn, skippedMs: Math.max(0, Math.round(waitEnds - now)) }
+            )
+            return undefined
           }),
+          drawnWaitExpired: Effect.sync(() => {
+            drawnWaitHasExpired = true
+          }),
+          skipsDrawnWaits: () => drawnWaitHasExpired,
           // As `waitUntil` would read it for a block, without taking the wait.
           waitsAfter: (verdict) =>
             NextAction.next(rules, verdict, waited.has("block") ? waitTaken : taken, situation(true)) === "wait",
@@ -5581,7 +5627,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
           : undefined
         if (waitEnds !== undefined) {
           const holdBy = holdByOf(read.verdict, waitEnds)
-          read = yield* waitForCheck(request, opened, keep, read, waitEnds, settleBounds, holdBy, seen)
+          read = yield* waitForCheck(
+            request,
+            opened,
+            keep,
+            read,
+            waitEnds,
+            settleBounds,
+            holdBy,
+            seen,
+            plan.drawnWaitExpired
+          )
         }
         // Timed as the page that replaced the block is first judged, before any wait on its network or its content.
         const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
@@ -6998,20 +7054,24 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // wait on a page that stays a block can leave its time to the action
           // that follows.
           let block = waits && !retained.navigation.errorPage ? yield* retainedBlock() : undefined
-          const waitEnds = block === undefined
-            ? undefined
-            : yield* plan.waitUntil(block, Verdict.drawsACaptcha(retained.drawnSizes))
+          const drawn = block !== undefined && Verdict.drawsACaptcha(retained.drawnSizes)
+          const waitEnds = block === undefined ? undefined : yield* plan.waitUntil(block, drawn)
           // `budget`, cut to the page's time left and, while the page is a block
-          // that an action of the rules could follow, to the end of their wait,
-          // or to nothing when they took none.
+          // that an action of the rules could follow, or a drawn CAPTCHA the
+          // rules no longer wait on (`skipsDrawnWaits`), to the end of their
+          // wait, or to nothing when they took none.
           const withinRules = Effect.fn("Fetcher.withinRules")(function*(budget: number) {
             const now = yield* Monotonic.now
-            const actionEnds = block !== undefined && plan.retryActionCanFollow(block) ? waitEnds ?? now : Infinity
+            const ruled = block !== undefined && (plan.retryActionCanFollow(block) || (drawn && plan.skipsDrawnWaits()))
+            const actionEnds = ruled ? waitEnds ?? now : Infinity
             return Math.max(0, Math.min(budget, yield* remaining(), actionEnds - now))
           })
           // Set by `awaitNetwork`. TypeScript does not follow that assignment, so
           // it reads `quiet` as always true at the check below, which it is not.
           let quiet = true
+          // Whether the document retained is the page as it stands at its last wait's end, read there, so that the
+          // last capture need not read it again: on a busy page one read can be the time a new Session needs.
+          let readAtEnd = false
           // Waits for the page's network to go quiet, within the budget and the rules.
           const awaitNetwork = Effect.fn("Fetcher.awaitNetwork")(function*() {
             if (options.networkIdleTimeoutMs === 0) return
@@ -7028,6 +7088,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
               yield* awaitNetwork()
               if (!(yield* capture())) break
               block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
+            }
+            // A wait on a drawn CAPTCHA has expired, as a Fetch's does, when the page is still a block as it ends:
+            // read again, since a CAPTCHA that goes in place brings no navigation for the loop to see. That read
+            // decides the expiry alone; what waits after it keeps to the rules' wait on `block`, as it did before,
+            // so that a page the rules leave for a new Session leaves it its time. With no assertion after it, it is
+            // the attempt's last capture too (`readAtEnd`).
+            if (drawn && block !== undefined) {
+              readAtEnd = yield* capture()
+              if (readAtEnd && !retained.navigation.errorPage && (yield* retainedBlock()) !== undefined) {
+                yield* plan.drawnWaitExpired
+              }
             }
           }
           if (!quiet) notes.push("network idle timed out")
@@ -7051,16 +7122,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 yield* Effect.sleep("100 millis")
               }
             })
-            const seen = yield* assertion.pipe(
-              Effect.timeoutOption(Duration.millis(yield* withinRules(options.assertionTimeoutMs))),
+            // An assertion the rules give no time, as after a wait that left the page a block, looks at nothing, so
+            // the read at that wait's end stays the attempt's last capture.
+            const budget = yield* withinRules(options.assertionTimeoutMs)
+            const seen = budget === 0 ? Option.none() : yield* assertion.pipe(
+              Effect.timeoutOption(Duration.millis(budget)),
               Effect.catch((error) => {
                 operationError = recordFailure(error)
                 return Effect.succeed(Option.some(undefined))
               })
             )
+            if (budget > 0) readAtEnd = false
             if (Option.isNone(seen)) notes.push("assertion did not appear within the wait")
           }
-          yield* capture()
+          if (!readAtEnd) yield* capture()
         }),
         browserLost(session, snapshot)
       ).pipe(Effect.catch((error) => {
