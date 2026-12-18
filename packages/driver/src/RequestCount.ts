@@ -86,6 +86,18 @@ export interface RequestCount {
   readonly ended: (requestId: string, at: number) => void
   /** Whether, at `now`, no request has counted for `quietMs`. */
   readonly idle: (now: number) => boolean
+  /** Notes that the document loaded at `at`; a later call changes nothing. */
+  readonly loaded: (at: number) => void
+  /**
+   * Whether the document has loaded (`loaded`) and then gone a whole
+   * `quietMs` with no request counting, all of it after the load, however
+   * the count reads at `now`: a document that went quiet once it loaded, and
+   * whose scripts asked for more after it, did go quiet. The half second
+   * runs from the load, not before it, so a request a load handler sends for
+   * the page's data keeps the document from being quiet, though a frame,
+   * whose requests are not counted, held the load past the document's own.
+   */
+  readonly quietSinceLoad: (now: number) => boolean
   /**
    * Whether, at `now`, no request but a beacon or a preflight has counted
    * for `quietMs`: none of the requests that can bring the page its data is
@@ -108,6 +120,9 @@ export const make = (): RequestCount => {
   // When the last of the requests that ended stopped counting, of all and of those that can bring data.
   let lastEnded = -Infinity
   let lastDataEnded = -Infinity
+  // When the document loaded, and whether it has gone quiet since.
+  let loadedAt: number | undefined
+  let quietOnce = false
   // Whether, at `now`, none of the requests `of` takes has counted for `quietMs`.
   const quiet = (now: number, of: (request: Counted) => boolean, ended: number) => {
     let lastStop = ended
@@ -119,11 +134,19 @@ export const make = (): RequestCount => {
     }
     return now - lastStop >= quietMs
   }
+  const idle = (now: number) => quiet(now, () => true, lastEnded)
+  // Only a request sent, or data that comes for one, can end a stretch of idle, so each is weighed before it is
+  // taken: quiet if, by the moment it came, the count read idle with the whole of its half second after the load.
+  const weigh = (at: number) => {
+    if (loadedAt !== undefined && !quietOnce) quietOnce = at - loadedAt >= quietMs && idle(at)
+  }
   return {
     sent: (requestId, type, at) => {
+      weigh(at)
       requests.set(requestId, { brief: type !== undefined && briefTypes.has(type), sentAt: at, heardAt: undefined })
     },
     heard: (requestId, at) => {
+      weigh(at)
       const request = requests.get(requestId)
       // Data for a beacon or a preflight past `briefMs`, which counts no longer whatever comes, changes nothing.
       if (request !== undefined && !(request.brief && at >= request.sentAt + briefMs)) request.heardAt = at
@@ -137,7 +160,14 @@ export const make = (): RequestCount => {
       lastEnded = Math.max(lastEnded, stop)
       if (!request.brief) lastDataEnded = Math.max(lastDataEnded, stop)
     },
-    idle: (now) => quiet(now, () => true, lastEnded),
+    idle,
+    loaded: (at) => {
+      loadedAt ??= at
+    },
+    quietSinceLoad: (now) => {
+      weigh(now)
+      return quietOnce
+    },
     dataIdle: (now) => quiet(now, (request) => !request.brief, lastDataEnded)
   }
 }

@@ -557,8 +557,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   /**
    * When the page is ready to read (see `WaitCondition`). Without one, it is
    * read after the default wait: its `load` event and then its network going
-   * quiet as Chrome measures it, at most two of the requests its main
-   * document makes in flight for half a second. With no actions either, a
+   * quiet, by whichever measure says so first: at most two of the requests
+   * its main document makes in flight for half a second, as Chrome measures
+   * it; or none of them in flight for a whole half second after the load,
+   * as the wait below counts them, so that a page holding three or more
+   * bodies it never reads, or beacons the site never answers, is not left
+   * to its deadline. With no actions either, a
    * page judged `ok` and quiet so, but with one of them still in flight or a
    * navigation it started under way, is then waited on until none has been
    * in flight for half a second and no navigation it started is under way,

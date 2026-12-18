@@ -111,43 +111,88 @@ describe("RequestCount", () => {
     assert.isTrue(count.idle(0))
   })
 
+  it("tells a document quiet once none of its requests counted for half a second after its load, and still so once its scripts ask for more", () => {
+    const count = RequestCount.make()
+    count.sent("R1", "Fetch", 0)
+    count.ended("R1", 1_000)
+    // Idle from 1_500, before the load: not quiet, since the document has not loaded.
+    assert.isFalse(count.quietSinceLoad(1_600))
+    count.loaded(1_700)
+    // Idle already, though only for a whole half second after the load.
+    assert.isFalse(count.quietSinceLoad(1_700 + quietMs - 1))
+    assert.isTrue(count.quietSinceLoad(1_700 + quietMs))
+    count.sent("R2", "Fetch", 2_300)
+    assert.isFalse(count.idle(2_300))
+    assert.isTrue(count.quietSinceLoad(2_300))
+  })
+
+  it("keeps a document from quiet whose load handler asks for its data, as a frame that holds the load past its own requests can leave it idle then", () => {
+    const count = RequestCount.make()
+    count.sent("R1", "Fetch", 0)
+    count.ended("R1", 1_000)
+    count.loaded(5_000)
+    // The load handler's request, a moment after the load, answered nine seconds later.
+    count.sent("R2", "Fetch", 5_010)
+    assert.isFalse(count.quietSinceLoad(14_000))
+    count.heard("R2", 14_000)
+    count.ended("R2", 14_010)
+    assert.isFalse(count.quietSinceLoad(14_010 + quietMs - 1))
+    assert.isTrue(count.quietSinceLoad(14_010 + quietMs))
+  })
+
+  it("tells a document not quiet whose request was sent before its load, until that request has ended half a second", () => {
+    const count = RequestCount.make()
+    count.sent("R1", "Fetch", 0)
+    count.loaded(0)
+    assert.isFalse(count.quietSinceLoad(10_000))
+    count.ended("R1", 10_000)
+    assert.isFalse(count.quietSinceLoad(10_000 + quietMs - 1))
+    // Idle at 10_500, though a request sent then ends that stretch at once.
+    count.sent("R2", "Fetch", 10_000 + quietMs)
+    assert.isTrue(count.quietSinceLoad(10_600))
+    // Its load, told again, moves nothing.
+    count.loaded(20_000)
+    assert.isTrue(count.quietSinceLoad(20_000))
+  })
+
+  it.prop(
+    "tells a document quiet exactly when no request counted for a half second all after its load",
+    [
+      Requests,
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 })),
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: 12_000 })
+      )
+    ],
+    ([made, a, b]) => {
+      const [load, now] = a <= b ? [a, b] : [b, a]
+      const requests = endedAfterData(made)
+      const count = RequestCount.make()
+      // The load comes after the events of its own millisecond, which the half second after it holds all the same.
+      const events = [...eventsUntil(count, requests, now), { at: load, order: 3, apply: () => count.loaded(load) }]
+        .toSorted((x, y) => x.at - y.at || x.order - y.order)
+      for (const { apply } of events) apply()
+      // One pass over the moments, the latest one some request counted at kept as it goes: quiet once a moment
+      // half a second or more after the load comes with no request counted in the half second before it.
+      let model = false
+      let lastCounted = -Infinity
+      for (let moment = 0; moment <= now && !model; moment++) {
+        if (moment - load >= quietMs && moment - lastCounted > quietMs) model = true
+        if (requests.some((request) => counts(request, moment))) lastCounted = moment
+      }
+      assert.strictEqual(count.quietSinceLoad(now), model, JSON.stringify({ requests, load, now }))
+    }
+  )
+
   it.prop(
     "is idle exactly when no request counted at any moment of the last half second, by the rules on each",
     [Requests, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 }))],
     ([made, now]) => {
-      // Data for a request comes before it ends, as the page's network reports it.
-      const requests = made.map((request) => ({
-        ...request,
-        heard: request.heard.filter((after) => request.endsAfter === undefined || after < request.endsAfter)
-      }))
+      const requests = endedAfterData(made)
       const count = RequestCount.make()
-      // Every event up to `now`, in order of time, as the page's network reports them.
-      const events = requests.flatMap((request, index) => {
-        const id = `R${index}`
-        const { endsAfter, sentAt } = request
-        return [
-          { at: sentAt, order: 0, apply: () => count.sent(id, request.brief ? "Ping" : "Fetch", sentAt) },
-          ...request.heard.map((after) => ({
-            at: sentAt + after,
-            order: 1,
-            apply: () => count.heard(id, sentAt + after)
-          })),
-          ...(endsAfter === undefined ? [] : [{
-            at: sentAt + endsAfter,
-            order: 2,
-            apply: () => count.ended(id, sentAt + endsAfter)
-          }])
-        ]
-      }).filter(({ at }) => at <= now).toSorted((a, b) => a.at - b.at || a.order - b.order)
-      for (const { apply } of events) apply()
-      const model = (data: boolean) => {
-        for (let moment = Math.max(0, now - quietMs); moment <= now; moment++) {
-          if (requests.some((request) => (!data || !request.brief) && counts(request, moment))) return false
-        }
-        return true
-      }
-      assert.strictEqual(count.idle(now), model(false), JSON.stringify({ requests, now }))
-      assert.strictEqual(count.dataIdle(now), model(true), JSON.stringify({ requests, now }))
+      for (const { apply } of eventsUntil(count, requests, now)) apply()
+      assert.strictEqual(count.idle(now), idleAt(requests, now, false), JSON.stringify({ requests, now }))
+      assert.strictEqual(count.dataIdle(now), idleAt(requests, now, true), JSON.stringify({ requests, now }))
     }
   )
 })
@@ -171,6 +216,44 @@ const Requests = Schema.Array(
     endsAfter: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6_000 })))
   })
 ).check(Schema.isMaxLength(5))
+
+/** `made` with only the data that comes before each request ends, as the page's network reports it. */
+const endedAfterData = (made: ReadonlyArray<Made>): ReadonlyArray<Made> =>
+  made.map((request) => ({
+    ...request,
+    heard: request.heard.filter((after) => request.endsAfter === undefined || after < request.endsAfter)
+  }))
+
+/** Every event of `requests` up to `until`, told to `count` in order of time, as the page's network reports them. */
+const eventsUntil = (count: RequestCount.RequestCount, requests: ReadonlyArray<Made>, until: number) =>
+  requests.flatMap((request, index) => {
+    const id = `R${index}`
+    const { endsAfter, sentAt } = request
+    return [
+      { at: sentAt, order: 0, apply: () => count.sent(id, request.brief ? "Ping" : "Fetch", sentAt) },
+      ...request.heard.map((after) => ({
+        at: sentAt + after,
+        order: 1,
+        apply: () => count.heard(id, sentAt + after)
+      })),
+      ...(endsAfter === undefined ? [] : [{
+        at: sentAt + endsAfter,
+        order: 2,
+        apply: () => count.ended(id, sentAt + endsAfter)
+      }])
+    ]
+  }).filter(({ at }) => at <= until).toSorted((a, b) => a.at - b.at || a.order - b.order)
+
+/**
+ * Whether, from the definition, none of `requests`, or with `data` none but
+ * beacons and preflights, counted at any moment of the half second up to `moment`.
+ */
+const idleAt = (requests: ReadonlyArray<Made>, moment: number, data: boolean): boolean => {
+  for (let at = Math.max(0, moment - quietMs); at <= moment; at++) {
+    if (requests.some((request) => (!data || !request.brief) && counts(request, at))) return false
+  }
+  return true
+}
 
 /**
  * Whether `request` counts at `moment`, from the definition: sent and not yet
