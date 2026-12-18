@@ -406,13 +406,15 @@ const longPrompt = [
 ]
 
 /**
- * The profile behind a modal consent prompt longer than the page's menu,
- * `aria-modal="true"`, instead of the sign-up dialog.
+ * The profile behind a modal consent prompt, `aria-modal="true"`, longer
+ * than the profile itself, instead of the sign-up dialog.
  */
 export const profileBehindLongPrompt = profileBehindSignUp(false).replace(
   "</body>",
   `<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
-${longPrompt.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div></body>`
+${
+    [...longPrompt, ...longPrompt].map((sentence) => `<p>${sentence}</p>`).join("\n")
+  }<button>Accept all</button></div></body>`
 )
 
 /**
@@ -436,19 +438,51 @@ export const articleHoldingAlertDialog = articleHoldingNativeModal
   .replace(`<dialog open aria-modal="true">`, `<div role="alertdialog" aria-modal="true">`)
   .replace("</dialog>", "</div>")
 
+const shopShelves = [
+  [
+    "Kitchen",
+    "Cast iron skillet, ten inch",
+    "Walnut cutting board",
+    "Enamel kettle in sage",
+    "Linen tea towels, set of three"
+  ],
+  [
+    "Garden",
+    "Galvanized watering can",
+    "Cedar raised bed kit",
+    "Pruning shears with holster",
+    "Seed starting trays, set of six"
+  ],
+  [
+    "Workshop",
+    "Japanese pull saw",
+    "Brass marking gauge",
+    "Block plane, low angle",
+    "Bench hook in maple, left or right"
+  ]
+]
+
 /**
- * The store's front page with each of its two product grids marked
- * `aria-hidden="true"` on its own behind a modal sign-up dialog, as a page
- * hides each part of its background apart, and Readability still takes the
- * promotion.
+ * A shop's front page whose three shelves of products are each marked
+ * `aria-hidden="true"` on their own behind a modal sign-up dialog, as a page
+ * hides each part of its background apart. Each shelf shows less text than
+ * the menu, promotion and footer a reader sees beside them, and all three
+ * more; Readability takes the promotion.
  */
-export const storeFrontBehindSignUpInParts = storeFront
-  .replaceAll("<section>", `<section aria-hidden="true">`)
-  .replace(
-    "</body>",
-    `<div role="dialog" aria-modal="true"><h2>Join Harbor Goods</h2>
-<p>Sign up for early sales.</p><button>Sign up</button></div></body>`
-  )
+export const shopBehindSignUpInParts = `<!DOCTYPE html><html><head><title>Long Bench</title></head><body>
+<nav><a href="/">Home</a> <a href="/new">New arrivals</a> <a href="/sale">Sale</a> <a href="/help">Help</a></nav>
+<div class="promo"><p>Gift cards, in any amount, are sent the same day, by email, with a note of your own.</p>
+<p>Free shipping on every order over $25, this week only, from any of our stores.</p></div>
+${
+  shopShelves.map(([shelf, ...items]) =>
+    `<section aria-hidden="true"><h2>${shelf}</h2><ul>${
+      items.map((item) => `<li>${item}</li>`).join("")
+    }</ul></section>`
+  ).join("\n")
+}
+<footer><a href="/stores">Find a store</a> <a href="/returns">Returns and exchanges</a> Long Bench, makers' tools and goods</footer>
+<div role="dialog" aria-modal="true"><h2>Join Long Bench</h2><p>Sign up for early sales.</p><button>Sign up</button></div>
+</body></html>`
 
 /**
  * The store's front page with its product grids and footer marked

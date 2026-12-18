@@ -1112,7 +1112,7 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("reads the page behind a modal dialog whose prompt is longer than the page's menu", () =>
+  it.effect("reads the page behind a modal dialog whose prompt is longer than the page", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         const rendered = yield* mainContentOutcomes(
@@ -1130,11 +1130,11 @@ describe("Content.render, a main content that is not what the page shows", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         const rendered = yield* mainContentOutcomes(
-          render(Pages.storeFrontBehindSignUpInParts, ["markdown", "text"], { mode })
+          render(Pages.shopBehindSignUpInParts, ["markdown", "text"], { mode })
         )
         assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
         for (const format of ["markdown", "text"] as const) {
-          for (const expected of ["Picked for you", "Back in stock", "Pewter compass"]) {
+          for (const expected of ["Cast iron skillet", "Cedar raised bed kit", "Japanese pull saw"]) {
             assert.include(rendered.value[format], expected, `${mode} ${format}`)
           }
         }
