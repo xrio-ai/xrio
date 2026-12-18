@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { unusedPort } from "@xrio-ai/engine/test/Servers"
-import { Effect } from "effect"
+import { Effect, Option, Redacted } from "effect"
 import { EngineOutdated, type EngineSettings } from "xrio-contract"
 import type * as EngineAsked from "../src/EngineAsked.ts"
-import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "../src/EngineConnection.ts"
+import {
+  EngineConnection,
+  EngineNotReached,
+  EngineOfAnotherRelease,
+  SettingsDiffer,
+  SettingsRefused
+} from "../src/EngineConnection.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as RunningEngine from "../src/RunningEngine.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
+import { version } from "../src/Version.ts"
 import { key } from "./RestClient.ts"
 import { standIn } from "./StandInEngine.ts"
 import { xrio } from "./Xrio.ts"
@@ -111,6 +119,149 @@ describe("RunningEngine.settingsVerdict", () => {
     }))
 })
 
+/** What an Engine of the release `release`, if it names one, says of itself, with `startedByClient` and `settings`. */
+const ofRelease = (
+  release: string | undefined,
+  startedByClient: boolean | undefined,
+  settings: EngineSettings | undefined
+): EngineAsked.Asked => {
+  const read = said(settings)
+  return read._tag !== "Read" ? read : {
+    _tag: "Read",
+    description: {
+      ...read.description,
+      ...(release === undefined ? {} : { version: release }),
+      ...(startedByClient === undefined ? {} : { startedByClient })
+    }
+  }
+}
+
+describe("RunningEngine.releaseVerdict", () => {
+  const ours = settingsOf({ maxAge: 5, proxy: digest("A"), newer: true })
+  const command = Option.some(ours)
+
+  it("uses an Engine of the command's release, whoever started it and whatever its settings", () => {
+    for (const startedByClient of [true, false, undefined]) {
+      const asked = ofRelease("0.4.1", startedByClient, settingsOf({ maxAge: 6 }))
+      assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Use" })
+    }
+  })
+
+  it("leaves an Engine that did not answer, or is older than its database, to the checks that follow", () => {
+    const error = new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
+    for (const asked of [{ _tag: "NoAnswer" } as const, { _tag: "Outdated", error } as const]) {
+      assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Use" })
+    }
+  })
+
+  it("starts again an Engine of another release a client started, whose settings are the command's where both have them", () => {
+    // `older` is one the older release had and the newer has not; `newer` the reverse.
+    const asked = ofRelease("0.4.0", true, settingsOf({ maxAge: 5, proxy: digest("A"), older: 3 }))
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Restart", theirs: "0.4.0" })
+    // A newer release's Engine, as after a downgrade, the same way.
+    const newer = ofRelease("0.5.0", true, ours)
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(newer, "0.4.1", command), { _tag: "Restart", theirs: "0.5.0" })
+  })
+
+  it("refuses an Engine of another release xrio serve started, naming its release", () => {
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease("0.4.0", false, ours), "0.4.1", command), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "xrio serve started it, not a client"
+    })
+  })
+
+  it("refuses one that names no release or does not say who started it, as one older than both fields", () => {
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease(undefined, undefined, ours), "0.4.1", command), {
+      _tag: "Refuse",
+      why: "it does not say whether a client started it"
+    })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease("0.4.0", undefined, ours), "0.4.1", command), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "it does not say whether a client started it"
+    })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict({ _tag: "Unreadable" }, "0.4.1", command), {
+      _tag: "Refuse",
+      why: "its answer, when asked what it is, is not one this xrio reads"
+    })
+  })
+
+  it("refuses one a client started whose settings differ, naming each, or that gives none, so that none is lost", () => {
+    const differing = ofRelease("0.4.0", true, settingsOf({ maxAge: 6, proxy: digest("B"), older: 3 }))
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(differing, "0.4.1", command), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "it runs with other settings than this command's: maxAge, proxy"
+    })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease("0.4.0", true, undefined), "0.4.1", command), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "it does not say the settings it runs with, which its successor would need"
+    })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict(ofRelease("0.4.0", true, ours), "0.4.1", Option.none()), {
+      _tag: "Refuse",
+      theirs: "0.4.0",
+      why: "this command's settings could not be made to compare with its"
+    })
+  })
+})
+
+/** A stand-in Engine that says it runs `release`, and whether a client started it, with the settings `ours`. */
+const engineOf = (release: string, startedByClient: boolean, ours: EngineSettings) =>
+  standIn((_request, response) => {
+    const asked = ofRelease(release, startedByClient, ours)
+    response.writeHead(200, { "content-type": "application/json" })
+    response.end(
+      JSON.stringify({ data: asked._tag === "Read" ? asked.description : {}, meta: { requestId: "r1" } })
+    )
+  })
+/** The settings of each stand-in Engine and of the command that finds it. */
+const sharedSettings = settingsOf({ maxAge: 5 })
+/** The Engine at `url`, as the finder gives one it found. */
+const foundAt = (url: string) => ({ url, pid: 4242, key: Redacted.make(key), instance: "" })
+
+describe("RunningEngine.findOfThisRelease", () => {
+  it.live("gives an Engine of this release back as found, with what it said, having asked it that alone", () =>
+    Effect.gen(function*() {
+      const engine = yield* engineOf(version, true, sharedSettings)
+      const lines: Array<string> = []
+      const current = yield* RunningEngine.findOfThisRelease(
+        Effect.succeed(foundAt(engine.url)),
+        "/a/state",
+        () => Option.some(sharedSettings),
+        (line) => Effect.sync(() => lines.push(line))
+      )
+      assert.strictEqual(current.found.url, engine.url)
+      assert.strictEqual(current.asked._tag, "Read")
+      assert.deepStrictEqual(engine.taken.map(({ method, path }) => `${method} ${path}`), ["GET /v1/engine"])
+      assert.deepStrictEqual(lines, [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("refuses an Engine of another release xrio serve started, naming both releases, and asks it to stop nothing", () =>
+    Effect.gen(function*() {
+      const engine = yield* engineOf("0.0.1-older", false, sharedSettings)
+      const refused = yield* Effect.flip(
+        RunningEngine.findOfThisRelease(
+          Effect.succeed(foundAt(engine.url)),
+          "/a/state",
+          () => Option.some(sharedSettings),
+          () => Effect.void
+        )
+      )
+      assert.deepStrictEqual(
+        refused,
+        new EngineOfAnotherRelease({
+          stateDirectory: "/a/state",
+          theirs: "0.0.1-older",
+          ours: version,
+          why: "xrio serve started it, not a client"
+        })
+      )
+      assert.deepStrictEqual(engine.taken.map(({ method, path }) => `${method} ${path}`), ["GET /v1/engine"])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
 describe("RunningEngine.notFoundReason", () => {
   const line = "No Engine could be found or started on /a/state: not found running within 60s"
 
@@ -128,7 +279,7 @@ describe("RunningEngine.notFoundReason", () => {
 })
 
 /** A connection that ends with `error`, counting each time it is asked. */
-const refusing = (error: SettingsDiffer | SettingsRefused) => {
+const refusing = (error: EngineOfAnotherRelease | SettingsDiffer | SettingsRefused) => {
   const asked = { count: 0 }
   const connection = EngineConnection.of({
     connect: () =>
@@ -171,6 +322,30 @@ describe("a command whose Engine runs with other settings", () => {
       const fetched = yield* xrio(["fetch", "https://example.com/"], { connection: refused.connection })
       assert.strictEqual(fetched.code, exitCodes.invalid_request)
       assert.include(fetched.stderr, "The browser cannot be run")
+    }))
+
+  it.effect("ends with engineUnavailable for an Engine of another release, naming both and xrio stop, and as JSON with --json", () =>
+    Effect.gen(function*() {
+      const { connection } = refusing(
+        new EngineOfAnotherRelease({
+          stateDirectory: "/a/state",
+          theirs: "0.4.0",
+          ours: "0.4.1",
+          why: "xrio serve started it, not a client"
+        })
+      )
+      const line = "The Engine on /a/state runs xrio 0.4.0, and this command is xrio 0.4.1; it was not stopped for one "
+        + "of this release to start, since xrio serve started it, not a client. Run xrio stop with this command's "
+        + "settings, its --state-directory and --config among them, and try again, which starts an Engine of this "
+        + "release"
+      for (const command of [["fetch", "https://example.com/"], ["job", "show", "a-batch"]]) {
+        const ran = yield* xrio(command, { connection })
+        assert.strictEqual(ran.code, engineUnavailable, command[0])
+        assert.include(ran.stderr, line, command[0])
+      }
+      const json = yield* xrio(["job", "show", "a-batch", "--json"], { connection })
+      assert.strictEqual(json.code, engineUnavailable)
+      assert.include(json.stdout, "runs xrio 0.4.0, and this command is xrio 0.4.1")
     }))
 
   it.effect("runs fetch with --in-process without asking for the running Engine", () =>

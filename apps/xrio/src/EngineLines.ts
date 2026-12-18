@@ -243,6 +243,29 @@ export const startedInBackground = (path: string, pid: number) =>
   `Started an Engine in the background on ${valueCut(path)}: process ${pid}`
 
 /**
+ * A command stopped the Engine of another release, `theirs`, process `pid`,
+ * which a client had started on the state directory, and started one of its
+ * own release, `ours`, process `startedPid`, in its place.
+ */
+export const restartedLine = (path: string, theirs: string, pid: number, ours: string, startedPid: number) =>
+  `Stopped the Engine of xrio ${valueCut(theirs)} on ${valueCut(path)}, process ${pid}, which a client had `
+  + `started, and started one of this release, xrio ${valueCut(ours)}, in its place: process ${startedPid}`
+
+/**
+ * Why a command does not use the Engine of another release on the state
+ * directory, and did not stop it (`EngineOfAnotherRelease`): both releases,
+ * the one it runs as it says it, why it was not stopped, and what to do.
+ */
+export const anotherReleaseLine = (
+  error: { readonly stateDirectory: string; readonly theirs?: string; readonly ours: string; readonly why: string }
+) =>
+  `The Engine on ${valueCut(error.stateDirectory)} runs ${
+    error.theirs === undefined ? "a release of xrio it does not name" : `xrio ${valueCut(error.theirs)}`
+  }, and this command is xrio ${valueCut(error.ours)}; it was not stopped for one of this release to start, since `
+  + `${error.why}. Run xrio stop with this command's settings, its --state-directory and --config among them, and `
+  + "try again, which starts an Engine of this release"
+
+/**
  * The request to stop was answered at the Engine's URL as the Engine answers
  * a stop, and the record's process has ended since, on standard output, as
  * the terminal shows it. It says what was seen, not that the request ended

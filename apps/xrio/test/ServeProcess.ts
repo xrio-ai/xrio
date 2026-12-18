@@ -70,15 +70,28 @@ export const environmentFor = (where: Where): Record<string, string> => ({
   XRIO_RELEASE_CHECK: "false"
 })
 
-/** How a test starts `xrio serve`: how many lines it waits for, and the variables it sets beside its own. */
+/**
+ * How a test starts `xrio serve`: how many lines it waits for, the variables
+ * it sets beside its own, and the script it runs `xrio` from, `main` unless
+ * given.
+ */
 export interface ServeOptions {
   readonly lines?: number
   readonly variables?: Readonly<Record<string, string>>
+  readonly script?: string
 }
 
-/** `xrio serve` with `args`, as `serve` and `serveEnds` start it, and the `variables` `serve` is given beside its own. */
-const command = (where: Where, args: ReadonlyArray<string>, variables: Readonly<Record<string, string>> = {}) =>
-  ChildProcess.make(process.execPath, [main, "serve", "--log-level", "all", ...args], {
+/**
+ * `xrio serve` with `args`, as `serve` and `serveEnds` start it, and the
+ * `variables` `serve` is given beside its own, run from `script`.
+ */
+const command = (
+  where: Where,
+  args: ReadonlyArray<string>,
+  variables: Readonly<Record<string, string>> = {},
+  script: string = main
+) =>
+  ChildProcess.make(process.execPath, [script, "serve", "--log-level", "all", ...args], {
     env: { ...environmentFor(where), ...variables }
   })
 
@@ -99,7 +112,7 @@ export const serve = (where: Where, args: ReadonlyArray<string> = [], options: S
   Effect.gen(function*() {
     const lines = options.lines ?? 1
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const handle = yield* spawner.spawn(command(where, args, options.variables))
+    const handle = yield* spawner.spawn(command(where, args, options.variables, options.script))
     const written = { stdout: "", stderr: "" }
     const listening = yield* Deferred.make<ReadonlyArray<string>>()
     const stdout = yield* handle.stdout.pipe(

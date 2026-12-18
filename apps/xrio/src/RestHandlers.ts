@@ -187,6 +187,13 @@ const describedBrowserCheck = (check: SessionPool.BrowserCheck): BrowserCheck =>
  * Engine itself.
  */
 export interface Describing {
+  /** The release of `xrio` the Engine runs (`Version.version`), given to every request; none unless given. */
+  readonly version?: string | undefined
+  /**
+   * Whether a client started the Engine in the background (`Finder.startedByClient`), given to every request; none
+   * unless given.
+   */
+  readonly startedByClient?: boolean | undefined
   readonly settings?: EngineSettings | undefined
   /** Whether `request` is given the settings, and the start warnings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
@@ -289,6 +296,8 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
               ]),
               ([found, lastAutoUpdate, lastBrowserCheck]) => ({
                 data: {
+                  ...(describing.version === undefined ? {} : { version: describing.version }),
+                  ...(describing.startedByClient === undefined ? {} : { startedByClient: describing.startedByClient }),
                   browser,
                   releaseCheck: found,
                   ...(lastBrowserCheck === undefined

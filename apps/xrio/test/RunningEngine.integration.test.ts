@@ -6,9 +6,11 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { keyFileName } from "xrio-contract"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
+import * as ProcessState from "../src/ProcessState.ts"
+import { version } from "../src/Version.ts"
 import { executablePath, serve } from "./ServeProcess.ts"
 import { standIn } from "./StandInEngine.ts"
-import { placesWithEngine, recordedPid } from "./StartedEngines.ts"
+import { otherRelease, placesWithEngine, recordedPid } from "./StartedEngines.ts"
 
 /**
  * `ran`, bounded at 60 s, so that a run that does not end names itself,
@@ -25,6 +27,9 @@ const bounded = <A, E, R>(kind: string, ran: Effect.Effect<A, E, R>) =>
 /** An id no Batch has: `xrio job show` asks the Engine for it and is told it is not there. */
 const noBatch = "no-such-batch"
 
+/** A release no Engine of this checkout's runs, which `OtherRelease.ts` makes `xrio` say it is. */
+const older = "0.0.1-older"
+
 describe.skipIf(executablePath === undefined)("a command of the CLI and the running Engine", () => {
   it.live(
     "starts one Engine for fifty calls with the same settings flag, and refuses none",
@@ -40,8 +45,10 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
           assert.strictEqual(ran.code, exitCodes.not_found, `call ${call}: ${ran.stderr}`)
         }
         assert.strictEqual(recordedPid(stateDirectory), engine, "the Engine running after the fiftieth call")
-        // One Engine started across the fifty calls, each naming any it started in its debug line.
+        // One Engine started across the fifty calls, each naming any it started in its debug line: one of the same
+        // release is used as it is.
         assert.strictEqual(startedCount(), 1, "the Engines the fifty calls started")
+        assert.notInclude(first.stderr, "Stopped the Engine of xrio")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     300_000
   )
@@ -289,6 +296,62 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
         assert.match(ran.stderr, /exited with 3 before it was found running/u)
         assert.match(ran.stderr, /What the Engine of process \d+ wrote:\n/u)
         assert.include(ran.stderr, "the stand-in browser exits at once")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
+
+  it.live(
+    "stops an Engine of another release a client started, and starts one of its own in its place, for a command and xrio mcp",
+    () =>
+      Effect.gen(function*() {
+        const { stateDirectory, note, run } = yield* placesWithEngine
+        const commands: ReadonlyArray<readonly [ReadonlyArray<string>, number]> = [
+          [["job", "show", noBatch, "--log-level", "debug"], exitCodes.not_found],
+          // Its standard input ended at once, after which it exits 0, once it has found its Engine.
+          [["mcp", "--log-level", "debug"], 0]
+        ]
+        for (const [command, code] of commands) {
+          // An Engine of the older release, which a command of that release starts in the background.
+          const started = yield* run(
+            ["job", "show", noBatch, "--log-level", "debug"],
+            { OTHER_RELEASE: older },
+            undefined,
+            otherRelease
+          )
+          const engine = yield* note
+          assert.strictEqual(started.code, exitCodes.not_found, started.stderr)
+          assert.isDefined(engine, "the Engine of the older release")
+          const ran = yield* run(command, {}, [])
+          assert.strictEqual(ran.code, code, `${command[0]}: ${ran.stderr}`)
+          assert.include(ran.stderr, `Stopped the Engine of xrio ${older} on `, command[0])
+          assert.include(ran.stderr, `which a client had started, and started one of this release, xrio ${version}`)
+          const replacement = yield* note
+          assert.isDefined(replacement, `${command[0]}: the Engine started in its place`)
+          assert.notStrictEqual(replacement, engine, command[0])
+          assert.isTrue(yield* ProcessState.hasEnded(engine ?? 0), `${command[0]}: the older Engine has ended`)
+        }
+        assert.strictEqual(recordedPid(stateDirectory), yield* note, "the Engine of this release, still running")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    300_000
+  )
+
+  it.live(
+    "refuses an Engine of another release xrio serve started, naming both releases and xrio stop, and leaves it running",
+    () =>
+      Effect.gen(function*() {
+        const { where, stateDirectory, note, run } = yield* placesWithEngine
+        yield* serve(where, [], { variables: { OTHER_RELEASE: older }, script: otherRelease })
+        const engine = yield* note
+        assert.isDefined(engine, "the Engine xrio serve of the older release started")
+        for (const command of [["job", "show", noBatch], ["fetch", "https://example.com/"], ["mcp"]]) {
+          const ran = yield* run(command, {}, [])
+          assert.strictEqual(ran.code, engineUnavailable, `${command[0]}: ${ran.stderr}`)
+          assert.include(ran.stderr, `runs xrio ${older}, and this command is xrio ${version}`, command[0])
+          assert.include(ran.stderr, "since xrio serve started it, not a client", command[0])
+          assert.include(ran.stderr, "Run xrio stop with this command's settings", command[0])
+        }
+        assert.strictEqual(recordedPid(stateDirectory), engine, "the Engine xrio serve started, still the record's")
+        assert.isFalse(yield* ProcessState.hasEnded(engine ?? 0), "the Engine xrio serve started, still running")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     120_000
   )

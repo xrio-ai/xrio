@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeSink from "@effect/platform-node/NodeSink"
-import { Cause, Effect, Exit, type FileSystem, Option, type Path, Stdio } from "effect"
+import { Cause, Effect, Exit, type FileSystem, Option, type Path, type Redacted, Stdio } from "effect"
 import { Command } from "effect/cli"
 import { systemError } from "effect/PlatformError"
 import type { Readable, Writable } from "node:stream"
@@ -14,7 +14,7 @@ import { exchangeWith } from "./McpExchange.ts"
 import * as McpRelay from "./McpRelay.ts"
 import { endWith, warn } from "./Output.ts"
 import * as RunningEngine from "./RunningEngine.ts"
-import { engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
+import { comparable, engineOptionsFor, engineVariables, readSettings, settingsFlags, valuesOf } from "./Settings.ts"
 import { settingsDifferLine } from "./ThroughEngine.ts"
 import {
   type DiagnosticOutput,
@@ -350,23 +350,48 @@ export const mcpCommand = Command.make(
         const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
         // An Engine it starts is named on standard error as it starts, by its process, so that one that never comes
         // to answer can be found and stopped.
-        const runInBackground = Effect.runForkWith(yield* Effect.context<Stdio.Stdio>())
+        const streams = yield* Effect.context<Stdio.Stdio>()
+        const runInBackground = Effect.runForkWith(streams)
         const onStart = (pid: number) =>
           void runInBackground(Effect.ignore(warn(EngineLines.startedInBackground(stateDirectory, pid))))
-        // An Engine it finds is used with its own settings, but for the webhooks' secret, when this command sets one,
-        // which the Engine's MCP server signs an agent's Crawls with, and not at all when it is older than its state
-        // directory's database (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
-        const connect = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
+        // This command's settings as `GET /v1/engine` gives an Engine's, made with its key, so that an Engine of
+        // another release a client started is started again on this one only where it runs with them; none where
+        // they cannot be made, as with no browser named, and such an Engine is then refused.
+        const settings = valuesOf(reads)
+        const options = Option.isSome(settings.browser)
+          ? yield* engineOptionsFor(settings, settings.browser.value).pipe(Effect.option)
+          : Option.none()
+        const comparableWith = (key: Redacted.Redacted) =>
+          Option.map(options, (engineOptions) => comparable(reads, key, Option.some(engineOptions)))
+        const find = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
           Effect.provideContext(services),
           Effect.mapError((problem) =>
             new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
+          )
+        )
+        // An Engine of another release is stopped and started again on this one, or refused, which this command
+        // says on standard error (`RunningEngine.findOfThisRelease`). One it finds is used with its own settings,
+        // but for the webhooks' secret, when this command sets one, which the Engine's MCP server signs an agent's
+        // Crawls with, and not at all when it is older than its state directory's database
+        // (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
+        const connect = RunningEngine.findOfThisRelease(
+          find,
+          stateDirectory,
+          comparableWith,
+          (line) => Effect.ignore(warn(line)).pipe(Effect.provideContext(streams))
+        ).pipe(
+          Effect.provideContext(services),
+          Effect.mapError((problem) =>
+            problem._tag === "EngineOfAnotherRelease"
+              ? new McpRelay.EngineRefused({ reason: EngineLines.anotherReleaseLine(problem) })
+              : problem
           ),
-          Effect.tap((found) =>
+          Effect.flatMap(({ found }) =>
             RunningEngine.foundEngineVerdict(found, reads).pipe(
-              Effect.mapError(foundEngineProblem)
+              Effect.mapError(foundEngineProblem),
+              Effect.as(exchangeWith(found))
             )
-          ),
-          Effect.map(exchangeWith)
+          )
         )
         const write = yield* makeLineWriter(output)
         const relay = yield* McpRelay.make({ connect, write }).pipe(

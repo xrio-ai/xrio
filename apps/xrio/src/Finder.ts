@@ -59,6 +59,18 @@ export const neverPassed: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The variable an Engine a client starts is given, set to `1`, so that it
+ * says in `GET /v1/engine` that a client started it (`startedByClient`): a
+ * client of another release may then stop it and start its own, which it
+ * never does to an Engine `xrio serve` run by a person or a service started.
+ */
+const startedByClientVariable = "XRIO_STARTED_BY_CLIENT"
+
+/** Whether `environment`, an Engine's own, says that a client started it (`startedByClientVariable`). */
+export const startedByClient = (environment: Readonly<Record<string, string | undefined>>): boolean =>
+  environment[startedByClientVariable] === "1"
+
+/**
  * Whether `name` has a variable's form: letters, digits and `_`, not
  * starting with a digit. Another, as one holding `=`, which Node splits at
  * as it starts the child, could give it a variable under another name, one
@@ -519,7 +531,8 @@ const thisXrio = (): ReadonlyArray<string> => engineCommand(process.execPath, pr
  * whatever its caller's environment holds (`neverPassed`); `XRIO_PORT`
  * stays. Then `variables`, the caller's settings (`FindOptions.variables`),
  * are set over it, none of those four among them, which `findOrStart`
- * refuses before it starts anything.
+ * refuses before it starts anything; and `startedByClientVariable` last, so
+ * that the Engine says a client started it.
  */
 const engineEnvironment = (
   stateDirectory: string,
@@ -530,7 +543,8 @@ const engineEnvironment = (
       name !== "NODE_OPTIONS" && !neverPassed.has(name)
     )
   ),
-  XRIO_STATE_DIRECTORY: stateDirectory
+  XRIO_STATE_DIRECTORY: stateDirectory,
+  [startedByClientVariable]: "1"
 })
 
 /**

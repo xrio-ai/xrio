@@ -252,6 +252,21 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
     ": process 4242"
   ],
   [
+    "an Engine of another release a client started, stopped and started again, through warn",
+    onStderrWarned(Lines.restartedLine(path, "0.4.0", 4242, "0.4.1", 4343)),
+    "in its place: process 4343"
+  ],
+  [
+    "an Engine of another release not stopped, on standard error",
+    onStderr(Lines.anotherReleaseLine({
+      stateDirectory: path,
+      theirs: "0.4.0",
+      ours: "0.4.1",
+      why: "xrio serve started it, not a client"
+    })),
+    "which starts an Engine of this release"
+  ],
+  [
     "the stop was answered and the process has ended, on standard output",
     onStdout(Lines.stoppedLine(path, 4242)),
     "to stop at its URL, and its process 4242 has ended"

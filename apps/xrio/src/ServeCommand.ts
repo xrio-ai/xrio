@@ -38,6 +38,7 @@ import {
   valuesOf
 } from "./Settings.ts"
 import * as SteadyClock from "./SteadyClock.ts"
+import { version } from "./Version.ts"
 import { widevineAtStart, withWidevineModule } from "./WidevineCommand.ts"
 import { EngineLoadsWidevine, ServeTakesWidevine } from "./WidevineRelease.ts"
 
@@ -351,6 +352,10 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         host: input.host,
         port: input.port,
         key,
+        // What `GET /v1/engine` gives every client, to tell an Engine of another release from its own, and whether it
+        // may stop it to start its own: only one a client started.
+        version,
+        startedByClient: Finder.startedByClient(process.env),
         // What `GET /v1/engine` gives a client of this machine, to tell whether it runs with the client's settings.
         settings: comparable(reads, key, Option.some(options)),
         // The build `autoUpdate` made the default in the browser directory these settings name, while it is, where no

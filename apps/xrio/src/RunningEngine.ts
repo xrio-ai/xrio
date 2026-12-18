@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, type Redacted } from "effect"
 import { timingSafeEqual } from "node:crypto"
 import * as http from "node:http"
 import * as https from "node:https"
 import { type EngineOutdated, type EngineSettings, engineSettingsForm, type SettingValue } from "xrio-contract"
 import { XrioClient } from "xrio-sdk/effect"
 import * as EngineAsked from "./EngineAsked.ts"
-import { EngineConnection, EngineNotReached, SettingsDiffer, SettingsRefused } from "./EngineConnection.ts"
+import * as EngineCommands from "./EngineCommands.ts"
+import {
+  EngineConnection,
+  EngineNotReached,
+  EngineOfAnotherRelease,
+  SettingsDiffer,
+  SettingsRefused
+} from "./EngineConnection.ts"
 import * as EngineLines from "./EngineLines.ts"
 import * as Finder from "./Finder.ts"
 import { valueCut } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { comparable, engineOptionsFor, engineVariables, nameTheBrowser, type Reads, valuesOf } from "./Settings.ts"
 import { settingValue } from "./SettingsDigest.ts"
+import { version } from "./Version.ts"
 
 /** Whether two digests, as `GET /v1/engine` gives them, are one, compared in constant time. */
 const sameDigest = (ours: string, theirs: string): boolean => {
@@ -42,6 +50,112 @@ export const differingSettings = (ours: EngineSettings, theirs: EngineSettings):
   const names = [...Object.keys(ours.values), ...Object.keys(theirs.values).filter((name) => !(name in ours.values))]
   return names.filter((name) => !sameValue(ours.values[name], theirs.values[name]))
 }
+
+/**
+ * What a command does with the running Engine, given what it said of itself
+ * (`EngineAsked.ask`), by the release of `xrio` it runs (`releaseVerdict`):
+ * goes on to use it (`Use`); stops it and starts one of its own release in
+ * its place (`Restart`); or refuses it, saying why it was not stopped
+ * (`Refuse`).
+ */
+export type ReleaseVerdict =
+  | { readonly _tag: "Use" }
+  | { readonly _tag: "Restart"; readonly theirs: string }
+  | { readonly _tag: "Refuse"; readonly theirs?: string; readonly why: string }
+
+/**
+ * What a command of the release `ours` does with the Engine that said
+ * `asked` of itself, where its own settings, as `GET /v1/engine` gives an
+ * Engine's, are `settings`, none where it cannot make them. An Engine of the
+ * same release is used, and so is one that did not answer or is older than
+ * its state directory's database, which the checks after this one end the
+ * command for. One of another release, or one that says none, as one older
+ * than the field, or whose answer this `xrio` cannot read, is never used: a
+ * request may give a field it does not know, which it would refuse. It is
+ * stopped and started again on this release only where it says a client
+ * started it, so never one `xrio serve` run by a person or a service started,
+ * and only where it runs with this command's settings, each it gives that
+ * this command has, so that the Engine started in its place keeps them: one
+ * of the newer release may have settings the older one has not, and the
+ * reverse. Any other is refused, saying why.
+ */
+export const releaseVerdict = (
+  asked: EngineAsked.Asked,
+  ours: string,
+  settings: Option.Option<EngineSettings>
+): ReleaseVerdict => {
+  if (asked._tag === "NoAnswer" || asked._tag === "Outdated") return { _tag: "Use" }
+  if (asked._tag === "Unreadable") {
+    return { _tag: "Refuse", why: "its answer, when asked what it is, is not one this xrio reads" }
+  }
+  const { version: theirs, startedByClient, settings: running } = asked.description
+  if (theirs === ours) return { _tag: "Use" }
+  const named = theirs === undefined ? {} : { theirs }
+  if (theirs === undefined || startedByClient === undefined) {
+    return { _tag: "Refuse", ...named, why: "it does not say whether a client started it" }
+  }
+  if (!startedByClient) return { _tag: "Refuse", ...named, why: "xrio serve started it, not a client" }
+  if (Option.isNone(settings)) {
+    return { _tag: "Refuse", ...named, why: "this command's settings could not be made to compare with its" }
+  }
+  if (running === undefined) {
+    return {
+      _tag: "Refuse",
+      ...named,
+      why: "it does not say the settings it runs with, which its successor would need"
+    }
+  }
+  const differing = Object.keys(running.values).filter((name) =>
+    name in settings.value.values && !sameValue(settings.value.values[name], running.values[name])
+  )
+  return differing.length > 0
+    ? { _tag: "Refuse", ...named, why: `it runs with other settings than this command's: ${differing.join(", ")}` }
+    : { _tag: "Restart", theirs }
+}
+
+/**
+ * The Engine on `stateDirectory` that `find` finds or starts, as
+ * `Finder.findOrStart` does, with what it said of itself, once it is of this
+ * `xrio`'s own release (`releaseVerdict`): one of another release that a
+ * client started, with this command's `settings`, made with the key file's
+ * key, is stopped as `xrio stop` stops it, then `find` is run again, which
+ * starts one of this release, and `onRestart` is given the line that says so,
+ * for standard error; any other of another release ends the command
+ * (`EngineOfAnotherRelease`), and so does one that cannot be stopped, or one
+ * found in its place that is not of this release either. Each Engine is
+ * asked what it is once (`EngineAsked.ask`), and what it said is given back,
+ * for the checks that follow.
+ */
+export const findOfThisRelease = Effect.fn("RunningEngine.findOfThisRelease")(function*<E, R>(
+  find: Effect.Effect<Finder.FoundEngine, E, R>,
+  stateDirectory: string,
+  settings: (key: Redacted.Redacted) => Option.Option<EngineSettings>,
+  onRestart: (line: string) => Effect.Effect<void>
+) {
+  const refused = (theirs: string | undefined, why: string) =>
+    new EngineOfAnotherRelease({ stateDirectory, ...(theirs === undefined ? {} : { theirs }), ours: version, why })
+  const found = yield* find
+  const asked = yield* EngineAsked.ask(found)
+  const verdict = releaseVerdict(asked, version, settings(found.key))
+  if (verdict._tag === "Use") return { found, asked }
+  if (verdict._tag === "Refuse") return yield* refused(verdict.theirs, verdict.why)
+  yield* EngineCommands.stopOn(stateDirectory).pipe(
+    Effect.catchTag("Ending", (ending) => refused(verdict.theirs, `it could not be stopped: ${ending.message}`))
+  )
+  const started = yield* find
+  const askedAgain = yield* EngineAsked.ask(started)
+  // An Engine of another release again, as one another client of that release started in the instant between, is
+  // refused: stopping Engines in turn with another client is no way to end.
+  const again = releaseVerdict(askedAgain, version, settings(started.key))
+  if (again._tag !== "Use") {
+    return yield* refused(
+      again.theirs,
+      "the Engine found in its place once it was stopped is of another release too"
+    )
+  }
+  yield* onRestart(EngineLines.restartedLine(stateDirectory, verdict.theirs, found.pid, version, started.pid))
+  return { found: started, asked: askedAgain }
+})
 
 /**
  * The client's transport to the found Engine: Node's own HTTP client, with
@@ -171,7 +285,9 @@ export const foundEngineVerdict = Effect.fn("RunningEngine.foundEngineVerdict")(
  * with the key file's key, in constant time, so that neither side gives a
  * path, a URL or a secret (`settingsVerdict`). One that did not answer is
  * not reached; any setting that differs, or an answer that gives none this
- * `xrio` reads, ends the command (`SettingsDiffer`). Every request that
+ * `xrio` reads, ends the command (`SettingsDiffer`). Before that, an Engine
+ * of another release of `xrio` is stopped and started again on this one, or
+ * refused, as `findOfThisRelease` says. Every request that
  * carries the key goes to the found Engine's loopback URL directly
  * (`direct`). Each Engine the finder starts is named in a debug line as it
  * starts, and, where the finder found none running, in the reason while it
@@ -190,7 +306,7 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
   // Each Engine it starts is named in a debug log line as it is started, so that one that never comes to answer can
   // be found by its process; at the default level nothing is written, so that a command's output is as it was.
   const runInBackground = Effect.runForkWith(yield* Effect.context())
-  const found = yield* Finder.findOrStart(settings.stateDirectory, {
+  const find = Finder.findOrStart(settings.stateDirectory, {
     variables: engineVariables(config, reads),
     onStart: (pid) => {
       started.push(pid)
@@ -207,7 +323,14 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
       })
     )
   )
-  yield* settingsVerdict(yield* EngineAsked.ask(found), comparable(reads, found.key, Option.some(options)), found.url)
+  const { found, asked } = yield* findOfThisRelease(
+    find,
+    settings.stateDirectory,
+    (key) => Option.some(comparable(reads, key, Option.some(options))),
+    // At the default level, `warn`, so that the command says it on standard error.
+    (line) => Effect.logWarning(line)
+  )
+  yield* settingsVerdict(asked, comparable(reads, found.key, Option.some(options)), found.url)
   return yield* XrioClient.make({ url: found.url, key: found.key }).pipe(
     Effect.provide(direct),
     Effect.mapError((error) => new EngineNotReached({ reason: error.message }))
