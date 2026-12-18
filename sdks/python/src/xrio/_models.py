@@ -347,8 +347,13 @@ class RetryRules(_Request):
     """The most attempts a Fetch makes, the first included, up to 10: 4 by default."""
     wait_ms: int | None = None
     """How long a ``wait`` lasts when a step after it can still run, and a wait on an empty page at most, in
-    milliseconds: 15,000 by default. No wait waits past the page's time, though a read a wait other than on an empty
-    page has begun by then can take until the request's own time runs out."""
+    milliseconds: 15,000 by default. A wait on a CAPTCHA drawn over the page lasts ``drawn_captcha_wait_ms`` instead. No
+    wait waits past the page's time, though a read a wait other than on an empty page has begun by then can take until
+    the request's own time runs out."""
+    drawn_captcha_wait_ms: int | None = None
+    """How long a ``wait`` on a page that draws a CAPTCHA over itself lasts when a step after it can still run, in
+    milliseconds: 8,000 by default, since Xrio never solves a CAPTCHA, leaving the rest of the page's time for a new
+    Session. Every other wait lasts ``wait_ms``; 15,000 gives the wait of its default."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None

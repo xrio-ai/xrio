@@ -8,6 +8,7 @@ const decode = Schema.decodeUnknownEffect(FetchRequest)
 const defaults: Readonly<Record<string, unknown>> = {
   maxAttempts: 4,
   waitMs: 15_000,
+  drawnCaptchaWaitMs: 8_000,
   challenge: ["wait", "escalate", "new-session"],
   blocked: ["wait", "new-session", "escalate", "switch-source"],
   captcha: ["wait", "new-session", "escalate"],
@@ -48,12 +49,24 @@ describe("RetryRules", () => {
       })
     }))
 
+  it.effect.each([0, 15_000, 300_000])(
+    "keeps a wait on a drawn CAPTCHA of %d, and the other waits' default",
+    (ms) =>
+      Effect.gen(function*() {
+        const request = yield* decode({ url: "https://example.com/", retryRules: { drawnCaptchaWaitMs: ms } })
+        assert.deepStrictEqual(valuesOf(request.retryRules), { ...defaults, drawnCaptchaWaitMs: ms })
+      })
+  )
+
   it.effect.each([
     ["no attempt", { maxAttempts: 0 }],
     ["more than ten attempts", { maxAttempts: 11 }],
     ["a fractional attempt limit", { maxAttempts: 2.5 }],
     ["a negative wait", { waitMs: -1 }],
     ["a wait above five minutes", { waitMs: 300_001 }],
+    ["a negative wait on a drawn CAPTCHA", { drawnCaptchaWaitMs: -1 }],
+    ["a wait on a drawn CAPTCHA above five minutes", { drawnCaptchaWaitMs: 300_001 }],
+    ["a fractional wait on a drawn CAPTCHA", { drawnCaptchaWaitMs: 7_999.5 }],
     ["an unknown action", { blocked: ["solve"] }],
     ["an action given twice", { challenge: ["wait", "wait"] }],
     ["a wait after a page that failed", { error: ["wait"] }],

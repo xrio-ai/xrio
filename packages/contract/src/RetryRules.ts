@@ -61,6 +61,12 @@ const maxAttemptsByDefault = 4
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
 // that has not passed by then is better left for a new Session.
 const waitMsByDefault = 15_000
+// A CAPTCHA drawn over the page that passes by itself was seen to pass within
+// about 6 seconds, all but two of those measured: of 181 waits on one on real
+// sites, 166 ran out the whole 15 seconds, and none of those cleared later.
+// So a drawn CAPTCHA not gone by 8 seconds is better left for a new Session,
+// which then has more of the request's time.
+const drawnCaptchaWaitMsByDefault = 8_000
 
 /**
  * The Retry Rules: what a Fetch does when an attempt ends with a Verdict
@@ -140,15 +146,36 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * page after then, though a read under way, of a page whose renderer is
    * slow to answer, can take until the request's own time runs out. Any
    * other `wait` that nothing could follow lasts until the time the request
-   * gives the page runs out.
+   * gives the page runs out. A wait on a CAPTCHA drawn over the page lasts
+   * `drawnCaptchaWaitMs` instead.
    */
   waitMs: described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it. No wait waits past the time the request gives the page, but a read of the page a wait other than on an empty page has begun by then can take until the request's own time runs out",
+    "How long a wait lasts, in milliseconds, when an action after it in its rule can still run, and a wait on an empty page at most whatever follows it; a wait on a CAPTCHA drawn over the page lasts drawnCaptchaWaitMs instead. No wait waits past the time the request gives the page, but a read of the page a wait other than on an empty page has begun by then can take until the request's own time runs out",
     { default: waitMsByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(waitMsByDefault)),
     Schema.withConstructorDefault(Effect.succeed(waitMsByDefault))
+  ),
+  /**
+   * How long a `wait` lasts on a page that draws a CAPTCHA over itself, as
+   * large as one a person must answer, when an action after it in its rule
+   * can still run: by default 8 seconds, shorter than `waitMs`, since Xrio
+   * never solves a CAPTCHA, and one that passes by itself, as a check in the
+   * browser does, was seen to pass within about 6 seconds, so that the rest
+   * of the request's time is left for a new Session. A CAPTCHA named in the
+   * page but not drawn so, and every other wait, lasts `waitMs`. Like
+   * `waitMs`, it never waits past the time the request gives the page, and a
+   * wait that nothing could follow lasts until that time runs out; 15,000
+   * gives the wait of `waitMs`' default.
+   */
+  drawnCaptchaWaitMs: described(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
+    "How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run; every other wait lasts waitMs. No wait waits past the time the request gives the page",
+    { default: drawnCaptchaWaitMsByDefault }
+  ).pipe(
+    Schema.withDecodingDefault(Effect.succeed(drawnCaptchaWaitMsByDefault)),
+    Schema.withConstructorDefault(Effect.succeed(drawnCaptchaWaitMsByDefault))
   ),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
   challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
@@ -161,7 +188,8 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   /**
    * A CAPTCHA, which Xrio never solves: by default `wait`, `new-session`,
    * `escalate`. It waits first because a check in the browser that runs in a
-   * frame whose address names a CAPTCHA reads as `captcha` until it passes.
+   * frame whose address names a CAPTCHA reads as `captcha` until it passes;
+   * on a CAPTCHA drawn over the page, for `drawnCaptchaWaitMs`.
    */
   captcha: rule(RetryAction, ["wait", "new-session", "escalate"], "captcha, which Xrio never solves"),
   /**
