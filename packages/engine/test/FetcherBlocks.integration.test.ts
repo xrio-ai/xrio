@@ -180,6 +180,15 @@ const blockedFirst = (first: { readonly status: number; readonly body: string })
     return { origin, visits: () => visits }
   })
 
+/** The site's own page with a CAPTCHA drawn over the whole viewport, which never goes. */
+const drawnCaptchaPage = {
+  status: 200,
+  body: page(
+    `<h1>Rivers</h1><p>${paragraph}</p>` +
+      "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+  )
+}
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -1290,16 +1299,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           // The first visit to each site draws a CAPTCHA over the viewport, which never goes; every visit after it
           // gets the site's own page.
-          const drawnPage = {
-            status: 200,
-            body: page(
-              `<h1>Rivers</h1><p>${paragraph}</p>` +
-                "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
-            )
-          }
           const fetcher = yield* Fetcher.Fetcher
           const waitOf = Effect.fn(function*(retryRules: Readonly<Record<string, number>>) {
-            const { origin, visits } = yield* blockedFirst(drawnPage)
+            const { origin, visits } = yield* blockedFirst(drawnCaptchaPage)
             const fetched = yield* waitsOf(() =>
               Effect.flatMap(
                 request({ url: `${origin}/`, timeoutMs: 40_000 * timeScale, retryRules }),
@@ -1323,6 +1325,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const given = yield* waitOf({ drawnCaptchaWaitMs: 15_000 })
           assert.isAtLeast(given, 14_900)
           assert.isBelow(given, 15_000 + 1_000 * timeScale)
+        }))
+
+      it.effect("waits `drawnCaptchaWaitMs`, not `waitMs`, on a page that draws a CAPTCHA in a diagnosis, before a new Session", () =>
+        Effect.gen(function*() {
+          // The first visit draws a CAPTCHA over the viewport, which never goes; the second gets the site's own page.
+          const { origin, visits } = yield* blockedFirst(drawnCaptchaPage)
+          const waitMs = 20_000
+          const drawnCaptchaWaitMs = 2_000
+          const result = yield* fetcherDiagnose(`${origin}/`, {}, {
+            timeoutMs: 40_000 * timeScale,
+            retryRules: { waitMs, drawnCaptchaWaitMs }
+          })
+          assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 2])
+          const noted = /^attempt 1 ended captcha after (\d+) ms; the Retry Rules took new-session$/.exec(
+            result.notes[0] ?? ""
+          )
+          assert.isNotNull(noted, result.notes[0])
+          // The first attempt prepared its Session, loaded the page, and waited `drawnCaptchaWaitMs` on it, well
+          // short of `waitMs`.
+          assert.isAtLeast(Number(noted?.[1]), drawnCaptchaWaitMs)
+          assert.isBelow(Number(noted?.[1]), drawnCaptchaWaitMs + 4_000 * timeScale)
         }))
 
       it.effect("waits `waitMs` on a block that draws no CAPTCHA, not `drawnCaptchaWaitMs`", () =>

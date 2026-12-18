@@ -353,7 +353,10 @@ class RetryRules(_Request):
     drawn_captcha_wait_ms: int | None = None
     """How long a ``wait`` on a page that draws a CAPTCHA over itself lasts when a step after it can still run, in
     milliseconds: 8,000 by default, since Xrio never solves a CAPTCHA, leaving the rest of the page's time for a new
-    Session. Every other wait lasts ``wait_ms``; 15,000 gives the wait of its default."""
+    Session. Every other wait a step can follow lasts ``wait_ms``. A wait on a block that no step can follow, such as
+    a refusal with ``max_attempts`` 1, lasts until the page's time runs out, whichever of the two applies. 15,000
+    gives the wait of ``wait_ms``' default; a request that sets ``wait_ms`` sets this to the same value to keep that
+    wait on a drawn CAPTCHA too."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None

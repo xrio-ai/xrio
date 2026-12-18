@@ -63,7 +63,7 @@ const maxAttemptsByDefault = 4
 const waitMsByDefault = 15_000
 // A CAPTCHA drawn over the page that passes by itself was seen to pass within
 // about 6 seconds, all but two of those measured: of 181 waits on one on real
-// sites, 166 ran out the whole 15 seconds, and none of those cleared later.
+// sites, 166 ran out the whole 15 seconds without clearing.
 // So a drawn CAPTCHA not gone by 8 seconds is better left for a new Session,
 // which then has more of the request's time.
 const drawnCaptchaWaitMsByDefault = 8_000
@@ -166,12 +166,15 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * of the request's time is left for a new Session. A CAPTCHA named in the
    * page but not drawn so, and every other wait, lasts `waitMs`. Like
    * `waitMs`, it never waits past the time the request gives the page, and a
-   * wait that nothing could follow lasts until that time runs out; 15,000
-   * gives the wait of `waitMs`' default.
+   * wait on a block that no action of the rules could follow, such as a
+   * refusal with `maxAttempts: 1`, lasts until that time runs out, whichever
+   * of the two settings applies. 15,000 gives the wait of `waitMs`' default;
+   * a request that sets `waitMs` sets this to the same value to keep that
+   * wait on a drawn CAPTCHA too.
    */
   drawnCaptchaWaitMs: described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    "How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run; every other wait lasts waitMs. No wait waits past the time the request gives the page",
+    "How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts until the time the request gives the page runs out, whichever of the two settings applies. No wait waits past the time the request gives the page",
     { default: drawnCaptchaWaitMsByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(drawnCaptchaWaitMsByDefault)),
