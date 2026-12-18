@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert } from "@effect/vitest"
-import { Cause, Effect, Exit, Layer, Logger, Option, References } from "effect"
+import { Cause, Effect, Exit, Layer, Logger, Option, References, Tracer } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -117,18 +117,46 @@ export const findNewer = (directory: string, storage: Storage.Storage["Service"]
 const waitReally = (ms: number) => Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
 
 /**
- * The count of `statements` once it has stopped changing: read 50 ms apart
- * on the machine's clock until two reads agree, so that work the test clock
- * woke, which reads the file system as well as the database, has run.
+ * How long `passesOf`'s wait waits: on a hosted Windows runner, a Cache's
+ * removal had not begun within 50 ms of the test clock's move, and that
+ * runner once held a test for 54 s, so there it waits up to a minute.
  */
-export const settledCount = (statements: Effect.Effect<number>) =>
-  Effect.gen(function*() {
-    let last = yield* statements
-    for (let reads = 0; reads < 200; reads++) {
-      yield* waitReally(50)
-      const now = yield* statements
-      if (now === last) return now
-      last = now
+const passLimit = process.platform === "win32" ? 60_000 : 10_000
+
+/**
+ * A tracer, as a Layer, that counts the ends of the spans named `name`: the
+ * passes of a module's work in the background, as the Cache's removal
+ * (`Cache.removeStale`) or the Playbooks' forgetting (`Playbooks.forget`),
+ * so that a test can wait for a pass to end, where a count of statements
+ * that stops changing for a while can stop in the middle of one, or before
+ * it begins. `ended` waits, on the machine's clock, until `count` of them
+ * have ended, and fails the test once `within` milliseconds have passed;
+ * `count` reads how many have.
+ */
+export const passesOf = (name: string) => {
+  let ended = 0
+  const tracer = Tracer.make({
+    span(options) {
+      const span = Tracer.nativeTracer.span(options)
+      if (options.name !== name) return span
+      const end = span.end.bind(span)
+      span.end = (endTime, exit) => {
+        end(endTime, exit)
+        ended += 1
+      }
+      return span
     }
-    return last
   })
+  const waitFor = (count: number, within = passLimit): Effect.Effect<void> =>
+    Effect.gen(function*() {
+      const deadline = Date.now() + within
+      // Read again after each pause: the tracer counts as spans end, between this loop's steps.
+      for (let seen = ended; seen < count; seen = ended) {
+        if (Date.now() >= deadline) {
+          assert.fail(`${seen} of ${count} passes of ${name} had ended within ${within / 1_000} s`)
+        }
+        yield* waitReally(5)
+      }
+    })
+  return { layer: Layer.succeed(Tracer.Tracer, tracer), ended: waitFor, count: () => ended }
+}

@@ -200,17 +200,23 @@ const startsThenWaits = (started: Deferred.Deferred<void>, cleanup: Effect.Effec
   Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never), Effect.ensuring(cleanup))
 
 describe("within", () => {
-  it.live("counts the operation's first steps, up to the first that waits, against its limit", () =>
+  // On the hand-set clock, so that the machine's load, which once held a hosted Windows runner's thread past the
+  // timer's moment, cannot move the moment the limit runs out.
+  it.effect("counts the operation's first steps, up to the first that waits, against its limit", () =>
     Effect.gen(function*() {
+      const { clock, hold, advance, waiting } = handSetClock()
       const owner = yield* Effect.scope
+      const loaded = yield* Deferred.make<void>()
       let ranOutAfterMs: number | undefined
-      const error = yield* Effect.flip(within(
+      const calling = yield* within(
         200,
         owner,
         (limit) =>
           Effect.gen(function*() {
-            // Synchronous work before the first wait, as a Playbook's lookup is, which runs before the timer is armed.
-            yield* busyFor(150)
+            // Synchronous work before the first wait, as a Playbook's lookup is: the thread held 150 ms, waking no
+            // timer.
+            yield* Effect.sync(() => hold(150))
+            yield* Deferred.succeed(loaded, undefined)
             return yield* Effect.never.pipe(
               Effect.onInterrupt(() =>
                 Effect.sync(() => {
@@ -220,11 +226,18 @@ describe("within", () => {
             )
           }),
         () => Effect.fail("timed out" as const)
-      ))
-      assert.strictEqual(error, "timed out")
-      // The limit ran out 200 ms after the call, the 150 ms of first steps included, and not 200 ms after them.
-      assert.isAtLeast(ranOutAfterMs!, 195)
-      assert.isBelow(ranOutAfterMs!, 300)
+      ).pipe(Effect.flip, Effect.provideService(Clock.Clock, clock), Effect.forkChild)
+      yield* Deferred.await(loaded)
+      yield* waiting(1)
+      // The limit runs out 200 ms after the call, the 150 ms of first steps included, and not 200 ms after them.
+      yield* advance(49)
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+      assert.isUndefined(calling.pollUnsafe())
+      yield* advance(1)
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+      assert.isDefined(calling.pollUnsafe())
+      assert.strictEqual(yield* Fiber.join(calling), "timed out")
+      assert.strictEqual(ranOutAfterMs, 200)
     }))
 
   it.effect("holds an operation to a deadline, what is left of it read as it starts, however long the caller was held", () =>
@@ -1041,28 +1054,35 @@ describe("within", () => {
       }
     }))
 
-  it.live("keeps the exit of an operation that ended before its limit, a failure included", () =>
+  // This case and the next run on the hand-set clock. On the machine's, in a run on a hosted Windows runner, the
+  // limit's own line put the end of this case's 40 ms sleep, or its timer, at 322 ms of its 300 ms limit, and the
+  // case at 476 ms: a thread held that long, whose exit `within` rightly counts as the limit's.
+  it.effect("keeps the exit of an operation that ended before its limit, a failure included", () =>
     Effect.gen(function*() {
+      const { clock, advance, waiting } = handSetClock()
       const owner = yield* Effect.scope
-      // Well within the limit, so that a thread held for a while as the operation ends still leaves time.
-      const failed = yield* Effect.flip(within(
+      const calling = yield* within(
         300,
         owner,
         () => Effect.sleep("40 millis").pipe(Effect.andThen(Effect.fail("its own" as const))),
         () => Effect.fail("timed out" as const)
-      ))
-      assert.strictEqual(failed, "its own")
+      ).pipe(Effect.flip, Effect.provideService(Clock.Clock, clock), Effect.forkChild)
+      // The limit's timer and the operation's sleep.
+      yield* waiting(2)
+      yield* advance(40)
+      assert.strictEqual(yield* Fiber.join(calling), "its own")
     }))
 
-  it.live("gives the operation's result in time, and no moment it ran out", () =>
+  it.effect("gives the operation's result in time, and no moment it ran out", () =>
     Effect.gen(function*() {
+      const { clock } = handSetClock()
       const owner = yield* Effect.scope
       let ranOut: number | undefined = -1
       const result = yield* within(1000, owner, (limit) =>
         Effect.sync(() => {
           ranOut = limit.ranOutAfterMs()
           return 1
-        }), () => Effect.fail("timed out" as const))
+        }), () => Effect.fail("timed out" as const)).pipe(Effect.provideService(Clock.Clock, clock))
       assert.strictEqual(result, 1)
       assert.isUndefined(ranOut)
     }))
