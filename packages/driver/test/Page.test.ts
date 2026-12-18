@@ -147,6 +147,7 @@ const countingPage = Effect.gen(function*() {
     lifecycle,
     sent,
     idle: Effect.map(snapshot(), ({ networkIdle }) => networkIdle),
+    quiet: Effect.map(snapshot(), ({ networkQuiet }) => networkQuiet),
     // After a snapshot, by whose answer the events the browser sent before it are taken.
     dataIdle: Effect.map(snapshot(), () => !snapshot.awaitingData("L1"))
   }
@@ -248,6 +249,31 @@ const summary = (navigation: Page.Navigation) => ({
 })
 
 const maxWait = "30 seconds"
+
+/** A `fetch()` of the main frame's (`F1`) document `L1`, sent as `requestId`. */
+const fetchSent = (requestId: string) => ({
+  requestId,
+  loaderId: "L1",
+  documentURL: "https://a.test/",
+  request: { url: `https://a.test/data/${requestId}`, method: "GET", headers: {} },
+  timestamp: 1,
+  wallTime: 1,
+  initiator: { type: "script" },
+  type: "Fetch",
+  frameId: "F1",
+  redirectHasExtraInfo: false
+})
+
+/** The response to the `fetch()` `requestId`, as `fetchSent` sends it. */
+const fetchAnswered = (requestId: string) => ({
+  requestId,
+  loaderId: "L1",
+  timestamp: 1,
+  type: "Fetch",
+  response: { url: `https://a.test/data/${requestId}`, status: 200 },
+  hasExtraInfo: false,
+  frameId: "F1"
+})
 
 /**
  * The browser's report of a request of the page for `loaderId`'s document,
@@ -762,6 +788,62 @@ describe("Page.navigate", () => {
       })
     }))
 
+  it.effect(
+    "settles once the page has loaded and none of its requests has counted for half a second, though Chrome never calls its network almost idle",
+    () =>
+      Effect.gen(function*() {
+        const { browser, committed, lifecycle, page, responded } = yield* openPage()
+        const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+        const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+        yield* browser.waitFor("Page.navigate")
+        yield* responded("https://a.test/", 200)
+        yield* committed("https://a.test/")
+        yield* lifecycle("init")
+        // Three bodies the page never reads, which Chrome counts in flight for good: more than the two it allows.
+        for (const requestId of ["R1", "R2", "R3"]) {
+          yield* emit("Network.requestWillBeSent", fetchSent(requestId))
+          yield* emit("Network.responseReceived", fetchAnswered(requestId))
+        }
+        yield* lifecycle("load")
+        yield* drain
+        // Each stops counting a second after its response, and the network is idle half a second later.
+        yield* TestClock.adjust("1499 millis")
+        yield* drain
+        assert.isUndefined(fiber.pollUnsafe())
+        yield* TestClock.adjust("51 millis")
+        assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+          url: "https://a.test/",
+          status: 200,
+          loaded: true,
+          networkQuiet: true
+        })
+      })
+  )
+
+  it.effect("settles when Chrome calls the network almost idle, though a request of the page's has no answer yet", () =>
+    Effect.gen(function*() {
+      const { browser, committed, lifecycle, page, responded } = yield* openPage()
+      const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+      yield* browser.waitFor("Page.navigate")
+      yield* responded("https://a.test/", 200)
+      yield* committed("https://a.test/")
+      yield* lifecycle("init")
+      // A request the site never answers, which the count holds until its answer.
+      yield* browser.emit("Network.requestWillBeSent", fetchSent("R1"), "S1")
+      yield* lifecycle("load")
+      yield* drain
+      yield* TestClock.adjust("10 seconds")
+      yield* drain
+      assert.isUndefined(fiber.pollUnsafe())
+      yield* lifecycle("networkAlmostIdle")
+      assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
+        url: "https://a.test/",
+        status: 200,
+        loaded: true,
+        networkQuiet: true
+      })
+    }))
+
   it.effect("fails with the connection's own closing when it closes on a defect while the page loads", () =>
     Effect.gen(function*() {
       const { browser, committed, page } = yield* openPage()
@@ -882,6 +964,8 @@ describe("Page.navigate", () => {
       yield* responded("https://a.test/", 200)
       yield* committed("https://a.test/")
       yield* lifecycle("init")
+      // A request the site has not answered, so that the network is not quiet at the load.
+      yield* browser.emit("Network.requestWillBeSent", fetchSent("R1"), "S1")
       yield* lifecycle("load")
       assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
         url: "https://a.test/",
@@ -919,6 +1003,8 @@ describe("Page.navigate", () => {
       yield* responded("https://a.test/", 200)
       yield* committed("https://a.test/")
       yield* lifecycle("init")
+      // A request the site has not answered, so that the network is not quiet at the load.
+      yield* browser.emit("Network.requestWillBeSent", fetchSent("R1"), "S1")
       yield* lifecycle("load")
       yield* browser.waitFor("Page.getNavigationHistory")
       yield* TestClock.adjust("1999 millis")
@@ -1062,6 +1148,8 @@ describe("Page.navigate", () => {
       yield* responded("https://a.test/", 200)
       yield* committed("https://a.test/")
       yield* lifecycle("init")
+      // A request the site has not answered, so that the network is not quiet at the load.
+      yield* browser.emit("Network.requestWillBeSent", fetchSent("R1"), "S1")
       yield* lifecycle("load")
       assert.deepStrictEqual(summary(yield* Fiber.join(fiber)), {
         url: "https://a.test/",
@@ -2250,6 +2338,26 @@ describe("Page", () => {
         assert.deepStrictEqual([after.loaderId, after.navigating], ["L1", false], `round ${round}`)
       }
     }))
+
+  it.effect(
+    "tells a document's network quiet once its count was idle after its load, and still so once its scripts ask for more",
+    () =>
+      Effect.gen(function*() {
+        const { emit, idle, lifecycle, quiet, sent } = yield* countingPage
+        yield* sent("R1")
+        assert.isFalse(yield* quiet)
+        // Idle before the load is not quiet: the page has not loaded.
+        yield* emit("Network.loadingFinished", { requestId: "R1", timestamp: 1, encodedDataLength: 0 })
+        yield* TestClock.adjust("1 second")
+        assert.isFalse(yield* quiet)
+        yield* lifecycle("load")
+        assert.isTrue(yield* quiet)
+        // A request its script sends once it is quiet leaves it quiet, though no longer idle.
+        yield* sent("R2")
+        assert.isTrue(yield* quiet)
+        assert.isFalse(yield* idle)
+      })
+  )
 
   it.effect("tells a document's network idle half a second after its counted requests ended, though Chrome never says so", () =>
     Effect.gen(function*() {

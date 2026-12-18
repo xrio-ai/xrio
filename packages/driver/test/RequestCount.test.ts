@@ -111,53 +111,57 @@ describe("RequestCount", () => {
     assert.isTrue(count.idle(0))
   })
 
-  it("tells it was idle since a moment though it no longer is, as when a script asks for more once the page is quiet", () => {
+  it("tells a document quiet once it read idle after its load, though its scripts ask for more after it", () => {
     const count = RequestCount.make()
     count.sent("R1", "Fetch", 0)
     count.ended("R1", 1_000)
-    // Idle from 1_500 until a request is sent at 2_000.
-    count.sent("R2", "Fetch", 2_000)
-    assert.isFalse(count.idle(2_100))
-    assert.isTrue(count.idleSince(1_500, 2_100))
-    assert.isTrue(count.idleSince(1_999, 2_100))
-    // Not at 2_000 itself, nor since: R2 counts from then on.
-    assert.isFalse(count.idleSince(2_000, 2_100))
-    // Once R2 has ended half a second, it is idle again, from any moment before.
-    count.ended("R2", 3_000)
-    assert.isTrue(count.idleSince(2_000, 3_500))
-    assert.isFalse(count.idleSince(2_000, 3_499))
+    // Idle from 1_500, before the load: not quiet, since the document has not loaded.
+    assert.isFalse(count.quietSinceLoad(1_600))
+    count.loaded(1_700)
+    // A load handler's request, in the same millisecond, after the load.
+    count.sent("R2", "Fetch", 1_700)
+    assert.isFalse(count.idle(1_800))
+    assert.isTrue(count.quietSinceLoad(1_800))
   })
 
-  it("is idle since a moment with no request at all, and stays idle through the ends of requests that stopped counting", () => {
+  it("tells a document not quiet whose request was sent just before its load, until that request has ended half a second", () => {
     const count = RequestCount.make()
-    assert.isTrue(count.idleSince(0, 0))
     count.sent("R1", "Fetch", 0)
-    count.heard("R1", 0)
-    // Silent from 0, it stops counting at 1_000, so idle from 1_500; its end at 4_000 changes nothing.
-    count.ended("R1", 4_000)
-    count.sent("R2", "Fetch", 5_000)
-    assert.isTrue(count.idleSince(4_500, 5_000))
-    assert.isFalse(count.idleSince(5_000, 5_000))
+    count.loaded(0)
+    assert.isFalse(count.quietSinceLoad(10_000))
+    count.ended("R1", 10_000)
+    assert.isFalse(count.quietSinceLoad(10_000 + quietMs - 1))
+    // Idle at 10_500, though a request sent then ends that stretch at once.
+    count.sent("R2", "Fetch", 10_000 + quietMs)
+    assert.isTrue(count.quietSinceLoad(10_600))
+    // Its load, told again, moves nothing.
+    count.loaded(20_000)
+    assert.isTrue(count.quietSinceLoad(20_000))
   })
 
   it.prop(
-    "was idle since a moment exactly when it was idle at some moment from then on, however it is now",
+    "tells a document quiet exactly when no request counted in the half second before its load or some moment since",
     [Requests, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 })), Schema.Int.check(
       Schema.isBetween({ minimum: 0, maximum: 12_000 })
     )],
     ([made, a, b]) => {
-      const [from, now] = a <= b ? [a, b] : [b, a]
+      const [load, now] = a <= b ? [a, b] : [b, a]
       const requests = endedAfterData(made)
       const count = RequestCount.make()
-      for (const { apply } of eventsUntil(count, requests, now)) apply()
-      // One pass over the moments, the latest one some request counted at kept as it goes.
+      // The load comes after the events of its own millisecond.
+      const events = [...eventsUntil(count, requests, now), { at: load, order: 3, apply: () => count.loaded(load) }]
+        .toSorted((x, y) => x.at - y.at || x.order - y.order)
+      for (const { apply } of events) apply()
+      // One pass over the moments, the latest one some request counted at kept as it goes: idle before a moment
+      // past the load, its own events aside, or at the load, its own events weighed, which come before it.
       let model = false
       let lastCounted = -Infinity
       for (let moment = 0; moment <= now && !model; moment++) {
+        if (moment > load && moment - lastCounted > quietMs) model = true
         if (requests.some((request) => counts(request, moment))) lastCounted = moment
-        model = moment >= from && moment - lastCounted > quietMs
+        if (moment === load && moment - lastCounted > quietMs) model = true
       }
-      assert.strictEqual(count.idleSince(from, now), model, JSON.stringify({ requests, from, now }))
+      assert.strictEqual(count.quietSinceLoad(now), model, JSON.stringify({ requests, load, now }))
     }
   )
 

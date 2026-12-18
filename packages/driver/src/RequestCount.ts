@@ -86,13 +86,18 @@ export interface RequestCount {
   readonly ended: (requestId: string, at: number) => void
   /** Whether, at `now`, no request has counted for `quietMs`. */
   readonly idle: (now: number) => boolean
+  /** Notes that the document loaded at `at`; a later call changes nothing. */
+  readonly loaded: (at: number) => void
   /**
-   * Whether, at some moment from `from` until `now`, no request had counted
-   * for `quietMs`, as `idle` would have said then, however the count reads
-   * now: a document that went quiet once it loaded, and whose scripts asked
-   * for more after it, did go quiet.
+   * Whether the document has loaded (`loaded`) and, at its load or at some
+   * moment since, no request had counted for `quietMs`, however the count
+   * reads at `now`: a document that went quiet once it loaded, and whose
+   * scripts asked for more after it, did go quiet. Events are weighed in the
+   * order they came, so a request sent just before the load, in the same
+   * millisecond, keeps it from being quiet then, and one sent just after it
+   * does not.
    */
-  readonly idleSince: (from: number, now: number) => boolean
+  readonly quietSinceLoad: (now: number) => boolean
   /**
    * Whether, at `now`, no request but a beacon or a preflight has counted
    * for `quietMs`: none of the requests that can bring the page its data is
@@ -115,9 +120,9 @@ export const make = (): RequestCount => {
   // When the last of the requests that ended stopped counting, of all and of those that can bring data.
   let lastEnded = -Infinity
   let lastDataEnded = -Infinity
-  // Up to when, at the latest, the count read idle before a request began to count again: only a request sent, or
-  // data that comes for one, can end a stretch of idle, so each is weighed before it is taken.
-  let idleUntil = -Infinity
+  // Whether the document has loaded, and whether it has read idle at its load or since.
+  let isLoaded = false
+  let quietOnce = false
   // Whether, at `now`, none of the requests `of` takes has counted for `quietMs`.
   const quiet = (now: number, of: (request: Counted) => boolean, ended: number) => {
     let lastStop = ended
@@ -130,17 +135,18 @@ export const make = (): RequestCount => {
     return now - lastStop >= quietMs
   }
   const idle = (now: number) => quiet(now, () => true, lastEnded)
-  // The stretch of idle `at` ends, if the count is idle then: it lasted until `at`, not including it.
-  const beforeCounting = (at: number) => {
-    if (idle(at)) idleUntil = Math.max(idleUntil, at)
+  // Only a request sent, or data that comes for one, can end a stretch of idle, so each is weighed before it is
+  // taken, and the count read idle by the moment it came if it read idle then.
+  const weigh = (at: number) => {
+    if (isLoaded && !quietOnce) quietOnce = idle(at)
   }
   return {
     sent: (requestId, type, at) => {
-      beforeCounting(at)
+      weigh(at)
       requests.set(requestId, { brief: type !== undefined && briefTypes.has(type), sentAt: at, heardAt: undefined })
     },
     heard: (requestId, at) => {
-      beforeCounting(at)
+      weigh(at)
       const request = requests.get(requestId)
       // Data for a beacon or a preflight past `briefMs`, which counts no longer whatever comes, changes nothing.
       if (request !== undefined && !(request.brief && at >= request.sentAt + briefMs)) request.heardAt = at
@@ -155,7 +161,15 @@ export const make = (): RequestCount => {
       if (!request.brief) lastDataEnded = Math.max(lastDataEnded, stop)
     },
     idle,
-    idleSince: (from, now) => idleUntil > from || idle(now),
+    loaded: (at) => {
+      if (isLoaded) return
+      isLoaded = true
+      weigh(at)
+    },
+    quietSinceLoad: (now) => {
+      weigh(now)
+      return quietOnce
+    },
     dataIdle: (now) => quiet(now, (request) => !request.brief, lastDataEnded)
   }
 }

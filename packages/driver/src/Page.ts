@@ -541,6 +541,79 @@ const frameLoaders = 8
  */
 const countedDocuments = 4
 
+/**
+ * The requests of the main frame's latest `countedDocuments` documents,
+ * counted as the page's network reports them (`RequestCount`), each told
+ * when its document loaded, so that a document's network reads as idle
+ * by the count's rules rather than Chrome's: its `networkIdle` counts a body
+ * never read, or a beacon never answered, in flight for good, and its
+ * `networkAlmostIdle` allows two such requests, so a page that holds three
+ * reaches neither, though it has long since drawn what it shows. Each event
+ * is taken with the moment it came, in milliseconds on a monotonic clock.
+ * Only `frameId`'s requests are counted, the main frame's.
+ */
+const mainFrameRequests = (frameId: string) => {
+  const counts = new Map<Network.LoaderId, RequestCount.RequestCount>()
+  const of = (loaderId: Network.LoaderId) => {
+    const known = counts.get(loaderId)
+    if (known !== undefined) return known
+    const count = RequestCount.make()
+    counts.set(loaderId, count)
+    for (const oldest of counts.keys()) {
+      if (counts.size <= countedDocuments) break
+      counts.delete(oldest)
+    }
+    return count
+  }
+  return {
+    take: (item: Observed, at: number): void => {
+      if (item.method === "Network.requestWillBeSent") {
+        const { loaderId, request, requestId, type } = item.params
+        // A WebSocket's handshake is no request the page waits on, and a data or blob URL none of the network's.
+        if (item.params.frameId === frameId && type !== "WebSocket" && /^https?:/i.test(request.url)) {
+          of(loaderId).sent(requestId, type, at)
+        }
+      } else if (item.method === "Network.responseReceived" || item.method === "Network.dataReceived") {
+        // A request's events after it was sent name only the request, which is one document's at most.
+        for (const count of counts.values()) count.heard(item.params.requestId, at)
+      } else if (item.method === "Network.loadingFinished" || item.method === "Network.loadingFailed") {
+        for (const count of counts.values()) count.ended(item.params.requestId, at)
+      } else if (item.method === "Page.lifecycleEvent" && item.params.name === "load") {
+        if (item.params.frameId === frameId) of(item.params.loaderId).loaded(at)
+      }
+    },
+    /**
+     * Whether, at `now`, none of the requests of the document `loaderId`
+     * has counted for half a second: none for a document whose requests
+     * were never reported, as one the back-forward cache brings back.
+     */
+    idle: (loaderId: Network.LoaderId, now: number): boolean => counts.get(loaderId)?.idle(now) ?? true,
+    /** Whether, at `now`, a request of the document `loaderId` that can bring it data has counted in the last half second. */
+    awaitingData: (loaderId: Network.LoaderId, now: number): boolean => {
+      const count = counts.get(loaderId)
+      return count !== undefined && !count.dataIdle(now)
+    },
+    /**
+     * Whether the document `loaderId` has loaded, and none of its requests
+     * had counted for half a second at its load or at some moment since.
+     */
+    quietSinceLoad: (loaderId: Network.LoaderId, now: number): boolean =>
+      counts.get(loaderId)?.quietSinceLoad(now) ?? false
+  }
+}
+
+/** The events `mainFrameRequests` takes. */
+const requestEvents = [
+  "Network.requestWillBeSent",
+  "Network.responseReceived",
+  "Network.dataReceived",
+  "Network.loadingFinished",
+  "Network.loadingFailed",
+  "Page.lifecycleEvent"
+] as const
+
+type MainFrameRequests = ReturnType<typeof mainFrameRequests>
+
 /** The events the document snapshot takes. */
 const observedEvents = [
   ...navigationEvents,
@@ -673,17 +746,26 @@ export const watchCrash: (page: Page, url: string) => Effect.Effect<CrashWatch, 
   }
 })
 
-const isSettled = (progress: Progress, until: "load" | "networkQuiet"): boolean =>
-  progress.lifecycle.has("load") && (until === "load" || progress.lifecycle.has("networkAlmostIdle"))
+/**
+ * Whether the current document's network went quiet once it had loaded
+ * (`Navigation.networkQuiet`): whichever comes first of Chrome's
+ * `networkAlmostIdle`, which a document restored from the back-forward
+ * cache has at once, and `requests`' count reading idle.
+ */
+const isQuiet = (progress: Progress, requests: MainFrameRequests, now: number): boolean =>
+  progress.lifecycle.has("networkAlmostIdle") || requests.quietSinceLoad(progress.loaderId, now)
 
-const toNavigation = (progress: Progress): Navigation => {
+const isSettled = (progress: Progress, until: "load" | "networkQuiet", quiet: boolean): boolean =>
+  progress.lifecycle.has("load") && (until === "load" || quiet)
+
+const toNavigation = (progress: Progress, quiet: boolean): Navigation => {
   const response = progress.responses.get(progress.loaderId)
   return {
     url: progress.url,
     loaderId: progress.loaderId,
     ...(response === undefined ? {} : { response }),
     loaded: progress.lifecycle.has("load"),
-    networkQuiet: progress.lifecycle.has("networkAlmostIdle"),
+    networkQuiet: quiet,
     errorPage: progress.errorPage
   }
 }
@@ -904,6 +986,13 @@ const timeoutUnlessEnded = (page: Page, during: string, duration: Duration.Input
   )
 
 /**
+ * How often a navigation that waits for the network to go quiet reads the
+ * request count between the page's events: a read takes no command, and
+ * comes within this long of the count turning idle.
+ */
+const quietReadMs = 50
+
+/**
  * Navigates the page and waits for it to load and the network to go quiet,
  * following redirects, scripted ones included, to the final document, for at
  * most `maxWait`, or for a failed navigation as `maxWait` describes. A page
@@ -922,6 +1011,13 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     // One subscription, so that events arrive in the browser's order, made
     // before navigating, so that none is missed.
     const events = yield* page.listenAll(navigationEvents)
+    // Counted as the connection reads each event, so that the count's moments are when each came, not when the
+    // events' reader got to it. A page target's main frame has the target's id.
+    const requests = mainFrameRequests(page.targetId)
+    const clock = yield* Clock.Clock
+    const monotonicMs = () => Number(clock.monotonicTimeNanosUnsafe()) / 1_000_000
+    yield* page.observe(requestEvents, (item) => requests.take(item, monotonicMs()))
+    const quiet = (current: Progress) => isQuiet(current, requests, monotonicMs())
     const sentRequests = yield* watchSentRequests(page)
     // A crashed renderer leaves the navigation's command unanswered, which
     // would otherwise wait out `maxWait`: the crash ends it at once.
@@ -978,8 +1074,15 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
     const settled = yield* Effect.gen(function*() {
       yield* Effect.raceFirst(
         events.pipe(
-          Stream.mapEffect((item) => Ref.updateAndGet(progress, (current) => advance(current, item))),
-          Stream.takeUntil((current) => current.crashed || isSettled(current, until)),
+          // The count reads idle with time alone, half a second after its last request stopped counting, with no
+          // event to tell: so it is read every `quietReadMs` as well.
+          Stream.merge(until === "networkQuiet" ? Stream.map(Stream.tick(quietReadMs), () => undefined) : Stream.empty, {
+            haltStrategy: "left"
+          }),
+          Stream.mapEffect((item) =>
+            item === undefined ? Ref.get(progress) : Ref.updateAndGet(progress, (current) => advance(current, item))
+          ),
+          Stream.takeUntil((current) => current.crashed || isSettled(current, until, quiet(current))),
           Stream.runDrain
         ),
         // The page's end as soon as the connection reads it, though the events that came before it are still
@@ -991,14 +1094,16 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       // The events end before the page settles only when the connection
       // closes or the page has gone, as when it closed, which the channel
       // tells without a command the browser might leave unanswered.
-      if (!isSettled(reached, until)) return yield* page.ended("Page.navigate")
+      if (!isSettled(reached, until, quiet(reached))) return yield* page.ended("Page.navigate")
       // The browser answers the page's history itself, not the renderer; the
       // read races the crash still, should a browser leave it unanswered once
       // the renderer has gone.
       yield* Effect.raceFirst(untilActive(page), crash.crashed)
-      return toNavigation(reached)
+      return toNavigation(reached, quiet(reached))
     }).pipe(timeoutUnlessEnded(page, "Page.navigate", left))
-    return Option.isSome(settled) ? settled.value : toNavigation(yield* Ref.get(progress))
+    if (Option.isSome(settled)) return settled.value
+    const reached = yield* Ref.get(progress)
+    return toNavigation(reached, quiet(reached))
   }))
 })
 
@@ -2207,30 +2312,12 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
-    // The main frame's http(s) requests of each of its latest `countedDocuments` documents, by the document, counted
-    // as the page's network reports them (`RequestCount`), so that a document's network reads as idle by the count's
-    // rules rather than Chrome's `networkIdle`, which counts a body never read, or a ping never answered, in flight
-    // for good, and is said once a document, though the page asks for more after it. Times on the connection's
-    // monotonic clock, read as each event is taken.
+    // The main frame's requests of each of its latest documents, and when each loaded (`mainFrameRequests`); unlike
+    // Chrome's `networkIdle`, which is said once a document, a count tells whether a document is idle now, though
+    // the page asks for more after it. Times on the connection's monotonic clock, read as each event is taken.
     const clock = yield* Clock.Clock
     const monotonicMs = () => Number(clock.monotonicTimeNanosUnsafe()) / 1_000_000
-    const counts = new Map<Network.LoaderId, RequestCount.RequestCount>()
-    const counted = (loaderId: Network.LoaderId) => {
-      const known = counts.get(loaderId)
-      if (known !== undefined) return known
-      const count = RequestCount.make()
-      counts.set(loaderId, count)
-      for (const oldest of counts.keys()) {
-        if (counts.size <= countedDocuments) break
-        counts.delete(oldest)
-      }
-      return count
-    }
-    // A request's events after it was sent name only the request, which is one document's at most.
-    const ended = (requestId: Network.RequestId) => {
-      const at = monotonicMs()
-      for (const count of counts.values()) count.ended(requestId, at)
-    }
+    const requests = mainFrameRequests(frame.id)
     // The document responses of each of the page's frames below the main one
     // that the page's network reports, by the frame, until it goes, and by
     // the loader of the document each brought: the latest `frameLoaders` of
@@ -2248,6 +2335,7 @@ const watchDocument = (page: Page) =>
     // How many documents the main frame has committed, so that a read can tell one came while it waited.
     let commits = 0
     const live = (item: Observed) => {
+      requests.take(item, monotonicMs())
       if (item.method === "Page.frameRequestedNavigation") {
         if (item.params.frameId === frame.id && item.params.disposition === "currentTab") navigating = true
         return
@@ -2261,27 +2349,11 @@ const watchDocument = (page: Page) =>
         commits++
       }
       if (item.method === "Network.requestWillBeSent") {
-        const { frameId, loaderId, request, requestId, type } = item.params
+        const { frameId, loaderId, requestId, type } = item.params
         if (type === "Document" && frameId === frame.id) documentRequests.set(requestId, loaderId)
-        // A WebSocket's handshake is no request the page waits on, and a data or blob URL none of the network's.
-        if (frameId === frame.id && type !== "WebSocket" && /^https?:/i.test(request.url)) {
-          counted(loaderId).sent(requestId, type, monotonicMs())
-        }
         return
       }
-      if (item.method === "Network.dataReceived") {
-        const at = monotonicMs()
-        for (const count of counts.values()) count.heard(item.params.requestId, at)
-        return
-      }
-      if (item.method === "Network.loadingFinished") {
-        ended(item.params.requestId)
-        return
-      }
-      if (item.method === "Network.responseReceived") {
-        const at = monotonicMs()
-        for (const count of counts.values()) count.heard(item.params.requestId, at)
-      }
+      if (item.method === "Network.dataReceived" || item.method === "Network.loadingFinished") return
       // A frame swapped into another process, as one that goes to another site is, stays the page's.
       if (item.method === "Page.frameDetached") {
         if (item.params.reason === "remove") frameResponses.delete(item.params.frameId)
@@ -2301,7 +2373,6 @@ const watchDocument = (page: Page) =>
         frameResponses.set(item.params.frameId, byLoader)
       }
       if (item.method === "Network.loadingFailed") {
-        ended(item.params.requestId)
         const loaderId = documentRequests.get(item.params.requestId)
         if (loaderId !== undefined && !item.params.canceled && item.params.errorText !== emptyHttpError) {
           failures.set(loaderId, item.params.errorText)
@@ -2378,12 +2449,9 @@ const watchDocument = (page: Page) =>
         currentFrame.unreachableUrl ?? currentFrame.url,
         currentFrame.unreachableUrl !== undefined
       )
-      // A document whose requests the page's network never reported, as one the back-forward cache brings back, has
-      // none in flight.
-      const count = counts.get(reached.loaderId)
       const now = monotonicMs()
       return {
-        ...toNavigation(reached),
+        ...toNavigation(reached, isQuiet(reached, requests, now)),
         loaderId: reached.loaderId,
         /**
          * The page's revision as the frame was read for this document: how
@@ -2404,7 +2472,7 @@ const watchDocument = (page: Page) =>
          * a body the page never reads, or a beacon the site never answers,
          * holds it no longer, where Chrome counts either in flight for good.
          */
-        networkIdle: reached.lifecycle.has("load") && (count?.idle(now) ?? true),
+        networkIdle: reached.lifecycle.has("load") && requests.idle(reached.loaderId, now),
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another
@@ -2436,10 +2504,8 @@ const watchDocument = (page: Page) =>
        * them follows the one before at once; or a navigation the page asked
        * for under way, which takes it to the document it is going to.
        */
-      awaitingData: (loaderId: Network.LoaderId): boolean => {
-        const count = counts.get(loaderId)
-        return navigating || (count !== undefined && !count.dataIdle(monotonicMs()))
-      },
+      awaitingData: (loaderId: Network.LoaderId): boolean =>
+        navigating || requests.awaitingData(loaderId, monotonicMs()),
       /**
        * Fails with `PageCrashed` once the page's renderer has crashed, and
        * never succeeds: a read the page's renderer would answer can race it,
