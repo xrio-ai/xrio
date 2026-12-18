@@ -3265,7 +3265,7 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
  * past a command's limit is made again (`HeldRead.untilAnswered`), so a
  * caller bounds the wait by `by` itself.
  */
-export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
+const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
     readonly loaderId: string
     readonly revision: number
@@ -5432,17 +5432,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // judgement after the wait ends by the page's deadline and half the time kept for reading and rendering after
     // it, or else the page is taken as first judged.
     const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen) {
-      const { navigation } = read
+      const shown = read.navigation
       if (
-        actions !== undefined || ready !== undefined || isBlock(read.verdict) || navigation.errorPage || read.pdf ||
-        !fillsItself(read.response) || !isSettledRead(read) || navigation.networkIdle ||
-        idledOn.has(navigation.loaderId)
+        actions !== undefined || ready !== undefined || isBlock(read.verdict) || shown.errorPage || read.pdf ||
+        !fillsItself(read.response) || !isSettledRead(read) || shown.networkIdle ||
+        idledOn.has(shown.loaderId)
       ) return read
-      idledOn.add(navigation.loaderId)
+      idledOn.add(shown.loaderId)
       const took = yield* Stopwatch.start
       const now = yield* Monotonic.now
       const idleBy = Monotonic.at(Math.min(now + idleWaitMs, now + Math.max(0, deadline - now) * idleShare))
-      const reached = yield* awaitNetworkIdle(opened.snapshot, navigation.loaderId, navigation.revision, idleBy).pipe(
+      const reached = yield* awaitNetworkIdle(opened.snapshot, shown.loaderId, shown.revision, idleBy).pipe(
         Effect.timeoutOption(Duration.millis(Math.max(0, idleBy - now)))
       )
       const idle = Option.isSome(reached) && reached.value.networkIdle
