@@ -386,6 +386,17 @@ export const floorPlanPage = page(
 )
 
 /**
+ * A blank page whose script put a frame into its head before its title, as
+ * a browser serializes it: parsed again, the frame ends the head, and the
+ * title goes into the body, where a browser drew no text. Written for these
+ * tests.
+ */
+export const headFrameShellPage = page(
+  "<div id=\"app\"></div>",
+  "<iframe hidden=\"\"></iframe><title>Book a Room | Harbour Hotels</title>"
+)
+
+/**
  * A check a site sends its visitor to, which shows nothing until its script
  * draws it: a header with the site's logo, unlinked, and an empty place for
  * the check. Written for these tests.

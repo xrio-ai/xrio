@@ -514,5 +514,11 @@ export const baseUrlOf = (base: Element | undefined, pageUrl: URL): URL => {
 export const titlesOf = (document: Document): Array<Element> =>
   [...document.querySelectorAll("head > title, body > title")].filter(isHtmlElement)
 
+/** Whether `title`, an HTML `<title>`, is one of the page's own, as `titlesOf` reads them: right inside `<head>` or `<body>`. */
+export const isAPageTitle = (title: Element): boolean => {
+  const parent = title.parentElement
+  return parent !== null && (parent.localName === "head" || parent.localName === "body")
+}
+
 /** Text with each run of white space made one space, and none at either end. */
 export const collapseWhiteSpace = (text: string): string => text.replace(/\s+/g, " ").trim()

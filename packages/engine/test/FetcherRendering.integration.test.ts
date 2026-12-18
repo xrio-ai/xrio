@@ -279,8 +279,11 @@ const frameLater = (then: string) =>
  * late; `/feed-then-leaves-late` is the same, but goes on to
  * `/arrives-late`, whose answer takes `arrivesMs`. `/blank-app-asks-late` is
  * `/blank-app` that asks for its data `askMs` after it draws its frame, its
- * network idle meanwhile; and `/blank-silent-late` is blank until `goMs` after
- * its load, then draws its content and, `askMs` later, asks for `/silent`.
+ * network idle meanwhile; `/blank-silent-late` is blank until `goMs` after
+ * its load, then draws its content and, `askMs` later, asks for `/silent`;
+ * and `/head-frame-app` is titled, and its script puts a hidden frame into
+ * its head before the title at once, as some sites' scripts do, and draws
+ * its article `goMs` after its load, blank until then.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -354,6 +357,13 @@ const makeAppSite = Effect.gen(function*() {
         `<script>addEventListener("load", () => setTimeout(() => { document.body.insertAdjacentHTML("afterbegin", ${
           JSON.stringify(`${sideBox}${article}`)
         }); document.title = "Rivers of Europe"; setTimeout(() => fetch("/silent"), ${askMs}) }, ${goMs}))</script>`
+      )
+    } else if (pathname === "/head-frame-app") {
+      answer(
+        `<script>document.head.prepend(Object.assign(document.createElement("iframe"), { hidden: true })); addEventListener("load", () => setTimeout(() => document.body.insertAdjacentHTML("afterbegin", ${
+          JSON.stringify(`${sideBox}${article}`)
+        }), ${goMs}))</script>`,
+        "<title>Rivers of Europe</title>"
       )
     } else if (pathname === "/check-then-blank-app") {
       answer("<h1>Checking</h1><script>setTimeout(() => location.replace('/blank-app'), 3000)</script>", "", 403)
@@ -761,6 +771,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               JSON.stringify(idleWaits)
             )
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_000, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the content of a blank app whose script put a frame into its head before its title, which the page's HTML, parsed again, puts in its body",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}/head-frame-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Its title is no text it draws, so the page first read as empty, and the wait for its content read the
+            // article.
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
           }),
         { timeout: 60_000 * timeScale }
       )
