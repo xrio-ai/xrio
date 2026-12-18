@@ -383,7 +383,8 @@ describe("Playbooks", () => {
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
       const passes = passesOf("Playbooks.forget")
-      const forgetting = yield* Scope.make()
+      // Forked from the case's own scope, so that a failure before its close below closes it too.
+      const forgetting = yield* Scope.fork(yield* Scope.Scope)
       yield* Playbook.layer().pipe(
         Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
         Layer.buildWithScope(forgetting),

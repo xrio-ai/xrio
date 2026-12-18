@@ -180,8 +180,10 @@ const eventually = (
  * (`Storage.retryingOnLock`), which nothing else moves while the test waits
  * on the live clock, so it would wait for ever, where it waits as long as
  * the other's transaction lasts once the test clock goes on as the live one
- * does. On a hosted Windows runner, whose writes take longer, the two checks
- * of one case once met so, and the case waited out its minute.
+ * does. On a hosted Windows runner, whose writes take longer, a case of two
+ * such checks waited out its minute. Its log shows only the wait running out,
+ * so the meeting of the two locks is the likely cause, read from this code and
+ * shown by the case with another Engine's lock below, not one seen there.
  */
 const eventuallyAsTimePasses = (holds: () => boolean, what = "the condition", within = waitLimit) =>
   eventually(holds, what, within, (pausedMs) => TestClock.adjust(Duration.millis(pausedMs)))

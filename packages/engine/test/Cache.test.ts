@@ -261,7 +261,8 @@ describe("Cache", () => {
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
       const passes = passesOf("Cache.removeStale")
-      const cache = yield* Scope.make()
+      // Forked from the case's own scope, so that a failure before its close below closes it too.
+      const cache = yield* Scope.fork(yield* Scope.Scope)
       yield* Cache.layer(directory, { keepCachedForMs: hour }).pipe(
         Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
         Layer.buildWithScope(cache),
