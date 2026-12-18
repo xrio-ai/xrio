@@ -116,13 +116,14 @@ export const firstBackendHeldForMs = 10 * 60_000
  * How long a Search that names no backend waits for the backend it starts
  * on, while that backend's first page is read without a browser, before it
  * asks the Engine's other backend too, when the other would read its first
- * page so (`directPageOf`), a request that takes no Session: a little longer
- * than a Search the Engine's own client answers takes on nearly every one,
- * as measured from the Search's start. A Search answered so asks no other
- * backend; once the first backend's try goes past that page, to a page in a
- * Session or one a browser builds, the other is asked at once, without
- * waiting the rest. Whichever backend first answers with results gives the
- * Search's answer, and the other's try is stopped.
+ * page so (`directPageOf`), a request that takes no Session: long enough
+ * that a Search the first backend's page read so answers asks no other
+ * backend on nearly every such Search, and short beside the time the first
+ * backend's page in a Session takes. Once the first backend's try goes past
+ * its page read without a browser, to a page in a Session or one a browser
+ * builds, the other is asked at once, without waiting the rest. Whichever
+ * backend first answers with results gives the Search's answer, and the
+ * other's try is stopped.
  */
 export const nextBackendAfterMs = 200
 
