@@ -1613,11 +1613,11 @@ describe("awaitNetworkIdle", () => {
       const pinged = { loaderId: "L1", revision: 0, networkIdle: false, navigating: false }
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
-      // With no request for data under way at the first bound, the wait ends there.
+      // With no request for data under way at the first bound, the wait ends there, after one last read's poll.
       const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => false))
-      yield* TestClock.adjust("1 second")
+      yield* TestClock.adjust("1100 millis")
       assert.strictEqual(yield* Fiber.join(waiting), pinged)
-      assert.strictEqual((yield* Monotonic.now) - started, 1_000)
+      assert.strictEqual((yield* Monotonic.now) - started, 1_100)
       // With one sent while the read was held, or a navigation under way, it goes on to the last bound.
       const again = yield* Monotonic.now
       const held = yield* Effect.forkChild(

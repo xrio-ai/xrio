@@ -3272,6 +3272,13 @@ const isIdle = (document: { readonly networkIdle: boolean; readonly navigating: 
   document.networkIdle && !document.navigating
 
 /**
+ * How often `awaitNetworkIdle` reads the page while it waits: often enough
+ * that the page is read within a tenth of a second of its network going
+ * idle, and seldom enough that the reads cost the page nothing noticeable.
+ */
+const idlePollMs = 100
+
+/**
  * When `awaitNetworkIdle` stops waiting on a document that is not idle:
  * `idleBy` once the page is no longer bringing it its data, and `dataBy`, no
  * earlier, however it stands.
@@ -3297,8 +3304,8 @@ export interface IdleBounds {
  * page's document when the wait ends: as last read, should a bound come
  * while a read is under way. A check the browser holds past a command's
  * limit is made again (`HeldRead.untilAnswered`), until the next bound, so
- * that a read the browser holds keeps no wait past `idleBy` once the page
- * is no longer bringing the document its data.
+ * that a read the browser holds keeps no wait more than `idlePollMs` past
+ * `idleBy` once the page is no longer bringing the document its data.
  */
 export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
@@ -3319,14 +3326,24 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   while (true) {
     const now = yield* Monotonic.now
     if (now >= bounds.dataBy) return current
-    if (now >= bounds.idleBy && !(yield* Effect.sync(awaitingData))) return current
-    // When the bounds are weighed again, should the page not read as idle or gone on first.
-    const next = now < bounds.idleBy ? bounds.idleBy : bounds.dataBy
+    // Weighed before the read, so that the read tells whether a page whose last request for data has just stopped
+    // counting is idle, as it then is but for a beacon or a preflight: past `idleBy` with no data under way, the
+    // wait ends after one last read, given a poll's time at most, so that a read the browser holds keeps it no longer.
+    const ending = now >= bounds.idleBy && !(yield* Effect.sync(awaitingData))
+    const next = ending
+      ? Math.min(bounds.dataBy, now + idlePollMs)
+      : now < bounds.idleBy
+      ? bounds.idleBy
+      : bounds.dataBy
     const read = yield* HeldRead.untilAnswered(snapshot()).pipe(Effect.timeoutOption(Duration.millis(next - now)))
-    if (Option.isNone(read)) continue
-    current = read.value
-    if (isIdle(current) || current.loaderId !== shown.loaderId || current.revision !== shown.revision) return current
-    yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(100, next - (yield* Monotonic.now)))))
+    if (Option.isSome(read)) {
+      current = read.value
+      if (isIdle(current) || current.loaderId !== shown.loaderId || current.revision !== shown.revision) {
+        return current
+      }
+    }
+    if (ending) return current
+    yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(idlePollMs, next - (yield* Monotonic.now)))))
   }
 })
 
