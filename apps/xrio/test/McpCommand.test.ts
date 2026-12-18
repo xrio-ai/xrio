@@ -59,10 +59,24 @@ describe("xrio mcp's writing of standard output", () => {
 })
 
 /**
- * How a process of `args`, run by Node, ended within 10 s, its standard
- * output and standard error pipes, each read unless `held` names it, held
- * open and never read, or `closed` names it, whose reading end is closed at
- * once: its exit code, or still running, and its standard error, as read.
+ * How long `ran` gives a process before it says it is still running: on
+ * Windows 35 s, about five times the slowest time a case of one run took in
+ * green runs of main on a hosted runner from 2026-12-15 to 2026-12-18,
+ * 6.9 s, where a slow runner once took a run past the 10 s it had; 10 s
+ * elsewhere. `xrio mcp`'s own end waits at most 2 s for its output before it
+ * ends the process, so a run that takes longer is slow to start, not stuck
+ * at its end.
+ */
+const endLimitMs = process.platform === "win32" ? 35_000 : 10_000
+
+/** The limit of a case that makes `runs` runs of `ran`, each up to `endLimitMs`, with 10 s for the rest. */
+const limitFor = (runs = 1) => ({ timeout: runs * endLimitMs + 10_000 })
+
+/**
+ * How a process of `args`, run by Node, ended within `endLimitMs`, its
+ * standard output and standard error pipes, each read unless `held` names it,
+ * held open and never read, or `closed` names it, whose reading end is closed
+ * at once: its exit code, or still running, and its standard error, as read.
  */
 const ran = (
   args: ReadonlyArray<string>,
@@ -82,7 +96,7 @@ const ran = (
     }
     return Promise.race([
       new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code))),
-      new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
+      new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), endLimitMs))
     ]).then((code) => {
       if (code === "still running") child.kill("SIGKILL")
       return { code, stderr }
@@ -90,7 +104,7 @@ const ran = (
   })
 
 /**
- * How `StuckOutputProcess` ended within 10 s, its standard output, or its
+ * How `StuckOutputProcess` ended within `endLimitMs`, its standard output, or its
  * standard error with `stream` so, a pipe held open and never read, so that
  * its write of a long line waits on it: its exit code, or still running.
  */
@@ -147,7 +161,7 @@ describe("xrio mcp's end", () => {
         assert.strictEqual(refused.code, usageError, refused.stderr)
         assert.include(refused.stderr, `The config file ${printableLine(config)} cannot be used`)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -163,7 +177,7 @@ describe("xrio mcp's end", () => {
         const refused = yield* ran([main, "mcp", "--config", config], { held: "stderr" })
         assert.strictEqual(refused.code, usageError)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -176,7 +190,7 @@ describe("xrio mcp's end", () => {
         const refused = yield* ran([main, "mcp", `--${"\u200B".repeat(20_000)}`], { held: "stderr" })
         assert.strictEqual(refused.code, usageError)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -192,7 +206,7 @@ describe("xrio mcp's end", () => {
         const refused = yield* ran([main, "mcp", "--config", config], { closed: "stderr" })
         assert.strictEqual(refused.code, exitCodes.internal)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live(
@@ -205,7 +219,7 @@ describe("xrio mcp's end", () => {
         assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
         assert.include(said.stderr, "the last line")
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live(
@@ -217,7 +231,7 @@ describe("xrio mcp's end", () => {
         const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
         assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -231,7 +245,7 @@ describe("xrio mcp's end", () => {
         const own = yield* ran([StandardErrorProcess.path], { closed: "stderr" })
         assert.deepStrictEqual([logged.code, own.code], [0, exitCodes.internal])
       }),
-    { timeout: 30_000 }
+    limitFor(2)
   )
 
   it.live(
@@ -243,7 +257,7 @@ describe("xrio mcp's end", () => {
         // TerminateProcess, with the same code.
         assert.strictEqual(yield* stuckExit("stdout"), 0)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -253,7 +267,7 @@ describe("xrio mcp's end", () => {
         // Node writes standard error synchronously too there: routed through a worker, the end still comes.
         assert.strictEqual(yield* stuckExit("stderr"), 0)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live("waits for standard output's pending writes, and gives up on nothing once they are done", () =>

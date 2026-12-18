@@ -152,20 +152,39 @@ const waitLimit = process.platform === "win32" ? 60_000 : 5_000
  * the test once `within` milliseconds have passed since its first look,
  * naming `what` it waited for. It waits by the time, not by a count of looks,
  * since a 5 ms pause takes longer where the system's timers are coarser, as on
- * Windows.
+ * Windows. `between` runs between two looks, after the pause, given the
+ * milliseconds that pause took.
  */
-const eventually = (holds: () => boolean, what = "the condition", within = waitLimit): Effect.Effect<void> =>
+const eventually = (
+  holds: () => boolean,
+  what = "the condition",
+  within = waitLimit,
+  between: (pausedMs: number) => Effect.Effect<void> = () => Effect.void
+): Effect.Effect<void> =>
   Effect.suspend(() => {
     const deadline = Date.now() + within
-    const look: Effect.Effect<void> = Effect.suspend(() =>
-      holds()
-        ? Effect.void
-        : Date.now() >= deadline
-        ? Effect.sync(() => assert.fail(`${what} never held within ${within / 1_000} s`))
-        : Effect.andThen(pause(5), look)
-    )
+    const look: Effect.Effect<void> = Effect.suspend(() => {
+      if (holds()) return Effect.void
+      if (Date.now() >= deadline) return Effect.sync(() => assert.fail(`${what} never held within ${within / 1_000} s`))
+      const pausedAt = Date.now()
+      return pause(5).pipe(Effect.andThen(Effect.suspend(() => between(Date.now() - pausedAt))), Effect.andThen(look))
+    })
     return look
   })
+
+/**
+ * `eventually`, with the test clock moved on, at each look, by the time its
+ * pause took on the live clock: for checks on connections of their own to
+ * one database file, which can meet each other's lock. A statement that
+ * meets another connection's lock sleeps between its tries on the test clock
+ * (`Storage.retryingOnLock`), which nothing else moves while the test waits
+ * on the live clock, so it would wait for ever, where it waits as long as
+ * the other's transaction lasts once the test clock goes on as the live one
+ * does. On a hosted Windows runner, whose writes take longer, the two checks
+ * of one case once met so, and the case waited out its minute.
+ */
+const eventuallyAsTimePasses = (holds: () => boolean, what = "the condition", within = waitLimit) =>
+  eventually(holds, what, within, (pausedMs) => TestClock.adjust(Duration.millis(pausedMs)))
 
 /** A moment on the live clock, for whatever the server or the check would still do, were it to do anything. */
 const settle = pause(100)
@@ -1242,6 +1261,45 @@ describe("ReleaseCheck", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
   })
 
+  it.effect("goes on from another Engine's lock once it is let go, while a test waits with the test clock moving on", () => {
+    const { layer, logged } = warnings()
+    return Effect.gen(function*() {
+      const { ours, release } = yield* lockedByAnother
+      const server = yield* serveReleases(() => [200, json, list])
+      // The test clock, but for a count of the sleeps between a statement's tries that met the lock, of 25 ms or less.
+      const testClock = yield* Clock.Clock
+      let lockSleeps = 0
+      const counting: Clock.Clock = {
+        currentTimeMillisUnsafe: () => testClock.currentTimeMillisUnsafe(),
+        currentTimeMillis: testClock.currentTimeMillis,
+        currentTimeNanosUnsafe: () => testClock.currentTimeNanosUnsafe(),
+        currentTimeNanos: testClock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => testClock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: testClock.monotonicTimeNanos,
+        sleep: (duration) => {
+          if (Duration.isLessThanOrEqualTo(duration, Storage.longestLockRetrySleep)) lockSleeps += 1
+          return testClock.sleep(duration)
+        }
+      }
+      yield* Effect.forkScoped(
+        ReleaseCheck.run({ list: urlOf(`${server.origin}/releases.json`) }, running, "linux-x64").pipe(
+          trusting(),
+          Effect.provide(ours),
+          Effect.provideService(Clock.Clock, counting)
+        )
+      )
+      yield* eventually(() => lockSleeps > 0, "a statement's meeting the lock")
+      yield* release
+      // The sleep it is in, on the test clock, ends only as that clock moves on, of which the test clock warns once
+      // a second has passed on the live clock.
+      yield* settle
+      assert.deepStrictEqual(withoutTestClockWarning(logged), [])
+      yield* eventuallyAsTimePasses(() => withoutTestClockWarning(logged).length === 1)
+      assert.deepStrictEqual(withoutTestClockWarning(logged), [newer])
+      assert.lengthOf(server.received, 1)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layer, NodeServices.layer)))
+  })
+
   // On the live clock, while a newer Engine's migration holds the write lock on the database file.
   it.live("refuses its claim, and sends nothing, when a newer Engine's migration commits while the claim waits for its lock", () => {
     const { layer, logged, reasons } = warnings()
@@ -1766,7 +1824,8 @@ describe("ReleaseCheck", () => {
     return Effect.gen(function*() {
       const other = makeTestKey()
       const directory = yield* newStateDirectory
-      // Each release's Engines on a connection of their own, as Engines of two releases on one state directory.
+      // Each release's Engines on a connection of their own, as Engines of two releases on one state directory, whose
+      // statements can meet each other's lock: so each wait moves the test clock on (`eventuallyAsTimePasses`).
       const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
       // The first day's list names .95, signed by both keys; the next day's, issued later, names .99, signed by the
       // other key alone.
@@ -1780,20 +1839,20 @@ describe("ReleaseCheck", () => {
       yield* Effect.scoped(Effect.gen(function*() {
         // A release that trusts the test key alone reads the first day's list.
         yield* checking(ours, url)
-        yield* eventually(() => logged.length === 1)
+        yield* eventuallyAsTimePasses(() => logged.length === 1)
         // A release that trusts the other key alone, the same day, sends no request: it goes by that list, which
         // its key signed too.
         yield* checking(theirs, url, running, "linux-x64", undefined, [other])
-        yield* eventually(() => logged.length === 2)
+        yield* eventuallyAsTimePasses(() => logged.length === 2)
       }))
       assert.deepStrictEqual(logged, [newer, newer])
       // The next day, the other release reads the list its key alone signed, and goes by it.
       yield* TestClock.adjust(claimApart)
       yield* checking(theirs, url, running, "linux-x64", undefined, [other])
-      yield* eventually(() => logged.length === 3)
+      yield* eventuallyAsTimePasses(() => logged.length === 3)
       // The first release does not read that list, and goes by the one its own key signed.
       yield* checking(ours, url)
-      yield* eventually(() => logged.length === 4)
+      yield* eventuallyAsTimePasses(() => logged.length === 4)
       assert.deepStrictEqual(logged, [newer, newer, theirNewer, newer])
       assert.lengthOf(server.received, 2)
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))

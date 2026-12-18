@@ -33,7 +33,8 @@ import {
   findNewer,
   migrateAsNewer,
   readAsNewer,
-  settledCount
+  settledCount,
+  settledCountAbove
 } from "./NewerEngine.ts"
 import { newStateDirectory } from "./Paths.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
@@ -385,11 +386,9 @@ describe("Playbooks", () => {
       yield* openPlaybooks(counted.storage)
       // Its first look for Sites to forget, as it opens, and then its next a minute on.
       yield* later("1 second")
-      const first = yield* settledCount(counted.statements)
-      assert.isAbove(first, 0)
+      const first = yield* settledCountAbove(counted.statements, 0)
       yield* later("1 minute")
-      const second = yield* settledCount(counted.statements)
-      assert.isAbove(second, first)
+      const second = yield* settledCountAbove(counted.statements, first)
       yield* findNewer(directory, storage)
       yield* later("10 minutes")
       assert.strictEqual(yield* settledCount(counted.statements), second)

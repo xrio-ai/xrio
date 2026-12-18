@@ -119,7 +119,10 @@ const waitReally = (ms: number) => Effect.promise(() => new Promise<void>((resol
 /**
  * The count of `statements` once it has stopped changing: read 50 ms apart
  * on the machine's clock until two reads agree, so that work the test clock
- * woke, which reads the file system as well as the database, has run.
+ * woke, which reads the file system as well as the database, has run. For
+ * work that is to run no statement, as once a newer Engine is found: work
+ * that is to run some may not have begun by the second read
+ * (`settledCountAbove`).
  */
 export const settledCount = (statements: Effect.Effect<number>) =>
   Effect.gen(function*() {
@@ -131,4 +134,30 @@ export const settledCount = (statements: Effect.Effect<number>) =>
       last = now
     }
     return last
+  })
+
+/**
+ * How long `settledCountAbove` waits for work to begin: on a hosted Windows
+ * runner, a Cache's removal had not begun within the 50 ms of `settledCount`'s
+ * first two reads, and that runner once held a test for 54 s, so there it
+ * waits up to a minute.
+ */
+const beginLimit = process.platform === "win32" ? 60_000 : 10_000
+
+/**
+ * The count of `statements` once work the test clock woke has run: once the
+ * count has passed `before`, its count before that work, and then stopped
+ * changing (`settledCount`). Fails the test once `beginLimit` has passed on
+ * the machine's clock with the count still at `before` or below.
+ */
+export const settledCountAbove = (statements: Effect.Effect<number>, before: number, within = beginLimit) =>
+  Effect.gen(function*() {
+    const deadline = Date.now() + within
+    while ((yield* statements) <= before) {
+      if (Date.now() >= deadline) {
+        return assert.fail(`no statement past the first ${before} ran within ${within / 1_000} s`)
+      }
+      yield* waitReally(5)
+    }
+    return yield* settledCount(statements)
   })

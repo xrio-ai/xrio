@@ -32,7 +32,14 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
-import { countingStatements, findNewer, migrateAsNewer, readAsNewer, settledCount } from "./NewerEngine.ts"
+import {
+  countingStatements,
+  findNewer,
+  migrateAsNewer,
+  readAsNewer,
+  settledCount,
+  settledCountAbove
+} from "./NewerEngine.ts"
 import { newStateDirectory, openedStateDirectory } from "./Paths.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
@@ -266,11 +273,9 @@ describe("Cache", () => {
       )
       // Its first removal, as it opens, and then its next an hour on, each counted once it has ended.
       yield* TestClock.adjust(minute)
-      const first = yield* settledCount(counted.statements)
-      assert.isAbove(first, 0)
+      const first = yield* settledCountAbove(counted.statements, 0)
       yield* TestClock.adjust(hour)
-      const second = yield* settledCount(counted.statements)
-      assert.isAbove(second, first)
+      const second = yield* settledCountAbove(counted.statements, first)
       yield* findNewer(directory, storage)
       yield* TestClock.adjust(3 * hour)
       assert.strictEqual(yield* settledCount(counted.statements), second)

@@ -190,17 +190,20 @@ describe("the finder, on a file system whose entries change or answer slowly", (
       Effect.gen(function*() {
         const directory = yield* stateDirectory
         const lock = join(directory, EngineRecord.lockFileName)
+        // findOrStart's wait covers the state directory's open before its look, which a hosted Windows runner
+        // twice took past a wait of 50 ms: 1.5 s, about five times the most the whole case took in a green run
+        // there, 300 ms, below which Vitest lists no case as slow. The lock's check, which starts after the call,
+        // ends past its wait however soon it starts.
+        const wait = Duration.millis(1_500)
         const slowLock = (fs: FileSystem.FileSystem) => ({
-          lstat: (path: string) => path === lock ? Effect.delay(fs.lstat(path), Duration.millis(500)) : fs.lstat(path)
+          lstat: (path: string) =>
+            path === lock ? Effect.delay(fs.lstat(path), Duration.sum(wait, Duration.millis(500))) : fs.lstat(path)
         })
-        const found = yield* onFileSystem(slowLock, Finder.look(directory, Duration.millis(50)))
+        const found = yield* onFileSystem(slowLock, Finder.look(directory, wait))
         assert.deepStrictEqual(found, { _tag: "Unknown" })
         // No Engine holds the state directory, and no look found whether one did before the wait ended.
         const refused = yield* Effect.flip(
-          onFileSystem(
-            slowLock,
-            Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait: Duration.millis(50) })
-          )
+          onFileSystem(slowLock, Finder.findOrStart(directory, { xrio: ["/nonexistent/xrio"], wait }))
         )
         assert.strictEqual(refused._tag, "EngineNotFound")
         assert.include(
@@ -208,7 +211,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           "the wait ended before it could tell whether an Engine holds it"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    10_000
+    30_000
   )
 
   // Found by timing under load, as a test suite's start gives it; shown here by a lock's check made slower than the wait
