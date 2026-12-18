@@ -851,27 +851,27 @@ describe("Content.render, how deep a page is searched for its main content", () 
     }))
 })
 
-describe("Content.render, a listing's page", () => {
-  // The listing's items as Markdown and text give them: each title a link to its item, under the page's heading.
-  const assertListed = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
-    const { markdown = "", text = "" } = rendered
-    assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
-    Pages.listedTitles.forEach((title, index) => {
-      assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
-      assert.include(text, title, label)
-    })
-    for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
-      assert.include(text, shown, label)
-    }
-    // The real picture the fourth item loads lazily, not its placeholder.
-    assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
-    assert.notInclude(markdown, "blank.gif", label)
-    // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
-    for (const left of ["Copyright Tidepools", "Popular", "Sort by", "Buy a boat today", "Folded shipping notes"]) {
-      assert.notInclude(text, left, label)
-    }
+// The listing's items as Markdown and text give them: each title a link to its item, under the page's heading.
+const assertListed = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
+  const { markdown = "", text = "" } = rendered
+  assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
+  Pages.listedTitles.forEach((title, index) => {
+    assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
+    assert.include(text, title, label)
+  })
+  for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
+    assert.include(text, shown, label)
   }
+  // The real picture the fourth item loads lazily, not its placeholder.
+  assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
+  assert.notInclude(markdown, "blank.gif", label)
+  // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
+  for (const left of ["Copyright Tidepools", "Popular", "Sort by", "Buy a boat today", "Folded shipping notes"]) {
+    assert.notInclude(text, left, label)
+  }
+}
 
+describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
       for (const shape of Pages.listingShapes) {

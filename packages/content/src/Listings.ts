@@ -314,7 +314,7 @@ export const pruneToItems = (copy: ListingCopy): void => {
         if (holding.has(child)) pending.push(child)
         else child.remove()
       } else if (!isText(child) || child.data.trim() !== "") {
-        child.remove()
+        element.removeChild(child)
       }
     }
   }
