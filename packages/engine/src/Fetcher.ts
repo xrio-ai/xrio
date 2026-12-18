@@ -3263,9 +3263,10 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
  * of its requests in flight for half a second (`networkIdle`), with no
  * navigation to another document under way (`navigating`), or until the
  * page has gone on to another document, or until `by`; checked at least
- * once. A page that idles as it waits for the answer to a navigation it
- * started, as a script's redirect once its data has come, is waited on until
- * that navigation commits, so that the page it is leaving is not read. The
+ * once. Should a page read as idle while a navigation it started waits for
+ * its answer, as a script's redirect once its data has come does, it is
+ * waited on until that navigation commits, so that the page it is leaving
+ * is not read. The
  * page's document when the wait ends. A check the browser holds past a
  * command's limit is made again (`HeldRead.untilAnswered`), so a caller
  * bounds the wait by `by` itself.
