@@ -475,12 +475,16 @@ const assertCheckShows = (
     languages: pool.presentsPersonas && languages !== undefined ? languages : headerOf(firstPage, "accept-language")
   })
 
-/** Every line `effect` logged, at any level, Debug and Trace included, as its message and annotations written out. */
+/**
+ * Every line `effect` logged, at any level, Debug and Trace included, as its level, message and annotations written
+ * out.
+ */
 const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const logs: Array<string> = []
     const logger = Logger.make((options) => {
       logs.push(JSON.stringify({
+        level: options.logLevel,
         message: String(options.message),
         annotations: options.fiber.getRef(References.CurrentLogAnnotations)
       }))
@@ -1655,6 +1659,28 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.strictEqual(error._tag, "PersonaUnavailable")
         assert.deepStrictEqual(proxy.received, [])
         assert.strictEqual(proxy.accepted(), 0, "no connection reached the stand-in proxy")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "logs, at info, a Session's exit country and what it presents, but not its name, its Exit IP or the proxy's user",
+    () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolWithExits(["US"])
+        const { value: session, logs } = yield* withLogs(pool.fresh())
+        const started = logs
+          .map((line) => JSON.parse(line) as { level: string; message: string; annotations: Record<string, unknown> })
+          .filter((line) => line.message === "A Session started")
+        assert.lengthOf(started, 1)
+        assert.strictEqual(started[0]?.level, "Info")
+        assert.deepStrictEqual(started[0]?.annotations, {
+          exitCountry: "US",
+          os: session.os,
+          device: session.personaId ?? "the machine"
+        })
+        // The Session's name is the proxy session in its user name.
+        const line = JSON.stringify(started[0])
+        for (const secret of [session.id, "8.8.8.8", "user-country", "secret"]) assert.notInclude(line, secret)
       })
   )
 
