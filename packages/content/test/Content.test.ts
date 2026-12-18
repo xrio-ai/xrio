@@ -1078,7 +1078,7 @@ describe("Content.render, a main content that is not what the page shows", () =>
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         for (const format of ["markdown", "text"] as const) {
           assert.include(rendered.value[format], "the loons came back", `${mode} ${format}`)
-          assert.notInclude(rendered.value[format], "Menu icon", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Share icon", `${mode} ${format}`)
           assert.notInclude(rendered.value[format], "boathouse at dusk", `${mode} ${format}`)
         }
       }
