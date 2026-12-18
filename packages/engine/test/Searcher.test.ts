@@ -4295,16 +4295,19 @@ const searcherRacing = (
  * the moment it was asked on the test's clock.
  */
 const clientStandIn = (
-  answer: (backend: SearchBackendName) => Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>
+  answer: (
+    backend: SearchBackendName,
+    ask: PageClient.PageAsk
+  ) => Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>
 ) => {
   const asked: Array<readonly [SearchBackendName, number]> = []
   const direct: Searcher.DirectPages = {
-    read: (url) =>
+    read: (url, ask) =>
       Effect.gen(function*() {
         const backend = SearchBackendName.literals.find((each) => clientHostOf(each) === new URL(url).hostname) ??
           assert.fail(`no backend's page is read without a browser at ${url}`)
         asked.push([backend, yield* Monotonic.now])
-        return yield* answer(backend)
+        return yield* answer(backend, ask)
       }),
     exit: exitIn(undefined),
     rates: {}
@@ -4316,16 +4319,24 @@ const clientStandIn = (
 const clientRead = (backend: SearchBackendName): Effect.Effect<PageClient.ClientPage> =>
   Effect.succeed({ html: clientPageOf(backend).body, status: 200, connection: "1", bytes: 1_000 })
 
-/** The client's request refused by the site with 403, once `dispatched`, or never sent, as one kept waiting. */
-const refusedClient = (dispatched: boolean) =>
-  Effect.fail(
-    new PageClient.PageClientFailed({
-      reason: dispatched ? "the site answered 403" : "its Site's limits gave it no turn",
-      unanswered: false,
-      dispatched,
-      ...(dispatched ? { status: 403 } : {}),
-      bytes: 0
-    })
+/**
+ * The client's request, asked as `ask` says, refused by the site with 403
+ * once `dispatched`, or never sent, as one kept waiting.
+ */
+const refusedClient = (dispatched: boolean, ask?: PageClient.PageAsk) =>
+  Effect.andThen(
+    Effect.sync(() => {
+      if (dispatched) ask?.onSent?.()
+    }),
+    Effect.fail(
+      new PageClient.PageClientFailed({
+        reason: dispatched ? "the site answered 403" : "its Site's limits gave it no turn",
+        unanswered: false,
+        dispatched,
+        ...(dispatched ? { status: 403 } : {}),
+        bytes: 0
+      })
+    )
   )
 
 describe("A Search that names no backend, asking the Engine's other backend beside the first", () => {
@@ -4375,7 +4386,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("asks the other backend at once when the first's page read without a browser falls short, without the wait", () =>
     Effect.gen(function*() {
       // The test's clock, which nothing moves: the first's site refuses its client, and the other's reads.
-      const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(true) : clientRead(next))
+      const { asked, direct } = clientStandIn((backend, ask) =>
+        backend === first ? refusedClient(true, ask) : clientRead(next)
+      )
       // The first backend's page in a Session never comes.
       const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
@@ -4404,7 +4417,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // The first's client is refused, and its pages in a Session and a browser cannot be loaded, an error the other
       // backend is not tried for; the other's client answers a moment later.
       const ending = (other: Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>) => {
-        const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(true) : other)
+        const { asked, direct } = clientStandIn((backend, ask) => backend === first ? refusedClient(true, ask) : other)
         const searcher = searcherOver(() => Effect.fail(failed), undefined, undefined, undefined, direct)
         return Effect.map(
           Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))),
@@ -4433,6 +4446,39 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         asked.map(([backend]) => backend),
         Array.from({ length: Searcher.firstBackendHeldAfter + 1 }, () => [first, next]).flat()
       )
+    }))
+
+  it.effect("starts Searches on the other backend after two in a row it answered while the first's sent request went unanswered", () =>
+    Effect.gen(function*() {
+      // The first's client sends its request, which its site never answers; the other's client reads.
+      const { asked, direct } = clientStandIn((backend, ask) =>
+        backend === first
+          ? Effect.andThen(Effect.sync(() => ask.onSent?.()), Effect.never)
+          : clientRead(next)
+      )
+      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, direct)
+      for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
+        const searching = yield* Effect.forkChild(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
+        yield* TestClock.adjust(Searcher.nextBackendAfterMs)
+        assert.strictEqual((yield* Fiber.join(searching)).meta.backend, next)
+      }
+      // Two Searches started on the first; the third on the other, whose client answered at once.
+      assert.deepStrictEqual(asked.map(([backend]) => backend), [first, next, first, next, next])
+    }))
+
+  it.effect("ends with the Engine's own error at once, though the other backend's client is still reading, and holds nothing", () =>
+    Effect.gen(function*() {
+      const engineFailed = new Internal({ message: "The Engine's browser stopped" })
+      // The first's client is refused, and its page in a Session ends with the Engine's own error; the other's client
+      // never answers.
+      const { direct } = clientStandIn((backend, ask) => backend === first ? refusedClient(true, ask) : Effect.never)
+      const searcher = yield* Searcher.make(() => Effect.fail(engineFailed), undefined, undefined, undefined, direct)
+      for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
+        assert.deepStrictEqual(
+          yield* Effect.flip(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))),
+          engineFailed
+        )
+      }
     }))
 
   it.live("asks the other backend's page in a browser only once the first has fallen, and its client once", () =>

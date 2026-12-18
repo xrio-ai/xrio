@@ -237,7 +237,7 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's first results page is read without a browser, it is also asked for beside the first, and the first backend to answer with results answers; the answer's meta.backend names the one that answered"
     )
   ),
   /**
@@ -414,9 +414,14 @@ export const SearchMeta = Schema.Struct({
   ),
   /**
    * What the Search cost, as a Fetch's `cost` counts it, over every
-   * attempt of every results page, on each backend it tried.
+   * attempt of every results page, on each backend it tried, that had ended
+   * when it answered: one stopped as another backend answered counts
+   * nothing.
    */
-  cost: described(Cost, "What the Search cost, every attempt on every backend it tried counted")
+  cost: described(
+    Cost,
+    "What the Search cost, every attempt on every backend it tried counted that had ended when it answered"
+  )
 })
 export type SearchMeta = typeof SearchMeta.Type
 
