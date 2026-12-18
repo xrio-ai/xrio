@@ -128,46 +128,30 @@ const isUnseen = (node: Node, behindModal: ReadonlySet<Element> = noElements): b
     (node.localName === "dialog" && !node.hasAttribute("open"))
   )
 
-// Marks what each closed `<details>` folds in the copy Readability reads:
-// every element it folds, each of its children but the `<summary>` with all
-// inside it, and, in a `<span>` with this mark, each text that it or a
-// `<div>` it folds holds itself. Readability can turn the details into a
-// `<div>`, when it keeps them beside the element it builds the main content
-// around (`_grabArticle` in Readability.js), or build the content around a
-// block inside them, leaving them out. It carries attributes over when it
-// changes a tag (`_setNodeTag`), and, when its pick is shorter than its
-// threshold of characters, reads the page again from what linkedom wrote of
-// it before its first try; so the marks, unlike the details, reach the
-// content, where `isFolded` still finds them. It also puts the text a `<div>`
-// holds itself in a new paragraph, and can then drop the `<div>`, which is
-// why such text gets a `<span>` of its own, which it moves with the text. A
-// text inside any other element keeps its element's mark, and gets no
-// `<span>`: the Markdown converter drops the space before an element such as
-// `<tt>` that holds one. The content keeps the marks: Markdown and text write
-// no attribute of a `<div>`, a paragraph or a `<span>`.
-const foldedMark = "data-xrio-folded"
-
 /**
  * Whether a node is what a closed `<details>` keeps folded: any of its
  * children but its `<summary>`, which a browser shows alone until the
- * details are opened; or an element `markFolded` marked as folded, wherever
- * Readability has put it since.
+ * details are opened.
  */
 const isFolded = (node: Node): boolean => {
-  if (isElement(node) && node.hasAttribute(foldedMark)) return true
   const parent = node.parentElement
   return parent !== null && parent.localName === "details" && !parent.hasAttribute("open") &&
     !(isElement(node) && node.localName === "summary")
 }
 
-/** Marks what each closed `<details>` in `document` folds (`isFolded`), as `foldedMark` says. */
-const markFolded = (document: Document): void => {
+/**
+ * Removes what each closed `<details>` in `document` folds (`isFolded`),
+ * leaving its `<summary>`, for a search of the main content that must find
+ * only what a reader sees. Readability can rewrite the details and what they
+ * fold, turning them into a `<div>` or building the content around a block
+ * inside them, and the folded text is then no longer under a closed
+ * `<details>`.
+ */
+export const removeFolded = (document: Document): void => {
   for (const details of document.querySelectorAll("details:not([open])")) {
-    const folded = childrenOf(details).filter((child) => !(isElement(child) && child.localName === "summary"))
-    const elements = folded.filter(isElement).flatMap((child) => [child, ...child.querySelectorAll("*")])
-    for (const element of elements) element.setAttribute(foldedMark, "")
-    const ownTexts = elements.filter((element) => element.localName === "div").flatMap((div) => childrenOf(div))
-    markTexts(document, [...folded, ...ownTexts], foldedMark)
+    for (const child of childrenOf(details)) {
+      if (isFolded(child)) child.remove()
+    }
   }
 }
 
@@ -300,10 +284,11 @@ const isShownElement = (element: Element): boolean => {
  * while a reader still sees it behind the dialog. Text is measured as
  * `partLengthOf` measures it, so that a `<noscript>`, which a browser that
  * ran the page's scripts does not show, as a notice to turn on JavaScript,
- * does not count as content the page shows beside the dialog. A page that shows its
- * content beside the dialog hid nothing of it so, and what it marks
- * `aria-hidden="true"` there, as an icon's label or a slide out of view in
- * an article, stays unseen, as do such elements inside the page found.
+ * does not count as content the page shows beside the dialog. A page that
+ * shows its content beside the dialog hid nothing of it so, and what it
+ * marks `aria-hidden="true"` there, as an icon's label or a slide out of
+ * view in an article, stays unseen, as do such elements inside the page
+ * found.
  * Empty when there is no such page.
  */
 export const behindModalOf = (document: Document): ReadonlySet<Element> => {
@@ -826,10 +811,7 @@ const removeTextareas = (document: Document): void => {
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
- * (`outsideMain`); the marks are gone from the content returned. What each
- * closed `<details>` folds is marked too, and keeps its marks there, as
- * `foldedMark` says (`markFolded`), so that it stays unseen to
- * `shownTextsUnder`.
+ * (`outsideMain`); the marks are gone from the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -847,7 +829,6 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
-  markFolded(document)
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)

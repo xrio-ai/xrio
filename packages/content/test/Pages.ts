@@ -556,18 +556,6 @@ const lakeNotes = [
 ]
 
 /**
- * A long article, whose last section is a note folded in a closed `<details>`,
- * a paragraph that names a setting in `<tt>` after a space.
- */
-export const articleWithFoldedNote = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
-<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/maps">Maps</a></nav>
-<article><h1>Field notes from the lake</h1>
-${Array.from({ length: 4 }, () => lakeNotes).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
-<details><summary>About the readings</summary><p>Each reading is logged with the station setting <tt>inlet-depth</tt>, in meters below the surface.</p></details>
-</article>
-</body></html>`
-
-/**
  * A long article a reader sees whole, under a modal consent notice,
  * `aria-modal="true"`, longer still, with nothing marked
  * `aria-hidden="true"` behind it.

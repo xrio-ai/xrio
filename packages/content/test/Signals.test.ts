@@ -839,7 +839,9 @@ describe("Content.inspect", () => {
           `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>`,
           // Its text alone in a `<div>`, which Readability puts in a new paragraph of its own.
           "<div>Click the button below to continue.</div><div><p>Your order number is on the receipt.</p>" +
-          "<p>Enter your billing address, then check the total.</p></div>"
+          "<p>Enter your billing address, then check the total.</p></div>",
+          // After line breaks, which Readability turns into a new paragraph that it moves the text into.
+          "<p><br><br>Click the button below to continue.</p>"
         ]
       ) {
         for (const mode of ["headless", "http"] as const) {
