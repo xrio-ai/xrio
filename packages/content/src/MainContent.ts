@@ -128,15 +128,27 @@ const isUnseen = (node: Node, behindModal: ReadonlySet<Element> = noElements): b
     (node.localName === "dialog" && !node.hasAttribute("open"))
   )
 
+// Marks each closed `<details>` in the copy Readability reads, which can turn
+// one into a `<div>` when it keeps it beside the element it builds the main
+// content around (`_grabArticle` in Readability.js). It carries attributes
+// over when it changes a tag (`_setNodeTag`), and reads the page again from
+// what linkedom writes, so the mark, unlike the element itself, reaches the
+// content, where `isFolded` still finds what the details fold. The content
+// keeps it: Markdown and text write no attribute of a `<div>`.
+const closedDetailsMark = "data-xrio-closed-details"
+
+/** Whether an element is a closed `<details>`, or one `mainContentOf` marked so before Readability renamed it. */
+const isClosedDetails = (element: Element): boolean =>
+  (element.localName === "details" && !element.hasAttribute("open")) || element.hasAttribute(closedDetailsMark)
+
 /**
- * Whether a node is what a closed `<details>` keeps folded: any of its
- * children but its `<summary>`, which a browser shows alone until the
- * details are opened.
+ * Whether a node is what a closed `<details>` keeps folded
+ * (`isClosedDetails`): any of its children but its `<summary>`, which a
+ * browser shows alone until the details are opened.
  */
 const isFolded = (node: Node): boolean => {
   const parent = node.parentElement
-  return parent !== null && parent.localName === "details" && !parent.hasAttribute("open") &&
-    !(isElement(node) && node.localName === "summary")
+  return parent !== null && isClosedDetails(parent) && !(isElement(node) && node.localName === "summary")
 }
 
 /**
@@ -164,6 +176,23 @@ export const shownTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> 
  * what a reader does not see (`isHidden`), as `shownTextLengthOf` counts them.
  */
 export const shownTextsUnder = (root: Node): Array<Text> => descendantsOf(root, (node) => isHidden(node)).filter(isText)
+
+/** Whether a node is a `<noscript>`. */
+const isNoscript = (node: Node): boolean => isElement(node) && node.localName === "noscript"
+
+/**
+ * How long the text under `root` that a reader sees is, as
+ * `shownTextLengthOf` reads it, given `behindModal`, leaving out what a
+ * `<noscript>` holds: in a page whose scripts ran, a browser shows none of
+ * it, though Readability's copy keeps it for the images it recovers; in one
+ * whose scripts did not run, every `<noscript>` but those holding a single
+ * image has been unwrapped by then (`mainContentOf`).
+ */
+const partLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements): number =>
+  descendantsOf(root, (node) => isHidden(node, behindModal) || isNoscript(node)).reduce(
+    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
+    0
+  )
 
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
@@ -248,7 +277,10 @@ const isShownElement = (element: Element): boolean => {
  * dialogs' and its frame's (`isFrame`), the menus and footer it shows on
  * every page. A page hides what lies behind a modal dialog from screen
  * readers so, whole or in parts, as a sign-up prompt over a profile does,
- * while a reader still sees it behind the dialog. A page that shows its
+ * while a reader still sees it behind the dialog. Text is measured as
+ * `partLengthOf` measures it, so that a `<noscript>`, which a browser that
+ * ran the page's scripts does not show, as a notice to turn on JavaScript,
+ * does not count as content the page shows beside the dialog. A page that shows its
  * content beside the dialog hid nothing of it so, and what it marks
  * `aria-hidden="true"` there, as an icon's label or a slide out of view in
  * an article, stays unseen, as do such elements inside the page found.
@@ -272,14 +304,14 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   })
   const behind: ReadonlySet<Element> = new Set(candidates)
   const body = document.querySelector("body") ?? document.documentElement
-  const hiddenLength = shownTextLengthOf(body, behind) - shownTextLengthOf(body)
+  const hiddenLength = partLengthOf(body, behind) - partLengthOf(body)
   const frames = elements.filter((element) =>
     isFrame(element) && !hasAncestor(element, isFrame) && isShownElement(element) &&
     !modals.some((modal) => modal.contains(element))
   )
   const rest = [...modals, ...frames].reduce(
-    (length, part) => length - shownTextLengthOf(part),
-    shownTextLengthOf(body)
+    (length, part) => length - partLengthOf(part),
+    partLengthOf(body)
   )
   return hiddenLength > rest ? behind : noElements
 }
@@ -321,23 +353,6 @@ const textMarks = [dialogTextMark, footerTextMark, outsideMainTextMark, frameTex
 /** Whether an element is a `<span>` that `markTexts` wrapped a text in. */
 const isTextMark = (element: Element | null): element is Element =>
   element !== null && textMarks.some((mark) => element.hasAttribute(mark))
-
-/** Whether a node is a `<noscript>`. */
-const isNoscript = (node: Node): boolean => isElement(node) && node.localName === "noscript"
-
-/**
- * How long the text under `root` that a reader sees is, as
- * `shownTextLengthOf` reads it, leaving out what a `<noscript>` holds: in a
- * page whose scripts ran, a browser shows none of it, though Readability's
- * copy keeps it for the images it recovers; in one whose scripts did not
- * run, every `<noscript>` but those holding a single image has been
- * unwrapped by then (`mainContentOf`).
- */
-const partLengthOf = (root: Node): number =>
-  descendantsOf(root, (node) => isHidden(node) || isNoscript(node)).reduce(
-    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
-    0
-  )
 
 /**
  * Whether `element` shows less than half of the text the page shows,
@@ -791,7 +806,9 @@ const removeTextareas = (document: Document): void => {
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
- * (`outsideMain`); the marks are gone from the content returned.
+ * (`outsideMain`); the marks are gone from the content returned. Each closed
+ * `<details>` is marked too, and keeps its mark there, as `closedDetailsMark`
+ * says, so that what it folds stays unseen to `shownTextsUnder`.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -809,6 +826,7 @@ export const mainContentOf = (
   putTitleAloneInHead(document)
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
+  for (const details of document.querySelectorAll("details:not([open])")) details.setAttribute(closedDetailsMark, "")
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)

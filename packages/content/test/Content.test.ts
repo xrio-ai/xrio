@@ -1256,6 +1256,20 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads the page behind a modal dialog beside a <noscript> that a browser running scripts does not show", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(
+        render(Pages.profileBehindSignUpWithNoscript, ["markdown", "text"], { mode: "headless" })
+      )
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        for (const expected of ["Amateur astronomer", "rings stayed sharp", "dark dot gone in less than a second"]) {
+          assert.include(rendered.value[format], expected, format)
+        }
+        assert.notInclude(rendered.value[format], "Turn on JavaScript", format)
+      }
+    }))
+
   it.effect("counts what a page marks aria-hidden behind a modal dialog in what it shows, reading a sliver whole", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

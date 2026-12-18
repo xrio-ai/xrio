@@ -876,6 +876,11 @@ const germanVerb = "(?:klicken|tippen|drücken)"
 const frenchVerb = "(?:cliquez|cliquer|appuyez|appuyer|touchez|toucher)"
 const spanishOrPortugueseVerb = "(?:haga clic|haz clic|clique|pulse|presione|toque)"
 const italianVerb = "(?:fai clic|fare clic|clicca)"
+// A comma or none, with a space before it or not: `statedTextOf` joins text
+// nodes with a space, so a phrase whose words end in markup before its
+// comma, as "<strong>To continue</strong>, please click", reads "to
+// continue , please click".
+const comma = "(?: ?,)?"
 
 // What a notice says when it asks its visitor to click, tap or press a button
 // to continue, in the words such notices use, in lower case: in English, and
@@ -887,18 +892,18 @@ const italianVerb = "(?:fai clic|fare clic|clicca)"
 const continuePhrases = new RegExp(
   [
     `${englishVerb}${wordEnd}${sameSentence}${wordStart}to (?:continue|proceed|go on)`,
-    `to (?:continue|proceed),? (?:please )?${englishVerb}`,
+    `to (?:continue|proceed)${comma} (?:please )?${englishVerb}`,
     "continue shopping",
     `${germanVerb}${wordEnd}${sameSentence}${wordStart}um fortzufahren`,
-    `um fortzufahren,? ${germanVerb}`,
+    `um fortzufahren${comma} ${germanVerb}`,
     `(?:klicken|tippen) sie (?:bitte )?auf ["„“]?weiter`,
     "weiter einkaufen",
     `${frenchVerb}${wordEnd}${sameSentence}${wordStart}pour continuer`,
-    `pour continuer,? (?:veuillez )?${frenchVerb}`,
+    `pour continuer${comma} (?:veuillez )?${frenchVerb}`,
     `cliquez sur ["«“]? ?continuer`,
     "continuer (?:mes|vos) achats",
     `${spanishOrPortugueseVerb}${wordEnd}${sameSentence}${wordStart}para continuar`,
-    `para continuar,? (?:por favor,? )?${spanishOrPortugueseVerb}`,
+    `para continuar${comma} (?:por favor${comma} )?${spanishOrPortugueseVerb}`,
     "(?:seguir|continuar) comprando",
     `${italianVerb}${wordEnd}${sameSentence}${wordStart}per continuare`,
     "continua (?:lo )?shopping"

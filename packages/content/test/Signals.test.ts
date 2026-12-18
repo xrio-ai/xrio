@@ -807,6 +807,37 @@ describe("Content.inspect", () => {
       assert.isFalse((yield* inspect(folded)).asksToContinue)
     }))
 
+  it.effect("reads a request to continue whose first words end in markup before its comma", () =>
+    Effect.gen(function*() {
+      for (
+        const [notice, button] of [
+          ["<strong>To continue</strong>, please click Next.", "Next"],
+          ["<span>To continue</span>, please click Next.", "Next"],
+          [`<a href="/help">To proceed</a>, click the button below.`, "OK"],
+          ["<b>Um fortzufahren</b>, klicken Sie auf die Schaltfl\u00e4che.", "Weiter"],
+          ["<em>Pour continuer</em>, veuillez cliquer sur le bouton.", "Continuer"],
+          ["<strong>Para continuar</strong>, <em>por favor</em>, haga clic en el bot\u00f3n.", "Continuar"]
+        ] as const
+      ) {
+        for (const mode of ["headless", "http"] as const) {
+          assert.isTrue((yield* inspect(Pages.continueNotice(notice, button), mode)).asksToContinue, `${mode}: ${notice}`)
+        }
+      }
+    }))
+
+  it.effect("reads no request to continue on a help page whose request is folded in a closed <details>", () =>
+    Effect.gen(function*() {
+      const helpPage = (details: string) =>
+        `<!DOCTYPE html><html><head><title>Store help</title></head><body><main><h1>Order help</h1>${details}` +
+        `<summary>Paying by card</summary><p>Click the button below to continue.</p></details>` +
+        `<button>Contact us</button></main></body></html>`
+      for (const mode of ["headless", "http"] as const) {
+        assert.isFalse((yield* inspect(helpPage("<details>"), mode)).asksToContinue, `closed, ${mode}`)
+        // Opened, the details show the request, and the page asks for it.
+        assert.isTrue((yield* inspect(helpPage("<details open>"), mode)).asksToContinue, `open, ${mode}`)
+      }
+    }))
+
   it.effect.prop(
     "reads a request to click a button to continue in any letter case and in common languages, and never a link to read on",
     [

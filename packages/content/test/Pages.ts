@@ -504,6 +504,23 @@ ${
 <div role="dialog" aria-modal="true"><h2>Join Long Bench</h2><p>Sign up for early sales.</p><button>Sign up</button></div>
 </body></html>`
 
+/**
+ * The profile behind its sign-up dialog, with a blurb shown under the menu
+ * and a `<noscript>` that asks the reader to turn on JavaScript, longer than
+ * the profile once the menu and the blurb are added to it. A browser that
+ * ran the page's scripts shows none of the `<noscript>`.
+ */
+export const profileBehindSignUpWithNoscript = profileBehindSignUp(true).replace(
+  `<div aria-hidden="true"><main>`,
+  `<div class="blurb"><p>Starboard is where amateur astronomers share what they see: nights out with a telescope, ` +
+    `photographs stacked from hundreds of frames, notes on eyepieces and mounts, and the dates of star parties near ` +
+    `them. Clubs post their meetings here, libraries list the telescopes they lend, and members trade the parts ` +
+    `they no longer need. Follow the people you know to see their nights out, and the clubs near you for their ` +
+    `meetings. Every profile shows its owner's posts, newest first, with the replies under each one.</p></div>
+<noscript><p>${"Turn on JavaScript to use Starboard. ".repeat(5)}</p></noscript>
+<div aria-hidden="true"><main>`
+)
+
 /** The profile with its background and its sign-up dialog side by side inside the page's `<main>`. */
 export const profileBehindSignUpInMain = profileBehindSignUp(true)
   .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
