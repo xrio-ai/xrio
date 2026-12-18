@@ -2405,13 +2405,6 @@ const watchDocument = (page: Page) =>
          * holds it no longer, where Chrome counts either in flight for good.
          */
         networkIdle: reached.lifecycle.has("load") && (count?.idle(now) ?? true),
-        /**
-         * Whether no request of the document's but a beacon or a preflight
-         * has counted in flight for half a second, as `networkIdle` counts
-         * them: none of the requests an app draws its data from is under way,
-         * nor about to be followed by the next of a chain of them.
-         */
-        dataIdle: count?.dataIdle(now) ?? true,
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another
@@ -2433,6 +2426,20 @@ const watchDocument = (page: Page) =>
       }
     })
     return Object.assign(snapshot, {
+      /**
+       * Whether the page may still be bringing the document `loaderId` its
+       * data, as the page's network and frame have reported so far, at once
+       * and with no command, so that a caller can tell while the browser
+       * holds a read: a request of the document's, but a beacon or a
+       * preflight, counted in flight in the last half second, as a
+       * snapshot's `networkIdle` counts them, since the next of a chain of
+       * them follows the one before at once; or a navigation the page asked
+       * for under way, which takes it to the document it is going to.
+       */
+      awaitingData: (loaderId: Network.LoaderId): boolean => {
+        const count = counts.get(loaderId)
+        return navigating || (count !== undefined && !count.dataIdle(monotonicMs()))
+      },
       /**
        * Fails with `PageCrashed` once the page's renderer has crashed, and
        * never succeeds: a read the page's renderer would answer can race it,

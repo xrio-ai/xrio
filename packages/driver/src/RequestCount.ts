@@ -19,9 +19,10 @@
  *
  * Its limit: a body whose data comes, or pauses, over `silentMs` after its
  * response or its last data stops counting meanwhile, so the network can
- * read as idle before that data lands. Bodies a page reads were not seen to
- * pause so, and counting from a body's first data instead would keep
- * counting the bodies a page never reads, whose data may never be reported.
+ * read as idle before that data lands. Of the responses seen to finish,
+ * none had its first data come over `silentMs` after its headers; and
+ * counting from a body's first data instead would keep counting the bodies
+ * a page never reads, whose data may never be reported.
  *
  * Times are milliseconds on a monotonic clock, given by the caller with each
  * event and each question, so that the count itself reads no clock.
