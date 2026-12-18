@@ -42,6 +42,14 @@ export interface MainContent {
   readonly outsideMain: boolean
 }
 
+/**
+ * Why `main` is not the page's content, as Markdown and text read it, which
+ * then give the whole page: its text is mostly a dialog's, the page's
+ * footer's, or outside the main region the page marks. None when it is.
+ */
+export const notContentBecause = (main: MainContent): "dialog" | "footer" | "outsideMain" | undefined =>
+  main.fromDialog ? "dialog" : main.fromFooter ? "footer" : main.outsideMain ? "outsideMain" : undefined
+
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
 // carries attributes over when it changes a tag (`_setNodeTag` in
 // Readability.js), so the mark finds them again exactly.
@@ -128,6 +136,12 @@ export const shownTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> 
     0
   )
 
+/**
+ * The text nodes under `root` that a reader sees, in document order, outside
+ * what a reader does not see (`isHidden`), as `shownTextLengthOf` counts them.
+ */
+export const shownTextsUnder = (root: Node): Array<Text> => descendantsOf(root, (node) => isHidden(node)).filter(isText)
+
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
 /**
@@ -189,7 +203,7 @@ const frameTags: ReadonlySet<string> = new Set(["nav", "header", "footer", "asid
 const frameRoles: ReadonlySet<string> = new Set(["navigation", "banner", "contentinfo", "complementary"])
 
 /** Whether an element is part of the page's frame: a `<nav>`, `<header>`, `<footer>` or `<aside>`, or one with such a role. */
-const isFrame = (element: Element): boolean => frameTags.has(element.localName) || hasRoleIn(element, frameRoles)
+export const isFrame = (element: Element): boolean => frameTags.has(element.localName) || hasRoleIn(element, frameRoles)
 
 /** Whether a reader sees an element: neither it nor an element around it is hidden (`isHidden`). */
 const isShownElement = (element: Element): boolean => {

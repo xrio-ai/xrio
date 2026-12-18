@@ -313,6 +313,18 @@ const sentToSignIn = (attempt: Loaded): boolean => {
 }
 
 /**
+ * Whether the page is a notice the site sent its visitor to in place of the
+ * page asked for, that asks it to click a button to continue there: the site
+ * led the page asked for to it (`ledOnFrom`), to another place (`placeOf`),
+ * and its main content is a short notice that asks so
+ * (`PageSignals.asksToContinue`).
+ */
+const sentToContinue = (attempt: Loaded): boolean => {
+  const from = ledOnFrom(attempt)
+  return from !== undefined && placeOf(attempt.url) !== placeOf(from) && attempt.signals.asksToContinue
+}
+
+/**
  * The check a site sent its visitor to as a bot, when the page is one: the
  * site led the page asked for to it (`ledOnFrom`); the name of a parameter of
  * its address that the address asked for had none of (`newNamesOf`) names a
@@ -566,6 +578,42 @@ const blockOf = (attempt: Loaded): Verdict => {
  * not read so, while a frame whose own address the site led on to its
  * sign-in page is.
  *
+ * A page that is no block by the rules above, but a notice the site sent its
+ * visitor to in place of the page asked for, that asks it to click a button
+ * to continue, is `blocked` too, whatever its status, so that the Retry Rules
+ * try another Session, which the site may serve the page: a site may stop a
+ * visitor it doubts on such a notice, among its full menus and footer, as it
+ * may send one to sign in. Xrio clicks nothing on it. It is an HTML page the
+ * site led the page asked for to, before any input of the caller's, at
+ * another place than the one asked for, compared as for a sign-in page
+ * above; and its main content, as Markdown and text find it before they
+ * give the whole page for a sliver of it, shows fewer than 300 characters
+ * and asks its visitor to click, tap or press a button to continue, in the
+ * words such notices use, in English and common translations, as "To
+ * continue, please click the button below", "Continue shopping", "Klicken
+ * Sie auf Weiter" or "点击继续", in a sentence that asks for nothing else, as
+ * to hold the button down, to read on or to open a link or an email; and the
+ * page offers a button to press, outside its header, menus and footer and
+ * outside any form with a field to type in, as a search box
+ * (`PageSignals.asksToContinue`). The page's menus and footer are not read
+ * for the request, however many links they hold. A page the site did not
+ * lead on to another place stays the site's own, as a short product page
+ * that links on with "Continue reading", or such a notice the site only
+ * moves to its secure or canonical address or gives a query; so does a step
+ * of a checkout the site leads on to whose content runs past 300
+ * characters, however it asks to continue, a page that asks its visitor to
+ * follow a link rather than press a button, and one that asks to click for
+ * another end, as "To download your invoice, click the button below". A
+ * challenge that asks its visitor to hold a button down in words the request
+ * does not set aside, as "Long-press the button to continue", is read as
+ * `blocked` by this rule when no rule above reads it, which is a block of
+ * its visitor either way. Its limits: a site's own
+ * short page that the site leads on to and that asks so, as an empty basket
+ * that offers "Continue shopping", is read as a block too; and a notice that
+ * asks in other words or another language, or whose main content shows more
+ * than that, is not, nor one whose main content is not found, as on a page
+ * too large to search.
+ *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no
  * `<form>`, and says an error happened, in its title or text no element with
@@ -595,7 +643,7 @@ export const judge = (attempt: Attempt): Verdict => {
   const check = botCheckSentTo(attempt)
   if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
-  if (sentToSignIn(attempt)) return "blocked"
+  if (sentToSignIn(attempt) || sentToContinue(attempt)) return "blocked"
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0 && !attempt.signals.playsMedia) return "empty"
   return "ok"

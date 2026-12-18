@@ -799,3 +799,75 @@ export const productsUnderBareNotice = `<!DOCTYPE html><html><head><title>Harbor
 <div class="consent" style="position: fixed; bottom: 0; z-index: 1000">
 ${[...privacyNotice, ...cookieDetails].join(" ")} <button>Accept all</button></div>
 </body></html>`
+
+// A shop's frame around every page: its skip link, its search box with a long list of departments, its account
+// links, its menu of categories, and a footer of many links.
+const shopHeader = `<header id="masthead">
+<a href="#content">Skip to main content</a>
+<a href="/" id="logo">Harbor Goods</a> <a href="/location">Delivering to Springfield 12345. Update location</a>
+<form id="search" action="/search"><select name="department">${
+  Array.from({ length: 40 }, (_, index) => `<option value="d${index}">Department number ${index}</option>`).join("")
+}</select><input name="q"><button>Go</button></form>
+<a href="/account">Hello, sign in. Account and lists</a> <a href="/orders">Returns and orders</a> <a href="/cart">Cart</a>
+<div id="categories"><ul>${
+  Array.from({ length: 25 }, (_, index) => `<li><a href="/category/${index}">Category ${index}</a></li>`).join("")
+}</ul></div>
+</header>`
+const shopFooter = `<div id="footer" role="contentinfo"><a href="#masthead">Back to top</a><ul>${
+  Array.from({ length: 40 }, (_, index) => `<li><a href="/help/${index}">Help topic number ${index}</a></li>`).join("")
+}</ul><p>Harbor Goods, since 1996.</p></div>`
+
+/**
+ * A shop's page whose content is `content`, among the shop's full menus,
+ * search box and footer.
+ */
+const shopPage = (title: string, content: string) =>
+  `<!DOCTYPE html><html><head><title>${title}</title></head><body>${shopHeader}<div id="content">${content}` +
+  `<div class="legal"><a href="/conditions">Conditions of use</a> <a href="/privacy">Privacy</a></div></div>` +
+  `${shopFooter}</body></html>`
+
+/**
+ * A shop's page that shows only `notice`, a line that may ask its visitor to
+ * click a button to go on, the button, labeled `button`, and a countdown above
+ * them, among the shop's full menus, search box and footer.
+ */
+export const continueNotice = (notice: string, button: string) =>
+  shopPage(
+    "Harbor Goods",
+    `<div class="countdown"><span>11</span>:<span>49</span>:<span>39</span></div>` +
+      `<div class="notice"><h4>${notice}</h4><form action="/continue" method="post">` +
+      `<button>${button}</button></form></div>`
+  )
+
+/** A shop's short product page, whose description ends in a link to read on. */
+export const shortProductPage = shopPage(
+  "Linen tote - Harbor Goods",
+  `<div class="product"><h1>Linen tote</h1><p>A tote of washed linen, with two handles and a pocket inside.</p>` +
+    `<p><a href="/product/7/story">Continue reading</a></p></div>`
+)
+
+/**
+ * A step of a shop's checkout, whose content, an order's summary, runs past
+ * a few hundred characters, and asks its visitor to click a button to go on.
+ */
+export const checkoutStep = shopPage(
+  "Checkout - Harbor Goods",
+  `<div class="checkout"><h1>Review your order</h1><p>Linen tote, washed linen, one, sent to 12 Harbor Road, ` +
+    `Springfield 12345, by standard post, arriving between Monday and Wednesday next week. The order is paid by ` +
+    `the card ending in 4242, and its receipt goes to the address on your account once it ships.</p><p>Gift ` +
+    `wrapping is free this month, and a note of up to 200 characters can go with it, written by hand at our ` +
+    `workshop.</p><p>Click the button below to continue.</p><button>Continue</button></div>`
+)
+
+/**
+ * A shop's article, long, with a basket drawer in its header that says
+ * "Continue shopping" to a visitor whose basket is empty.
+ */
+export const articleWithBasketDrawer = shopPage(
+  "Caring for linen - Harbor Goods",
+  `<div class="drawer"><p>Your basket is empty.</p><a href="/">Continue shopping</a></div><article>` +
+    `<h1>Caring for linen</h1>${
+      "<p>Linen softens with every wash. Wash it cool, dry it on the line, and iron it while it is still damp.</p>"
+        .repeat(12)
+    }</article>`
+)

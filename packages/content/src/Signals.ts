@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
+import { isFrame, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -252,7 +253,46 @@ export const PageSignals = Schema.Struct({
    * `characters`': text a page hides in a way this does not know, as a style
    * does, counts, and an element hidden so counts too.
    */
-  onlyAFrame: Schema.Boolean
+  onlyAFrame: Schema.Boolean,
+  /**
+   * Whether the page's main content, as Markdown and text find it, is a
+   * short notice that asks its visitor to click, tap or press a button to
+   * continue: what a reader sees of it, with the heading Markdown and text
+   * put above it, shows fewer than `shortMainContent` characters, and a
+   * sentence of it asks so in the words such notices use, which name the
+   * act of continuing (`continuePhrases`), as "To continue, please click the
+   * button below", "Continue shopping", "Klicken Sie auf Weiter" or
+   * "点击继续", and asks for nothing else (`otherRequest`): not to hold a
+   * button down, as a check asks ("press and hold"), not to read, watch or
+   * listen on, as a link to an article's rest asks ("continue reading"), and
+   * not to open a link or an email ("click the link in your email to
+   * continue"). And the page offers a button to press (`offersAButton`): a
+   * `<button>`, an `<input>` that submits or is a button, or an element with
+   * a button's role, outside the page's frame, its header, menus, footer and
+   * asides, and outside any form with a field to type in, as a search box
+   * is. A page that asks its visitor to follow a link asks no such thing,
+   * nor does one whose only button is its search box's. A site may stop a
+   * visitor it doubts on such a notice, among its full menus and footer,
+   * before the page asked for; the menus and footer, however many links they
+   * hold, are not read. The main content is the one found before Markdown
+   * and text give the whole page for a sliver of it, and none is found, as
+   * for them, when it is mostly a dialog's text, the page's footer's, or
+   * outside the main region the page marks, or when the page is too large or
+   * too deep to search. It is searched for only on a page whose text, or the
+   * text Markdown and text read, as a `<noscript>`'s in `http` Mode, holds
+   * such words somewhere. The limits:
+   * - A site's own short page that asks so, as an empty basket that offers
+   *   "Continue shopping", asks it too.
+   * - A sentence that names one of the other requests' words for another
+   *   reason, as "while we hold your basket", asks nothing; and sentences are
+   *   told apart by their marks, so two lines with none between them, as a
+   *   heading and the text after it, are read as one.
+   * - A notice that asks in other words or another language, or whose main
+   *   content shows more than that, asks nothing; so does one that asks to
+   *   click for another end, as "To download your invoice, click the button
+   *   below", and one whose button sits in its header or footer.
+   */
+  asksToContinue: Schema.Boolean
 })
 export type PageSignals = typeof PageSignals.Type
 
@@ -769,6 +809,203 @@ const errorPhrases = new RegExp("\\b(?:" + errorPhraseList.join("|") + ")\\b")
 // The last word of each phrase, which `namesAnError` looks for first.
 const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(phrase.lastIndexOf(" ") + 1)).join("|"))
 
+// A main content that shows fewer characters than this is a short notice. One
+// that asks its visitor to click a button to continue shows a line or two, its
+// button, and perhaps a countdown or the site's legal links beside them; a
+// step of a checkout that asks the same also says what is being ordered, and
+// runs past it.
+const shortMainContent = 300
+
+// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
+const wordStart = `(?<!${letterOrDigit})`
+const wordEnd = `(?!${letterOrDigit})`
+// Up to `characters` characters between a verb and what it asks for, within one sentence.
+const withinASentence = (characters: number) => `[^.!?。！？]{0,${characters}}`
+const sameSentence = withinASentence(80)
+const englishVerb = "(?:click|tap|press)"
+const germanVerb = "(?:klicken|tippen|drücken)"
+const frenchVerb = "(?:cliquez|cliquer|appuyez|appuyer|touchez|toucher)"
+const spanishOrPortugueseVerb = "(?:haga clic|haz clic|clique|pulse|presione|toque)"
+const italianVerb = "(?:fai clic|fare clic|clicca)"
+
+// What a notice says when it asks its visitor to click, tap or press a button
+// to continue, in the words such notices use, in lower case: in English, and
+// common translations. A general list in several languages, which names no
+// site. Each names the act of continuing, so that a page that asks for a
+// click to another end, as "to download your invoice, click the button
+// below", asks none; and a sentence that says it also asks for something else
+// (`otherRequest`) asks for none of it.
+const continuePhrases = new RegExp(
+  [
+    `${englishVerb}${wordEnd}${sameSentence}${wordStart}to (?:continue|proceed|go on)`,
+    `to (?:continue|proceed),? (?:please )?${englishVerb}`,
+    "continue shopping",
+    `${germanVerb}${wordEnd}${sameSentence}${wordStart}um fortzufahren`,
+    `um fortzufahren,? ${germanVerb}`,
+    `(?:klicken|tippen) sie (?:bitte )?auf ["„“]?weiter`,
+    "weiter einkaufen",
+    `${frenchVerb}${wordEnd}${sameSentence}${wordStart}pour continuer`,
+    `pour continuer,? (?:veuillez )?${frenchVerb}`,
+    `cliquez sur ["«“]? ?continuer`,
+    "continuer (?:mes|vos) achats",
+    `${spanishOrPortugueseVerb}${wordEnd}${sameSentence}${wordStart}para continuar`,
+    `para continuar,? (?:por favor,? )?${spanishOrPortugueseVerb}`,
+    "(?:seguir|continuar) comprando",
+    `${italianVerb}${wordEnd}${sameSentence}${wordStart}per continuare`,
+    "continua (?:lo )?shopping"
+  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+    // Chinese and Japanese, which set no space between words.
+    `(?:点击|點擊|单击|單擊)${withinASentence(20)}(?:继续|繼續)`,
+    "(?:继续|繼續)(?:购物|購物)",
+    `続行するには${withinASentence(30)}(?:クリック|タップ|押)`,
+    "(?:買い物|ショッピング)を続ける"
+  ]).join("|"),
+  "u"
+)
+
+// What a sentence asks for besides a button clicked to continue, in the
+// languages above, which makes it ask for none: a button held down, which a
+// check asks of its visitor to tell a person from a program, as "press and
+// hold", "appuyez sur le bouton et maintenez-le" or "長押し"; reading,
+// watching or listening on, which a link to the rest of an article asks, as
+// "continue reading", "Weiter lesen" or "继续阅读"; and a link or an email, as
+// a page that asks its visitor to confirm an address asks it to open.
+const otherRequest = new RegExp(
+  `${wordStart}(?:${
+    [
+      "hold",
+      "holding",
+      "maintenez(?:-le)?",
+      "maintenir",
+      "halten",
+      "gedrückt",
+      "mantenga",
+      "mantén",
+      "mantenha",
+      "segure",
+      "tieni premuto",
+      "reading",
+      "read on",
+      "watching",
+      "listening",
+      "lecture",
+      "lire",
+      "lesen",
+      "weiterlesen",
+      "leyendo",
+      "lendo",
+      "leggere",
+      "lettura",
+      "links?",
+      "liens?",
+      "enlaces?",
+      "e-?mails?",
+      "courriel",
+      "correo"
+    ].join("|")
+  })${wordEnd}|長押し|长按|長按|按住|阅读|閱讀|読む|链接|連結|リンク|邮件|郵件|メール`,
+  "u"
+)
+
+// A word each of `continuePhrases` holds, for the act of continuing, which
+// `signalsOf` looks for in a page's text before it reads the text again.
+const continueWords = /continu|proceed|go on|weiter|fortzufahren|seguir|继续|繼續|続/u
+
+// Where a sentence ends, in the languages above.
+const sentenceEnds = /[.!?。！？]+/u
+
+/**
+ * Whether `text`, read as `statedTextOf` reads a page's, asks its reader to
+ * click a button to continue in a sentence that asks for nothing else
+ * (`continuePhrases`, `otherRequest`).
+ */
+const asksToContinueIn = (text: string): boolean =>
+  text.split(sentenceEnds).some((sentence) => continuePhrases.test(sentence) && !otherRequest.test(sentence))
+
+/**
+ * A page's main content as Markdown and text find it (`MainContentSearch`):
+ * the element they read, and the heading they put above it, which the
+ * search took out of it for repeating the page's title.
+ */
+export interface FoundMainContent {
+  readonly element: Element
+  readonly heading: string | undefined
+}
+
+/**
+ * How `signalsOf` finds a page's main content, for `asksToContinue`. `find`
+ * searches for it as Markdown and text find it, which `signalsOf` asks only
+ * of a page whose text asks to click a button to continue somewhere, since
+ * the search reads the whole page again. `formatsParse` is the page as
+ * Markdown and text parse it, when that is not the parse the signals read,
+ * as in `http` Mode for a page with a `<noscript>`, which they show there:
+ * its text, `<noscript>`'s included, is looked at too.
+ */
+export interface MainContentSearch {
+  readonly formatsParse: Document | undefined
+  readonly find: () => FoundMainContent | undefined
+}
+
+/**
+ * The text of `document` that a browser running no scripts shows, its
+ * `<noscript>` included, as `statedTextOf` reads a page's: what is outside
+ * its scripts, styles and templates, and outside elements with the `hidden`
+ * attribute, as a message a page keeps until it is needed.
+ */
+const textWithoutScriptsOf = (document: Document): string =>
+  statedTextOf(
+    descendantsOf(
+      document.querySelector("body") ?? document.documentElement,
+      (node) => isElement(node) && (notContentNames.has(node.localName) || node.hasAttribute("hidden"))
+    ).filter(isText)
+  )
+
+// The controls a visitor presses: a `<button>`, an `<input>` that submits or is
+// a button, and any element whose role is a button.
+const controlSelector = "button, input[type=submit i], input[type=button i], input[type=image i], [role~=button i]"
+// The fields a visitor types in, which make a form a search box or a sign-in
+// rather than a notice's button: an `<input>` with no type, or one of text, a
+// search, an address or a password, and a `<textarea>`.
+const typingFieldSelector = "input:not([type]), input[type=text i], input[type=search i], input[type=email i], " +
+  "input[type=password i], textarea"
+
+/** Whether `element` is part of the page's frame or inside it (`isFrame`), as its menus, header and footer are. */
+const inTheFrame = (element: Element): boolean => {
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    if (isFrame(at)) return true
+  }
+  return false
+}
+
+/**
+ * Whether `page` offers a button to press, as a notice that asks its visitor
+ * to click to continue does: a control (`controlSelector`) outside elements
+ * with the `hidden` attribute, outside the page's frame (`inTheFrame`), where
+ * a search box or a newsletter's sign-up sits on nearly every page, and
+ * outside any form with a field to type in (`typingFieldSelector`), as a
+ * search box or a sign-in form has. A link is no such control: a page that
+ * asks its visitor to follow one, as to an order's history or an email's
+ * confirmation, does not stop it before the page asked for.
+ */
+const offersAButton = (page: Document): boolean =>
+  [...page.querySelectorAll(controlSelector)].some((control) =>
+    control.closest("[hidden]") === null && !inTheFrame(control) &&
+    control.closest("form")?.querySelector(typingFieldSelector) == null
+  )
+
+/**
+ * Whether `main`, a page's main content as Markdown and text find it, is a
+ * short notice that asks its visitor to click a button to continue, as
+ * `PageSignals.asksToContinue` reads it: what a reader sees of it, with the
+ * heading Markdown and text put above it.
+ */
+const isANoticeToContinue = (main: FoundMainContent | undefined): boolean => {
+  if (main === undefined) return false
+  const heading = collapseWhiteSpace(main.heading ?? "")
+  return shownTextLengthOf(main.element) + heading.length < shortMainContent &&
+    asksToContinueIn(statedOf(`${heading} ${statedTextOf(shownTextsUnder(main.element))}`))
+}
+
 /**
  * The text nodes under `root` that a page shows and does not hide with the
  * `hidden` attribute, in one walk as `shownUnder` makes, skipping a hidden
@@ -796,10 +1033,11 @@ const shownTextsOf = ({ shown, title, titleHidden }: PageText): Array<Text> => [
  * one line in lower case, with typographic apostrophes as the ASCII one the
  * phrases above are written with.
  */
-const statedTextOf = (texts: ReadonlyArray<Text>): string =>
-  texts
-    .map((node) => node.data)
-    .join(" ")
+const statedTextOf = (texts: ReadonlyArray<Text>): string => statedOf(texts.map((node) => node.data).join(" "))
+
+/** `text` as `statedTextOf` reads a page's: in lower case, with typographic apostrophes as the ASCII one. */
+const statedOf = (text: string): string =>
+  text
     .normalize("NFKC")
     .toLowerCase()
     .replaceAll(/[\u2018\u2019]/g, "'")
@@ -839,13 +1077,16 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
 
 /**
  * The signals of a parsed page, left as it is: what is inside its scripts,
- * styles, templates and `<noscript>` does not count, nor, for `characters`,
- * what else it leaves out, so that the same document can then be cleaned for
+ * styles, templates and `<noscript>` does not count, but for
+ * `asksToContinue` in `http` Mode, which reads a `<noscript>` as Markdown
+ * and text show it there (`MainContentSearch`); nor, for `characters`, what
+ * else it leaves out, so that the same document can then be cleaned for
  * the Formats without being parsed again.
  * Its URLs are as the page wrote them, so the page's own address cannot name
- * a CAPTCHA.
+ * a CAPTCHA. `mainContent` finds the page's main content for
+ * `asksToContinue` (`MainContentSearch`).
  */
-export const signalsOf = (document: Document): PageSignals => {
+export const signalsOf = (document: Document, mainContent: MainContentSearch): PageSignals => {
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
   const text = statedTextOf(shown.filter(isText))
@@ -888,6 +1129,14 @@ export const signalsOf = (document: Document): PageSignals => {
     // unhidden text is in one node, which the page's text also holds: a page
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
-    onlyAFrame: drawsOnlyAFrame(body, pageText.drawn)
+    onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
+    // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
+    // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
+    // and text read, since the search reads the whole page again. The page's own text is read so only when it names
+    // continuing somewhere, as every such request does, since that reads an attribute of every element.
+    asksToContinue: ((continueWords.test(text) && continuePhrases.test(statedTextOf(unhiddenTextsUnder(document)))) ||
+      (mainContent.formatsParse !== undefined &&
+        continuePhrases.test(textWithoutScriptsOf(mainContent.formatsParse)))) &&
+      offersAButton(mainContent.formatsParse ?? document) && isANoticeToContinue(mainContent.find())
   }
 }
