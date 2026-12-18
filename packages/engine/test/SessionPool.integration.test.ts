@@ -1690,6 +1690,19 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "gives the Session when a logger fails on its start's line, which is only a record",
+    () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolWithExits(["US"])
+        const failing = Logger.make((options) => {
+          if (String(options.message) === "A Session started") throw new Error("the log's sink failed")
+        })
+        const session = yield* pool.fresh().pipe(Effect.provide(Logger.layer([failing])))
+        assert.strictEqual(session.exitCountry, "US")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
     "keeps an exit in any country when the Session asks for none",
     () =>
       Effect.gen(function*() {
