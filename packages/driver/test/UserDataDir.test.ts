@@ -527,13 +527,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const calls = yield* WindowsDirectoryCalls.Calls
       const { directory } = yield* Launcher.temporaryDirectory()
       // The real moves, but right after the close moves its directory aside, another launch, starting, looks for what
-      // earlier launches left, and removes it.
+      // earlier launches left, and removes it; whether it did is read before the close goes on.
       let swept = false
+      let removedFirst = false
       const sweepAfter = (to: string) =>
         Effect.suspend(() => {
           if (swept || !basename(to).startsWith("xrio-removed-")) return Effect.void
           swept = true
           return Effect.scoped(UserDataDir.removeAbandoned(directory)).pipe(
+            Effect.andThen(fileSystem.exists(to)),
+            Effect.map((left) => {
+              removedFirst = !left
+            }),
             Effect.provideService(FileSystem.FileSystem, fileSystem),
             Effect.provideService(WindowsDirectoryCalls.Calls, calls)
           )
@@ -556,7 +561,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
         Effect.provide(Logger.layer([logger]))
       )
 
-      assert.isTrue(swept, "no look ran as it closed")
+      assert.isTrue(removedFirst, "the look did not remove what the close moved aside")
       assert.deepStrictEqual(warnings, [])
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), leftByClose(launchDirectory))
       yield* placeholderAt(launchDirectory)
