@@ -1752,6 +1752,31 @@ describe("awaitNetworkIdle past its first bound", () => {
       }
     }))
 
+  it.effect("reads the page again when the browser held its read while a document committed, so that it ends on that document", () =>
+    Effect.gen(function*() {
+      // `L1` reads as idle while a navigation it started waits for its answer, which comes late.
+      const leaving = { loaderId: "L1", revision: 0, networkIdle: true, navigating: true }
+      let navigating = true
+      let commits = 0
+      // The browser holds every read while the navigation is under way, and answers them a little after it commits.
+      const answer = yield* Deferred.make<typeof leaving>()
+      const snapshot = Object.assign(() => Deferred.await(answer), { revision: () => commits })
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, leaving, bounds, () => navigating))
+      yield* TestClock.adjust("1250 millis")
+      assert.isUndefined(waiting.pollUnsafe())
+      // `L2` commits past the first bound, with none of its data asked for yet, while a read held since 1,200 ms
+      // runs to its poll's end at 1,300 ms; the browser answers 70 ms after the commit.
+      navigating = false
+      commits++
+      yield* TestClock.adjust("70 millis")
+      yield* Deferred.succeed(answer, { loaderId: "L2", revision: 1, networkIdle: false, navigating: false })
+      yield* TestClock.adjust("100 millis")
+      const ended = yield* Fiber.join(waiting)
+      assert.deepStrictEqual([ended.document.loaderId, ended.endedBy], ["L2", "navigation"])
+    }))
+
   it.effect("says which bound ended it, whatever the page does after", () =>
     Effect.gen(function*() {
       let awaiting = false
