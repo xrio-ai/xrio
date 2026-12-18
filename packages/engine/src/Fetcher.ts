@@ -36,6 +36,7 @@ import {
   BlockVerdict,
   type Cost as FetchCost,
   cutScriptError,
+  drawnCaptchaWaitMsByDefault,
   type EndedPage,
   FailureMeta,
   failureMetaOf,
@@ -434,7 +435,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * asked for. So after a document the Verdict reads as a block, the rules'
    * `wait` waits for the page to navigate itself, and judges each document it
    * brings: for `waitMs` when an action of the rules after it can still run,
-   * and otherwise until the time the request gives the page runs out,
+   * or `drawnCaptchaWaitMs` on a page that draws a CAPTCHA over itself, and
+   * otherwise until the time the request gives the page runs out,
    * `timeoutMs` less a tenth kept for reading and rendering, and less the
    * time a Screenshot keeps for drawing it when the request asks for one.
    * Chrome's own error page for a refusal without a body runs nothing of the
@@ -2822,9 +2824,11 @@ interface AttemptPlan {
    * When the rules' `wait` after a page read as `verdict` ends, the wait then
    * taken; or undefined, when the rules take no `wait` next. A wait on an
    * `empty` page ends after `waitMs` whatever follows it, or at the page's
-   * deadline, if sooner.
+   * deadline, if sooner. A wait on a page that `drawn` says draws a CAPTCHA
+   * (`Verdict.drawsACaptcha`) lasts `drawnCaptchaWaitMs` in place of `waitMs`,
+   * or `drawnCaptchaWaitMsByDefault` when the request leaves it out.
    */
-  readonly waitUntil: (verdict: BlockVerdict | "empty") => Effect.Effect<Monotonic.Moment | undefined>
+  readonly waitUntil: (verdict: BlockVerdict | "empty", drawn: boolean) => Effect.Effect<Monotonic.Moment | undefined>
   /**
    * Whether the rules' next action after a page read now as `verdict` would
    * be their `wait`, as `waitUntil` would take it, without taking it. None,
@@ -4009,9 +4013,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
   /**
    * Runs `waitFor`, a wait of the Retry Rules on `read`, and records it in
    * the Engine's log, beside the line for the action the rules take next, so
-   * that what `waitMs` costs and saves can be read from a Fetch as it ran:
-   * the Verdict that began it, whether that page drew a CAPTCHA a person must
-   * solve (`Verdict.drawsACaptcha`), how it ended (`WaitOutcome`): on a
+   * that what `waitMs` and `drawnCaptchaWaitMs` cost and save can be read
+   * from a Fetch as it ran: the Verdict that began it, whether that page
+   * drew a CAPTCHA a person must solve (`Verdict.drawsACaptcha`), which
+   * decides which of the two it lasts, how it ended (`WaitOutcome`): on a
    * document `unchanged` holds for, `expired`, and on any other, `cleared`;
    * and how long it took. Its start is logged too, with the same Verdict and
    * CAPTCHA, so that a wait whose process ends during it, which records no
@@ -4640,7 +4645,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const nextAfter = (verdict: VerdictName) => NextAction.next(rules, verdict, taken, situation(false))
         const retryActionCanFollow = (verdict: VerdictName) => nextAfter(verdict) !== undefined
         const plan: AttemptPlan = {
-          waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict | "empty") {
+          waitUntil: Effect.fn("Fetcher.waitUntil")(function*(verdict: BlockVerdict | "empty", drawn: boolean) {
             // A wait on the page as a block and one on it as empty are each the attempt's own, so that a blank
             // page that goes on to a check, or a check that goes on to a blank page, gets the wait of each.
             const kind = verdict === "empty" ? "empty" : "block"
@@ -4649,7 +4654,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
             }
             waited.add(kind)
             return verdict === "empty" || retryActionCanFollow(verdict)
-              ? Monotonic.at(Math.min(Monotonic.after(yield* Monotonic.now, rules.waitMs), deadline))
+              ? Monotonic.at(
+                Math.min(
+                  Monotonic.after(
+                    yield* Monotonic.now,
+                    drawn ? rules.drawnCaptchaWaitMs ?? drawnCaptchaWaitMsByDefault : rules.waitMs
+                  ),
+                  deadline
+                )
+              )
               : deadline
           }),
           // As `waitUntil` would read it for a block, without taking the wait.
@@ -5329,7 +5342,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         actions !== undefined || ready !== undefined || read.verdict !== "empty" || !fillsItself(read.response) ||
         read.navigation.errorPage
       ) return read
-      const contentBy = yield* plan.waitUntil("empty")
+      const contentBy = yield* plan.waitUntil("empty", false)
       return contentBy === undefined ? read : yield* waitForContent(request, opened, keep, read, contentBy, seen)
     })
     // The rules' waits on a document the attempt judged, the first or one that replaced the page during its
@@ -5380,7 +5393,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         let read = yield* contentWait(judgedRead, seen)
         const timing = blockedFor ?? (isBlock(read.verdict) ? yield* Stopwatch.start : undefined)
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
-          ? yield* plan.waitUntil(read.verdict)
+          ? yield* plan.waitUntil(read.verdict, Verdict.drawsACaptcha(read.drawnSizes))
           : undefined
         if (waitEnds !== undefined) {
           const holdBy = holdByOf(read.verdict, waitEnds)
@@ -6800,7 +6813,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // wait on a page that stays a block can leave its time to the action
           // that follows.
           let block = waits && !retained.navigation.errorPage ? yield* retainedBlock() : undefined
-          const waitEnds = block === undefined ? undefined : yield* plan.waitUntil(block)
+          const waitEnds = block === undefined
+            ? undefined
+            : yield* plan.waitUntil(block, Verdict.drawsACaptcha(retained.drawnSizes))
           // `budget`, cut to the page's time left and, while the page is a block
           // that an action of the rules could follow, to the end of their wait,
           // or to nothing when they took none.

@@ -48,12 +48,38 @@ describe("RetryRules", () => {
       })
     }))
 
+  it.effect.each([0, 15_000, 300_000])(
+    "keeps a wait on a drawn CAPTCHA of %d, and the other waits' default",
+    (ms) =>
+      Effect.gen(function*() {
+        const request = yield* decode({ url: "https://example.com/", retryRules: { drawnCaptchaWaitMs: ms } })
+        assert.deepStrictEqual(valuesOf(request.retryRules), defaults)
+        assert.strictEqual(request.retryRules.drawnCaptchaWaitMs, ms)
+        const sent = yield* Schema.encodeEffect(FetchRequest)(request)
+        assert.strictEqual(sent.retryRules?.drawnCaptchaWaitMs, ms)
+      })
+  )
+
+  // An Engine of a release before the setting refuses a field it does not know, so a request that leaves it out,
+  // as the command line's own does, is sent without it, and the Engine applies its default.
+  it.effect("leaves the wait on a drawn CAPTCHA out of a request that leaves it out, decoded and sent", () =>
+    Effect.gen(function*() {
+      const request = yield* decode({ url: "https://example.com/" })
+      assert.notProperty(request.retryRules, "drawnCaptchaWaitMs")
+      assert.notProperty(new RetryRules({}), "drawnCaptchaWaitMs")
+      const sent = yield* Schema.encodeEffect(FetchRequest)(request)
+      assert.sameMembers(Object.keys(sent.retryRules ?? {}), Object.keys(defaults))
+    }))
+
   it.effect.each([
     ["no attempt", { maxAttempts: 0 }],
     ["more than ten attempts", { maxAttempts: 11 }],
     ["a fractional attempt limit", { maxAttempts: 2.5 }],
     ["a negative wait", { waitMs: -1 }],
     ["a wait above five minutes", { waitMs: 300_001 }],
+    ["a negative wait on a drawn CAPTCHA", { drawnCaptchaWaitMs: -1 }],
+    ["a wait on a drawn CAPTCHA above five minutes", { drawnCaptchaWaitMs: 300_001 }],
+    ["a fractional wait on a drawn CAPTCHA", { drawnCaptchaWaitMs: 7_999.5 }],
     ["an unknown action", { blocked: ["solve"] }],
     ["an action given twice", { challenge: ["wait", "wait"] }],
     ["a wait after a page that failed", { error: ["wait"] }],

@@ -157,6 +157,38 @@ const assertRefused = (error: Fetcher.FetchError, attempts: number) => {
   )
 }
 
+/**
+ * A site whose page is, on its first visit, `first`, and on every visit after it, the site's own; with the
+ * number of visits it had.
+ */
+const blockedFirst = (first: { readonly status: number; readonly body: string }) =>
+  Effect.gen(function*() {
+    let visits = 0
+    const server = createServer((incoming, response) => {
+      // Only the page counts as a visit, not what the browser asks for beside it, such as an icon.
+      if (incoming.url !== "/") {
+        response.writeHead(404).end()
+        return
+      }
+      visits++
+      const { body, status } = visits === 1
+        ? first
+        : { status: 200, body: page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>") }
+      response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
+    })
+    const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+    return { origin, visits: () => visits }
+  })
+
+/** The site's own page with a CAPTCHA drawn over the whole viewport, which never goes. */
+const drawnCaptchaPage = {
+  status: 200,
+  body: page(
+    `<h1>Rivers</h1><p>${paragraph}</p>` +
+      "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
+  )
+}
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -690,7 +722,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const overlaid = yield* request({
             url: `${origin}/captcha-over-the-page`,
             timeoutMs: 15_000 * timeScale,
-            retryRules: { maxAttempts: 2, waitMs: 3_000 }
+            retryRules: { maxAttempts: 2, waitMs: 3_000, drawnCaptchaWaitMs: 3_000 }
           })
           const expired = yield* waitsOf((logged) =>
             Effect.flip(fetcher.fetch(overlaid)).pipe(
@@ -730,7 +762,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const held = yield* request({
             url: `${origin}/`,
             timeoutMs: 15_000 * timeScale,
-            retryRules: { waitMs: 1_000 }
+            retryRules: { waitMs: 1_000, drawnCaptchaWaitMs: 1_000 }
           })
           const fetched = yield* waitsOf(() => fetcher.fetch(held))
           assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 })
@@ -806,7 +838,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const clearing = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+            retryRules: { waitMs: Math.round(2_500 * timeScale), drawnCaptchaWaitMs: Math.round(2_500 * timeScale) }
           })
           const fetched = yield* waitsOf(() => fetcher.fetch(clearing))
           assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 1 })
@@ -853,7 +885,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const redirected = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(3_000 * timeScale) }
+            retryRules: { waitMs: Math.round(3_000 * timeScale), drawnCaptchaWaitMs: Math.round(3_000 * timeScale) }
           })
           const fetched = yield* fetcher.fetch(redirected)
           assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
@@ -887,7 +919,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const clearing = yield* request({
             url: `${origin}/`,
             timeoutMs: 30_000 * timeScale,
-            retryRules: { waitMs: Math.round(6_000 * timeScale) }
+            retryRules: { waitMs: Math.round(6_000 * timeScale), drawnCaptchaWaitMs: Math.round(6_000 * timeScale) }
           })
           const fetched = yield* waitsOf(() => fetcher.fetch(clearing))
           assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 1 })
@@ -930,7 +962,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const blocking = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_000 * timeScale) }
+            retryRules: { waitMs: Math.round(2_000 * timeScale), drawnCaptchaWaitMs: Math.round(2_000 * timeScale) }
           })
           const fetched = yield* fetcher.fetch(blocking)
           assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 2 })
@@ -968,7 +1000,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const waiting = yield* request({
             url: `${origin}/`,
             timeoutMs: 15_000 * timeScale,
-            retryRules: { waitMs: Math.round(3_000 * timeScale) },
+            retryRules: { waitMs: Math.round(3_000 * timeScale), drawnCaptchaWaitMs: Math.round(3_000 * timeScale) },
             waitFor: { type: "selector", selector: "#price" }
           })
           const fetched = yield* fetcher.fetch(waiting)
@@ -1004,7 +1036,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const clicking = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(1_000 * timeScale) },
+            retryRules: { waitMs: Math.round(1_000 * timeScale), drawnCaptchaWaitMs: Math.round(1_000 * timeScale) },
             actions: [{ type: "click", selector: "#go" }]
           })
           // When the CAPTCHA was found, and when the wait began, on the monotonic clock.
@@ -1054,7 +1086,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const late = yield* request({
             url: `${origin}/`,
             timeoutMs: 16_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_000 * timeScale) }
+            retryRules: { waitMs: Math.round(2_000 * timeScale), drawnCaptchaWaitMs: Math.round(2_000 * timeScale) }
           })
           const fetched = yield* fetcher.fetch(late)
           assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 })
@@ -1094,7 +1126,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const buying = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_500 * timeScale) },
+            retryRules: { waitMs: Math.round(2_500 * timeScale), drawnCaptchaWaitMs: Math.round(2_500 * timeScale) },
             actions: [{ type: "click", selector: "#buy" }],
             waitFor: { type: "selector", selector: "#confirmation" }
           })
@@ -1135,7 +1167,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const holding = yield* request({
             url: `${origin}/`,
             timeoutMs: 12_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+            retryRules: { waitMs: Math.round(2_500 * timeScale), drawnCaptchaWaitMs: Math.round(2_500 * timeScale) }
           })
           const startedAt = performance.now()
           const fetched = yield* fetcher.fetch(holding)
@@ -1175,7 +1207,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const holding = yield* request({
             url: `http://127.0.0.1:${port}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_500 * timeScale) }
+            retryRules: { waitMs: Math.round(2_500 * timeScale), drawnCaptchaWaitMs: Math.round(2_500 * timeScale) }
           })
           const fetched = yield* fetcher.fetch(holding)
           assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 2 })
@@ -1211,7 +1243,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const buying = yield* request({
             url: `${origin}/`,
             timeoutMs: 20_000 * timeScale,
-            retryRules: { waitMs: Math.round(2_500 * timeScale) },
+            retryRules: { waitMs: Math.round(2_500 * timeScale), drawnCaptchaWaitMs: Math.round(2_500 * timeScale) },
             actions: [{ type: "click", selector: "#buy" }],
             waitFor: { type: "selector", selector: "#confirmation" }
           })
@@ -1254,12 +1286,98 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             const late = yield* request({
               url: `${origin}/?round=${round}`,
               timeoutMs,
-              retryRules: { waitMs: Math.round(2_000 * timeScale) }
+              retryRules: { waitMs: Math.round(2_000 * timeScale), drawnCaptchaWaitMs: Math.round(2_000 * timeScale) }
             })
             fetchStartedAt = performance.now()
             const fetched = yield* fetcher.fetch(late)
             assert.deepInclude(fetched.meta, { verdict: "ok", attempts: 1 }, `round ${round}`)
             assert.include(fetched.data.markdown ?? "", "Late product details", `round ${round}`)
+          }
+        }))
+
+      it.effect("waits 8 s by default on a page that draws a CAPTCHA before a new Session, and `drawnCaptchaWaitMs` when a request gives it", () =>
+        Effect.gen(function*() {
+          // The first visit to each site draws a CAPTCHA over the viewport, which never goes; every visit after it
+          // gets the site's own page.
+          const fetcher = yield* Fetcher.Fetcher
+          const waitOf = Effect.fn(function*(retryRules: Readonly<Record<string, number>>) {
+            const { origin, visits } = yield* blockedFirst(drawnCaptchaPage)
+            const fetched = yield* waitsOf(() =>
+              Effect.flatMap(
+                request({ url: `${origin}/`, timeoutMs: 40_000 * timeScale, retryRules }),
+                (fetchRequest) => fetcher.fetch(fetchRequest)
+              )
+            )
+            assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 })
+            assert.strictEqual(visits(), 2)
+            assert.deepStrictEqual(
+              fetched.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
+              [{ drawn: true, outcome: "expired", verdict: "captcha" }]
+            )
+            return Number(fetched.waits[0]?.["waitedMs"])
+          })
+          // By default, 8 s, though `waitMs` is longer: less what the attempt took between reading the page's time
+          // and starting the wait.
+          const byDefault = yield* waitOf({})
+          assert.isAtLeast(byDefault, 7_900)
+          assert.isBelow(byDefault, 8_000 + 1_000 * timeScale)
+          // Given as `waitMs`' 15 s, the wait before this change.
+          const given = yield* waitOf({ drawnCaptchaWaitMs: 15_000 })
+          assert.isAtLeast(given, 14_900)
+          assert.isBelow(given, 15_000 + 1_000 * timeScale)
+        }))
+
+      it.effect("waits `drawnCaptchaWaitMs`, not `waitMs`, on a page that draws a CAPTCHA in a diagnosis, before a new Session", () =>
+        Effect.gen(function*() {
+          // The first visit draws a CAPTCHA over the viewport, which never goes; the second gets the site's own page.
+          const { origin, visits } = yield* blockedFirst(drawnCaptchaPage)
+          const waitMs = 20_000
+          const drawnCaptchaWaitMs = 2_000
+          const result = yield* fetcherDiagnose(`${origin}/`, {}, {
+            timeoutMs: 40_000 * timeScale,
+            retryRules: { waitMs, drawnCaptchaWaitMs }
+          })
+          assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 2])
+          const noted = /^attempt 1 ended captcha after (\d+) ms; the Retry Rules took new-session$/.exec(
+            result.notes[0] ?? ""
+          )
+          assert.isNotNull(noted, result.notes[0])
+          // The first attempt prepared its Session, loaded the page, and waited `drawnCaptchaWaitMs` on it, well
+          // short of `waitMs`.
+          assert.isAtLeast(Number(noted?.[1]), drawnCaptchaWaitMs)
+          assert.isBelow(Number(noted?.[1]), drawnCaptchaWaitMs + 4_000 * timeScale)
+        }))
+
+      it.effect("waits `waitMs` on a block that draws no CAPTCHA, not `drawnCaptchaWaitMs`", () =>
+        Effect.gen(function*() {
+          // On the first visit to a site, a refusal that names a CAPTCHA it does not draw, or a refusal that
+          // names none; every visit after it gets the site's own page.
+          const refusals = [
+            ["captcha", page("<div id=\"captcha-box\"></div><p>Please show that you are a person.</p>")],
+            ["blocked", page("<h1>Access denied</h1><p>You may not see this page.</p>")]
+          ] as const
+          const fetcher = yield* Fetcher.Fetcher
+          for (const [refusedAs, body] of refusals) {
+            const { origin, visits } = yield* blockedFirst({ status: 403, body })
+            const fetched = yield* waitsOf(() =>
+              Effect.flatMap(
+                request({
+                  url: `${origin}/`,
+                  timeoutMs: 20_000 * timeScale,
+                  retryRules: { waitMs: 3_000, drawnCaptchaWaitMs: 1_000 }
+                }),
+                (fetchRequest) => fetcher.fetch(fetchRequest)
+              )
+            )
+            assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 }, refusedAs)
+            assert.strictEqual(visits(), 2, refusedAs)
+            assert.deepStrictEqual(
+              fetched.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
+              [{ drawn: false, outcome: "expired", verdict: refusedAs }]
+            )
+            // Its `waitMs`, less what the attempt took between reading the page's time and starting the wait.
+            assert.isAtLeast(Number(fetched.waits[0]?.["waitedMs"]), 2_900, refusedAs)
+            assert.isBelow(Number(fetched.waits[0]?.["waitedMs"]), 3_000 + 1_000 * timeScale, refusedAs)
           }
         }))
 
@@ -1294,7 +1412,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const overlaid = yield* request({
             url: `${origin}/captcha-over-the-page`,
             timeoutMs,
-            retryRules: { maxAttempts: 2, waitMs: 1_000 }
+            retryRules: { maxAttempts: 2, waitMs: 1_000, drawnCaptchaWaitMs: 1_000 }
           })
           const expired = yield* waitsOf(() => Effect.flip(fetcher.fetch(overlaid)))
           assert.deepInclude(expired.value, { _tag: "Blocked", verdict: "captcha", attempts: 2 })
