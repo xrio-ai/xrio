@@ -1068,7 +1068,9 @@ export const listingShapes: ReadonlyArray<ListingShape> = [
 ]
 
 const listedItem = (shape: ListingShape, title: string, index: number, body: string) => {
-  const inner = `<a href="/items/${index}"><h3>${title}</h3></a><span>by harbor_${index}, ${index + 2} hours ago</span>${body}`
+  const inner = `<a href="/items/${index}"><h3>${title}</h3></a><span>by harbor_${index}, ${
+    index + 2
+  } hours ago</span>${body}`
   const cell = shape.item === "tr" ? `<td>${inner}</td><td>${index * 3} replies</td>` : inner
   return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
 }
@@ -1140,7 +1142,9 @@ export const articleAmongAlikeBlocks = `<!DOCTYPE html><html><head><title>How ti
 ${
   ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
     `<div class="block"><h2>${name}</h2><ul>${
-      [1, 2, 3].map((index) => `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`)
+      [1, 2, 3].map((index) =>
+        `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`
+      )
         .join("")
     }</ul></div>`
   ).join("\n")

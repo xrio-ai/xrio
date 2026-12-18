@@ -84,7 +84,9 @@ const foundIn = (container: Element, lengthOf: (element: Element) => number): Fo
   if (tag === undefined || largest.length < leastListingItems) return undefined
   const kind = kindOf(largest, tag)
   const items = largest.filter((item) => isOfKind(item, kind) && holdsShownLink(item, lengthOf))
-  return items.length >= leastListingItems && items.length * 2 >= largest.length ? { container, items, kind } : undefined
+  return items.length >= leastListingItems && items.length * 2 >= largest.length
+    ? { container, items, kind }
+    : undefined
 }
 
 /** The element that holds all of `elements`, the innermost one; undefined for none. */

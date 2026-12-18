@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+Markdown and text of a listing's page, such as a forum's feed of posts, a board of threads, a site's search results or a store's grid of products, now give the listing's items where they gave one of them. The main content was the part of the page that scored highest as an article, so on a page whose items each show their text, the item with the most paragraphs could be taken for the whole page's content: a feed returned one post of many. Now, when most of that pick comes from one item among at least four alike items of the page, each holding a link that shows text, the main content is every item of the listing, as the page shows it. Items in the page's menus, footer or dialogs, and an item that holds the page's main heading or its main region, are not read so, so an article laid out beside the site's other parts keeps being read alone. The same change reads all of a long document whose sections each hold a link, where one section was read before, and every answer on a question's page, with the comments and buttons shown under each, where one answer was read before.
