@@ -55,17 +55,31 @@ const afterCheckMs = 3_000
 /**
  * How long the site takes to answer each of the requests for its data the
  * app of `/check-clears-then-leaves` makes once the check has cleared in
- * place, after which it goes on to `/arrives-late`: with `arrivesMs`, within
- * the 5 seconds the attempt waits at most for its network.
+ * place, after which it goes on to `/arrives-late`: 2 seconds past the
+ * soonest end of the Retry Rules' wait on the check, `checkWaitMs` after it
+ * began half a second after the load, in every variant, so that the wait's
+ * last read finds the app's frame with its data still in flight, and the
+ * attempt then waits on its network; and, with `arrivesMs`, within the 5
+ * seconds it waits at most.
  */
-const leaveDataMs = 1_500
+const leaveDataMs = 500 * timeScale + 2_500
 
 /**
  * How long the site takes to answer the navigation to `/arrives-late`: well
  * past the half second after which the page it leaves, its own requests
  * ended, would read as idle were it not leaving.
  */
-const arrivesMs = 2_000
+const arrivesMs = 1_500
+
+/**
+ * How long after `/fills-then-refused` draws its frame it goes on to
+ * `/refused-then-clears`: once the Retry Rules' wait for its content has read
+ * the frame, and within the wait on its network that follows.
+ */
+const refuseMs = 1_000 * timeScale
+
+/** How long after its load `/refused-then-clears` goes on to `/static`: past the read that finds the refusal. */
+const refusalClearsMs = 2_000 * timeScale
 
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
@@ -82,6 +96,16 @@ const sideBox = `<aside><h2>Trending</h2><ol>${
  */
 const appScript = (data: string, then = "") =>
   `Promise.all([fetch("${data}/title"), fetch("${data}/posts")].map((asked) => asked.then((answered) => answered.text()))).then(([title, posts]) => { document.title = title; document.getElementById("main").innerHTML = "<article><h1>" + title + "</h1>" + posts + "</article>"; ${then} })`
+
+/**
+ * The script of an app blank as it loads, until `goMs` after its load, past
+ * the attempt's first judgement of it: it then draws its frame, titled
+ * `Loading`, and runs `then`.
+ */
+const frameLater = (then: string) =>
+  `addEventListener("load", () => setTimeout(() => { document.body.insertAdjacentHTML("afterbegin", ${
+    JSON.stringify(`${sideBox}<main id="main"></main>`)
+  }); document.title = "Loading"; ${then} }, ${goMs}))`
 
 /**
  * A site that stands in for the web's apps: `/app` draws its main content
@@ -105,7 +129,13 @@ const appScript = (data: string, then = "") =>
  * so that it never loads, and is `/static`'s page after it; and
  * `/check-clears-then-leaves` is `/check-clears-in-place` whose app's data
  * comes `leaveDataMs` later, after which the app goes on to `/arrives-late`,
- * whose answer takes `arrivesMs`.
+ * whose answer takes `arrivesMs`. `/blank-app` is blank until `goMs` after
+ * its load, then draws its frame and asks for `/app`'s data;
+ * `/check-then-blank-app` is a check that passes 3 s after its load and goes
+ * on to `/blank-app`; and `/fills-then-refused` is blank until it draws its
+ * frame `goMs` after its load, holding a request the site never answers, and
+ * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
+ * to `/static` `refusalClearsMs` after its load.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -164,6 +194,22 @@ const makeAppSite = Effect.gen(function*() {
             "<title>Harbours of the North</title>"
           ),
         arrivesMs
+      )
+    } else if (pathname === "/blank-app") {
+      answer(`<script>${frameLater(appScript("/data"))}</script>`)
+    } else if (pathname === "/check-then-blank-app") {
+      answer("<h1>Checking</h1><script>setTimeout(() => location.replace('/blank-app'), 3000)</script>", "", 403)
+    } else if (pathname === "/fills-then-refused") {
+      answer(
+        `<script>${
+          frameLater(`fetch("/never"); setTimeout(() => location.replace("/refused-then-clears"), ${refuseMs})`)
+        }</script>`
+      )
+    } else if (pathname === "/refused-then-clears") {
+      answer(
+        `<h1>Access denied</h1><script>addEventListener("load", () => setTimeout(() => location.replace("/static"), ${refusalClearsMs}))</script>`,
+        "",
+        403
       )
     } else if (pathname === "/static") {
       answer(`${sideBox}${article}`, "<title>Rivers of Europe</title>")
@@ -385,6 +431,61 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(data.markdown ?? "", "Harbours of the North")
             // The wait on the app's page ended without its reading as idle.
             assert.strictEqual(idleWaits[0]?.["idle"], false)
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on the network of an app first read blank once the Retry Rules' wait for its content has read its frame",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/blank-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on the network of a blank app a check leads to once the Retry Rules' wait for its content has read its frame",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
+              `${origin}/check-then-blank-app`,
+              { timeoutMs: 60_000 * timeScale }
+            )
+            // The wait on the check, then the wait for the blank app's content, which ends on its frame.
+            assert.deepStrictEqual(ruleWaits.map(({ outcome }) => outcome), ["cleared", "cleared"])
+            assert.strictEqual(ruleWaits[1]?.["verdict"], "empty")
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "gives a refusal an app goes on to while its network is waited on the Retry Rules' wait on it, after their wait for its content",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
+              `${origin}/fills-then-refused`,
+              { retryRules: { blocked: ["wait"] }, timeoutMs: 60_000 * timeScale }
+            )
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [
+              ["empty", "cleared"],
+              ["blocked", "cleared"]
+            ])
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            // The wait on the frame's network ended as it went on to the refusal.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
           }),
         { timeout: 120_000 * timeScale }
       )

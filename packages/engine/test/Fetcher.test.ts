@@ -48,6 +48,7 @@ import {
 import {
   attemptEnd,
   autoModesFrom,
+  awaitNetworkIdle,
   awaitOwnNavigation,
   browserFailureOf,
   captureNote,
@@ -1554,6 +1555,23 @@ describe("awaitOwnNavigation", () => {
       yield* TestClock.adjust("1 second")
       yield* Fiber.join(waiting)
       assert.strictEqual((yield* Monotonic.now) - started, 1_000)
+    }))
+})
+
+describe("awaitNetworkIdle", () => {
+  it.effect("waits past a document read as idle while a navigation it started waits for its answer, until that navigation commits", () =>
+    Effect.gen(function*() {
+      // `L1` reads as idle, its own requests ended, while the navigation it started still waits for its answer.
+      let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: true }
+      const snapshot = () => Effect.sync(() => current)
+      const deadline = Monotonic.after(yield* Monotonic.now, 5_000)
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, "L1", 0, deadline))
+      yield* TestClock.adjust("1 second")
+      assert.isUndefined(waiting.pollUnsafe())
+      // The navigation commits `L2`, which the wait gives, not the document it left.
+      current = { loaderId: "L2", revision: 0, networkIdle: false, navigating: false }
+      yield* TestClock.adjust("100 millis")
+      assert.strictEqual((yield* Fiber.join(waiting)).loaderId, "L2")
     }))
 })
 

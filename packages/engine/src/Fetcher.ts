@@ -3271,7 +3271,7 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
  * command's limit is made again (`HeldRead.untilAnswered`), so a caller
  * bounds the wait by `by` itself.
  */
-const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
+export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
     readonly loaderId: string
     readonly revision: number
