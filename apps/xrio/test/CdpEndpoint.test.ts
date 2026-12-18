@@ -101,6 +101,8 @@ const endpointWith = (
       browser: { executablePath: "/nonexistent/stand-in", screen: { width: 1, height: 1 }, environment: {} },
       launch: browser.launch,
       echoEndpoint: "https://1.1.1.1/cdn-cgi/trace",
+      // Every Session checks its Exit IP, in a BrowserContext the tests count beside the Session's own.
+      directExitIpMaxAgeMs: 0,
       // Never checked while a test runs, so that the stand-in's health is no part of it.
       browserLimits: { checkIntervalMs: 3_600_000 }
     }).pipe(Effect.provide(services))
