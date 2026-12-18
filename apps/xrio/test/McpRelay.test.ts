@@ -1971,6 +1971,30 @@ describe("xrio mcp's relay, when the MCP session is gone", () => {
       assert.includeMembers(deleted.map((each) => each["mcp-session-id"]), ["s-2"])
     }))
 
+  it.live("answers a client's initialize whose finding began before the end, and ends its session, when standard input ends right behind it", () =>
+    Effect.gen(function*() {
+      const gate = yield* Deferred.make<void>()
+      let connects = 0
+      const engine = answering((body) =>
+        Effect.succeed(methodOf(body) === "initialize" ? initializedAs("s-1") : resultFor(body))
+      )
+      // The finding before the initialize gives the Engine only once the end has begun, as a script's standard input
+      // that holds one line ends while the Engine is checked.
+      const connect = Effect.suspend(() =>
+        connects++ === 0 ? Effect.succeed(engine.exchange) : Effect.as(Deferred.await(gate), engine.exchange)
+      )
+      const { relay, answered } = yield* relayOf(engine.exchange, { connect, endWaitMs: 2_000 })
+      yield* relay.line(lineOf(initializeLine))
+      yield* until(() => connects === 2)
+      const ending = yield* Effect.forkChild(relay.end)
+      yield* Effect.sleep(20)
+      yield* Deferred.succeed(gate, undefined)
+      const initialized = yield* answered(1)
+      yield* Fiber.join(ending)
+      assert.isDefined(initialized.result)
+      assert.deepStrictEqual(engine.deleted.map((each) => each["mcp-session-id"]), ["s-1"])
+    }))
+
   it.live("finds no Engine again once it has begun to end", () =>
     Effect.gen(function*() {
       const gate = yield* Deferred.make<void>()
