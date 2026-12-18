@@ -157,6 +157,29 @@ const assertRefused = (error: Fetcher.FetchError, attempts: number) => {
   )
 }
 
+/**
+ * A site whose page is, on its first visit, `first`, and on every visit after it, the site's own; with the
+ * number of visits it had.
+ */
+const blockedFirst = (first: { readonly status: number; readonly body: string }) =>
+  Effect.gen(function*() {
+    let visits = 0
+    const server = createServer((incoming, response) => {
+      // Only the page counts as a visit, not what the browser asks for beside it, such as an icon.
+      if (incoming.url !== "/") {
+        response.writeHead(404).end()
+        return
+      }
+      visits++
+      const { body, status } = visits === 1
+        ? first
+        : { status: 200, body: page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>") }
+      response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
+    })
+    const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+    return { origin, visits: () => visits }
+  })
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
@@ -1263,34 +1286,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
-      /**
-       * A site whose page is, on its first visit, `first`, and on every visit after it, the site's own; with the
-       * number of visits it had.
-       */
-      const blockedFirst = (first: { readonly status: number; readonly body: string }) =>
-        Effect.gen(function*() {
-          let visits = 0
-          const server = createServer((incoming, response) => {
-            // Only the page counts as a visit, not what the browser asks for beside it, such as an icon.
-            if (incoming.url !== "/") {
-              response.writeHead(404).end()
-              return
-            }
-            visits++
-            const { body, status } = visits === 1
-              ? first
-              : { status: 200, body: page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>") }
-            response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
-          })
-          const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-          return { origin, visits: () => visits }
-        })
-
       it.effect("waits 8 s by default on a page that draws a CAPTCHA before a new Session, and `drawnCaptchaWaitMs` when a request gives it", () =>
         Effect.gen(function*() {
           // The first visit to each site draws a CAPTCHA over the viewport, which never goes; every visit after it
           // gets the site's own page.
-          const drawn = {
+          const drawnPage = {
             status: 200,
             body: page(
               `<h1>Rivers</h1><p>${paragraph}</p>` +
@@ -1299,7 +1299,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
           const fetcher = yield* Fetcher.Fetcher
           const waitOf = Effect.fn(function*(retryRules: Readonly<Record<string, number>>) {
-            const { origin, visits } = yield* blockedFirst(drawn)
+            const { origin, visits } = yield* blockedFirst(drawnPage)
             const fetched = yield* waitsOf(() =>
               Effect.flatMap(
                 request({ url: `${origin}/`, timeoutMs: 40_000 * timeScale, retryRules }),
@@ -1334,7 +1334,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ["blocked", page("<h1>Access denied</h1><p>You may not see this page.</p>")]
           ] as const
           const fetcher = yield* Fetcher.Fetcher
-          for (const [verdict, body] of refusals) {
+          for (const [refusedAs, body] of refusals) {
             const { origin, visits } = yield* blockedFirst({ status: 403, body })
             const fetched = yield* waitsOf(() =>
               Effect.flatMap(
@@ -1346,15 +1346,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 (fetchRequest) => fetcher.fetch(fetchRequest)
               )
             )
-            assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 }, verdict)
-            assert.strictEqual(visits(), 2, verdict)
+            assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 2 }, refusedAs)
+            assert.strictEqual(visits(), 2, refusedAs)
             assert.deepStrictEqual(
               fetched.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
-              [{ drawn: false, outcome: "expired", verdict }]
+              [{ drawn: false, outcome: "expired", verdict: refusedAs }]
             )
             // Its `waitMs`, less what the attempt took between reading the page's time and starting the wait.
-            assert.isAtLeast(Number(fetched.waits[0]?.["waitedMs"]), 2_900, verdict)
-            assert.isBelow(Number(fetched.waits[0]?.["waitedMs"]), 3_000 + 1_000 * timeScale, verdict)
+            assert.isAtLeast(Number(fetched.waits[0]?.["waitedMs"]), 2_900, refusedAs)
+            assert.isBelow(Number(fetched.waits[0]?.["waitedMs"]), 3_000 + 1_000 * timeScale, refusedAs)
           }
         }))
 
