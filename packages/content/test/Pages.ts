@@ -1125,15 +1125,23 @@ const listedItem = (shape: ListingShape, title: string, index: number, cardLink:
   return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
 }
 
-/** What a listing holds beside its items: a sort menu above them and an advertisement among them. */
+/** The description a listing shows above its items, as a community's or a board's. */
+export const listingDescription = "Tide pools: photos, counts and questions from the shore."
+
+/**
+ * What a listing holds beside its items: a sort menu and a description above
+ * them, and an advertisement among them.
+ */
 const listingExtras = (shape: ListingShape) =>
   shape.item === "tr"
     ? {
-      above: `<tr class="sort"><td>Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></td></tr>`,
+      above: `<tr class="sort"><td>Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></td></tr>` +
+        `<tr class="description"><td><div><div><div><p>${listingDescription}</p></div></div></div></td></tr>`,
       advert: `<tr class="advert"><td>Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></td></tr>`
     }
     : {
-      above: `<div class="sort">Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></div>`,
+      above: `<div class="sort">Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></div>` +
+        `<div class="description"><div><div><div><p>${listingDescription}</p></div></div></div></div>`,
       advert: `<div class="advert">Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></div>`
     }
 

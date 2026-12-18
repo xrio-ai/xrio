@@ -5,6 +5,7 @@ import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import { mainContentOf } from "../src/MainContent.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -859,7 +860,14 @@ const assertListed = (rendered: { readonly markdown?: string; readonly text?: st
     assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
     assert.include(text, title, label)
   })
-  for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
+  // The listing's description, content of its own beside the items.
+  for (
+    const shown of [
+      "A short note on selling a used sounding line.",
+      "I logged the north jetty's gauge",
+      Pages.listingDescription
+    ]
+  ) {
     assert.include(text, shown, label)
   }
   // The real pictures the second and fourth items load lazily, not their placeholders.
@@ -940,6 +948,17 @@ describe("Content.render, a listing's page", () => {
         }
       }
     }))
+
+  it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
+    for (const listings of [false, true]) {
+      const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
+      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings })
+      const text = main?.element.textContent ?? ""
+      assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
+      if (listings) assert.include(text, "Selling a used sounding line", "listings: true")
+      else assert.notInclude(text, "Selling a used sounding line", "listings: false")
+    }
+  })
 
   it.effect("keeps an article that holds lists of links, a long step among its steps and its further reading", () =>
     Effect.gen(function*() {
