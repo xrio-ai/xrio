@@ -472,16 +472,19 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * how deep it nests; 128 is twice the depth of the deepest of about 8,900
    * real pages measured. So are those of a page whose main content, as
    * found, is mostly a dialog shown over the page, such as its cookie
-   * settings, or a notice an inline style fixes over it; is mostly the
-   * page's footer, such as the legal notices a home page of cards and links
-   * ends with; or is a sliver of it: under 1,000 characters of the text it
-   * shows, on a page that shows more than four times as much, as on a store's
-   * front page, a profile or a listing, where it can be a promotion or one
-   * item's caption, and as for a short article under long lists of links.
+   * settings; is mostly the page's footer, such as the legal notices a home
+   * page of cards and links ends with, while the footer shows less than half
+   * of the page's text; is mostly outside the `<main>`, or the element with
+   * the `main` role, that the page shows, as a cookie notice without a
+   * dialog's role is; or is a sliver of it: under 1,000 characters of the
+   * text it shows, on a page that shows more than four times as much, as on a
+   * store's front page, a profile or a listing, where it can be a promotion
+   * or one item's caption, and as for a short article under long lists of
+   * links.
    */
   fullPage: described(
     Schema.Boolean,
-    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog or a notice shown over the page, or the page's footer, or shows under 1,000 characters on a page that shows more than four times as much",
+    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or the page's footer while it shows less than half of the page's text, or outside the main region the page shows, or shows under 1,000 characters on a page that shows more than four times as much",
     {
       default: fullPageByDefault
     }
