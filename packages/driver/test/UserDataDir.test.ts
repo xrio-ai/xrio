@@ -3,13 +3,14 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Exit, FileSystem, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, FileSystem, Logger, Option, PlatformError, Schedule, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { symlinkSync, writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { hostname } from "node:os"
 import { basename, join, normalize } from "node:path"
 import * as UserDataDir from "../src/UserDataDir.ts"
+import * as WindowsDirectoryCalls from "../src/WindowsDirectoryCalls.ts"
 import * as Launcher from "./Launcher.ts"
 import { buildStandInsFirst, standInBrowser } from "./StandInBrowser.ts"
 
@@ -516,6 +517,52 @@ layer(NodeServices.layer, { excludeTestServices: true })("make", (it) => {
       const { launchDirectory, userDataDir } = yield* UserDataDir.make(directory).pipe(Scope.provide(scope))
       yield* fileSystem.writeFileString(`${userDataDir}/Local State`, "{}")
       yield* Scope.close(scope, Exit.void)
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), leftByClose(launchDirectory))
+      yield* placeholderAt(launchDirectory)
+    }))
+
+  it.effect("warns of nothing when another launch's look removes what its close moved aside before it looks at it", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const calls = yield* WindowsDirectoryCalls.Calls
+      const { directory } = yield* Launcher.temporaryDirectory()
+      // The real moves, but right after the close moves its directory aside, another launch, starting, looks for what
+      // earlier launches left, and removes it; whether it did is read before the close goes on.
+      let swept = false
+      let removedFirst = false
+      const sweepAfter = (to: string) =>
+        Effect.suspend(() => {
+          if (swept || !basename(to).startsWith("xrio-removed-")) return Effect.void
+          swept = true
+          return Effect.scoped(UserDataDir.removeAbandoned(directory)).pipe(
+            Effect.andThen(fileSystem.exists(to)),
+            Effect.map((left) => {
+              removedFirst = !left
+            }),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(WindowsDirectoryCalls.Calls, calls)
+          )
+        })
+      const sweeping: FileSystem.FileSystem = {
+        ...fileSystem,
+        rename: (from, to) => Effect.andThen(fileSystem.rename(from, to), sweepAfter(to))
+      }
+      const sweepingCalls: WindowsDirectoryCalls.Operations = {
+        ...calls,
+        move: (from, to) => Effect.andThen(calls.move(from, to), sweepAfter(to))
+      }
+      const warnings: Array<string> = []
+      const logger = Logger.make((entry) => {
+        if (entry.logLevel === "Warn") warnings.push(String(entry.message))
+      })
+      const { launchDirectory } = yield* Effect.scoped(UserDataDir.make(directory)).pipe(
+        Effect.provideService(FileSystem.FileSystem, sweeping),
+        Effect.provideService(WindowsDirectoryCalls.Calls, sweepingCalls),
+        Effect.provide(Logger.layer([logger]))
+      )
+
+      assert.isTrue(removedFirst, "the look did not remove what the close moved aside")
+      assert.deepStrictEqual(warnings, [])
       assert.deepStrictEqual(yield* fileSystem.readDirectory(directory), leftByClose(launchDirectory))
       yield* placeholderAt(launchDirectory)
     }))
