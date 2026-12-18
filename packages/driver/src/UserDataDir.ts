@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Schedule, Schema } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, PlatformError, Result, Schedule, Schema } from "effect"
 import { connect, createServer, type Server } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { basename, dirname, join, sep, win32 } from "node:path"
@@ -460,12 +460,14 @@ const leavePlaceholder = Effect.fn("UserDataDir.leavePlaceholder")(function*(pat
  * once it is removed where it was not. What the move moved is looked at
  * first, and only a directory goes on: anything else, as a file another
  * process put at the launch's path before the move, is no launch's, and is
- * put back (`putBack`) and left, with a warning, and no placeholder; and
- * what cannot be looked at is left where it was moved, with a warning that
- * names both paths, and no placeholder either. On Windows, `own`, the
- * directory's identity as `make` read it, lets it remove that directory
- * though it holds no launcher's file, as where the launcher could not create
- * it (`removeHeld`).
+ * put back (`putBack`) and left, with a warning, and no placeholder; what is
+ * gone, as when another launch's look for what earlier launches left
+ * (`removeAbandoned`) removed it first, needs only its placeholder; and what
+ * cannot be looked at is left where it was moved, with a warning that names
+ * both paths, and no placeholder either. On Windows, `own`, the directory's
+ * identity as `make` read it, lets it remove that directory though it holds
+ * no launcher's file, as where the launcher could not create it
+ * (`removeHeld`).
  */
 const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   launchDirectory: string,
@@ -475,13 +477,19 @@ const removeOwn = Effect.fn("UserDataDir.removeOwn")(function*(
   const moved = yield* movedAside
   const path = moved ? asideOf(launchDirectory) : launchDirectory
   if (moved) {
-    const what = yield* (yield* FileSystem.FileSystem).lstat(path).pipe(Effect.option)
-    if (Option.isNone(what)) {
+    const what = yield* Effect.result((yield* FileSystem.FileSystem).lstat(path))
+    if (Result.isFailure(what)) {
+      // Another launch's look for what earlier launches left (`removeAbandoned`) removes a directory moved aside, and
+      // can reach it first.
+      if (what.failure.reason._tag === "NotFound") {
+        yield* leavePlaceholder(launchDirectory)
+        return
+      }
       yield* Effect.logWarning("Could not look at what a launch's close moved aside, which is left where it was moved")
         .pipe(Effect.annotateLogs({ path: launchDirectory, moved: path }))
       return
     }
-    if (what.value.type !== "Directory") {
+    if (what.success.type !== "Directory") {
       yield* Effect.logWarning("Left an entry another process put at the path of a launch's directory as it closed")
         .pipe(Effect.annotateLogs({ path: launchDirectory }))
       yield* putBack(path, launchDirectory)
