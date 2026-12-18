@@ -129,28 +129,29 @@ const isUnseen = (node: Node, behindModal: ReadonlySet<Element> = noElements): b
   )
 
 // Marks what each closed `<details>` folds in the copy Readability reads:
-// each text of it outside the `<summary>` goes in a `<span>` with this mark.
-// Readability can turn the details into a `<div>`, when it keeps them beside
-// the element it builds the main content around (`_grabArticle` in
-// Readability.js), build the content around a block inside them, leaving them
-// out, and put a block's text in a new paragraph. It moves a `<span>` with its
-// text, carries attributes over when it changes a tag (`_setNodeTag`), and,
-// when its pick is shorter than its threshold of characters, reads the page
-// again from what linkedom wrote of it before its first try; so the mark,
-// unlike the details, reaches the content wherever the text went, and
-// `isFolded` still finds it there. The content keeps the spans: Markdown and
-// text write no attribute of a `<span>`.
+// every element it folds, each of its children but the `<summary>` with all
+// inside it, and, in a `<span>` with this mark, each text that it or a
+// `<div>` it folds holds itself. Readability can turn the details into a
+// `<div>`, when it keeps them beside the element it builds the main content
+// around (`_grabArticle` in Readability.js), or build the content around a
+// block inside them, leaving them out. It carries attributes over when it
+// changes a tag (`_setNodeTag`), and, when its pick is shorter than its
+// threshold of characters, reads the page again from what linkedom wrote of
+// it before its first try; so the marks, unlike the details, reach the
+// content, where `isFolded` still finds them. It also puts the text a `<div>`
+// holds itself in a new paragraph, and can then drop the `<div>`, which is
+// why such text gets a `<span>` of its own, which it moves with the text. A
+// text inside any other element keeps its element's mark, and gets no
+// `<span>`: the Markdown converter drops the space before an element such as
+// `<tt>` that holds one. The content keeps the marks: Markdown and text write
+// no attribute of a `<div>`, a paragraph or a `<span>`.
 const foldedMark = "data-xrio-folded"
-
-// Elements whose text is not text a page shows, but a script's, a style's or
-// a template's source, where a `<span>` would be read as more source.
-const sourceTextTags: ReadonlySet<string> = new Set(["noscript", "script", "style", "template", "textarea", "title"])
 
 /**
  * Whether a node is what a closed `<details>` keeps folded: any of its
  * children but its `<summary>`, which a browser shows alone until the
- * details are opened; or a `<span>` `markFolded` wrapped such text in,
- * wherever Readability has put it since.
+ * details are opened; or an element `markFolded` marked as folded, wherever
+ * Readability has put it since.
  */
 const isFolded = (node: Node): boolean => {
   if (isElement(node) && node.hasAttribute(foldedMark)) return true
@@ -159,26 +160,14 @@ const isFolded = (node: Node): boolean => {
     !(isElement(node) && node.localName === "summary")
 }
 
-/**
- * Wraps each text that is not blank and that a closed `<details>` in
- * `document` folds (`isFolded`), in an HTML element that shows text, in a
- * `<span>` with `foldedMark`, unless such a span holds it already, as one of
- * details folded inside others does.
- */
+/** Marks what each closed `<details>` in `document` folds (`isFolded`), as `foldedMark` says. */
 const markFolded = (document: Document): void => {
   for (const details of document.querySelectorAll("details:not([open])")) {
     const folded = childrenOf(details).filter((child) => !(isElement(child) && child.localName === "summary"))
-    for (const text of folded.flatMap((child) => [child, ...descendantsOf(child)]).filter(isText)) {
-      const parent = text.parentElement
-      if (
-        text.data.trim() === "" || !isHtmlElement(parent) || sourceTextTags.has(parent.localName) ||
-        parent.hasAttribute(foldedMark)
-      ) continue
-      const span = document.createElement("span")
-      span.setAttribute(foldedMark, "")
-      text.replaceWith(span)
-      span.append(text)
-    }
+    const elements = folded.filter(isElement).flatMap((child) => [child, ...child.querySelectorAll("*")])
+    for (const element of elements) element.setAttribute(foldedMark, "")
+    const ownTexts = elements.filter((element) => element.localName === "div").flatMap((div) => childrenOf(div))
+    markTexts(document, [...folded, ...ownTexts], foldedMark)
   }
 }
 
@@ -837,8 +826,8 @@ const removeTextareas = (document: Document): void => {
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
- * (`outsideMain`); the marks are gone from the content returned. The text
- * each closed `<details>` folds is marked too, and keeps its mark there, as
+ * (`outsideMain`); the marks are gone from the content returned. What each
+ * closed `<details>` folds is marked too, and keeps its marks there, as
  * `foldedMark` says (`markFolded`), so that it stays unseen to
  * `shownTextsUnder`.
  *
