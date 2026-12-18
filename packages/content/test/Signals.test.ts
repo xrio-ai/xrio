@@ -820,21 +820,20 @@ describe("Content.inspect", () => {
         ] as const
       ) {
         for (const mode of ["headless", "http"] as const) {
-          assert.isTrue((yield* inspect(Pages.continueNotice(notice, button), mode)).asksToContinue, `${mode}: ${notice}`)
+          assert.isTrue(
+            (yield* inspect(Pages.continueNotice(notice, button), mode)).asksToContinue,
+            `${mode}: ${notice}`
+          )
         }
       }
     }))
 
   it.effect("reads no request to continue on a help page whose request is folded in a closed <details>", () =>
     Effect.gen(function*() {
-      const helpPage = (details: string) =>
-        `<!DOCTYPE html><html><head><title>Store help</title></head><body><main><h1>Order help</h1>${details}` +
-        `<summary>Paying by card</summary><p>Click the button below to continue.</p></details>` +
-        `<button>Contact us</button></main></body></html>`
       for (const mode of ["headless", "http"] as const) {
-        assert.isFalse((yield* inspect(helpPage("<details>"), mode)).asksToContinue, `closed, ${mode}`)
+        assert.isFalse((yield* inspect(Pages.helpPageWithDetails(false), mode)).asksToContinue, `closed, ${mode}`)
         // Opened, the details show the request, and the page asks for it.
-        assert.isTrue((yield* inspect(helpPage("<details open>"), mode)).asksToContinue, `open, ${mode}`)
+        assert.isTrue((yield* inspect(Pages.helpPageWithDetails(true), mode)).asksToContinue, `open, ${mode}`)
       }
     }))
 

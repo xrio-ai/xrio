@@ -516,7 +516,8 @@ export const profileBehindSignUpWithNoscript = profileBehindSignUp(true).replace
     `photographs stacked from hundreds of frames, notes on eyepieces and mounts, and the dates of star parties near ` +
     `them. Clubs post their meetings here, libraries list the telescopes they lend, and members trade the parts ` +
     `they no longer need. Follow the people you know to see their nights out, and the clubs near you for their ` +
-    `meetings. Every profile shows its owner's posts, newest first, with the replies under each one.</p></div>
+    `meetings. Every profile shows its owner's posts, newest first, with the replies under each one. Sign up ` +
+    `free to post, reply and follow.</p></div>
 <noscript><p>${"Turn on JavaScript to use Starboard. ".repeat(5)}</p></noscript>
 <div aria-hidden="true"><main>`
 )
@@ -962,6 +963,16 @@ export const continueNotice = (notice: string, button: string) =>
       `<div class="notice"><h4>${notice}</h4><form action="/continue" method="post">` +
       `<button>${button}</button></form></div>`
   )
+
+/**
+ * A store's help page, short, whose answer in a `<details>`, closed unless
+ * `open`, asks its visitor to click the button below to continue, with a
+ * button to contact the store under it.
+ */
+export const helpPageWithDetails = (open: boolean) =>
+  `<!DOCTYPE html><html><head><title>Store help</title></head><body><main><h1>Order help</h1>` +
+  `<details${open ? " open" : ""}><summary>Paying by card</summary><p>Click the button below to continue.</p>` +
+  `</details><button>Contact us</button></main></body></html>`
 
 /** A shop's short product page, whose description ends in a link to read on. */
 export const shortProductPage = shopPage(

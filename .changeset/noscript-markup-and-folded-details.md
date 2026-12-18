@@ -1,0 +1,9 @@
+---
+"xrio-ai": patch
+---
+
+Three fixes to how a page's content and its Verdict are read:
+
+- In a browser Mode, the text of a `<noscript>`, such as a notice asking the reader to turn on JavaScript, no longer counts as content the page shows beside a modal dialog. A browser that runs the page's scripts shows none of it, but a long enough notice could make Xrio take the page hidden behind a sign-up dialog for nothing, and return the page's menu as its main content with the outcome `found`.
+- A short notice that asks its visitor to click a button to continue is now read as one when its first words end in markup before the comma, as in "<strong>To continue</strong>, please click Next.", in English, German, French and Spanish. Such a notice read `ok`, and the Fetch returned the notice instead of trying again.
+- What a closed `<details>` folds no longer counts as text the page shows when the main content's search turns the `<details>` into a plain block. A help page whose folded answer said to click the button below to continue, with any button on the page, read `blocked`.
