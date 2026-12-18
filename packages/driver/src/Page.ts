@@ -139,8 +139,13 @@ export interface Navigation {
   /** Whether the page's load event fired. */
   readonly loaded: boolean
   /**
-   * Whether the network went quiet: at most two of the requests of the main
-   * frame's document in flight for half a second, as Chrome measures it.
+   * Whether the network went quiet once the document had loaded, by
+   * whichever measure says so first: at most two of the requests of the main
+   * frame's document in flight for half a second, as Chrome measures it; or
+   * none of them counted in flight for half a second, at the load or since,
+   * as the driver counts them (`networkIdle` of a document snapshot), which
+   * no longer counts a body the page never reads, nor a beacon the site
+   * never answers, and so says it of a page that holds three of them.
    */
   readonly networkQuiet: boolean
   /**
@@ -1072,13 +1077,12 @@ export const navigate = Effect.fn("Page.navigate")(function*(page: Page, url: st
       crashed: false
     })
     const settled = yield* Effect.gen(function*() {
+      // The count reads idle with time alone, half a second after its last request stopped counting, with no event
+      // to tell: so it is read every `quietReadMs` as well, for as long as the events last.
+      const reads = until === "networkQuiet" ? Stream.map(Stream.tick(quietReadMs), () => undefined) : Stream.empty
       yield* Effect.raceFirst(
         events.pipe(
-          // The count reads idle with time alone, half a second after its last request stopped counting, with no
-          // event to tell: so it is read every `quietReadMs` as well.
-          Stream.merge(until === "networkQuiet" ? Stream.map(Stream.tick(quietReadMs), () => undefined) : Stream.empty, {
-            haltStrategy: "left"
-          }),
+          Stream.merge(reads, { haltStrategy: "left" }),
           Stream.mapEffect((item) =>
             item === undefined ? Ref.get(progress) : Ref.updateAndGet(progress, (current) => advance(current, item))
           ),
@@ -2463,9 +2467,11 @@ const watchDocument = (page: Page) =>
         /**
          * Whether the document has loaded and its network is idle now: none
          * of the main frame's http(s) requests it made counted in flight for
-         * half a second, where `networkQuiet` allows two. A page an app draws
-         * from data it asks for after its load can hold two such requests
-         * open long after it is quiet. The driver counts them from the page's
+         * half a second, where Chrome's measure, one of the two
+         * `networkQuiet` takes, allows two. A page an app draws from data it
+         * asks for after its load can hold two such requests open long after
+         * it is quiet. Unlike `networkQuiet`, which once said stays said, it
+         * tells whether the network is idle now. The driver counts them from the page's
          * network, as `RequestCount` says: a request stops counting once it
          * ends, once its response has come and no data has for a second, or,
          * a beacon or a CORS preflight, once it has been open two seconds; so

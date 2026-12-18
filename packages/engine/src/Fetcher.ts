@@ -3419,9 +3419,9 @@ export const afterIdleWait = (
 
 /**
  * How long at most a page with no wait condition and no actions, judged
- * `ok` once it has loaded and its network has gone quiet, at most two of the
- * requests its document makes in flight for half a second, is waited on until its
- * network goes idle, none of the requests the driver counts in flight for
+ * `ok` once it has loaded and its network has gone quiet, by Chrome's measure
+ * at most two of the requests its document makes in flight for half a second
+ * (`Page.Navigation.networkQuiet`), is waited on until its network goes idle, none of the requests the driver counts in flight for
  * half a second (`idleRead`): an app that draws its page from data it asks
  * for after its load can hold two such requests open, and is read before it
  * has drawn the page. A page drawn in its own document that asks for nothing
@@ -3900,8 +3900,9 @@ const fillsItself = (response: { readonly mimeType: string }): boolean =>
  * Whether `idleRead` waits on `read`, a document an attempt judged, in a
  * request with no actions and no wait condition, which say themselves when
  * the page is ready: a page judged `ok` that has loaded and whose network
- * has gone quiet, at most two requests of its document in flight for half a
- * second, but is not idle (`isIdle`), one of them still in flight or a
+ * has gone quiet (`Page.Navigation.networkQuiet`), as by Chrome's measure, at
+ * most two requests of its document in flight for half a second, but is not
+ * idle (`isIdle`), one of them still in flight or a
  * navigation to another document under way, since a page read as idle while
  * it navigates is the page it is leaving; an HTML page, which a script of the
  * site's fills (`fillsItself`); and none of `idledOn`, the documents waited

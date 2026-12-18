@@ -1,0 +1,5 @@
+---
+"xrio-ai": minor
+---
+
+A page fetched in a browser Mode is read sooner when it keeps three or more requests open that it draws nothing from. The default wait, a page's `load` event and then its network going quiet, used to wait for the network to go quiet as Chrome measures it, with at most two requests in flight for half a second. Chrome counts a body the page never reads, or a request the site never finishes, in flight for good, so a page holding three of them never went quiet and was read only at its deadline. Now the network also counts as quiet once none of the page's requests has been in flight for half a second, at its load or since, counted as the wait for a page's network to go idle counts them: a request whose response has come and then no data for a second, or a beacon or a CORS preflight open two seconds, no longer counts. Whichever measure says so first ends the wait. A request still waiting for its answer, such as the data an app asks for after its load, keeps counting until it is answered, so that data is still waited for. No page waits longer than before.

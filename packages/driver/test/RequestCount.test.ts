@@ -141,9 +141,13 @@ describe("RequestCount", () => {
 
   it.prop(
     "tells a document quiet exactly when no request counted in the half second before its load or some moment since",
-    [Requests, Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 })), Schema.Int.check(
-      Schema.isBetween({ minimum: 0, maximum: 12_000 })
-    )],
+    [
+      Requests,
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 })),
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: 12_000 })
+      )
+    ],
     ([made, a, b]) => {
       const [load, now] = a <= b ? [a, b] : [b, a]
       const requests = endedAfterData(made)
