@@ -110,6 +110,20 @@ const signInAt = (
   signals: Partial<Content.PageSignals> = {}
 ) => pageAt(url, askedFor, status, { passwordField: true, form: true, ...signals })
 
+// A sign-in page the page asked for at `/account` went on to at `/login`, its response asking for HTTP
+// authentication or not, with the request's actions still to run on it or not.
+const toSignIn = (asksForAuthentication: boolean, actionsToRun: boolean) =>
+  judge({
+    _tag: "Loaded",
+    url: "https://example.com/login",
+    askedFor: "https://example.com/account",
+    status: asksForAuthentication ? 401 : 200,
+    signals: { ...sitesOwnPage, passwordField: true, form: true },
+    refreshHeaderAfter: undefined,
+    asksForAuthentication,
+    actionsToRun
+  })
+
 // The signals of a check that shows nothing until its script draws it: no words, and no link.
 const emptyCheck: Partial<Content.PageSignals> = { words: 0, characters: 0, links: 0 }
 
@@ -541,20 +555,27 @@ describe("judge", () => {
     assert.strictEqual(signInAt("https://example.com/login?next=%2Faccount", "https://example.com/account"), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt("https://example.com/sign-in", "https://example.com/account", 401), "blocked")
-    // A thin page with a password field, at an address and under a title that name no sign-in.
+    // A thin page with a password field that leads nowhere, at an address and under a title that name no sign-in.
     assert.strictEqual(
-      signInAt("https://example.com/session/new", "https://example.com/acme", 200, { words: thin }),
+      signInAt("https://example.com/session/new", "https://example.com/acme", 200, { words: thin, links: few }),
       "blocked"
     )
+    // Led on by the page renaming its own address, as `history.replaceState` does: its sign-in page is shown in
+    // place of the page asked for all the same.
+    assert.strictEqual(signInAt("https://example.com/login", "https://example.com/account"), "blocked")
   })
 
   it("keeps a page the site led the page asked for to its own, when it is no sign-in page, or when the page is not moved", () => {
     const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
-    // A deep page sent to the site's home page, with a sign-in box in its header and the site's name as its title.
-    assert.strictEqual(
-      signInAt("https://news.example.com/", "https://news.example.com/2026/12/a-long-story", 200, { links: many }),
-      "ok"
-    )
+    // A deep page sent to the site's home page, with a sign-in box in its header and the site's name as its title,
+    // long or short, as long as it leads on into the site.
+    for (const words of [full, 65]) {
+      assert.strictEqual(
+        signInAt("https://news.example.com/", "https://news.example.com/2026/12/a-long-story", 200, { words }),
+        "ok",
+        String(words)
+      )
+    }
     // Sent to its secure or canonical address, with a trailing slash, a query or a fragment of the site's: the page
     // asked for, however much it reads as a sign-in page.
     assert.strictEqual(pageAt("https://www.example.com/a/?ref=x#top", "http://example.com/a", 200, signInPage), "ok")
@@ -576,11 +597,23 @@ describe("judge", () => {
       pageAt("https://example.com/login", "https://example.com/acme", 200, { titleNamesSignIn: true }),
       "ok"
     )
-    // An article about signing in, with a search form, reached from its short link: its slug holds other words.
-    assert.strictEqual(
-      pageAt("https://example.com/help/how-to-log-in", "https://example.com/?p=7", 200, { form: true }),
-      "ok"
-    )
+    // An article about signing in, with a search form, reached from its short link: its slug holds other words,
+    // one of them past an encoded slash.
+    for (
+      const address of ["https://example.com/help/how-to-log-in", "https://example.com/kb/login%2Ftroubleshooting"]
+    ) {
+      assert.strictEqual(pageAt(address, "https://example.com/?p=7", 200, { form: true }), "ok", address)
+    }
+    // A check the site sent the page to, at a sign-in host, that shows next to nothing but its form: the check, of
+    // its kind, as before.
+    const product = "https://shop.example.com/item/12345.html"
+    const checkForm = { ...emptyCheck, form: true }
+    assert.strictEqual(pageAt("https://login.example.net/?bot_check=1", product, 200, checkForm), "challenge")
+    assert.strictEqual(pageAt("https://login.example.net/?captcha_type=7", product, 200, checkForm), "captcha")
+    // A response that asks for HTTP authentication, and a request whose actions, still to run, may sign in.
+    assert.strictEqual(toSignIn(true, false), "ok")
+    assert.strictEqual(toSignIn(false, true), "ok")
+    assert.strictEqual(toSignIn(false, false), "blocked")
   })
 
   it.prop(
@@ -591,7 +624,7 @@ describe("judge", () => {
       Schema.Literals(["", "-", "_", " "]),
       Schema.Literals(["", ".php", ".html", ".aspx"]),
       Schema.Literals(["", "accounts/", "u/"]),
-      Schema.Literals(["", "-help", "how-to-"])
+      Schema.Literals(["", "-help", "how-to-", "/help"])
     ],
     ([verb, particle, joiner, extension, folder, otherWords]) => {
       const named = `${verb}${joiner}${particle}`

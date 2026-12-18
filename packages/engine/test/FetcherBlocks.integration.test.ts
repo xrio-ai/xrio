@@ -304,6 +304,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }
         }))
 
+      it.effect("runs a request's actions on a sign-in page a site redirects its page to, as they may sign in there, rather than reading it as a block", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          const { origin } = yield* makeBlockSite
+          const { data, meta } = yield* fetcher.fetch(
+            yield* request({
+              url: `${origin}/members`,
+              timeoutMs: 20_000 * timeScale,
+              retryRules: { maxAttempts: 1 },
+              actions: [{ type: "type", selector: "input[name=email]", text: "reader@example.com" }]
+            })
+          )
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict], [
+            `${origin}/accounts/sign-in?next=%2Fmembers`,
+            200,
+            "ok"
+          ])
+        }))
+
       it.effect("fetches the page a refused page replaces itself with once its check in a frame of another site passes", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
