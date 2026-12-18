@@ -3289,23 +3289,30 @@ export interface IdleBounds {
 }
 
 /**
+ * What ended `awaitNetworkIdle`: the document going idle; the page going on
+ * to another document; or the bound it reached, `idleBy` or `dataBy`.
+ */
+export type IdleWaitEnd = "idle" | "navigation" | "idleBy" | "dataBy"
+
+/**
  * Waits until the page's document `shown`, as last read, is idle, none of
  * the requests the driver counts in flight for half a second
  * (`networkIdle`), with no navigation to another document under way
  * (`navigating`), or until the page has gone on to another document, or
  * until `bounds` end the wait: `idleBy` once the page is no longer bringing
- * the document its data, as `awaitingData` tells at that moment, with no
- * command to the browser, and `dataBy` in any case, so that the data an app
- * draws its page from, and the page a navigation it starts once that data
- * has come takes it to, are waited for past `idleBy`. Should a page read as
- * idle while a navigation it started waits for its answer, as a script's
- * redirect once its data has come does, it is waited on until that
- * navigation commits, so that the page it is leaving is not read. The
- * page's document when the wait ends: as last read, should a bound come
- * while a read is under way. A check the browser holds past a command's
- * limit is made again (`HeldRead.untilAnswered`), until the next bound, so
- * that a read the browser holds keeps no wait more than `idlePollMs` past
- * `idleBy` once the page is no longer bringing the document its data.
+ * the document its data, as `awaitingData` tells, with no command to the
+ * browser, both before the wait's last read of the page and after it, and
+ * `dataBy` in any case, so that the data an app draws its page from, and the
+ * page a navigation it starts once that data has come takes it to, are
+ * waited for past `idleBy`. Should a page read as idle while a navigation it
+ * started waits for its answer, as a script's redirect once its data has
+ * come does, it is waited on until that navigation commits, so that the page
+ * it is leaving is not read. Gives the page's document when the wait ends,
+ * as last read should a bound come while a read is under way, and what ended
+ * it. A check the browser holds past a command's limit is made again
+ * (`HeldRead.untilAnswered`), until `idleBy`, and past it for `idlePollMs` at
+ * a time, so that a read the browser holds keeps no wait more than that past
+ * the moment the page is no longer bringing the document its data.
  */
 export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   S extends {
@@ -3322,27 +3329,29 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
   bounds: IdleBounds,
   awaitingData: () => boolean
 ) {
+  const ended = (document: S, endedBy: IdleWaitEnd) => ({ document, endedBy })
   let current = shown
   while (true) {
     const now = yield* Monotonic.now
-    if (now >= bounds.dataBy) return current
-    // Weighed before the read, so that the read tells whether a page whose last request for data has just stopped
-    // counting is idle, as it then is but for a beacon or a preflight: past `idleBy` with no data under way, the
-    // wait ends after one last read, given a poll's time at most, so that a read the browser holds keeps it no longer.
-    const ending = now >= bounds.idleBy && !(yield* Effect.sync(awaitingData))
-    const next = ending
-      ? Math.min(bounds.dataBy, now + idlePollMs)
-      : now < bounds.idleBy
-      ? bounds.idleBy
-      : bounds.dataBy
+    if (now >= bounds.dataBy) return ended(current, "dataBy")
+    // Past `idleBy`, the page is read every `idlePollMs`, a read the browser holds given no longer. The wait ends
+    // once no data has been under way before a read, so that the read tells whether a page whose last request for
+    // data has just stopped counting is idle, as it then is but for a beacon or a preflight, and after it, so that a
+    // request sent while it was read keeps the wait.
+    const past = now >= bounds.idleBy
+    const quietBefore = past && !(yield* Effect.sync(awaitingData))
+    const next = past ? Math.min(bounds.dataBy, now + idlePollMs) : bounds.idleBy
     const read = yield* HeldRead.untilAnswered(snapshot()).pipe(Effect.timeoutOption(Duration.millis(next - now)))
     if (Option.isSome(read)) {
       current = read.value
-      if (isIdle(current) || current.loaderId !== shown.loaderId || current.revision !== shown.revision) {
-        return current
+      if (current.loaderId !== shown.loaderId || current.revision !== shown.revision) {
+        return ended(current, "navigation")
       }
+      if (isIdle(current)) return ended(current, "idle")
     }
-    if (ending) return current
+    if (quietBefore && !(yield* Effect.sync(awaitingData))) {
+      return ended(current, "idleBy")
+    }
     yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(idlePollMs, next - (yield* Monotonic.now)))))
   }
 })
@@ -5587,19 +5596,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
         idledOn.add(shown.loaderId)
         const took = yield* Stopwatch.start
         const awaitingData = () => opened.snapshot.awaitingData(shown.loaderId)
-        const reached = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData)
+        const { endedBy: ended } = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData)
         const waitedMs = Math.round(yield* took)
         const waitEnded = yield* Monotonic.now
-        const movedOn = reached.loaderId !== shown.loaderId || reached.revision !== shown.revision
-        const idle = !movedOn && isIdle(reached)
+        const idle = ended === "idle"
         const readBy = readByAfter(waitEnded)
         const again = yield* judged(request, opened, keep).pipe(
           Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
         )
-        // What ended the wait: its network going idle, its page going on to another document, or the bound it
-        // reached, `idleWaitMs` (`cap`) or the share of the page's time left (`deadline`).
-        const bound = waitEnded < bounds.dataBy && !awaitingData() ? bounds.idleBy : bounds.dataBy
-        const endedBy = idle ? "idle" : movedOn ? "navigation" : bound >= capBy ? "cap" : "deadline"
+        // What ended the wait, as the wait said: its network going idle, its page going on to another document, or
+        // the bound it reached, `idleWaitMs` (`cap`) or the share of the page's time left (`deadline`).
+        const endedBy = ended === "idle" || ended === "navigation"
+          ? ended
+          : (ended === "idleBy" ? bounds.idleBy : bounds.dataBy) >= capBy
+          ? "cap"
+          : "deadline"
         yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
           idle,
           waitedMs,

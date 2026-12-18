@@ -1574,7 +1574,8 @@ describe("awaitNetworkIdle", () => {
       // The navigation commits `L2`, which the wait gives, not the document it left.
       current = { loaderId: "L2", revision: 0, networkIdle: false, navigating: false }
       yield* TestClock.adjust("100 millis")
-      assert.strictEqual((yield* Fiber.join(waiting)).loaderId, "L2")
+      const ended = yield* Fiber.join(waiting)
+      assert.deepStrictEqual([ended.document.loaderId, ended.endedBy], ["L2", "navigation"])
     }))
 
   it.effect("waits past its first bound while the page brings its data, until it no longer does or its last bound", () =>
@@ -1616,7 +1617,7 @@ describe("awaitNetworkIdle", () => {
       // With no request for data under way at the first bound, the wait ends there, after one last read's poll.
       const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => false))
       yield* TestClock.adjust("1100 millis")
-      assert.strictEqual(yield* Fiber.join(waiting), pinged)
+      assert.deepStrictEqual(yield* Fiber.join(waiting), { document: pinged, endedBy: "idleBy" })
       assert.strictEqual((yield* Monotonic.now) - started, 1_100)
       // With one sent while the read was held, or a navigation under way, it goes on to the last bound.
       const again = yield* Monotonic.now
@@ -1648,6 +1649,75 @@ describe("awaitNetworkIdle", () => {
       yield* TestClock.adjust("100 millis")
       yield* Fiber.join(answered)
       assert.isBelow((yield* Monotonic.now) - third, 3_000)
+    }))
+})
+
+describe("awaitNetworkIdle past its first bound", () => {
+  // Not idle, as a beacon keeps it.
+  const pinged = { loaderId: "L1", revision: 0, networkIdle: false, navigating: false }
+
+  it.effect("goes on when a request for data is sent while its last read is under way", () =>
+    Effect.gen(function*() {
+      let awaiting = false
+      let sent = false
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
+      // Past the first bound, the page sends a POST for its data as it is read, which takes 50 ms.
+      const snapshot = () =>
+        Effect.gen(function*() {
+          if (!sent && (yield* Monotonic.now) >= bounds.idleBy) {
+            sent = true
+            awaiting = true
+          }
+          yield* Effect.sleep("50 millis")
+          return pinged
+        })
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, pinged, bounds, () => awaiting))
+      yield* TestClock.adjust("2 seconds")
+      assert.isUndefined(waiting.pollUnsafe())
+      // Its answer has come half a second since.
+      awaiting = false
+      yield* TestClock.adjust("300 millis")
+      assert.deepStrictEqual(yield* Fiber.join(waiting), { document: pinged, endedBy: "idleBy" })
+      assert.isAtMost((yield* Monotonic.now) - started, 2_300)
+    }))
+
+  it.effect("ends within a poll of the page no longer bringing its data, though the browser holds every read", () =>
+    Effect.gen(function*() {
+      let awaiting = true
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => awaiting))
+      yield* TestClock.adjust("3 seconds")
+      assert.isUndefined(waiting.pollUnsafe())
+      awaiting = false
+      yield* TestClock.adjust("300 millis")
+      assert.deepStrictEqual(yield* Fiber.join(waiting), { document: pinged, endedBy: "idleBy" })
+      assert.isAtMost((yield* Monotonic.now) - started, 3_300)
+    }))
+
+  it.effect("says which bound ended it, whatever the page does after", () =>
+    Effect.gen(function*() {
+      let awaiting = false
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 2_000) }
+      const atFirst = yield* Effect.forkChild(
+        awaitNetworkIdle(() => Effect.succeed(pinged), pinged, bounds, () => awaiting)
+      )
+      yield* TestClock.adjust("1100 millis")
+      const first = yield* Fiber.join(atFirst)
+      // A request the page sends once the wait has ended, as the read after it runs, changes nothing it said.
+      awaiting = true
+      assert.strictEqual(first.endedBy, "idleBy")
+      const again = yield* Monotonic.now
+      const atLast = yield* Effect.forkChild(
+        awaitNetworkIdle(() => Effect.succeed(pinged), pinged, {
+          idleBy: Monotonic.after(again, 1_000),
+          dataBy: Monotonic.after(again, 2_000)
+        }, () => awaiting)
+      )
+      yield* TestClock.adjust("2 seconds")
+      assert.strictEqual((yield* Fiber.join(atLast)).endedBy, "dataBy")
     }))
 })
 

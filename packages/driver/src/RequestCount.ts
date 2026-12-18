@@ -19,8 +19,8 @@
  *
  * Its limit: a body whose data comes, or pauses, over `silentMs` after its
  * response or its last data stops counting meanwhile, so the network can
- * read as idle before that data lands. Of the responses seen to finish,
- * none had its first data come over `silentMs` after its headers; and
+ * read as idle before that data lands. Of the GETs seen to finish, none
+ * had its first data come over `silentMs` after its headers; and
  * counting from a body's first data instead would keep counting the bodies
  * a page never reads, whose data may never be reported.
  *
