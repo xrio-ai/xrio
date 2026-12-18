@@ -476,7 +476,7 @@ const shopShelves = [
  * `aria-hidden="true"` on their own behind a modal sign-up dialog, as a page
  * hides each part of its background apart. Each shelf shows less text than
  * the menu, promotion and footer a reader sees beside them, and all three
- * more; Readability takes the promotion.
+ * more.
  */
 export const shopBehindSignUpInParts = `<!DOCTYPE html><html><head><title>Long Bench</title></head><body>
 <nav><a href="/">Home</a> <a href="/new">New arrivals</a> <a href="/sale">Sale</a> <a href="/help">Help</a></nav>

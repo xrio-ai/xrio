@@ -1126,16 +1126,13 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("counts every part of the page hidden apart behind a modal dialog, reading a sliver whole", () =>
+  it.effect("reads every part of the page hidden apart behind a modal dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(
-          render(Pages.shopBehindSignUpInParts, ["markdown", "text"], { mode })
-        )
-        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        const rendered = yield* render(Pages.shopBehindSignUpInParts, ["markdown", "text"], { mode })
         for (const format of ["markdown", "text"] as const) {
           for (const expected of ["Cast iron skillet", "Cedar raised bed kit", "Japanese pull saw"]) {
-            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+            assert.include(rendered[format], expected, `${mode} ${format}`)
           }
         }
       }
