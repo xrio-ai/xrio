@@ -5487,13 +5487,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       return current
     })
+    // The waits on a document as the attempt judged it: on its network, should it be judged `ok` (`idleRead`); on
+    // its content, should it, or a page it goes on to meanwhile, be judged `empty` (`contentWait`); and on its
+    // network again, should that wait end on a page judged `ok`, so that an app first read blank, and then read
+    // once it has drawn its frame, is read once its data has come. Each document is waited on so once an attempt
+    // at most. A block either wait goes on to is given as it is, for the Retry Rules' wait on it (`retryWaits`).
+    const pageWaits = Effect.fnUntraced(function*(read: Read, seen: Seen) {
+      return yield* idleRead(yield* contentWait(yield* idleRead(read, seen), seen), seen)
+    })
     const retryWaits = Effect.fn("Fetcher.retryWaits")(
       function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined, seen: Seen = seenByNone) {
         // A block met before that this document cleared is timed now, as it is first judged.
         const clearedFirst = blockedFor !== undefined && !isBlock(judgedRead.verdict)
           ? yield* clearedAt(blockedFor, judgedRead)
           : undefined
-        let read = yield* contentWait(yield* idleRead(judgedRead, seen), seen)
+        let read = yield* pageWaits(judgedRead, seen)
         const timing = blockedFor ?? (isBlock(read.verdict) ? yield* Stopwatch.start : undefined)
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
           ? yield* plan.waitUntil(read.verdict)
@@ -5504,7 +5512,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         }
         // Timed as the page that replaced the block is first judged, before any wait on its network or its content.
         const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
-        read = yield* contentWait(yield* idleRead(read, seen), seen)
+        read = yield* pageWaits(read, seen)
         return { read, timing, clearedBy }
       }
     )
