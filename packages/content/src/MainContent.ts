@@ -347,8 +347,8 @@ const footerName = /footer/i
  * `<article>` or a main region (`isArticle`, `isMainRegion`), or one that
  * holds such an element or an `<h1>`, the page's main heading. A footer's
  * columns often have headings of lower levels, while a wrapper whose class
- * names the footer it keeps in view, such as "has-sticky-footer", holds the
- * page's masthead or its main region.
+ * names the footer it keeps in view, such as "has-sticky-footer", often
+ * holds the page's masthead or its main region.
  */
 const holdsContent = (element: Element): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) =>
