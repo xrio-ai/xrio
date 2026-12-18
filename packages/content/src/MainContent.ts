@@ -953,10 +953,10 @@ const listedOrPicked = (
   if (copy === undefined) return { content: picked, shares: pickedShares }
   const listed = wrapped(copy)
   unmarkItems(listed)
-  for (const part of [...listed.querySelectorAll("*")]) {
+  for (const part of listed.querySelectorAll("*")) {
     if (isUnseen(part)) part.remove()
   }
-  for (const noscript of [...listed.querySelectorAll("noscript")]) {
+  for (const noscript of listed.querySelectorAll("noscript")) {
     if (scriptsRan) noscript.remove()
     else replaceWithAll(noscript, childrenOf(noscript))
   }
