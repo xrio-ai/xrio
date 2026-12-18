@@ -244,12 +244,13 @@ export const startedInBackground = (path: string, pid: number) =>
 
 /**
  * A command stopped the Engine of another release, `theirs`, process `pid`,
- * which a client had started on the state directory, and started one of its
- * own release, `ours`, process `startedPid`, in its place.
+ * which a client had started on the state directory, to start one of its own
+ * release, `ours`, in its place: said once the stop is seen, before the
+ * start, so that a start that fails is read with it.
  */
-export const restartedLine = (path: string, theirs: string, pid: number, ours: string, startedPid: number) =>
+export const restartedLine = (path: string, theirs: string, pid: number, ours: string) =>
   `Stopped the Engine of xrio ${valueCut(theirs)} on ${valueCut(path)}, process ${pid}, which a client had `
-  + `started, and started one of this release, xrio ${valueCut(ours)}, in its place: process ${startedPid}`
+  + `started, to start one of this release, xrio ${valueCut(ours)}, in its place`
 
 /**
  * Why a command does not use the Engine of another release on the state

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, FileSystem } from "effect"
+import { Duration, Effect, FileSystem, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { keyFileName } from "xrio-contract"
+import * as EngineRecord from "../src/EngineRecord.ts"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import { version } from "../src/Version.ts"
@@ -26,6 +27,12 @@ const bounded = <A, E, R>(kind: string, ran: Effect.Effect<A, E, R>) =>
 
 /** An id no Batch has: `xrio job show` asks the Engine for it and is told it is not there. */
 const noBatch = "no-such-batch"
+
+/** The port of the URL the record in `stateDirectory` gives. */
+const recordedPort = (stateDirectory: string): string => {
+  const record: unknown = JSON.parse(readFileSync(join(stateDirectory, EngineRecord.recordFileName), "utf8"))
+  return Schema.is(EngineRecord.EngineRecord)(record) && record.url !== undefined ? new URL(record.url).port : ""
+}
 
 /** A release no Engine of this checkout's runs, which `OtherRelease.ts` makes `xrio` say it is. */
 const older = "0.0.1-older"
@@ -306,7 +313,8 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
       Effect.gen(function*() {
         const { stateDirectory, note, run } = yield* placesWithEngine
         const commands: ReadonlyArray<readonly [ReadonlyArray<string>, number]> = [
-          [["job", "show", noBatch, "--log-level", "debug"], exitCodes.not_found],
+          // At the level that writes no warning: the line is the command's own, written whatever the level.
+          [["job", "show", noBatch, "--log-level", "error"], exitCodes.not_found],
           // Its standard input ended at once, after which it exits 0, once it has found its Engine.
           [["mcp", "--log-level", "debug"], 0]
         ]
@@ -321,13 +329,15 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
           const engine = yield* note
           assert.strictEqual(started.code, exitCodes.not_found, started.stderr)
           assert.isDefined(engine, "the Engine of the older release")
+          const port = recordedPort(stateDirectory)
           const ran = yield* run(command, {}, [])
           assert.strictEqual(ran.code, code, `${command[0]}: ${ran.stderr}`)
           assert.include(ran.stderr, `Stopped the Engine of xrio ${older} on `, command[0])
-          assert.include(ran.stderr, `which a client had started, and started one of this release, xrio ${version}`)
+          assert.include(ran.stderr, `which a client had started, to start one of this release, xrio ${version}`)
           const replacement = yield* note
           assert.isDefined(replacement, `${command[0]}: the Engine started in its place`)
           assert.notStrictEqual(replacement, engine, command[0])
+          assert.strictEqual(recordedPort(stateDirectory), port, `${command[0]}: the port it listens on`)
           assert.isTrue(yield* ProcessState.hasEnded(engine ?? 0), `${command[0]}: the older Engine has ended`)
         }
         assert.strictEqual(recordedPid(stateDirectory), yield* note, "the Engine of this release, still running")

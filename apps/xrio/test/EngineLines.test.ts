@@ -253,8 +253,8 @@ const rows: ReadonlyArray<readonly [name: string, written: Effect.Effect<string,
   ],
   [
     "an Engine of another release a client started, stopped and started again, through warn",
-    onStderrWarned(Lines.restartedLine(path, "0.4.0", 4242, "0.4.1", 4343)),
-    "in its place: process 4343"
+    onStderrWarned(Lines.restartedLine(path, "0.4.0", 4242, "0.4.1")),
+    ", to start one of this release, xrio 0.4.1, in its place"
   ],
   [
     "an Engine of another release not stopped, on standard error",

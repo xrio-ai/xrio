@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, type Effect, type Option, Schema } from "effect"
+import { Context, type Effect, type Option, Schema, type Stdio } from "effect"
 import type { EngineOutdated } from "xrio-contract"
 import type { XrioClient } from "xrio-sdk/effect"
 import type { Reads } from "./Settings.ts"
@@ -38,7 +38,6 @@ export class SettingsDiffer extends Schema.TaggedError<SettingsDiffer>()("Settin
   }
 }
 
-/** A setting the command gives that no Engine can run with, as a browser that is not there: refused before any start. */
 /**
  * The running Engine is of another release of `xrio` than the command's, and
  * was not stopped for one of the command's release to start in its place,
@@ -56,6 +55,7 @@ export class EngineOfAnotherRelease extends Schema.TaggedError<EngineOfAnotherRe
   why: Schema.String
 }) {}
 
+/** A setting the command gives that no Engine can run with, as a browser that is not there: refused before any start. */
 export class SettingsRefused extends Schema.TaggedError<SettingsRefused>()("SettingsRefused", {
   reason: Schema.String
 }) {
@@ -76,6 +76,7 @@ export class EngineConnection extends Context.Service<EngineConnection, {
     config: Option.Option<string>
   ) => Effect.Effect<
     XrioClient.XrioClient["Service"],
-    EngineNotReached | EngineOfAnotherRelease | EngineOutdated | SettingsDiffer | SettingsRefused
+    EngineNotReached | EngineOfAnotherRelease | EngineOutdated | SettingsDiffer | SettingsRefused,
+    Stdio.Stdio
   >
 }>()("xrio/xrio/EngineConnection") {}

@@ -147,12 +147,12 @@ describe("RunningEngine.releaseVerdict", () => {
     }
   })
 
-  it("leaves an Engine that did not answer, is older than its database or gave no answer it reads to the checks after", () => {
+  it("leaves an Engine older than its database to the check after, and ends with one that did not answer", () => {
     const error = new EngineOutdated({ message: "stop this older xrio", databaseVersion: 19, knownVersion: 18 })
-    const unanswered = [{ _tag: "NoAnswer" }, { _tag: "Outdated", error }, { _tag: "Unreadable" }] as const
-    for (const asked of unanswered) {
-      assert.deepStrictEqual(RunningEngine.releaseVerdict(asked, "0.4.1", command), { _tag: "Use" })
-    }
+    assert.deepStrictEqual(RunningEngine.releaseVerdict({ _tag: "Outdated", error }, "0.4.1", command), { _tag: "Use" })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict({ _tag: "NoAnswer" }, "0.4.1", command), {
+      _tag: "Unanswered"
+    })
   })
 
   it("starts again an Engine of another release a client started, whose settings are the command's where both have them", () => {
@@ -182,6 +182,10 @@ describe("RunningEngine.releaseVerdict", () => {
       theirs: "0.4.0",
       why: "it does not say whether a client started it"
     })
+    assert.deepStrictEqual(RunningEngine.releaseVerdict({ _tag: "Unreadable" }, "0.4.1", command), {
+      _tag: "Refuse",
+      why: "its answer, when asked what it is, is not one this xrio reads"
+    })
   })
 
   it("refuses one a client started whose settings differ, naming each, or that gives none, so that none is lost", () => {
@@ -200,6 +204,32 @@ describe("RunningEngine.releaseVerdict", () => {
       _tag: "Refuse",
       theirs: "0.4.0",
       why: "this command's settings could not be made to compare with its"
+    })
+  })
+})
+
+describe("RunningEngine.portInPlaceOf", () => {
+  const url = "http://127.0.0.1:43017"
+
+  it("gives the one started in its place the running one's port where the command gives none", () => {
+    for (const given of [undefined, ""]) {
+      assert.deepStrictEqual(RunningEngine.portInPlaceOf(url, given), {
+        _tag: "Variables",
+        variables: { XRIO_PORT: "43017" }
+      })
+    }
+  })
+
+  it("gives it nothing of its own where the command gives 0 or the same port, which it then has", () => {
+    for (const given of ["0", "43017", "043017"]) {
+      assert.deepStrictEqual(RunningEngine.portInPlaceOf(url, given), { _tag: "Variables", variables: {} })
+    }
+  })
+
+  it("starts none in its place where the command gives another port, saying both", () => {
+    assert.deepStrictEqual(RunningEngine.portInPlaceOf(url, "8080"), {
+      _tag: "Differs",
+      why: "it listens on port 43017, and this command gives XRIO_PORT 8080"
     })
   })
 })
@@ -223,28 +253,51 @@ describe("RunningEngine.findOfThisRelease", () => {
     Effect.gen(function*() {
       const engine = yield* engineOf(version, true, sharedSettings)
       const lines: Array<string> = []
-      const current = yield* RunningEngine.findOfThisRelease(
-        Effect.succeed(foundAt(engine.url)),
-        "/a/state",
-        () => Option.some(sharedSettings),
-        (line) => Effect.sync(() => lines.push(line))
-      )
+      const current = yield* RunningEngine.findOfThisRelease({
+        find: () => Effect.succeed(foundAt(engine.url)),
+        stateDirectory: "/a/state",
+        port: undefined,
+        settings: () => Option.some(sharedSettings),
+        say: (line) => Effect.sync(() => lines.push(line))
+      })
       assert.strictEqual(current.found.url, engine.url)
       assert.strictEqual(current.asked._tag, "Read")
       assert.deepStrictEqual(engine.taken.map(({ method, path }) => `${method} ${path}`), ["GET /v1/engine"])
       assert.deepStrictEqual(lines, [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  it.live("ends as not reached with an Engine that does not answer when asked what it is, using none", () =>
+    Effect.gen(function*() {
+      const silent = yield* standIn((request) => {
+        request.socket.destroy()
+      })
+      const ended = yield* Effect.flip(
+        RunningEngine.findOfThisRelease({
+          find: () => Effect.succeed(foundAt(silent.url)),
+          stateDirectory: "/a/state",
+          port: undefined,
+          settings: () => Option.some(sharedSettings),
+          say: () => Effect.void
+        })
+      )
+      assert.instanceOf(ended, EngineNotReached)
+      assert.include(
+        ended instanceof EngineNotReached ? ended.reason : "",
+        "did not answer when asked which release of xrio it runs"
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.live("refuses an Engine of another release xrio serve started, naming both releases, and asks it to stop nothing", () =>
     Effect.gen(function*() {
       const engine = yield* engineOf("0.0.1-older", false, sharedSettings)
       const refused = yield* Effect.flip(
-        RunningEngine.findOfThisRelease(
-          Effect.succeed(foundAt(engine.url)),
-          "/a/state",
-          () => Option.some(sharedSettings),
-          () => Effect.void
-        )
+        RunningEngine.findOfThisRelease({
+          find: () => Effect.succeed(foundAt(engine.url)),
+          stateDirectory: "/a/state",
+          port: undefined,
+          settings: () => Option.some(sharedSettings),
+          say: () => Effect.void
+        })
       )
       assert.deepStrictEqual(
         refused,
@@ -340,9 +393,11 @@ describe("a command whose Engine runs with other settings", () => {
         assert.strictEqual(ran.code, engineUnavailable, command[0])
         assert.include(ran.stderr, line, command[0])
       }
-      const json = yield* xrio(["job", "show", "a-batch", "--json"], { connection })
-      assert.strictEqual(json.code, engineUnavailable)
-      assert.include(json.stdout, "runs xrio 0.4.0, and this command is xrio 0.4.1")
+      for (const command of [["fetch", "https://example.com/"], ["job", "show", "a-batch"]]) {
+        const json = yield* xrio([...command, "--json"], { connection })
+        assert.strictEqual(json.code, engineUnavailable, command[0])
+        assert.include(json.stdout, "runs xrio 0.4.0, and this command is xrio 0.4.1", command[0])
+      }
     }))
 
   it.effect("runs fetch with --in-process without asking for the running Engine", () =>

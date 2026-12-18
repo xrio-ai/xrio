@@ -363,27 +363,31 @@ export const mcpCommand = Command.make(
           : Option.none()
         const comparableWith = (key: Redacted.Redacted) =>
           Option.map(options, (engineOptions) => comparable(reads, key, Option.some(engineOptions)))
-        const find = Finder.findOrStart(stateDirectory, { variables, onStart }).pipe(
-          Effect.provideContext(services),
-          Effect.mapError((problem) =>
-            new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
+        const find = (beside: Readonly<Record<string, string>>) =>
+          Finder.findOrStart(stateDirectory, { variables: { ...variables, ...beside }, onStart }).pipe(
+            Effect.provideContext(services),
+            Effect.mapError((problem) =>
+              new McpRelay.EngineGone({ reason: EngineLines.notFoundLine(problem), mayHaveArrived: false })
+            )
           )
-        )
         // An Engine of another release is stopped and started again on this one, or refused, which this command
         // says on standard error (`RunningEngine.findOfThisRelease`). One it finds is used with its own settings,
         // but for the webhooks' secret, when this command sets one, which the Engine's MCP server signs an agent's
         // Crawls with, and not at all when it is older than its state directory's database
         // (`RunningEngine.foundEngineVerdict`): checked at each connection, a reconnection's too.
-        const connect = RunningEngine.findOfThisRelease(
+        const connect = RunningEngine.findOfThisRelease({
           find,
           stateDirectory,
-          comparableWith,
-          (line) => Effect.ignore(warn(line)).pipe(Effect.provideContext(streams))
-        ).pipe(
+          port: Finder.givenPort(variables),
+          settings: comparableWith,
+          say: (line) => Effect.ignore(warn(line)).pipe(Effect.provideContext(streams))
+        }).pipe(
           Effect.provideContext(services),
           Effect.mapError((problem) =>
             problem._tag === "EngineOfAnotherRelease"
               ? new McpRelay.EngineRefused({ reason: EngineLines.anotherReleaseLine(problem) })
+              : problem._tag === "EngineNotReached"
+              ? new McpRelay.EngineGone({ reason: problem.reason, mayHaveArrived: false })
               : problem
           ),
           Effect.flatMap(({ found }) =>

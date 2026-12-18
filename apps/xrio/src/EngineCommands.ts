@@ -326,11 +326,22 @@ export const stopOn = Effect.fn("EngineCommands.stopOn")(function*(given: string
   if (found._tag === "Starting") {
     return yield* ending(Lines.notFoundWithin(opened, statusWait, { stop: true }), engineUnavailable)
   }
-  const { pid } = found.engine
-  const asked = yield* askStop(found.engine)
+  return yield* stopFound(opened, found.engine)
+})
+
+/**
+ * Stops `engine`, the Engine a look found on the state directory `opened`,
+ * as `stopOn` does once it has found it, and gives what it did (`Stopped`):
+ * the stop is made for that Engine's process and instance (`askStop`), so
+ * that another found in its place since, which proves another instance, is
+ * not stopped.
+ */
+export const stopFound = Effect.fn("EngineCommands.stopFound")(function*(opened: string, engine: Finder.FoundEngine) {
+  const { pid } = engine
+  const asked = yield* askStop(engine)
   // Given no challenge, the Engine was not asked to stop: one whose process has ended since the look is none.
   if (asked._tag === "noChallenge") {
-    return (yield* hasEnded(found.engine))
+    return (yield* hasEnded(engine))
       ? { _tag: "NoneRunning", line: Lines.goneBeforeAsked(opened, pid) } satisfies Stopped
       : yield* ending(Lines.noChallenge(opened, pid, asked.status), engineUnavailable)
   }
@@ -338,11 +349,11 @@ export const stopOn = Effect.fn("EngineCommands.stopOn")(function*(given: string
   // Unconfirmed, whether it is stopping is not known: whether its process has ended since says what can be said,
   // and one that has leaves no Engine running.
   if (asked._tag === "unconfirmed") {
-    const ended = yield* hasEnded(found.engine)
+    const ended = yield* hasEnded(engine)
     const line = Lines.stopUnconfirmed(opened, pid, asked.status, ended)
     return ended ? { _tag: "NoneRunning", line } satisfies Stopped : yield* ending(line, engineUnavailable)
   }
-  const ended = yield* endsWithin(found.engine, stopWait)
+  const ended = yield* endsWithin(engine, stopWait)
   if (ended === "endedLate") return yield* ending(Lines.endedLate(opened, pid, stopWait), engineUnavailable)
   if (ended === "notEnded") return yield* ending(Lines.notSeenToEnd(opened, pid, stopWait), engineUnavailable)
   return { _tag: "Stopped", line: Lines.stoppedLine(opened, pid) } satisfies Stopped

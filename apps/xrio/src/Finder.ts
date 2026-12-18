@@ -548,6 +548,13 @@ const engineEnvironment = (
 })
 
 /**
+ * The `XRIO_PORT` an Engine a client starts with `variables` is given
+ * (`engineEnvironment`), none where none.
+ */
+export const givenPort = (variables: Readonly<Record<string, string>> = {}): string | undefined =>
+  engineEnvironment("", variables)["XRIO_PORT"]
+
+/**
  * What a wait has been told once a look has given `found`, `told` being what
  * the looks before it told: `found`, but for a look cut short before the
  * lock's check (`Unknown`), which learned nothing and so keeps what an
