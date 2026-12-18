@@ -137,7 +137,10 @@ export interface Navigation {
   readonly response?: Network.Response
   /** Whether the page's load event fired. */
   readonly loaded: boolean
-  /** Whether the network went quiet: at most two connections for half a second, as Chrome measures it. */
+  /**
+   * Whether the network went quiet: at most two of the requests of the main
+   * frame's document in flight for half a second, as Chrome measures it.
+   */
   readonly networkQuiet: boolean
   /**
    * Whether the document is the browser's own error page, which it shows for
@@ -534,6 +537,7 @@ const frameLoaders = 8
 const observedEvents = [
   ...navigationEvents,
   "Network.requestWillBeSent",
+  "Network.loadingFinished",
   "Network.loadingFailed",
   "Page.frameRequestedNavigation",
   "Page.frameStoppedLoading",
@@ -2194,6 +2198,22 @@ const watchDocument = (page: Page) =>
     }
     const documentRequests = new Map<Network.RequestId, Network.LoaderId>()
     const failures = new Map<Network.LoaderId, string>()
+    // Chrome says once a document that its network has gone idle (`networkIdle`), and never again, though the page
+    // asks for more after it, as a check that clears in place and starts its app does. So, from when it says so,
+    // the main frame's requests of that document are tracked here as the page's network reports them: those in
+    // flight, and when the last of them ended, none ending since it said so. Times on the connection's monotonic
+    // clock, read as each event is taken.
+    const clock = yield* Clock.Clock
+    let sinceIdle: {
+      readonly loaderId: Network.LoaderId
+      readonly inFlight: Set<Network.RequestId>
+      quietSince: bigint | undefined
+    } | undefined
+    const ended = (requestId: Network.RequestId) => {
+      if (sinceIdle?.inFlight.delete(requestId) === true && sinceIdle.inFlight.size === 0) {
+        sinceIdle.quietSince = clock.monotonicTimeNanosUnsafe()
+      }
+    }
     // The document responses of each of the page's frames below the main one
     // that the page's network reports, by the frame, until it goes, and by
     // the loader of the document each brought: the latest `frameLoaders` of
@@ -2226,7 +2246,13 @@ const watchDocument = (page: Page) =>
       if (item.method === "Network.requestWillBeSent") {
         if (item.params.type === "Document" && item.params.frameId === frame.id) {
           documentRequests.set(item.params.requestId, item.params.loaderId)
+        } else if (item.params.frameId === frame.id && item.params.loaderId === sinceIdle?.loaderId) {
+          sinceIdle.inFlight.add(item.params.requestId)
         }
+        return
+      }
+      if (item.method === "Network.loadingFinished") {
+        ended(item.params.requestId)
         return
       }
       // A frame swapped into another process, as one that goes to another site is, stays the page's.
@@ -2248,6 +2274,7 @@ const watchDocument = (page: Page) =>
         frameResponses.set(item.params.frameId, byLoader)
       }
       if (item.method === "Network.loadingFailed") {
+        ended(item.params.requestId)
         const loaderId = documentRequests.get(item.params.requestId)
         if (loaderId !== undefined && !item.params.canceled && item.params.errorText !== emptyHttpError) {
           failures.set(loaderId, item.params.errorText)
@@ -2255,6 +2282,9 @@ const watchDocument = (page: Page) =>
         return
       }
       progress = advance(progress, item)
+      if (progress.lifecycle.has("networkIdle") && sinceIdle?.loaderId !== progress.loaderId) {
+        sinceIdle = { loaderId: progress.loaderId, inFlight: new Set(), quietSince: undefined }
+      }
       if (item.method === "Inspector.targetCrashed") Deferred.doneUnsafe(crash, Exit.void)
     }
     // The early events are taken, and every later one as the connection reads
@@ -2276,6 +2306,15 @@ const watchDocument = (page: Page) =>
     const crashed = Deferred.await(crash).pipe(
       Effect.andThen(Effect.suspend(() => Effect.fail(new PageCrashed({ url: progress.url }))))
     )
+    // Whether the requests `loaderId`'s document has made since Chrome said its network had gone idle have ended, the
+    // last at least `quietFor` ago.
+    const idleSinceChromeSaidSo = (loaderId: Network.LoaderId) => {
+      if (sinceIdle?.loaderId !== loaderId) return true
+      const { inFlight, quietSince } = sinceIdle
+      return inFlight.size === 0 &&
+        (quietSince === undefined ||
+          Duration.isGreaterThanOrEqualTo(Duration.nanos(clock.monotonicTimeNanosUnsafe() - quietSince), quietFor))
+    }
     const snapshot = Effect.fn("Page.documentSnapshot")(function*() {
       // A document's response can come a moment after the frame's answer, as
       // the network reports it apart from the page: give it that moment;
@@ -2335,12 +2374,15 @@ const watchDocument = (page: Page) =>
          */
         revision: before,
         /**
-         * Whether the document's network has gone idle: no connection open
-         * for half a second, as Chrome measures it, where `networkQuiet`
-         * allows two. A page an app draws from data it asks for after its
-         * load can hold two such requests open long after it is quiet.
+         * Whether the document's network is idle now: none of its requests
+         * in flight for half a second, where `networkQuiet` allows two. A
+         * page an app draws from data it asks for after its load can hold two
+         * such requests open long after it is quiet. Chrome measures it, and
+         * says it once a document; from then on, the document is idle while
+         * none of the requests it has made since is in flight and none has
+         * ended in the last half second, as the page's network reports them.
          */
-        networkIdle: reached.lifecycle.has("networkIdle"),
+        networkIdle: reached.lifecycle.has("networkIdle") && idleSinceChromeSaidSo(reached.loaderId),
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another

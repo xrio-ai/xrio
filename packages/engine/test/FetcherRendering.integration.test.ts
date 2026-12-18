@@ -4,6 +4,8 @@ import { Effect, Logger, References } from "effect"
 import { createServer } from "node:http"
 import type { Socket } from "node:net"
 import * as Fetcher from "../src/Fetcher.ts"
+import { Playbooks } from "../src/Playbook.ts"
+import * as Site from "../src/Site.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { page } from "./BlockSite.ts"
 import { executablePath, fetcherLayer, paragraph, request } from "./Fetchers.ts"
@@ -14,8 +16,41 @@ import { timeScale } from "./TimeScale.ts"
 // and no actions is waited on before it is read: an app that draws its page
 // from data it asks for after its load is read once that data has come.
 
-/** How long the app's site takes to answer each request for its data: well past the page's load. */
-const dataMs = 2_000 * timeScale
+/**
+ * How long the app's site takes to answer each request for its data on `/app`:
+ * well past the page's load and its network's going quiet, half a second
+ * after it, and, in every browser variant, within the 5 seconds the attempt
+ * waits at most for its network to go idle (`Fetcher.idleWaitMs`), with time
+ * to spare for the page's load.
+ */
+const dataMs = Math.min(2_000 * timeScale, Fetcher.idleWaitMs - 1_500)
+
+/**
+ * How long it takes on `/app-soon`, which a page goes on to during the wait on
+ * its own network: past that page's network going quiet, and, with the time
+ * the first page takes to go on to it (`goMs`), within the same 5 seconds.
+ */
+const soonMs = 1_500
+
+/** How long after its load `/goes-to-app` goes on to `/app-soon`: once the attempt has first judged it, in every variant. */
+const goMs = Math.min(1_500 * timeScale, 2_000)
+
+/** How long the Retry Rules wait on the check of `/check-clears-in-place`. */
+const checkWaitMs = 3_000 * timeScale
+
+/**
+ * How long after its load the check of `/check-clears-in-place` clears in
+ * place: within the Retry Rules' wait, which began half a second after the
+ * load at the soonest, and half a second before its end at least.
+ */
+const clearsMs = checkWaitMs - 500 * timeScale
+
+/**
+ * How long the site takes to answer each of the requests for its data the
+ * app makes once the check has cleared in place: past the end of the Retry
+ * Rules' wait, and within the 5 seconds the attempt waits for its network.
+ */
+const afterCheckMs = 3_000
 
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
@@ -26,38 +61,75 @@ const sideBox = `<aside><h2>Trending</h2><ol>${
     .map((topic) => `<li>${topic}</li>`).join("")
 }</ol><p>Privacy, Terms and Help</p></aside>`
 
+/** The app's script: it asks for its title and its posts under `data`, and draws its main content from them. */
+const appScript = (data: string) =>
+  `Promise.all([fetch("${data}/title"), fetch("${data}/posts")].map((asked) => asked.then((answered) => answered.text()))).then(([title, posts]) => { document.title = title; document.getElementById("main").innerHTML = "<article><h1>" + title + "</h1>" + posts + "</article>" })`
+
 /**
  * A site that stands in for the web's apps: `/app` draws its main content
  * from two requests for data that its script makes as it loads, which the
  * site answers `dataMs` later, so that the page's network goes quiet as
- * Chrome first measures it, at most two connections open for half a second,
- * long before the page is drawn; `/static` is drawn in its own document;
- * `/held` is drawn in its own document too, but holds one request that the
- * site never answers, as a page that keeps a request open does.
+ * Chrome first measures it, at most two of its requests in flight for half a
+ * second, long before the page is drawn; `/app-soon` is the same, answered
+ * `soonMs` later; `/static` is drawn in its own document; `/held` is drawn in
+ * its own document too, but holds one request that the site never answers,
+ * as a page that keeps a request open does; `/goes-to-app` is drawn in its
+ * own document and holds such a request, and goes on to `/app-soon` `goMs`
+ * after its load; `/check-then-held` is a check that passes 3 s after its
+ * load and goes on to `/held`; and `/check-clears-in-place` is a check that,
+ * `clearsMs` after its load, long after its network went idle, puts the
+ * app's frame in its place in the same document and asks for the app's data,
+ * which the site answers `afterCheckMs` later.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
   const article = `<article><h1>Rivers of Europe</h1><p>${paragraph.repeat(8)}</p></article>`
+  const posts = `<p>${paragraph.repeat(8)}</p>`
+  const dataDelays: Readonly<Record<string, number>> = {
+    "/data": dataMs,
+    "/soon-data": soonMs,
+    "/after-check-data": afterCheckMs
+  }
   const server = createServer((incoming, response) => {
     const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
-    const answer = (body: string, head = "") =>
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(body, head))
-    if (pathname === "/app") {
-      answer(
-        `${sideBox}<main id="main"></main><script>Promise.all([fetch("/data/title"), fetch("/data/posts")].map((asked) => asked.then((answered) => answered.text()))).then(([title, posts]) => { document.title = title; document.getElementById("main").innerHTML = "<article><h1>" + title + "</h1>" + posts + "</article>" })</script>`,
-        "<title>Loading</title>"
-      )
-    } else if (pathname === "/data/title") {
-      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end("Rivers of Europe"), dataMs)
-    } else if (pathname === "/data/posts") {
+    const answer = (body: string, head = "", status = 200) =>
+      response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(page(body, head))
+    const [, data, item] = /^(\/[a-z-]+)\/(title|posts)$/.exec(pathname) ?? []
+    const delay = data === undefined ? undefined : dataDelays[data]
+    if (delay !== undefined) {
       setTimeout(
-        () => response.writeHead(200, { "content-type": "text/plain" }).end(`<p>${paragraph.repeat(8)}</p>`),
-        dataMs
+        () =>
+          response.writeHead(200, { "content-type": "text/plain" }).end(item === "title" ? "Rivers of Europe" : posts),
+        delay
       )
+    } else if (pathname === "/app") {
+      answer(`${sideBox}<main id="main"></main><script>${appScript("/data")}</script>`, "<title>Loading</title>")
+    } else if (pathname === "/app-soon") {
+      answer(`${sideBox}<main id="main"></main><script>${appScript("/soon-data")}</script>`, "<title>Loading</title>")
     } else if (pathname === "/static") {
       answer(`${sideBox}${article}`, "<title>Rivers of Europe</title>")
     } else if (pathname === "/held") {
       answer(`${sideBox}${article}<script>fetch("/never")</script>`, "<title>Rivers of Europe</title>")
+    } else if (pathname === "/goes-to-app") {
+      answer(
+        `<article><h1>Harbours of the North</h1><p>${
+          paragraph.repeat(8)
+        }</p></article><script>fetch("/never"); addEventListener("load", () => setTimeout(() => location.replace("/app-soon"), ${goMs}))</script>`,
+        "<title>Harbours of the North</title>"
+      )
+    } else if (pathname === "/check-then-held") {
+      answer(
+        "<h1>Checking</h1><script>setTimeout(() => location.replace('/held'), 3000)</script>",
+        "",
+        403
+      )
+    } else if (pathname === "/check-clears-in-place") {
+      // As a check that never passes looks while it waits, until it clears.
+      answer(
+        `<div id="check" style="display: none"><div></div></div><p>Powered and protected by <a href="/privacy">Example Shield</a></p><script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
+          JSON.stringify(`${sideBox}<main id="main"></main>`)
+        }; document.title = "Loading"; ${appScript("/after-check-data")} }, ${clearsMs}))</script>`
+      )
     } else if (pathname === "/never") {
       // Never answered: the request stays open until the test's site closes.
     } else response.writeHead(404).end()
@@ -65,21 +137,28 @@ const makeAppSite = Effect.gen(function*() {
   return `http://127.0.0.1:${yield* listen(server, connections)}`
 })
 
-/** A Fetch of `url` with the request's defaults, with how long it took and the idle waits it logged. */
-const fetchTimed = (url: string) =>
+/**
+ * A Fetch of `url` with the request's defaults and `fields`, with how long
+ * it took, the idle waits it logged and the Retry Rules' waits that ended.
+ */
+const fetchTimed = (url: string, fields: Readonly<Record<string, unknown>> = {}) =>
   Effect.gen(function*() {
     const fetcher = yield* Fetcher.Fetcher
     const idleWaits: Array<Readonly<Record<string, unknown>>> = []
+    const ruleWaits: Array<Readonly<Record<string, unknown>>> = []
     const logger = Logger.make((options) => {
-      if (String(options.message) === idleMessage) {
+      const message = String(options.message)
+      if (message === idleMessage) {
         idleWaits.push({ ...options.fiber.getRef(References.CurrentLogAnnotations) })
+      } else if (message === "The Retry Rules' wait ended") {
+        ruleWaits.push({ ...options.fiber.getRef(References.CurrentLogAnnotations) })
       }
     })
     const took = yield* Stopwatch.start
-    const result = yield* fetcher.fetch(yield* request({ url, formats: ["markdown", "metadata"] })).pipe(
+    const result = yield* fetcher.fetch(yield* request({ url, formats: ["markdown", "metadata"], ...fields })).pipe(
       Effect.provide(Logger.layer([logger]))
     )
-    return { result, tookMs: yield* took, idleWaits }
+    return { result, tookMs: yield* took, idleWaits, ruleWaits }
   })
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
@@ -122,6 +201,69 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.include(data.markdown ?? "", "Rivers of Europe")
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
             assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs + 1_000 * timeScale)
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits in turn on the network of an app the page goes on to while its own network is waited on",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/goes-to-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // The first page's wait ends as it goes on, and the app's once its data has come.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false, true])
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on the network of an app a check puts in its place, though the check's network went idle before",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
+              `${origin}/check-clears-in-place`,
+              // An action of the rules can follow the wait, so it lasts `checkWaitMs`, not until the deadline.
+              { retryRules: { waitMs: checkWaitMs }, timeoutMs: 60_000 * timeScale }
+            )
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [[
+              "challenge",
+              "cleared"
+            ]])
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "teaches the Site's Playbook how long a check took to clear without the wait on the network of the page it led to",
+        () =>
+          Effect.gen(function*() {
+            const playbooks = yield* Playbooks
+            const local = Site.Site.make("127.0.0.1")
+            yield* playbooks.reset(local)
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { meta }, ruleWaits } = yield* fetchTimed(`${origin}/check-then-held`, {
+              retryRules: { maxAttempts: 1 }
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            const check = Number(ruleWaits[0]?.["waitedMs"])
+            // The page the check led to keeps a request open, and is waited on as long as the idle wait's bound.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
+            assert.isAtLeast(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_000)
+            const { checks } = yield* playbooks.show(local)
+            assert.strictEqual(checks?.cleared, 1)
+            // Timed to the page that replaced the check, as first judged: the check's wait and a little more, never
+            // the wait on that page's network.
+            assert.isBelow(checks?.longestMs ?? Infinity, check + 1_000 * timeScale)
+            yield* playbooks.reset(local)
           }),
         { timeout: 60_000 * timeScale }
       )
