@@ -274,9 +274,11 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * a new exit first, since another exit may reach a site that failed for
    * this one, at the cost of one more request in the same Mode. It then
    * escalates from `http`, which runs no script, where a page may say it
-   * failed that a browser shows: a page in `http` that fails again on its
-   * new exit, or at once where Sessions go Direct and have no other exit,
-   * moves to `headless`. In a browser Mode, where the page has run its
+   * failed that a browser shows: in `auto`, while the request has attempts
+   * left, a page in `http` that fails again on its new exit, or at once
+   * where Sessions go Direct and have no other exit, moves to `headless`;
+   * a request that names `http` takes new exits there until its attempts
+   * run out. In a browser Mode, where the page has run its
    * scripts as it would in the other, it takes `new-exit` alone. A rule a
    * request gives is followed in every Mode as it orders, an escalation
    * from `headless` to `headed` included.
