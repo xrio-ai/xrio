@@ -561,20 +561,23 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * its main document makes in flight for half a second, as Chrome measures
    * it; or none of them in flight for a whole half second after the load,
    * as the wait below counts them, so that a page holding three or more
-   * bodies it never reads, or beacons the site never answers, is not left
-   * to its deadline. With no actions either, a
+   * bodies it never reads, or beacons or POSTs to another site never
+   * answered, is not left to its deadline. With no actions either, a
    * page judged `ok` and quiet so, but with one of them still in flight or a
    * navigation it started under way, is then waited on until none has been
    * in flight for half a second and no navigation it started is under way,
    * for at most 5 seconds, and read again once its network is idle or that
    * wait ends, so that a page an app draws from data it asks for after its
    * load is read once that data has come. For this wait, a request whose
-   * response has come and then no data for a second, or a beacon or a CORS
-   * preflight open two seconds, is no longer in flight, so that a body the
-   * page never reads, or a beacon the site never answers, does not hold it;
-   * any other request waiting for its answer, a script's POST among them,
-   * is, however long it takes. So a body whose data pauses over a second can
-   * be read before the rest of it comes. The wait also ends once a quarter of
+   * response has come and then no data for a second, a beacon or a CORS
+   * preflight open two seconds, or a POST to another site than the page's,
+   * by registrable domain, as one to `example.net` from a page on
+   * `www.example.com`, with no answer in two seconds, is no longer in
+   * flight until its answer comes, so that a body the page never reads, or
+   * a beacon or a report the site never answers, does not hold it; any
+   * other request waiting for its answer, a script's POST to the page's own
+   * site among them, is, however long it takes. So a body whose data
+   * pauses over a second can be read before the rest of it comes. The wait also ends once a quarter of
    * the page's time left has passed while none of its requests but beacons
    * and preflights is in flight and no navigation it started is under way,
    * and once half of it has passed in any case.

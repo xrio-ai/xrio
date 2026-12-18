@@ -144,8 +144,9 @@ export interface Navigation {
    * frame's document in flight for half a second, as Chrome measures it; or
    * none of them counted in flight for a whole half second after the load,
    * as the driver counts them (`networkIdle` of a document snapshot), which
-   * no longer counts a body the page never reads, nor a beacon the site
-   * never answers, and so says it of a page that holds three of them.
+   * no longer counts a body the page never reads, nor a beacon or a POST to
+   * another Site the site never answers, and so says it of a page that holds
+   * three of them.
    */
   readonly networkQuiet: boolean
   /**
@@ -573,10 +574,10 @@ const mainFrameRequests = (frameId: string) => {
   return {
     take: (item: Observed, at: number): void => {
       if (item.method === "Network.requestWillBeSent") {
-        const { loaderId, request, requestId, type } = item.params
+        const { documentURL, loaderId, request, requestId, type } = item.params
         // A WebSocket's handshake is no request the page waits on, and a data or blob URL none of the network's.
         if (item.params.frameId === frameId && type !== "WebSocket" && /^https?:/i.test(request.url)) {
-          of(loaderId).sent(requestId, type, at)
+          of(loaderId).sent(requestId, { type, method: request.method, url: request.url, documentUrl: documentURL }, at)
         }
       } else if (item.method === "Network.responseReceived" || item.method === "Network.dataReceived") {
         // A request's events after it was sent name only the request, which is one document's at most.
@@ -2474,9 +2475,11 @@ const watchDocument = (page: Page) =>
          * tells whether the network is idle now. The driver counts them from the page's
          * network, as `RequestCount` says: a request stops counting once it
          * ends, once its response has come and no data has for a second, or,
-         * a beacon or a CORS preflight, once it has been open two seconds; so
-         * a body the page never reads, or a beacon the site never answers,
-         * holds it no longer, where Chrome counts either in flight for good.
+         * a beacon or a CORS preflight, once it has been open two seconds, as
+         * does a POST to another Site that has had no response in that time,
+         * until one comes; so a body the page never reads, or a beacon or a
+         * report the site never answers, holds it no longer, where Chrome
+         * counts each in flight for good.
          */
         networkIdle: reached.lifecycle.has("load") && requests.idle(reached.loaderId, now),
         networkError: failures.get(reached.loaderId),

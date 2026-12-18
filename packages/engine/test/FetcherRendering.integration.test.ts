@@ -111,6 +111,24 @@ const silentAfterMs = 1_000
 const postDataMs = 3_000
 
 /**
+ * When the other Site begins its answer to `/elsewhere-app`'s POST for its
+ * data, within the two seconds such a POST counts with no answer, and when
+ * each later part of it comes, the last well past those two seconds, each
+ * within a second of the one before, so that the body is still under way
+ * then.
+ */
+const elsewhereDataMs = [1_000, 1_800, 2_600, 3_200] as const
+
+/**
+ * When the other Site begins its answer to `/elsewhere-late-app`'s POST, past
+ * the two seconds such a POST counts with no answer and before the half
+ * second of quiet after them ends, and when each later part of it comes,
+ * within a second of the one before, the last within the 5 seconds the
+ * attempt waits at most for the page's network to go idle.
+ */
+const elsewhereLateDataMs = [2_200, 2_800, 3_500] as const
+
+/**
  * How long the site takes to answer each link of `/chain-app`'s chain of
  * requests for its data, each sent once the one before it has ended: a slow
  * first call, then two quick ones, all within the 5 seconds the attempt waits
@@ -161,9 +179,9 @@ const drawnOnLoadMs = 300
 const askMs = 200
 
 /**
- * The time `/silent-bodies` and `/silent-app` are given: a page that holds
- * three bodies the page never reads never goes almost idle by Chrome's
- * measure, so a navigation that waited for that alone read it only at its
+ * The time `/silent-bodies`, `/silent-app` and `/posts-elsewhere` are given:
+ * a page that holds three bodies the page never reads, or three requests
+ * never answered, never goes almost idle by Chrome's measure, so a navigation that waited for that alone read it only at its
  * deadline, near all of it.
  */
 const silentTimeoutMs = 30_000 * timeScale
@@ -184,6 +202,9 @@ const sideBox = `<aside><h2>Trending</h2><ol>${
   ["Winter tides", "Harbour lights", "Mountain passes", "River ferries", "Old stone bridges"]
     .map((topic) => `<li>${topic}</li>`).join("")
 }</ol><p>Privacy, Terms and Help</p></aside>`
+
+/** In a page's script, its site's origin as localhost, another Site than 127.0.0.1, which the site is served as. */
+const otherSite = `location.origin.replace("127.0.0.1", "localhost")`
 
 /**
  * The app's script: it asks for its title and its posts under `data`, draws
@@ -241,7 +262,14 @@ const frameLater = (then: string) =>
  * three times; `/silent-app` does so as it asks for its data, answered
  * `silentDataMs` later, and draws its main content from it;
  * `/hung-beacon` is drawn in its own document and, at its load, sends a
- * beacon the site never answers; `/post-app` draws its main content from a POST its script
+ * beacon the site never answers; `/post-elsewhere` is drawn so too and, at
+ * its load, sends a POST to another Site, localhost, which never answers it;
+ * `/posts-elsewhere` sends three such POSTs as it loads, and
+ * `/post-own-site` sends `/post-elsewhere`'s POST to its own Site instead;
+ * `/elsewhere-app` draws its main content from a POST to the other Site its
+ * script sends at its load, whose answer begins and ends as
+ * `elsewhereDataMs` says, and `/elsewhere-late-app` as
+ * `elsewhereLateDataMs` says; `/post-app` draws its main content from a POST its script
  * sends at its load, which the site answers `postDataMs` later; `/chain-app` draws its main content from the last of a chain of
  * requests it makes from its load, answered `chainMs` later each; and
  * `/late-feed` is `/app` whose data comes `feedMs` later; and
@@ -415,6 +443,42 @@ const makeAppSite = Effect.gen(function*() {
       answer(
         `${sideBox}${article}<script>addEventListener("load", () => navigator.sendBeacon("/never", "seen"))</script>`,
         "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/post-elsewhere" || pathname === "/post-own-site") {
+      // A report to an analytics service: of another Site, or of the page's own.
+      const to = pathname === "/post-elsewhere" ? `${otherSite} + "/never"` : `"/never"`
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => fetch(${to}, { method: "POST", body: "seen" }))</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/posts-elsewhere") {
+      // Reports to three analytics services of another Site, none of which ever answers.
+      answer(
+        `${sideBox}${article}<script>addEventListener("load", () => { for (let i = 0; i < 3; i++) fetch(${otherSite} + "/never", { method: "POST", body: "seen" }) })</script>`,
+        "<title>Rivers of Europe</title>"
+      )
+    } else if (pathname === "/elsewhere-app" || pathname === "/elsewhere-late-app") {
+      // As an app that asks an API of another Site for its data by POST.
+      const api = pathname === "/elsewhere-app" ? "/elsewhere-data" : "/elsewhere-late-data"
+      answer(
+        `${sideBox}<main id="main"></main><script>addEventListener("load", () => fetch(${otherSite} + "${api}", { method: "POST", body: "{}" }).then((answered) => answered.text()).then((posts) => { document.title = "Rivers of Europe"; document.getElementById("main").innerHTML = "<article><h1>Rivers of Europe</h1>" + posts + "</article>" }))</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/elsewhere-data" || pathname === "/elsewhere-late-data") {
+      // Its answer begins when the schedule says, and its body comes in parts.
+      const [begins, ...parts] = pathname === "/elsewhere-data" ? elsewhereDataMs : elsewhereLateDataMs
+      const third = Math.ceil(posts.length / parts.length)
+      setTimeout(
+        () =>
+          response.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" }).flushHeaders(),
+        begins
+      )
+      parts.forEach((at, index) =>
+        setTimeout(() => {
+          const part = posts.slice(index * third, (index + 1) * third)
+          if (index === parts.length - 1) response.end(part)
+          else response.write(part)
+        }, at)
       )
     } else if (pathname === "/post-app") {
       // As an app that asks its site's API for its data by POST.
@@ -848,9 +912,89 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
             // Sent at the load, the beacon stops counting two seconds later, and the network is idle half a second
-            // after, if it was waited on at all.
-            assert.isTrue(idleWaits.every(({ idle }) => idle === true), JSON.stringify(idleWaits))
-            assert.isBelow(Number(idleWaits[0]?.["waitedMs"] ?? 0), 2_500, JSON.stringify(idleWaits))
+            // after.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), 2_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page whose POST to another Site is never answered once that POST has been open two seconds",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/post-elsewhere`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Sent at the load, the POST stops counting two seconds later, and the network is idle half a second
+            // after, well before the wait's 5 s.
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), 2_500, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "reads a page that holds three POSTs to another Site never answered, which Chrome never calls almost idle, once they have stopped counting",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, tookMs } = yield* fetchTimed(`${origin}/posts-elsewhere`, {
+              timeoutMs: silentTimeoutMs
+            })
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Sent at the load, they stop counting two seconds later, and the navigation settles half a second after
+            // that, well before the page's deadline.
+            assert.isBelow(tookMs, silentTimeoutMs / 3, JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on a page whose POST to its own Site is never answered until the idle wait's bound, as its site's API can answer late",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/post-own-site`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(
+              idleWaits.map(({ endedBy, idle }) => [idle, endedBy]),
+              [[false, "cap"]],
+              JSON.stringify(idleWaits)
+            )
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the data a POST to another Site brings, its answer begun within two seconds, and reads what the app draws from it",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/elsewhere-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the data a POST to another Site brings once its answer begins after two seconds, and reads what the app draws from it",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/elsewhere-late-app`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            // Its answer begins at 2.2 s, before the half second of quiet after the POST stopped counting ends, and
+            // counts it again until its body has come.
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
           }),
         { timeout: 60_000 * timeScale }
       )
