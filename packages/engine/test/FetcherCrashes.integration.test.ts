@@ -276,7 +276,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             "  print $message;",
             "}"
           ], refused)
-          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          // Every Session checks its Exit IP, so that the next one makes its check's BrowserContext first.
+          const engine = yield* Layer.build(
+            engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace`, directExitIpMaxAgeMs: 0 })
+          )
           const timeoutMs = 10_000
           const started = yield* Clock.currentTimeMillis
           const error = yield* Effect.flip(
@@ -476,7 +479,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             "  print $message;",
             "}"
           ], refused)
-          const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+          // Every Session checks its Exit IP, so that the next one's check is the one held.
+          const engine = yield* Layer.build(
+            engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace`, directExitIpMaxAgeMs: 0 })
+          )
           // Time for all four attempts, each in a Session prepared anew, and the check given up on.
           const timeoutMs = 10_000 * timeScale
           const started = yield* Clock.currentTimeMillis

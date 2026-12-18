@@ -182,6 +182,8 @@ export const startProblem = (
       return `The rates cannot be used: ${error.reason}`
     case "InvalidMinFreeBytes":
       return `The free space to keep (minFreeBytes) cannot be used: ${error.reason}`
+    case "InvalidDirectExitIpMaxAgeMs":
+      return `How long a Direct Exit IP is reused (directExitIpMaxAgeMs) cannot be used: ${error.reason}`
     // Both come from the proxy's URL: its form, or the country its user name names.
     case "InvalidProxySource":
     case "CountryUnavailable":

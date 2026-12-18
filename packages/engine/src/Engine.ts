@@ -15,8 +15,10 @@ import type { NameResolverUrl } from "./DnsOverHttps.ts"
 import {
   cachePartition,
   ContentWorkers,
+  defaultDirectExitIpMaxAgeMs,
   defaultJobPagesAtOnce,
   defaultMinFreeBytes,
+  DirectExitIpMaxAgeMs,
   JobSettings,
   type JobSettingsInput,
   MaxBodyMiB,
@@ -45,7 +47,9 @@ import * as WebhookSender from "./WebhookSender.ts"
 export {
   cachePartition,
   ContentWorkers,
+  defaultDirectExitIpMaxAgeMs,
   defaultMinFreeBytes,
+  DirectExitIpMaxAgeMs,
   JobSettings,
   type JobSettingsInput,
   MaxBodyMiB,
@@ -182,6 +186,13 @@ export const floorOf = (
     : Storage.makeFloor(bytes, room, maxBatchPageResultBytes, maxBatchPageRequestBytes)
 }
 
+/** `directExitIpMaxAgeMs` cannot be used: it is not a whole number of milliseconds from 0. */
+export class InvalidDirectExitIpMaxAgeMs
+  extends Schema.TaggedError<InvalidDirectExitIpMaxAgeMs>()("InvalidDirectExitIpMaxAgeMs", {
+    reason: Schema.String
+  })
+{}
+
 /** The job settings cannot be used. */
 export class InvalidJobSettings extends Schema.TaggedError<InvalidJobSettings>()("InvalidJobSettings", {
   reason: Schema.String
@@ -215,6 +226,16 @@ export interface EngineOptions {
   readonly proxySource?: SessionPool.ProxySource
   /** The IP echo endpoint; the default one if not given. */
   readonly echoEndpoint?: string
+  /**
+   * How long, in milliseconds, a Direct Session reuses the Exit IP the last
+   * Direct check learned, instead of checking its own: an hour unless given
+   * (`defaultDirectExitIpMaxAgeMs`), and with 0, every Session checks its
+   * own. Kept in memory by this Engine alone. Sessions through a Proxy
+   * Source each check their own exit whatever it is. A change of the
+   * machine's network, as a VPN turned on, is not watched for: Sessions keep
+   * the Exit IP learned before it until it is this old.
+   */
+  readonly directExitIpMaxAgeMs?: number
   /**
    * The DNS-over-HTTPS server that the Relay asks, through the Proxy Source,
    * for the addresses of a name request. Without one, such a request gets no
@@ -437,6 +458,7 @@ export type EngineUnavailable =
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
   | InvalidMinFreeBytes
+  | InvalidDirectExitIpMaxAgeMs
   | Cache.InvalidCacheSettings
   | Cost.InvalidRates
   | Playbook.InvalidPlaybookSettings
@@ -616,6 +638,7 @@ export const layer = (
     browser: options.browser,
     ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
     ...(options.echoEndpoint === undefined ? {} : { echoEndpoint: options.echoEndpoint }),
+    ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs }),
     ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits }),
     ...(options.launch === undefined ? {} : { launch: options.launch })
   }).pipe(
@@ -661,6 +684,11 @@ export const layer = (
       ),
       Schema.decodeEffect(Schema.UndefinedOr(MinFreeBytes))(options.minFreeBytes).pipe(
         Effect.mapError((error) => new InvalidMinFreeBytes({ reason: error.message }))
+      ),
+      // Read here, though only the Session Pool uses it, so that a value it cannot use stops the Engine before
+      // anything starts.
+      Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
+        Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
       )
     ]).pipe(
       Effect.map(([settings, rates, maxBodyMiB, minFreeBytes]) =>

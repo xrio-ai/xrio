@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-ai/content"
-import { Cause, Context, Effect, Exit, Layer, Option, Result, Schema, type Scope } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Result, Schema, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import {
   type Action,
@@ -831,14 +831,18 @@ export const make = Effect.fn("Searcher.make")(function*(
   const firstHeld = Effect.map(Monotonic.now, (now) => firstHeldUntil !== undefined && now < firstHeldUntil)
   /**
    * What a Session showed of the exit, when a Session made within
-   * `exitMaxAgeMs`, and since the last page that went unanswered, showed it;
+   * `exitMaxAgeMs`, and since the last page that went unanswered, showed it,
+   * and the Exit IP it took from an earlier check is still reused (`until`);
    * none otherwise, so that the page is asked for in a Session, which shows
-   * it again.
+   * it again. Each time is read on both clocks: the monotonic one stops
+   * while the machine sleeps, after which a laptop may wake on another
+   * network, and the wall clock may be stepped back.
    */
   const knownExit = Effect.fn("Searcher.knownExit")(function*(pages: DirectPages) {
     const exit = yield* pages.exit
-    const now = yield* Monotonic.now
-    const known = exit !== undefined && now - exit.at < exitMaxAgeMs &&
+    const { now, wallNow } = yield* Clock.clockWith((clock) => Effect.sync(() => Monotonic.bothOf(clock)))
+    const known = exit !== undefined && now - exit.at < exitMaxAgeMs && wallNow - exit.wallAt < exitMaxAgeMs &&
+      (exit.until === undefined || (now < exit.until.now && wallNow < exit.until.wallNow)) &&
       (exitForgottenAt === undefined || exit.at > exitForgottenAt)
     return known ? exit : undefined
   })
