@@ -1099,10 +1099,12 @@ describe("Cache", () => {
           // In one statement, so one commit, as the other cases' setups do: as 1,201 commits, each synced to disk,
           // the rows were most of what this case's setup asked of a hosted Windows runner's disk.
           yield* sql`INSERT INTO cache_entries ${
-            sql.insert([
-              ...recent.map((key) => ({ key, stored_at: 2.5 * hour, expires_at: 2.6 * hour })),
-              { key: eligible, stored_at: 0, expires_at: 2.7 * hour }
-            ])
+            sql.insert(
+              Arr.append(
+                recent.map((key) => ({ key, stored_at: 2.5 * hour, expires_at: 2.6 * hour })),
+                { key: eligible, stored_at: 0, expires_at: 2.7 * hour }
+              )
+            )
           }`
         }))
         // Each with its file.
