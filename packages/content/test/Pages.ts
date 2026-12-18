@@ -552,27 +552,33 @@ ${Array.from({ length: 8 }, () => longPrompt).flat().map((sentence) => `<p>${sen
 <button>Accept all</button></div>
 </body></html>`
 
-/** The profile with its background inside the page's `<main>`, and its sign-up dialog after `</main>`. */
-export const profileInMainBehindSignUpAfterIt = profileBehindSignUp(true)
+// A sign-up dialog shorter than the profile's menu, as the shortest prompts are.
+const shortSignUp = `<div role="dialog" aria-modal="true"><h2>Join Starboard</h2><button>Sign up</button></div>`
+
+/** The profile with its background inside the page's `<main>`, and a short sign-up dialog after `</main>`. */
+export const profileInMainBehindSignUpAfterIt = profileBehindSignUp(false)
   .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
-  .replace("</main></div>", "</section></div></main>")
+  .replace("</main></div>", `</section></div></main>${shortSignUp}`)
 
 /**
- * The profile behind its sign-up dialog, with a short promotion shown above
- * it and a footer of many category links, longer than the profile, shown
- * below it.
+ * The profile behind a short sign-up dialog, with a promotion shown above it
+ * and a footer of many topic links, longer than the profile, shown below it,
+ * so that the menu and the promotion are a quarter of what the page shows
+ * outside the profile.
  */
-export const profileBehindSignUpWithLongFooter = profileBehindSignUp(true)
+export const profileBehindSignUpWithLongFooter = profileBehindSignUp(false)
   .replace(
     `<div aria-hidden="true"><main>`,
-    `<p class="promo">Members get early access to the spring star party tickets, this week only.</p>
+    `<div class="promo"><p>Members get early access to the spring star party tickets, this week only, before they go on sale.</p>
+<p>Bring a red flashlight and a folding chair; the field opens at dusk and the telescopes are set up by nine.</p>
+<p>Parking is by the old boathouse gate, and the shuttle runs from the library every half hour until midnight.</p></div>
 <div aria-hidden="true"><main>`
   )
   .replace(
     "</main></div>",
     `</main></div><footer>${
-      Array.from({ length: 60 }, (_, index) => `<a href="/topics/${index}">Topic number ${index + 1}</a>`).join(" ")
-    }</footer>`
+      Array.from({ length: 40 }, (_, index) => `<a href="/topics/${index}">Topic number ${index + 1}</a>`).join(" ")
+    }</footer>${shortSignUp}`
   )
 
 /**
