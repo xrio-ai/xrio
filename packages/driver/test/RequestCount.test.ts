@@ -126,11 +126,29 @@ describe("RequestCount", () => {
     assert.isFalse(count.idle(briefMs + quietMs - 1))
     assert.isTrue(count.idle(briefMs + quietMs))
     assert.isTrue(count.dataIdle(briefMs + quietMs))
-    // Its response, after its two seconds, and its end change nothing.
-    count.heard("R1", briefMs + quietMs)
-    assert.isTrue(count.idle(briefMs + quietMs))
+    // Its end, with no response, changes nothing.
     count.ended("R1", 20_000)
     assert.isTrue(count.idle(20_000))
+  })
+
+  it("counts a POST to another Site again once its response comes after its two seconds, so that the data it brings is waited for", () => {
+    const count = RequestCount.make()
+    count.sent("R1", toOtherSite, 0)
+    // Its headers come at 2.2 s, before the network has been idle half a second, and its body until 3.5 s.
+    count.heard("R1", 2_200)
+    assert.isFalse(count.idle(briefMs + quietMs))
+    assert.isFalse(count.dataIdle(briefMs + quietMs))
+    for (const at of [2_800, 3_400]) count.heard("R1", at)
+    count.ended("R1", 3_500)
+    assert.isFalse(count.idle(3_500 + quietMs - 1))
+    assert.isTrue(count.idle(3_500 + quietMs))
+    // One answered long after the network went idle counts again from then, as a body gone silent does.
+    const late = RequestCount.make()
+    late.sent("R1", toOtherSite, 0)
+    assert.isTrue(late.idle(10_000))
+    late.heard("R1", 10_000)
+    assert.isFalse(late.idle(10_000))
+    assert.isTrue(late.idle(10_000 + silentMs + quietMs))
   })
 
   it("counts a POST to another Site answered within two seconds as any other request, so that the data it brings is waited for", () => {
@@ -405,16 +423,15 @@ const sentAs: Readonly<Record<RequestCount.Kind, RequestCount.Sent>> = {
 /**
  * Whether `request` counts at `moment`, from the definition: sent and not yet
  * ended, its latest data, if any came, less than `silentMs` before; for a
- * beacon or a preflight, open less than `briefMs`; and for a POST to another
- * Site with no response in its first `briefMs`, open less than that, its
- * data after it unheard.
+ * beacon or a preflight, open less than `briefMs`, its data after it unheard;
+ * and for a POST to another Site, open less than `briefMs` or answered by
+ * `moment`.
  */
 const counts = (request: Made, moment: number): boolean => {
   if (moment < request.sentAt) return false
   if (request.endsAfter !== undefined && moment >= request.sentAt + request.endsAfter) return false
-  const capped = request.kind === "brief" ||
-    (request.kind === "postToOtherSite" && !request.heard.some((after) => after < briefMs))
-  if (capped && moment >= request.sentAt + briefMs) return false
   const heard = request.heard.map((after) => request.sentAt + after).filter((at) => at <= moment)
-  return heard.length === 0 || moment < Math.max(...heard) + silentMs
+  const capped = moment >= request.sentAt + briefMs &&
+    (request.kind === "brief" || (request.kind === "postToOtherSite" && heard.length === 0))
+  return !capped && (heard.length === 0 || moment < Math.max(...heard) + silentMs)
 }
