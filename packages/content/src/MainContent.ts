@@ -337,18 +337,36 @@ const isSection = (element: Element): boolean => sectionTags.has(element.localNa
 // The role a browser gives the page's footer.
 const contentInfoRoles: ReadonlySet<string> = new Set(["contentinfo"])
 
-// A class or an id that names a footer, as Readability reads one among the
-// blocks unlikely to be content (`unlikelyCandidates` in Readability.js),
-// such as "site-footer" or "SiteFooter".
-const footerName = /footer/i
+// Words that, before "footer" in one class or id, name a layout that has a
+// footer rather than the footer itself, as "has-sticky-footer", "with-footer"
+// or "showFooter" do.
+const footerLayoutWords: ReadonlySet<string> = new Set(["has", "with", "show"])
+
+/**
+ * Whether a class attribute or an id names a footer, as Readability reads one
+ * among the blocks unlikely to be content (`unlikelyCandidates` in
+ * Readability.js), such as "site-footer" or "SiteFooter": one of its names,
+ * split into words at every character that is not an ASCII letter or digit
+ * and where a lowercase letter or digit meets a capital, has a word holding
+ * "footer" with no "has", "with" or "show" before it, as a word of its own or
+ * the start of that word, as "hasfooter".
+ */
+const namesAFooter = (value: string): boolean =>
+  value.split(/\s+/).some((name) => {
+    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/)
+    const at = words.findIndex((word) => word.includes("footer"))
+    return at >= 0 && !words.slice(0, at + 1).some((word, index) =>
+      footerLayoutWords.has(word) || (index === at && [...footerLayoutWords].some((layout) => word.startsWith(layout)))
+    )
+  })
 
 /**
  * Whether an element is or holds a page's content rather than its footer: an
  * `<article>` or a main region (`isArticle`, `isMainRegion`), or one that
  * holds such an element or an `<h1>`, the page's main heading. A footer's
- * columns often have headings of lower levels, while a wrapper whose class
- * names the footer it keeps in view, such as "has-sticky-footer", often
- * holds the page's masthead or its main region.
+ * columns often have headings of lower levels, while a wrapper of the page
+ * whose class or id names a footer, as "page footer-pinned" may, often holds
+ * the page's masthead or its main region.
  */
 const holdsContent = (element: Element): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) =>
@@ -367,7 +385,7 @@ const holdsContent = (element: Element): boolean =>
  */
 const isPageFooter = (element: Element, pageLength: number): boolean =>
   (hasRoleIn(element, contentInfoRoles) || element.localName === "footer" ||
-    footerName.test(element.getAttribute("class") ?? "") || footerName.test(element.id)) &&
+    namesAFooter(element.getAttribute("class") ?? "") || namesAFooter(element.id)) &&
   !holdsContent(element) &&
   !hasAncestor(element, isSection) &&
   isSmallPart(element, pageLength)

@@ -959,6 +959,18 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps a guide below its masthead in a wrapper whose class has a footer, as has-sticky-footer does", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.guideBelowMastheadInStickyFooterWrapper, ["text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.include(rendered.value.text, "Each row of a tide table", mode)
+        assert.notInclude(rendered.value.text, "Archive entry number", mode)
+      }
+    }))
+
   it.effect("reads no main region inside a noscript, after the page's scripts ran", () =>
     Effect.gen(function*() {
       const rendered = yield* mainContentOutcomes(

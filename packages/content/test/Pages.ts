@@ -748,6 +748,22 @@ ${paragraph("Times are local, and summer time is not always applied.")}</div>
 </body></html>`
 
 /**
+ * A guide whose only heading, an `<h1>`, is in the page's masthead, outside
+ * the wrapper whose class names the footer it keeps in view and which holds
+ * the guide's paragraphs alone, beside an archive of links with more text
+ * than the guide.
+ */
+export const guideBelowMastheadInStickyFooterWrapper =
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+${archive}
+<header><h1>Reading a tide table</h1></header>
+<div class="main-content has-sticky-footer">
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}</div>
+</body></html>`
+
+/**
  * An article beside a link to the archive, and a `<main>` inside a
  * `<noscript>`, for browsers that run no script, which one that ran the page's
  * scripts does not show.
