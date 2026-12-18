@@ -1299,17 +1299,20 @@ ${
  * continue, in the first of a row of alike cards, the others each a help
  * topic with its links, as a shop's confirmation page lays them out:
  * Readability takes the notice's card for the page's main content, and the
- * cards are a listing whose items it is one of.
+ * cards are a listing whose items it is one of, which together run past a
+ * short notice's length.
  */
 export const continueNoticeAmongHelpCards = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
 <main><div class="cards">
 <div class="card"><h3><a href="/orders/1042">Order 1042 is ready</a></h3>
-<p>Your order is ready. Click the button below to continue.</p>
+<p>Your order of a linen tote and two tea towels is packed and ready to leave our workshop today. Click the button
+below to continue.</p>
 <form action="/continue" method="post"><button>Continue</button></form></div>
 ${
   ["Returns", "Delivery", "Payments", "Your account", "Gift cards"].map((topic, index) =>
-    `<div class="card"><h3><a href="/help/${index}">${topic}</a></h3><ul><li><a href="/help/${index}/start">Start here</a></li>` +
-    `<li><a href="/help/${index}/more">Read more</a></li></ul></div>`
+    `<div class="card"><h3><a href="/help/${index}">${topic}</a></h3><ul>` +
+    `<li><a href="/help/${index}/start">Start with the basics of ${topic.toLowerCase()}</a></li>` +
+    `<li><a href="/help/${index}/more">Read the questions asked most</a></li></ul></div>`
   ).join("\n")
 }
 </div></main></body></html>`
