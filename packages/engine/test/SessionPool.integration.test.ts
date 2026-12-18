@@ -1668,8 +1668,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
       Effect.gen(function*() {
         const { pool } = yield* poolWithExits(["US"])
         const { value: session, logs } = yield* withLogs(pool.fresh())
+        const LoggedLine = Schema.fromJsonString(Schema.Struct({
+          level: Schema.String,
+          message: Schema.String,
+          annotations: Schema.Record(Schema.String, Schema.Unknown)
+        }))
         const started = logs
-          .map((line) => JSON.parse(line) as { level: string; message: string; annotations: Record<string, unknown> })
+          .map((line) => Schema.decodeUnknownSync(LoggedLine)(line))
           .filter((line) => line.message === "A Session started")
         assert.lengthOf(started, 1)
         assert.strictEqual(started[0]?.level, "Info")
