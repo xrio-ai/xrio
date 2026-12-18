@@ -151,6 +151,15 @@ const leaveFeedMs = 3_400
  */
 const drawnOnLoadMs = 300
 
+/**
+ * How long after `/blank-app-asks-late` and `/blank-silent-late` draw their
+ * frame they send their next request: after the Retry Rules' wait for content
+ * has most likely read the frame, which it reads every quarter of a second,
+ * with the page's network idle, and well within the half second the attempt
+ * then waits for such a request.
+ */
+const askMs = 200
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -221,7 +230,10 @@ const frameLater = (then: string) =>
  * which it goes on to `/drawn-on-load`, which shows its frame and draws its
  * content at its load, both its answer and its picture's `drawnOnLoadMs`
  * late; `/feed-then-leaves-late` is the same, but goes on to
- * `/arrives-late`, whose answer takes `arrivesMs`.
+ * `/arrives-late`, whose answer takes `arrivesMs`. `/blank-app-asks-late` is
+ * `/blank-app` that asks for its data `askMs` after it draws its frame, its
+ * network idle meanwhile; and `/blank-silent-late` is blank until `goMs` after
+ * its load, then draws its content and, `askMs` later, asks for `/silent`.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -287,6 +299,14 @@ const makeAppSite = Effect.gen(function*() {
       )
     } else if (pathname === "/blank-app") {
       answer(`<script>${frameLater(appScript("/data"))}</script>`)
+    } else if (pathname === "/blank-app-asks-late") {
+      answer(`<script>${frameLater(`setTimeout(() => { ${appScript("/data")} }, ${askMs})`)}</script>`)
+    } else if (pathname === "/blank-silent-late") {
+      answer(
+        `<script>addEventListener("load", () => setTimeout(() => { document.body.insertAdjacentHTML("afterbegin", ${
+          JSON.stringify(`${sideBox}${article}`)
+        }); document.title = "Rivers of Europe"; setTimeout(() => fetch("/silent"), ${askMs}) }, ${goMs}))</script>`
+      )
     } else if (pathname === "/check-then-blank-app") {
       answer("<h1>Checking</h1><script>setTimeout(() => location.replace('/blank-app'), 3000)</script>", "", 403)
     } else if (pathname === "/blank-then-shell") {
@@ -608,6 +628,41 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             assert.strictEqual(data.metadata?.title, "Rivers of Europe")
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "waits for the data an app first read blank asks for just after the Retry Rules' wait for its content has read its frame, its network idle then",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}/blank-app-asks-late`)
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(idleWaits))
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(idleWaits))
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "holds a page first read blank that opens a body gone silent just after it is drawn no longer than the idle wait's bounds allow",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}/blank-silent-late`)
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Its answer begins a second after it is sent, goes silent, and stops counting a second later.
+            assert.deepStrictEqual(
+              idleWaits.map(({ endedBy, idle }) => [idle, endedBy]),
+              [[true, "idle"]],
+              JSON.stringify(idleWaits)
+            )
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs - 1_000, JSON.stringify(idleWaits))
           }),
         { timeout: 60_000 * timeScale }
       )
