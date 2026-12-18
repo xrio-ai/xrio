@@ -297,7 +297,11 @@ const refused = (method: string) =>
     PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method, description: "refused" })
   )
 
-/** A file system whose `fails` calls fail (`refused`). */
+/**
+ * A file system whose `fails` calls fail (`refused`), each asked as the call
+ * runs, not as it is made, so that a call the install runs again, as its
+ * rename while Windows refuses it as held, is asked at each try.
+ */
 const failingWhere = (
   fileSystem: FileSystem.FileSystem,
   fails: { readonly writeFileString?: (path: string) => boolean; readonly rename?: (to: string) => boolean }
@@ -305,10 +309,13 @@ const failingWhere = (
   return {
     ...fileSystem,
     writeFileString: (path, data, options) =>
-      fails.writeFileString?.(path) === true
-        ? refused("writeFileString")
-        : fileSystem.writeFileString(path, data, options),
-    rename: (from, to) => fails.rename?.(to) === true ? refused("rename") : fileSystem.rename(from, to)
+      Effect.suspend(() =>
+        fails.writeFileString?.(path) === true
+          ? refused("writeFileString")
+          : fileSystem.writeFileString(path, data, options)
+      ),
+    rename: (from, to) =>
+      Effect.suspend(() => fails.rename?.(to) === true ? refused("rename") : fileSystem.rename(from, to))
   }
 }
 
