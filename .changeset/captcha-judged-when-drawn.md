@@ -1,5 +1,0 @@
----
-"xrio-ai": patch
----
-
-When the Retry Rules' next action for a `captcha` is `wait`, as by default, a Fetch in a browser now looks every half second, while the page loads, for a CAPTCHA drawn over the viewport, and judges the page once it finds one, rather than once the page has loaded and its network has gone quiet. On a slow route, a page's load can wait half a minute and more on requests it does not need while its CAPTCHA is there from the first seconds: the wait now starts once the CAPTCHA is found, so a retry in a new Session gets the time the first attempt would have spent loading behind it. At the wait's end the page is read again as it is then, so a CAPTCHA that went in place during the wait is seen. A page the wait reaches that is still loading is given the time to load that its navigation would have given it, and read once more when that time runs out, unless it turns out a block meanwhile; with actions it is given half the time left, so that the actions keep the rest, and with a wait condition of its own and no actions, none.

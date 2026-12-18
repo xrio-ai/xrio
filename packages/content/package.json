@@ -1,6 +1,6 @@
 {
   "name": "@xrio-ai/content",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Turns a page's HTML into the Formats a Fetch returns: Markdown, HTML, text, links and metadata",
   "license": "AGPL-3.0-only",

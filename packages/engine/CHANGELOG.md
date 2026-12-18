@@ -1,5 +1,17 @@
 # @xrio-ai/engine
 
+## 0.4.0
+
+### Patch Changes
+
+- Updated dependencies [577a060]
+- Updated dependencies [a796c89]
+- Updated dependencies [81cabd5]
+- Updated dependencies [2e1de54]
+  - xrio-contract@0.4.0
+  - @xrio-ai/content@0.4.0
+  - @xrio-ai/driver@0.4.0
+
 ## 0.3.0
 
 ### Patch Changes
