@@ -591,8 +591,10 @@ const blockOf = (attempt: Loaded): Verdict => {
  * and asks its visitor to click, tap or press a button to continue, in the
  * words such notices use, in English and common translations, as "To
  * continue, please click the button below", "Continue shopping", "Klicken
- * Sie auf Weiter" or "点击继续" (`PageSignals.asksToContinue`). The page's
- * menus and footer are not read, however many links they hold. A page the
+ * Sie auf Weiter" or "点击继续", in a sentence that asks for nothing else, as
+ * to hold the button down, to read on or to open a link or an email
+ * (`PageSignals.asksToContinue`). The page's menus and footer are not read,
+ * however many links they hold. A page the
  * site did not lead on to another place stays the site's own, as a short
  * product page that links on with "Continue reading", or such a notice the
  * site only moves to its secure or canonical address or gives a query; so

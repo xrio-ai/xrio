@@ -257,22 +257,30 @@ export const PageSignals = Schema.Struct({
   /**
    * Whether the page's main content, as Markdown and text find it, is a
    * short notice that asks its visitor to click, tap or press a button to
-   * continue: it shows fewer than `shortMainContent` characters, and asks so
-   * in the words such notices use (`continuePhrases`), as "To continue,
-   * please click the button below", "Continue shopping", "Klicken Sie auf
-   * Weiter" or "点击继续". A site may stop a visitor it doubts on such a
-   * notice, among its full menus and footer, before the page asked for; the
-   * menus and footer, however many links they hold, are not read. The main
-   * content is the one found before Markdown and text give the whole page
-   * for a sliver of it, and none is found, as for them, when it is mostly a
-   * dialog's text, the page's footer's, or outside the main region the page
-   * marks, or when the page is too large or too deep to search. It is
-   * searched for only on a page whose text holds such words somewhere. The
-   * limits:
+   * continue: what a reader sees of it, with the heading Markdown and text
+   * put above it, shows fewer than `shortMainContent` characters, and a
+   * sentence of it asks so in the words such notices use
+   * (`continuePhrases`), as "To continue, please click the button below",
+   * "Continue shopping", "Klicken Sie auf Weiter" or "点击继续", and asks for
+   * nothing else (`otherRequest`): not to hold a button down, as a check
+   * asks ("press and hold"), not to read, watch or listen on, as a link to
+   * an article's rest asks ("continue reading"), and not to open a link or
+   * an email ("click the link in your email to continue"). A site may stop a
+   * visitor it doubts on such a notice, among its full menus and footer,
+   * before the page asked for; the menus and footer, however many links they
+   * hold, are not read. The main content is the one found before Markdown
+   * and text give the whole page for a sliver of it, and none is found, as
+   * for them, when it is mostly a dialog's text, the page's footer's, or
+   * outside the main region the page marks, or when the page is too large or
+   * too deep to search. It is searched for only on a page whose text, or the
+   * text Markdown and text read, as a `<noscript>`'s in `http` Mode, holds
+   * such words somewhere. The limits:
    * - A site's own short page that asks so, as an empty basket that offers
    *   "Continue shopping", asks it too.
-   * - A link to read on, "Continue reading", and a check that asks its
-   *   visitor to hold a button down, "press and hold", ask nothing.
+   * - A sentence that names one of the other requests' words for another
+   *   reason, as "while we hold your basket", asks nothing; and sentences are
+   *   told apart by their marks, so two lines with none between them, as a
+   *   heading and the text after it, are read as one.
    * - A notice that asks in other words or another language, or whose main
    *   content shows more than that, asks nothing.
    */
