@@ -820,6 +820,37 @@ describe("Page.navigate", () => {
       })
   )
 
+  it.effect(
+    "waits for the data a load handler asks for, though none of the page's requests counted at its load, as when a frame held it",
+    () =>
+      Effect.gen(function*() {
+        const { browser, committed, lifecycle, page, responded } = yield* openPage()
+        const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+        const fiber = yield* Effect.forkChild(Page.navigate(page, "https://a.test/", { maxWait }))
+        yield* browser.waitFor("Page.navigate")
+        yield* responded("https://a.test/", 200)
+        yield* committed("https://a.test/")
+        yield* lifecycle("init")
+        yield* lifecycle("load")
+        yield* drain
+        yield* TestClock.adjust("10 millis")
+        yield* emit("Network.requestWillBeSent", fetchSent("R1"))
+        yield* drain
+        // Its answer comes nine seconds later: the navigation waits for it, and for half a second after it.
+        yield* TestClock.adjust("9 seconds")
+        yield* drain
+        assert.isUndefined(fiber.pollUnsafe())
+        yield* emit("Network.responseReceived", fetchAnswered("R1"))
+        yield* emit("Network.loadingFinished", { requestId: "R1", timestamp: 1, encodedDataLength: 0 })
+        yield* drain
+        yield* TestClock.adjust("499 millis")
+        yield* drain
+        assert.isUndefined(fiber.pollUnsafe())
+        yield* TestClock.adjust("51 millis")
+        assert.strictEqual(summary(yield* Fiber.join(fiber)).networkQuiet, true)
+      })
+  )
+
   it.effect("settles when Chrome calls the network almost idle, though a request of the page's has no answer yet", () =>
     Effect.gen(function*() {
       const { browser, committed, lifecycle, page, responded } = yield* openPage()
@@ -2340,7 +2371,7 @@ describe("Page", () => {
     }))
 
   it.effect(
-    "tells a document's network quiet once its count was idle after its load, and still so once its scripts ask for more",
+    "tells a document's network quiet once its count was idle for half a second after its load, and still so once its scripts ask for more",
     () =>
       Effect.gen(function*() {
         const { emit, idle, lifecycle, quiet, sent } = yield* countingPage
@@ -2351,6 +2382,9 @@ describe("Page", () => {
         yield* TestClock.adjust("1 second")
         assert.isFalse(yield* quiet)
         yield* lifecycle("load")
+        // Idle already, though for a whole half second after the load only half a second later.
+        assert.isFalse(yield* quiet)
+        yield* TestClock.adjust("500 millis")
         assert.isTrue(yield* quiet)
         // A request its script sends once it is quiet leaves it quiet, though no longer idle.
         yield* sent("R2")

@@ -111,20 +111,36 @@ describe("RequestCount", () => {
     assert.isTrue(count.idle(0))
   })
 
-  it("tells a document quiet once it read idle after its load, though its scripts ask for more after it", () => {
+  it("tells a document quiet once none of its requests counted for half a second after its load, and still so once its scripts ask for more", () => {
     const count = RequestCount.make()
     count.sent("R1", "Fetch", 0)
     count.ended("R1", 1_000)
     // Idle from 1_500, before the load: not quiet, since the document has not loaded.
     assert.isFalse(count.quietSinceLoad(1_600))
     count.loaded(1_700)
-    // A load handler's request, in the same millisecond, after the load.
-    count.sent("R2", "Fetch", 1_700)
-    assert.isFalse(count.idle(1_800))
-    assert.isTrue(count.quietSinceLoad(1_800))
+    // Idle already, though only for a whole half second after the load.
+    assert.isFalse(count.quietSinceLoad(1_700 + quietMs - 1))
+    assert.isTrue(count.quietSinceLoad(1_700 + quietMs))
+    count.sent("R2", "Fetch", 2_300)
+    assert.isFalse(count.idle(2_300))
+    assert.isTrue(count.quietSinceLoad(2_300))
   })
 
-  it("tells a document not quiet whose request was sent just before its load, until that request has ended half a second", () => {
+  it("keeps a document from quiet whose load handler asks for its data, as a frame that holds the load past its own requests can leave it idle then", () => {
+    const count = RequestCount.make()
+    count.sent("R1", "Fetch", 0)
+    count.ended("R1", 1_000)
+    count.loaded(5_000)
+    // The load handler's request, a moment after the load, answered nine seconds later.
+    count.sent("R2", "Fetch", 5_010)
+    assert.isFalse(count.quietSinceLoad(14_000))
+    count.heard("R2", 14_000)
+    count.ended("R2", 14_010)
+    assert.isFalse(count.quietSinceLoad(14_010 + quietMs - 1))
+    assert.isTrue(count.quietSinceLoad(14_010 + quietMs))
+  })
+
+  it("tells a document not quiet whose request was sent before its load, until that request has ended half a second", () => {
     const count = RequestCount.make()
     count.sent("R1", "Fetch", 0)
     count.loaded(0)
@@ -140,7 +156,7 @@ describe("RequestCount", () => {
   })
 
   it.prop(
-    "tells a document quiet exactly when no request counted in the half second before its load or some moment since",
+    "tells a document quiet exactly when no request counted for a half second all after its load",
     [
       Requests,
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12_000 })),
@@ -152,18 +168,17 @@ describe("RequestCount", () => {
       const [load, now] = a <= b ? [a, b] : [b, a]
       const requests = endedAfterData(made)
       const count = RequestCount.make()
-      // The load comes after the events of its own millisecond.
+      // The load comes after the events of its own millisecond, which the half second after it holds all the same.
       const events = [...eventsUntil(count, requests, now), { at: load, order: 3, apply: () => count.loaded(load) }]
         .toSorted((x, y) => x.at - y.at || x.order - y.order)
       for (const { apply } of events) apply()
-      // One pass over the moments, the latest one some request counted at kept as it goes: idle before a moment
-      // past the load, its own events aside, or at the load, its own events weighed, which come before it.
+      // One pass over the moments, the latest one some request counted at kept as it goes: quiet once a moment
+      // half a second or more after the load comes with no request counted in the half second before it.
       let model = false
       let lastCounted = -Infinity
       for (let moment = 0; moment <= now && !model; moment++) {
-        if (moment > load && moment - lastCounted > quietMs) model = true
+        if (moment - load >= quietMs && moment - lastCounted > quietMs) model = true
         if (requests.some((request) => counts(request, moment))) lastCounted = moment
-        if (moment === load && moment - lastCounted > quietMs) model = true
       }
       assert.strictEqual(count.quietSinceLoad(now), model, JSON.stringify({ requests, load, now }))
     }

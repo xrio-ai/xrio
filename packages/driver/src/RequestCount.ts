@@ -89,13 +89,13 @@ export interface RequestCount {
   /** Notes that the document loaded at `at`; a later call changes nothing. */
   readonly loaded: (at: number) => void
   /**
-   * Whether the document has loaded (`loaded`) and, at its load or at some
-   * moment since, no request had counted for `quietMs`, however the count
-   * reads at `now`: a document that went quiet once it loaded, and whose
-   * scripts asked for more after it, did go quiet. Events are weighed in the
-   * order they came, so a request sent just before the load, in the same
-   * millisecond, keeps it from being quiet then, and one sent just after it
-   * does not.
+   * Whether the document has loaded (`loaded`) and then gone a whole
+   * `quietMs` with no request counting, all of it after the load, however
+   * the count reads at `now`: a document that went quiet once it loaded, and
+   * whose scripts asked for more after it, did go quiet. The half second
+   * runs from the load, not before it, so a request a load handler sends for
+   * the page's data keeps the document from being quiet, though a frame,
+   * whose requests are not counted, held the load past the document's own.
    */
   readonly quietSinceLoad: (now: number) => boolean
   /**
@@ -120,8 +120,8 @@ export const make = (): RequestCount => {
   // When the last of the requests that ended stopped counting, of all and of those that can bring data.
   let lastEnded = -Infinity
   let lastDataEnded = -Infinity
-  // Whether the document has loaded, and whether it has read idle at its load or since.
-  let isLoaded = false
+  // When the document loaded, and whether it has gone quiet since.
+  let loadedAt: number | undefined
   let quietOnce = false
   // Whether, at `now`, none of the requests `of` takes has counted for `quietMs`.
   const quiet = (now: number, of: (request: Counted) => boolean, ended: number) => {
@@ -136,9 +136,9 @@ export const make = (): RequestCount => {
   }
   const idle = (now: number) => quiet(now, () => true, lastEnded)
   // Only a request sent, or data that comes for one, can end a stretch of idle, so each is weighed before it is
-  // taken, and the count read idle by the moment it came if it read idle then.
+  // taken: quiet if, by the moment it came, the count read idle with the whole of its half second after the load.
   const weigh = (at: number) => {
-    if (isLoaded && !quietOnce) quietOnce = idle(at)
+    if (loadedAt !== undefined && !quietOnce) quietOnce = at - loadedAt >= quietMs && idle(at)
   }
   return {
     sent: (requestId, type, at) => {
@@ -162,9 +162,7 @@ export const make = (): RequestCount => {
     },
     idle,
     loaded: (at) => {
-      if (isLoaded) return
-      isLoaded = true
-      weigh(at)
+      loadedAt ??= at
     },
     quietSinceLoad: (now) => {
       weigh(now)
