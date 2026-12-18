@@ -599,6 +599,13 @@ export const site = makeTextSite({
       "<h1>Initial article</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1200)</script>"
     )
   ),
+  // Loads, and then its script sends the page to an address the browser refuses to load.
+  "/away-once-loaded": html(
+    200,
+    page(
+      "<h1>Initial article</h1><script>addEventListener('load', () => location.replace('http://127.0.0.1:1/unreachable'))</script>"
+    )
+  ),
   // A page served with 200 that says only that it failed, with nothing to follow or fill in.
   "/diagnostic-failed-page": html(200, failedPage),
   "/data.csv": {

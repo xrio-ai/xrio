@@ -429,6 +429,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.include(result.error?.message ?? "", "ERR_UNSAFE_PORT")
         }))
 
+      it.effect("tries a page in a new Session as its rules say when it loaded and went on to an address it could not load", () =>
+        Effect.gen(function*() {
+          const { received } = yield* LocalSite
+          const before = received.filter(({ line }) => line.startsWith("GET /away-once-loaded ")).length
+          // Chrome's error page stands in for the document the page went on to: the Verdict is `error`.
+          const error = yield* Effect.flip(
+            fetchPath("/away-once-loaded", { retryRules: { maxAttempts: 2, error: ["new-session"] } })
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : error.message],
+            ["NavigationFailed", "ERR_UNSAFE_PORT"]
+          )
+          assert.strictEqual(
+            received.filter(({ line }) => line.startsWith("GET /away-once-loaded ")).length - before,
+            2
+          )
+        }))
+
       it.effect("retains an observed article and timings when an assertion operation fails", () =>
         Effect.gen(function*() {
           // A selector the browser cannot read, which is the caller's mistake.

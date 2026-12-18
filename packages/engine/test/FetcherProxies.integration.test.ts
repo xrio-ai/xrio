@@ -72,6 +72,14 @@ const throughProxy = (
       // A page that shows no words, long enough to be read in a worker.
       "/blank-long": html(200, page(`<!-- ${"filler ".repeat(4_000)} -->`)),
       "/away": { status: 302, body: "", headers: { location: nowhere } },
+      // Loads, and then its script sends the page where the proxy opens no tunnel.
+      "/away-once-loaded": html(
+        200,
+        page(
+          `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>` +
+            `<script>addEventListener("load", () => location.assign(${JSON.stringify(nowhere)}))</script>`
+        )
+      ),
       ...redirectChains
     })
     const refusingSite = yield* makeTlsRefusingSite
@@ -1084,6 +1092,26 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
           )
           assert.lengthOf(httpsSite.received.filter(({ line }) => line.startsWith("GET /away ")), 2)
+        })
+    )
+
+    it.effect.skipIf(process.platform === "win32")(
+      "takes a new exit for a page that loaded and then went on to an address its route could not reach",
+      () =>
+        Effect.gen(function*() {
+          const { fetcher, httpsSite, proxy } = yield* throughProxy()
+          // Chrome's error page stands in for the document the page went on to, once it had loaded: the page's
+          // Verdict is `error`, whose rule takes a new exit, and the Fetch ends as a page that could not be loaded.
+          const error = yield* Effect.flip(
+            fetcher.fetch(
+              yield* request({ url: `${httpsSite.origin}/away-once-loaded`, retryRules: { maxAttempts: 2 } })
+            )
+          )
+          assert.deepStrictEqual(
+            [error._tag, error._tag === "NavigationFailed" ? error.reason : error.message, proxy.exits().length],
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 2]
+          )
+          assert.lengthOf(httpsSite.received.filter(({ line }) => line.startsWith("GET /away-once-loaded ")), 2)
         })
     )
 
