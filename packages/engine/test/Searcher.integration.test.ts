@@ -1403,7 +1403,9 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
           })
           const engine = yield* Layer.build(engineLayer({
             echoEndpoint: `${site.origin}/trace`,
-            siteLimits: { maxInFlight: 1, intervalMs: 0 }
+            siteLimits: { maxInFlight: 1, intervalMs: 0 },
+            // Every Session checks its Exit IP, whose traffic the Session then has used.
+            directExitIpMaxAgeMs: 0
           }))
           const sessions = yield* Searcher.poolSessions(Context.get(engine, SessionPool), yield* Politeness.make({}))
           // Only Xrio Browser's Sessions are kept.

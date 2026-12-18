@@ -1144,6 +1144,7 @@ describe("xrio's settings", () => {
           ["browserLimits.maxMemoryMiB", "--browser-max-memory-mib", "XRIO_BROWSER_MAX_MEMORY_MIB", "0"],
           ["browserLimits.checkIntervalMs", "--browser-check-interval-ms", "XRIO_BROWSER_CHECK_INTERVAL_MS", "0"],
           ["minFreeBytes", "--min-free-bytes", "XRIO_MIN_FREE_BYTES", "-1"],
+          ["directExitIpMaxAgeMs", "--direct-exit-ip-max-age-ms", "XRIO_DIRECT_EXIT_IP_MAX_AGE_MS", "-1"],
           ["jobs.maxStoredBytes", "--job-max-stored-bytes", "XRIO_JOB_MAX_STORED_BYTES", "0"]
         ] as const
       ) {
@@ -1166,7 +1167,9 @@ describe("xrio's settings", () => {
         assert.strictEqual(fromVariable.stdout + fromFile.stdout, "")
       }
       // Each is taken at its bound.
-      const bounds = yield* configFile("siteLimits:\n  maxInFlight: 1\n  intervalMs: 0\nminFreeBytes: 0\n")
+      const bounds = yield* configFile(
+        "siteLimits:\n  maxInFlight: 1\n  intervalMs: 0\nminFreeBytes: 0\ndirectExitIpMaxAgeMs: 0\n"
+      )
       assert.strictEqual(
         (yield* xrio(["fetch", "https://example.com/", "--config", bounds, ...noBrowser])).code,
         engineUnavailable

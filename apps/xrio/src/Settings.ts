@@ -953,10 +953,27 @@ const flaggedSettings = {
     metavar: "string",
     schema: HttpUrl.check(noControlCharacter),
     jsonSchema: { pattern: httpUrlPattern },
-    description: `The IP echo endpoint that tells each Session its Exit IP, an http or https URL: `
+    description:
+      `The IP echo endpoint that a Session asks for its Exit IP, an http or https URL: each Session through a `
+      + `Proxy Source asks it, and one without only when no Session without one learned an Exit IP within `
+      + `directExitIpMaxAgeMs, as the first does; `
       + `${EngineSchemas.defaultExitIpEndpoint} by default, which answers over IPv4 only, so that the Exit IP of a route with `
       + `both kinds of address is its IPv4 one, and a route that cannot reach IPv4 needs an endpoint of your own here`
   }, engineDefault(HttpUrl, EngineSchemas.defaultExitIpEndpoint, "IP echo endpoint")),
+  directExitIpMaxAgeMs: withDefault({
+    key: ["directExitIpMaxAgeMs"],
+    flag: "direct-exit-ip-max-age-ms",
+    kind: "relaxes",
+    variable: "XRIO_DIRECT_EXIT_IP_MAX_AGE_MS",
+    metavar: "integer",
+    schema: EngineSchemas.DirectExitIpMaxAgeMs,
+    description: "How long, in milliseconds, a Session without a Proxy Source reuses the Exit IP the last such "
+      + "Session's check learned, instead of asking the IP echo endpoint again: 3600000, an hour, by default, and 0 to "
+      + "check every Session. A change of this machine's network, as a VPN turned on, is not noticed: Sessions keep "
+      + "the Exit IP, and the timezone and languages that follow from it, until it is this old. Sessions through a "
+      + "Proxy Source each check their own exit. It loosens a bound, so a file found in the working directory may not set "
+      + "it: set it with the flag, the variable, the user's own file, or a file --config or XRIO_CONFIG names"
+  }, Effect.succeed(EngineSchemas.defaultDirectExitIpMaxAgeMs)),
   nameResolver: optional({
     key: ["nameResolver"],
     flag: "name-resolver",
@@ -2202,6 +2219,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
   maxBodyMiB: settings.maxBodyMiB,
   ...Option.match(proxySourceOf(settings), { onNone: () => ({}), onSome: (proxySource) => ({ proxySource }) }),
   echoEndpoint: settings.echoEndpoint,
+  directExitIpMaxAgeMs: settings.directExitIpMaxAgeMs,
   ...Option.match(settings.nameResolver, { onNone: () => ({}), onSome: (nameResolver) => ({ nameResolver }) }),
   allow: settings.allow,
   webhooks: { allow: settings.webhookAllow },

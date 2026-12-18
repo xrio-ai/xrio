@@ -3135,7 +3135,12 @@ const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 
 /** An exit as a Session made just now showed it, in `country`, or in none known. */
 const exitIn = (country: CountryCode | undefined): Effect.Effect<SeenExit> =>
-  Effect.map(Monotonic.now, (at) => ({ languages: exitLanguages(country), country, at }))
+  Clock.clockWith((clock) =>
+    Effect.sync(() => {
+      const { now, wallNow } = Monotonic.bothOf(clock)
+      return { languages: exitLanguages(country), country, at: now, wallAt: wallNow }
+    })
+  )
 
 /**
  * One Searcher for every Search, as the Engine has, reading without a
@@ -3300,6 +3305,41 @@ describe("A Search's first page read without a browser", () => {
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+    })))
+
+  it.live("asks for the page in a Session once the Exit IP a Session reused from an earlier check is no longer reused, on either clock", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const fresh = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
+      const { at, wallAt } = fresh
+      // Shown just now, from an Exit IP whose reuse lasts another minute.
+      let shown: SeenExit = { ...fresh, until: { now: Monotonic.after(at, 60_000), wallNow: wallAt + 60_000 } }
+      const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      // Its reuse ended a moment ago on the monotonic clock.
+      shown = { ...fresh, until: { now: Monotonic.at(at - 1), wallNow: wallAt + 60_000 } }
+      yield* searcher.search(search())
+      // And on the wall clock alone, as once the machine has slept.
+      shown = { ...fresh, until: { now: Monotonic.after(at, 60_000), wallNow: wallAt - 1 } }
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+    })))
+
+  it.live("asks for the page in a Session once what a Session showed is old on the wall clock, as after the machine slept", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const fresh = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
+      let shown = fresh
+      const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      // As old as the window on the wall clock, with the monotonic clock as it was.
+      shown = { ...fresh, wallAt: fresh.wallAt - Searcher.exitMaxAgeMs }
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
     })))
 
   it.live("asks for the page in a Session after one went unanswered, until a Session shows the exit again", () =>
