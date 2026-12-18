@@ -87,6 +87,13 @@ export interface RequestCount {
   /** Whether, at `now`, no request has counted for `quietMs`. */
   readonly idle: (now: number) => boolean
   /**
+   * Whether, at some moment from `from` until `now`, no request had counted
+   * for `quietMs`, as `idle` would have said then, however the count reads
+   * now: a document that went quiet once it loaded, and whose scripts asked
+   * for more after it, did go quiet.
+   */
+  readonly idleSince: (from: number, now: number) => boolean
+  /**
    * Whether, at `now`, no request but a beacon or a preflight has counted
    * for `quietMs`: none of the requests that can bring the page its data is
    * under way, nor has one just ended, after which the next of a chain of
@@ -108,6 +115,9 @@ export const make = (): RequestCount => {
   // When the last of the requests that ended stopped counting, of all and of those that can bring data.
   let lastEnded = -Infinity
   let lastDataEnded = -Infinity
+  // Up to when, at the latest, the count read idle before a request began to count again: only a request sent, or
+  // data that comes for one, can end a stretch of idle, so each is weighed before it is taken.
+  let idleUntil = -Infinity
   // Whether, at `now`, none of the requests `of` takes has counted for `quietMs`.
   const quiet = (now: number, of: (request: Counted) => boolean, ended: number) => {
     let lastStop = ended
@@ -119,11 +129,18 @@ export const make = (): RequestCount => {
     }
     return now - lastStop >= quietMs
   }
+  const idle = (now: number) => quiet(now, () => true, lastEnded)
+  // The stretch of idle `at` ends, if the count is idle then: it lasted until `at`, not including it.
+  const beforeCounting = (at: number) => {
+    if (idle(at)) idleUntil = Math.max(idleUntil, at)
+  }
   return {
     sent: (requestId, type, at) => {
+      beforeCounting(at)
       requests.set(requestId, { brief: type !== undefined && briefTypes.has(type), sentAt: at, heardAt: undefined })
     },
     heard: (requestId, at) => {
+      beforeCounting(at)
       const request = requests.get(requestId)
       // Data for a beacon or a preflight past `briefMs`, which counts no longer whatever comes, changes nothing.
       if (request !== undefined && !(request.brief && at >= request.sentAt + briefMs)) request.heardAt = at
@@ -137,7 +154,8 @@ export const make = (): RequestCount => {
       lastEnded = Math.max(lastEnded, stop)
       if (!request.brief) lastDataEnded = Math.max(lastDataEnded, stop)
     },
-    idle: (now) => quiet(now, () => true, lastEnded),
+    idle,
+    idleSince: (from, now) => idleUntil > from || idle(now),
     dataIdle: (now) => quiet(now, (request) => !request.brief, lastDataEnded)
   }
 }
