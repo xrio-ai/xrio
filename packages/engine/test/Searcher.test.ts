@@ -4411,8 +4411,8 @@ describe("A Search that names no backend, asking the Engine's other backend besi
           (ended) => ({ asked, ended })
         )
       }
-      const answered = yield* ending(Effect.andThen(Effect.sleep("300 millis"), clientRead(next)))
-      assert.strictEqual(Result.getOrThrow(answered.ended).meta.backend, next)
+      const read = yield* ending(Effect.andThen(Effect.sleep("300 millis"), clientRead(next)))
+      assert.strictEqual(Result.getOrThrow(read.ended).meta.backend, next)
       // One that falls short leaves the first's error standing, and asks the other's page nowhere else.
       const fellShort = yield* ending(Effect.andThen(Effect.sleep("300 millis"), refusedClient(true)))
       assert.deepStrictEqual(Result.isFailure(fellShort.ended) ? fellShort.ended.failure : undefined, failed)

@@ -1686,13 +1686,13 @@ export const make = Effect.fn("Searcher.make")(function*(
       const startedBeyondClient = yield* Deferred.make<void>()
       const goesOn = yield* Deferred.make<boolean>()
       let beside: Fiber.Fiber<BackendAnswer, TryError> | undefined
+      // `next`'s try stops at its first page its client did not answer, unless `name`'s ended so that it may answer.
+      const besideGoesOn = () => Effect.flatMap(Deferred.await(goesOn), (go) => go ? Effect.void : Effect.interrupt)
       const askedBeside = Effect.gen(function*() {
         yield* Effect.race(Effect.sleep(nextBackendAfterMs), Deferred.await(startedBeyondClient))
         const firstPage = { query: request.query, page: 0, country: request.country, language: request.language }
         const page = yield* directPageOf(backends[next], firstPage, request.limit ?? searchLimitByDefault, time)
         if (page === undefined) return yield* Effect.never
-        // Stopped at its first page that its client did not answer, unless `name`'s try ended so that it may answer.
-        const besideGoesOn = () => Effect.flatMap(Deferred.await(goesOn), (go) => go ? Effect.void : Effect.interrupt)
         beside = yield* Effect.forkIn(tryOn(next, request, time, requestId, runs, besideGoesOn), stoppedPages)
         forked.push(beside)
         const besideTried = yield* Fiber.await(beside)
