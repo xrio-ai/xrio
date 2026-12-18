@@ -1717,6 +1717,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         "session.exitCountry": exitCountry ?? "unknown",
         "session.timezone": location.timezone ?? "unknown"
       })
+      // So that a log alone can tell whether a site's answer goes with where a Session leaves from or with the
+      // device it presents. Without its name, which is the proxy session in its user name, and without its Exit
+      // IP: an address in a log would follow the log wherever it is sent.
+      yield* Effect.logInfo("A Session started").pipe(
+        Effect.annotateLogs({
+          exitCountry: exitCountry ?? "unknown",
+          os: presented.os,
+          device: settings?.persona?.id ?? "the machine"
+        })
+      )
 
       // A page given its timezone through DevTools is frozen before it closes,
       // so that none of its timers runs once its attachments have ended.
