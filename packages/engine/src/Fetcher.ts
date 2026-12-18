@@ -3903,8 +3903,8 @@ const fillsItself = (response: { readonly mimeType: string }): boolean =>
  * the page is ready: a page judged `ok` that has loaded and whose network
  * has gone quiet (`Page.Navigation.networkQuiet`), but is not idle
  * (`isIdle`): a request of its document in flight, as Chrome's measure of
- * quiet allows two, or one sent once the driver's count was idle, or a
- * navigation to another document under way, since a page read as idle while
+ * quiet allows two, or one sent, or a silent body that resumed, once the
+ * driver's count was idle, or a navigation to another document under way, since a page read as idle while
  * it navigates is the page it is leaving; an HTML page, which a script of the
  * site's fills (`fillsItself`); and none of `idledOn`, the documents waited
  * on so before. A page of any other Verdict has a wait of the Retry Rules'

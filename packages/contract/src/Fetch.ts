@@ -559,7 +559,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * read after the default wait: its `load` event and then its network going
    * quiet, by whichever measure says so first: at most two of the requests
    * its main document makes in flight for half a second, as Chrome measures
-   * it; or none of them in flight for half a second, at the load or since,
+   * it; or none of them in flight for a whole half second after the load,
    * as the wait below counts them, so that a page holding three or more
    * bodies it never reads, or beacons the site never answers, is not left
    * to its deadline. With no actions either, a

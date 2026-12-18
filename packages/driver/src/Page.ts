@@ -142,7 +142,7 @@ export interface Navigation {
    * Whether the network went quiet once the document had loaded, by
    * whichever measure says so first: at most two of the requests of the main
    * frame's document in flight for half a second, as Chrome measures it; or
-   * none of them counted in flight for half a second, at the load or since,
+   * none of them counted in flight for a whole half second after the load,
    * as the driver counts them (`networkIdle` of a document snapshot), which
    * no longer counts a body the page never reads, nor a beacon the site
    * never answers, and so says it of a page that holds three of them.
@@ -600,7 +600,7 @@ const mainFrameRequests = (frameId: string) => {
     },
     /**
      * Whether the document `loaderId` has loaded, and none of its requests
-     * had counted for half a second at its load or at some moment since.
+     * counted for a whole half second after it loaded.
      */
     quietSinceLoad: (loaderId: Network.LoaderId, now: number): boolean =>
       counts.get(loaderId)?.quietSinceLoad(now) ?? false
