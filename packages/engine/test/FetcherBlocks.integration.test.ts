@@ -158,10 +158,10 @@ const assertRefused = (error: Fetcher.FetchError, attempts: number) => {
 }
 
 /**
- * A site whose page is, on its first visit, `first`, and on every visit after it, the site's own; with the
- * number of visits it had.
+ * A site whose page is, on its first visits, `firsts`, one each, in order, and on every visit after them, the
+ * site's own; with the number of visits it had.
  */
-const blockedFirst = (first: { readonly status: number; readonly body: string }) =>
+const blockedFirst = (...firsts: ReadonlyArray<{ readonly status: number; readonly body: string }>) =>
   Effect.gen(function*() {
     let visits = 0
     const server = createServer((incoming, response) => {
@@ -171,9 +171,8 @@ const blockedFirst = (first: { readonly status: number; readonly body: string })
         return
       }
       visits++
-      const { body, status } = visits === 1
-        ? first
-        : { status: 200, body: page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>") }
+      const { body, status } = firsts[visits - 1] ??
+        { status: 200, body: page(`<h1>Rivers</h1><p>${paragraph}</p>`, "<title>Rivers</title>") }
       response.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(body)
     })
     const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
@@ -187,6 +186,29 @@ const drawnCaptchaPage = {
     `<h1>Rivers</h1><p>${paragraph}</p>` +
       "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>"
   )
+}
+
+/**
+ * A CAPTCHA drawn over the whole viewport that goes by itself after `goesAfterMs`, in place, and leaves a page
+ * with no words, which reads as `empty`.
+ */
+const passingCaptchaOverNothing = (goesAfterMs: number) => ({
+  status: 200,
+  body: page(
+    "<div id=\"slider-captcha\" style=\"position: fixed; inset: 0; background: white\"></div>" +
+      `<script>setTimeout(() => document.getElementById("slider-captcha").remove(), ${goesAfterMs})</script>`
+  )
+})
+
+/**
+ * The time a diagnosis's note says its attempt `attempt` took, which ended `captcha` and was followed by a new
+ * Session.
+ */
+const captchaAttemptTookMs = (note: string | undefined, attempt: number) => {
+  const noted = new RegExp(`^attempt ${attempt} ended captcha after (\\d+) ms; the Retry Rules took new-session$`)
+    .exec(note ?? "")
+  assert.isNotNull(noted, note)
+  return Number(noted?.[1])
 }
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
@@ -1348,6 +1370,119 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(Number(noted?.[1]), drawnCaptchaWaitMs + 4_000 * timeScale)
         }))
 
+      it.effect(
+        "waits on a drawn CAPTCHA only until one's wait has expired in the Fetch: a later Session's is judged at once, and a new Session follows",
+        () =>
+          Effect.gen(function*() {
+            // The first two visits to each site draw a CAPTCHA over the viewport, which never goes; every visit
+            // after them gets the site's own page. Its Mode is named, so that the rules take a new Session after
+            // each CAPTCHA rather than escalate.
+            const fetcher = yield* Fetcher.Fetcher
+            const fetchedWith = Effect.fn(function*(retryRules: Readonly<Record<string, number>>) {
+              const { origin, visits } = yield* blockedFirst(drawnCaptchaPage, drawnCaptchaPage)
+              const fetched = yield* waitsOf(() =>
+                Effect.flatMap(
+                  request({ url: `${origin}/`, mode: "headless", timeoutMs: 60_000 * timeScale, retryRules }),
+                  (fetchRequest) => fetcher.fetch(fetchRequest)
+                )
+              )
+              assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 3 })
+              assert.strictEqual(visits(), 3)
+              // The first Session's wait, which expired, is the Fetch's only one.
+              assert.deepStrictEqual(
+                fetched.waits.map(({ attempt, drawn, outcome, verdict }) => ({ attempt, drawn, outcome, verdict })),
+                [{ attempt: 1, drawn: true, outcome: "expired", verdict: "captcha" }]
+              )
+              // The second Session's CAPTCHA was judged at once, its wait skipped, and a new Session followed it.
+              assert.deepStrictEqual(
+                fetched.skipped.map(({ attempt, drawn, verdict }) => ({ attempt, drawn, verdict })),
+                [{ attempt: 2, drawn: true, verdict: "captcha" }]
+              )
+              assert.deepStrictEqual(
+                fetched.attempts.slice(0, 2).map(({ action, attempt, verdict }) => ({ action, attempt, verdict })),
+                [
+                  { action: "new-session", attempt: 1, verdict: "captcha" },
+                  { action: "new-session", attempt: 2, verdict: "captcha" }
+                ]
+              )
+              return {
+                waitedMs: Number(fetched.waits[0]?.["waitedMs"]),
+                skippedMs: Number(fetched.skipped[0]?.["skippedMs"]),
+                secondTookMs: Number(fetched.attempts[1]?.["tookMs"])
+              }
+            })
+            // By default, the first wait lasts 8 s; the second Session, which skipped the 8 s it would have waited,
+            // took less than that whole, its Session's preparation and its page's load included.
+            const byDefault = yield* fetchedWith({})
+            assert.isAtLeast(byDefault.waitedMs, 7_900)
+            assert.isBelow(byDefault.waitedMs, 8_000 + 1_000 * timeScale)
+            assert.isAtLeast(byDefault.skippedMs, 7_900)
+            assert.isAtMost(byDefault.skippedMs, 8_000)
+            assert.isBelow(byDefault.secondTookMs, 8_000)
+            // A longer `drawnCaptchaWaitMs` lengthens the first wait alone, and brings back no wait in a later Session.
+            const given = yield* fetchedWith({ drawnCaptchaWaitMs: 15_000 })
+            assert.isAtLeast(given.waitedMs, 14_900)
+            assert.isBelow(given.waitedMs, 15_000 + 1_000 * timeScale)
+            assert.isAtLeast(given.skippedMs, 14_900)
+            assert.isBelow(given.secondTookMs, 8_000)
+          }),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect("still waits on a later drawn CAPTCHA when the Fetch's earlier wait on one cleared", () =>
+        Effect.gen(function*() {
+          // The first visit draws a CAPTCHA that goes by itself during the wait, onto a page with no words, which
+          // the rules wait on and then leave for a new Session; the second draws one that never goes; every
+          // visit after them gets the site's own page.
+          const drawnCaptchaWaitMs = 3_000
+          const { origin, visits } = yield* blockedFirst(
+            passingCaptchaOverNothing(Math.round(1_000 * timeScale)),
+            drawnCaptchaPage
+          )
+          const fetcher = yield* Fetcher.Fetcher
+          const fetched = yield* waitsOf(() =>
+            Effect.flatMap(
+              request({
+                url: `${origin}/`,
+                mode: "headless",
+                timeoutMs: 40_000 * timeScale,
+                retryRules: { waitMs: 1_000, drawnCaptchaWaitMs }
+              }),
+              (fetchRequest) => fetcher.fetch(fetchRequest)
+            )
+          )
+          assert.deepInclude(fetched.value.meta, { verdict: "ok", attempts: 3 })
+          assert.strictEqual(visits(), 3)
+          // The second Session's CAPTCHA is the first whose wait could expire, so it is waited on in full.
+          assert.deepStrictEqual(
+            fetched.waits.map(({ attempt, drawn, outcome, verdict }) => ({ attempt, drawn, outcome, verdict })),
+            [
+              { attempt: 1, drawn: true, outcome: "cleared", verdict: "captcha" },
+              { attempt: 1, drawn: false, outcome: "expired", verdict: "empty" },
+              { attempt: 2, drawn: true, outcome: "expired", verdict: "captcha" }
+            ]
+          )
+          assert.deepStrictEqual(fetched.skipped, [])
+          assert.isAtLeast(Number(fetched.waits[2]?.["waitedMs"]), drawnCaptchaWaitMs - 100)
+        }))
+
+      it.effect("judges a later drawn CAPTCHA at once in a diagnosis too, once the wait on one has expired", () =>
+        Effect.gen(function*() {
+          // The first two visits draw a CAPTCHA over the viewport, which never goes; the third gets the site's own
+          // page.
+          const { origin, visits } = yield* blockedFirst(drawnCaptchaPage, drawnCaptchaPage)
+          const drawnCaptchaWaitMs = 6_000
+          const result = yield* fetcherDiagnose(`${origin}/`, {}, {
+            timeoutMs: 60_000 * timeScale,
+            retryRules: { waitMs: 20_000, drawnCaptchaWaitMs }
+          })
+          assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 3])
+          // The first attempt waited `drawnCaptchaWaitMs` on its CAPTCHA; the second, which waited on none, took
+          // less than that whole, its Session's preparation and its page's load included.
+          assert.isAtLeast(captchaAttemptTookMs(result.notes[0], 1), drawnCaptchaWaitMs)
+          assert.isBelow(captchaAttemptTookMs(result.notes[1], 2), drawnCaptchaWaitMs)
+        }))
+
       it.effect("waits `waitMs` on a block that draws no CAPTCHA, not `drawnCaptchaWaitMs`", () =>
         Effect.gen(function*() {
           // On the first visit to a site, a refusal that names a CAPTCHA it does not draw, or a refusal that
@@ -1404,8 +1539,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           }])
           assert.deepInclude(cleared.attempts[0], { attempt: 1, mode: "headless", verdict: "ok" })
           assert.isAtLeast(Number(cleared.attempts[0]?.["tookMs"]), Number(wait?.["waitedMs"]))
-          // A CAPTCHA drawn over the page, which never goes: each attempt's wait expires, the first at `waitMs`,
-          // since a new Session can follow it, and the last when the page's time runs out.
+          // A CAPTCHA drawn over the page, which never goes: the first attempt's wait expires at
+          // `drawnCaptchaWaitMs`, since a new Session can follow it, and the last attempt's is skipped, since a
+          // wait on a drawn CAPTCHA has expired in the Fetch, though it would have run until the page's time ran out.
           const { origin } = yield* makeBlockSite
           const timeoutMs = 15_000 * timeScale
           const fetcher = yield* Fetcher.Fetcher
@@ -1418,17 +1554,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepInclude(expired.value, { _tag: "Blocked", verdict: "captcha", attempts: 2 })
           assert.deepStrictEqual(
             expired.waits.map(({ drawn, outcome, verdict }) => ({ drawn, outcome, verdict })),
-            [{ drawn: true, outcome: "expired", verdict: "captcha" }, {
-              drawn: true,
-              outcome: "expired",
-              verdict: "captcha"
-            }]
+            [{ drawn: true, outcome: "expired", verdict: "captcha" }]
           )
-          assert.deepStrictEqual(expired.began, [{ attempt: 1, drawn: true, verdict: "captcha" }, {
-            attempt: 2,
-            drawn: true,
-            verdict: "captcha"
-          }])
+          assert.deepStrictEqual(expired.began, [{ attempt: 1, drawn: true, verdict: "captcha" }])
+          assert.deepStrictEqual(
+            expired.skipped.map(({ attempt, drawn, verdict }) => ({ attempt, drawn, verdict })),
+            [{ attempt: 2, drawn: true, verdict: "captcha" }]
+          )
           // Each attempt, timed by the Engine, its wait and more: the first the rules acted on, then the last.
           assert.deepStrictEqual(
             expired.attempts.map(({ action, attempt, mode, verdict }) => ({ action, attempt, mode, verdict })),
@@ -1441,8 +1573,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // Its `waitMs`, less what the attempt took between reading the page's time and starting the wait.
           assert.isAtLeast(Number(expired.waits[0]?.["waitedMs"]), 900)
           assert.isBelow(Number(expired.waits[0]?.["waitedMs"]), 1_000 + 1_000 * timeScale)
-          // The last wait runs until the page's time is out, however much of it is left.
-          assert.isAtLeast(Number(expired.waits[1]?.["waitedMs"]), 0)
+          // The wait skipped would have run until the page's time was out, however much of it was left.
+          assert.isAtLeast(Number(expired.skipped[0]?.["skippedMs"]), 0)
+          assert.isBelow(Number(expired.skipped[0]?.["skippedMs"]), timeoutMs)
           // A Fetch stopped during a wait still records it: stopped once its start is logged.
           let forkedAt = 0
           let interruptedAt = 0
