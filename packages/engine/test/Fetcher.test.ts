@@ -1560,12 +1560,15 @@ describe("awaitOwnNavigation", () => {
     }))
 })
 
+// Reads of a page whose revision stays at 0, so that a case tells a document committed by its loader ID alone.
+const noCommits = <A extends () => unknown>(read: A) => Object.assign(read, { revision: () => 0 })
+
 describe("awaitNetworkIdle", () => {
   it.effect("waits past a document read as idle while a navigation it started waits for its answer, until that navigation commits", () =>
     Effect.gen(function*() {
       // `L1` reads as idle, its own requests ended, while the navigation it started still waits for its answer.
       let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: true }
-      const snapshot = () => Effect.sync(() => current)
+      const snapshot = noCommits(() => Effect.sync(() => current))
       const deadline = Monotonic.after(yield* Monotonic.now, 5_000)
       const waiting = yield* Effect.forkChild(
         awaitNetworkIdle(snapshot, current, { idleBy: deadline, dataBy: deadline }, () => true)
@@ -1583,7 +1586,7 @@ describe("awaitNetworkIdle", () => {
     Effect.gen(function*() {
       // Not idle, as a beacon keeps it, with a request for the page's data under way.
       const current = { loaderId: "L1", revision: 0, networkIdle: false, navigating: false }
-      const snapshot = () => Effect.sync(() => current)
+      const snapshot = noCommits(() => Effect.sync(() => current))
       let awaiting = true
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 2_500), dataBy: Monotonic.after(started, 5_000) }
@@ -1616,14 +1619,16 @@ describe("awaitNetworkIdle", () => {
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
       // With no request for data under way at the first bound, the wait ends there, after one last read's poll.
-      const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => false))
+      const waiting = yield* Effect.forkChild(
+        awaitNetworkIdle(noCommits(() => Effect.never), pinged, bounds, () => false)
+      )
       yield* TestClock.adjust("1100 millis")
       assert.deepStrictEqual(yield* Fiber.join(waiting), { document: pinged, endedBy: "idleBy" })
       assert.strictEqual((yield* Monotonic.now) - started, 1_100)
       // With one sent while the read was held, or a navigation under way, it goes on to the last bound.
       const again = yield* Monotonic.now
       const held = yield* Effect.forkChild(
-        awaitNetworkIdle(() => Effect.never, pinged, {
+        awaitNetworkIdle(noCommits(() => Effect.never), pinged, {
           idleBy: Monotonic.after(again, 1_000),
           dataBy: Monotonic.after(again, 5_000)
         }, () => true)
@@ -1637,7 +1642,7 @@ describe("awaitNetworkIdle", () => {
       let awaiting = false
       const third = yield* Monotonic.now
       const answered = yield* Effect.forkChild(
-        awaitNetworkIdle(() => Effect.succeed(pinged), pinged, {
+        awaitNetworkIdle(noCommits(() => Effect.succeed(pinged)), pinged, {
           idleBy: Monotonic.after(third, 1_050),
           dataBy: Monotonic.after(third, 3_000)
         }, () => awaiting)
@@ -1656,7 +1661,7 @@ describe("awaitNetworkIdle", () => {
     Effect.gen(function*() {
       // Just drawn, and idle, its last request long ended.
       let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: false }
-      const snapshot = () => Effect.sync(() => current)
+      const snapshot = noCommits(() => Effect.sync(() => current))
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 5_000), dataBy: Monotonic.after(started, 5_000) }
       const idleFrom = Monotonic.after(started, 500)
@@ -1703,7 +1708,7 @@ describe("awaitNetworkIdle past its first bound", () => {
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
       // Past the first bound, the page sends a POST for its data as it is read, which takes 50 ms.
-      const snapshot = () =>
+      const snapshot = noCommits(() =>
         Effect.gen(function*() {
           if (!sent && (yield* Monotonic.now) >= bounds.idleBy) {
             sent = true
@@ -1712,6 +1717,7 @@ describe("awaitNetworkIdle past its first bound", () => {
           yield* Effect.sleep("50 millis")
           return pinged
         })
+      )
       const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, pinged, bounds, () => awaiting))
       yield* TestClock.adjust("2 seconds")
       assert.isUndefined(waiting.pollUnsafe())
@@ -1727,7 +1733,9 @@ describe("awaitNetworkIdle past its first bound", () => {
       let awaiting = true
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
-      const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => awaiting))
+      const waiting = yield* Effect.forkChild(
+        awaitNetworkIdle(noCommits(() => Effect.never), pinged, bounds, () => awaiting)
+      )
       // The data stops a millisecond into a held poll, which ends the wait as it ends.
       yield* TestClock.adjust("3001 millis")
       assert.isUndefined(waiting.pollUnsafe())
@@ -1743,7 +1751,9 @@ describe("awaitNetworkIdle past its first bound", () => {
         let awaiting = true
         const started = yield* Monotonic.now
         const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 2_000) }
-        const waiting = yield* Effect.forkChild(awaitNetworkIdle(() => Effect.never, pinged, bounds, () => awaiting))
+        const waiting = yield* Effect.forkChild(
+          awaitNetworkIdle(noCommits(() => Effect.never), pinged, bounds, () => awaiting)
+        )
         yield* TestClock.adjust(Duration.millis(stopsAt))
         awaiting = false
         yield* TestClock.adjust(Duration.millis(endsAt - stopsAt))
@@ -1752,13 +1762,38 @@ describe("awaitNetworkIdle past its first bound", () => {
       }
     }))
 
+  it.effect("reads the page again when the browser held its read while a document committed, so that it ends on that document", () =>
+    Effect.gen(function*() {
+      // `L1` reads as idle while a navigation it started waits for its answer, which comes late.
+      const leaving = { loaderId: "L1", revision: 0, networkIdle: true, navigating: true }
+      let navigating = true
+      let commits = 0
+      // The browser holds every read while the navigation is under way, and answers them a little after it commits.
+      const answer = yield* Deferred.make<typeof leaving>()
+      const snapshot = Object.assign(() => Deferred.await(answer), { revision: () => commits })
+      const started = yield* Monotonic.now
+      const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 5_000) }
+      const waiting = yield* Effect.forkChild(awaitNetworkIdle(snapshot, leaving, bounds, () => navigating))
+      yield* TestClock.adjust("1250 millis")
+      assert.isUndefined(waiting.pollUnsafe())
+      // `L2` commits past the first bound, with none of its data asked for yet, while a read held since 1,200 ms
+      // runs to its poll's end at 1,300 ms; the browser answers 70 ms after the commit.
+      navigating = false
+      commits++
+      yield* TestClock.adjust("70 millis")
+      yield* Deferred.succeed(answer, { loaderId: "L2", revision: 1, networkIdle: false, navigating: false })
+      yield* TestClock.adjust("100 millis")
+      const ended = yield* Fiber.join(waiting)
+      assert.deepStrictEqual([ended.document.loaderId, ended.endedBy], ["L2", "navigation"])
+    }))
+
   it.effect("says which bound ended it, whatever the page does after", () =>
     Effect.gen(function*() {
       let awaiting = false
       const started = yield* Monotonic.now
       const bounds = { idleBy: Monotonic.after(started, 1_000), dataBy: Monotonic.after(started, 2_000) }
       const atFirst = yield* Effect.forkChild(
-        awaitNetworkIdle(() => Effect.succeed(pinged), pinged, bounds, () => awaiting)
+        awaitNetworkIdle(noCommits(() => Effect.succeed(pinged)), pinged, bounds, () => awaiting)
       )
       yield* TestClock.adjust("1100 millis")
       const first = yield* Fiber.join(atFirst)
@@ -1767,7 +1802,7 @@ describe("awaitNetworkIdle past its first bound", () => {
       assert.strictEqual(first.endedBy, "idleBy")
       const again = yield* Monotonic.now
       const atLast = yield* Effect.forkChild(
-        awaitNetworkIdle(() => Effect.succeed(pinged), pinged, {
+        awaitNetworkIdle(noCommits(() => Effect.succeed(pinged)), pinged, {
           idleBy: Monotonic.after(again, 1_000),
           dataBy: Monotonic.after(again, 2_000)
         }, () => awaiting)
