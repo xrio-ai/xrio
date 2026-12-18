@@ -4589,6 +4589,21 @@ const onRefusedRename = (refused: Effect.Effect<void>) =>
         )
     }))
 
+/**
+ * The real file system, but that `refused` runs at each removal of an
+ * install's unpacked folder (`.installing-<token>`) that fails, before the
+ * failure is given.
+ */
+const onRefusedRemove = (refused: Effect.Effect<void>) =>
+  Effect.updateService(FileSystem.FileSystem, (real) =>
+    FileSystem.FileSystem.of({
+      ...real,
+      remove: (path, options) =>
+        real.remove(path, options).pipe(
+          Effect.tapError(() => win32.basename(path).startsWith(".installing-") ? refused : Effect.void)
+        )
+    }))
+
 describe.runIf(process.platform === "win32")("the browser's install on Windows", () => {
   // Each case that starts a browser sweeps the abandoned launch folders in LOCALAPPDATA's Temp folder: its own.
   beforeEach(ownLocalAppData)
@@ -4657,6 +4672,43 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const installed = Option.getOrThrow(yield* BrowserBuilds.current(directory, runnable))
         assert.strictEqual(installed.executablePath, win32.join(realpathSync.native(directory), library, "chrome.exe"))
         assert.deepStrictEqual(readdirSync(directory).toSorted(), [library, defaultFile].toSorted())
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  // On the live clock, as the build's start and the hold are waited for on it.
+  it.live(
+    "waits out another program's hold on a file in a build it refuses, as a scanner's, and deletes the build's folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        // Held until the folder's removal is seen refused twice, then let go: each try removes, and once refused,
+        // makes the folder removable and removes again, so that only a try after a pause can find it let go.
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
+        // A build whose browser, started, says another version than the list gives, which the install refuses.
+        const archive = yield* windowsArchiveOf(older, "answers", hold)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        let refusals = 0
+        const { result, lines } = yield* logged(
+          BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+            onRefusedRemove(Effect.sync(() => {
+              refusals += 1
+              if (refusals === 2) writeFileSync(hold.release, "")
+            })),
+            Effect.provide(NodeServices.layer)
+          )
+        ).pipe(Effect.ensuring(ended))
+        assert.isAtLeast(refusals, 2, "the folder's removal was not refused twice")
+        assert.isTrue(Result.isFailure(result), "the build was installed")
+        if (Result.isFailure(result)) assert.include(result.failure.message, `says it is ${older}`)
+        assert.deepStrictEqual(readdirSync(directory).filter((name) => name.startsWith(".installing-")), [])
+        assert.isFalse(
+          lines.some(({ message }) => message.includes("could not be shown deleted")),
+          "a folder was named left"
+        )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     { timeout: 180_000 }
   )
