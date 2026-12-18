@@ -60,24 +60,29 @@ describe("xrio mcp's writing of standard output", () => {
 })
 
 /**
- * How long `ran` gives a process to end before it says it is still running:
- * 30 s on Windows, 10 s elsewhere. A process of these cases waits by design
- * for 4 s at most, then ends itself: a line of its own up to 2 s for a reader
- * that reads no more (`WorkerOutput.diagnosticOutput`), then its end up to
- * 2 s for its output (`McpCommand.settleOutput`); nothing else in it waits on
- * a pipe. The rest is its start, which ran long on hosted Windows runners: a
- * case whose process has no wait of its own took up to 7.4 s there, and the
- * two cases that ran past a 10 s limit there had left their start 6 s and
- * 8 s. 30 s leaves the start 26 s, over three times the longest seen. `ran`
- * gives each process's stages, so that a run past the limit names the stage
- * it was in.
+ * How long `ran` gives a process to end, its pipes closed, before it says it
+ * is still running: 30 s on Windows, 10 s elsewhere. A refusal of these
+ * cases whose standard error is not read waits by design for 4 s at most,
+ * then the process ends itself: its line up to 2 s for the reader
+ * (`WorkerOutput.diagnosticOutput`), then its end up to 2 s for its output
+ * (`McpCommand.settleOutput`); a process whose output is held waits for its
+ * end's 2 s alone. The rest is its start, which ran long on hosted Windows
+ * runners: a case whose process has no wait of its own took up to 7.4 s
+ * there, and the two cases that ran past a 10 s limit there had left their
+ * start 6 s and 8 s. 30 s leaves the start 26 s, over three times the
+ * longest seen. `ran` gives each process's stages, so that a run past the
+ * limit names the stage it was in.
  */
 const endLimitMs = process.platform === "win32" ? 30_000 : 10_000
 
 /** The limit of a case that makes `runs` runs of `ran`, each up to `endLimitMs`, with 10 s for the rest. */
 const limitFor = (runs = 1) => ({ timeout: runs * endLimitMs + 10_000 })
 
-/** A process `ran` ran: its exit code, or still running; its standard error, as read; and its stages (`stagesOf`). */
+/**
+ * A process `ran` ran: its exit code, or still running where it had not
+ * exited or its pipes had not closed by the limit; its standard error, as
+ * read; and its stages (`stagesOf`).
+ */
 interface Ran {
   readonly code: number | null | "still running"
   readonly stderr: string
@@ -89,9 +94,10 @@ interface Ran {
  * called, `begun`, in the order they came: what the test saw, `spawn`,
  * `exit` and `close`, its pipes' close, among the lines `ProcessStages.ts`
  * wrote from within, `marked`, `began`, `loaded` and each `worker`; then
- * those the test did not see. On Windows, `worker` is `xrio mcp`'s standard
- * streams made, once its modules have loaded: before it, the process's
- * start; from it to `exit`, its command and its end's waits.
+ * those the test did not see. On Windows, the last `worker` is `xrio mcp`'s
+ * standard streams made, once its modules have loaded and before its command
+ * line is read: before it, the process's start; from it to `exit`, its
+ * command and its end's waits; from `exit` to `close`, its pipes' close.
  */
 const stagesOf = (begun: number, seen: ReadonlyArray<readonly [string, number]>, marked: string) => {
   const within = marked.split("\n").flatMap((line) => {
@@ -120,11 +126,11 @@ const textOf = (path: string) => {
  * at once. On Windows each process's stages are also written to the test's
  * output, so that a run that passes gives them too.
  */
-const ran = (
+const ran = Effect.fn("McpCommandTest.ran")(function*(
   args: ReadonlyArray<string>,
   options: { readonly held?: "stdout" | "stderr"; readonly closed?: "stderr" } = {}
-) =>
-  Effect.promise((): Promise<Ran> => {
+) {
+  return yield* Effect.promise((): Promise<Ran> => {
     const folder = mkdtempSync(join(tmpdir(), "xrio-stages-"))
     const marks = join(folder, "stages")
     const seen: Array<readonly [string, number]> = []
@@ -160,6 +166,7 @@ const ran = (
       return { code, stderr, stages }
     })
   })
+})
 
 /**
  * How `StuckOutputProcess` ended within `endLimitMs`, its standard output, or its
