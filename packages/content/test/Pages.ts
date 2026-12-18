@@ -556,6 +556,19 @@ const lakeNotes = [
 ]
 
 /**
+ * A long article, whose last section is a note folded in a closed
+ * `<details>`: a paragraph that names a setting in `<tt>` after a space, and
+ * a `<div>` whose text holds an image between two spaces.
+ */
+export const articleWithFoldedNote = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/maps">Maps</a></nav>
+<article><h1>Field notes from the lake</h1>
+${Array.from({ length: 4 }, () => lakeNotes).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<details><summary>About the readings</summary><p>Each reading is logged with the station setting <tt>inlet-depth</tt>, in meters below the surface.</p><div>Select the <img src="/gear.svg" alt="Settings"> icon to open settings.</div></details>
+</article>
+</body></html>`
+
+/**
  * A long article a reader sees whole, under a modal consent notice,
  * `aria-modal="true"`, longer still, with nothing marked
  * `aria-hidden="true"` behind it.
@@ -968,10 +981,14 @@ export const continueNotice = (notice: string, button: string) =>
  * A store's help page, short, whose answer in a `<details>`, closed unless
  * `open`, asks its visitor to click the button below to continue, with a
  * button to contact the store under it. `answer` is the markup of the
- * answer, a paragraph by default.
+ * answer, a paragraph by default, and `title` the page's title.
  */
-export const helpPageWithDetails = (open: boolean, answer = "<p>Click the button below to continue.</p>") =>
-  `<!DOCTYPE html><html><head><title>Store help</title></head><body><main><h1>Order help</h1>` +
+export const helpPageWithDetails = (
+  open: boolean,
+  answer = "<p>Click the button below to continue.</p>",
+  title = "Store help"
+) =>
+  `<!DOCTYPE html><html><head><title>${title}</title></head><body><main><h1>Order help</h1>` +
   `<details${open ? " open" : ""}><summary>Paying by card</summary>${answer}` +
   `</details><button>Contact us</button></main></body></html>`
 

@@ -831,24 +831,30 @@ describe("Content.inspect", () => {
   it.effect("reads no request to continue on a help page whose request is folded in a closed <details>", () =>
     Effect.gen(function*() {
       const request = "<p>Click the button below to continue.</p>"
-      for (
-        const answer of [
-          request,
-          // In blocks of its own, one of which Readability can pick, leaving out the `<details>` around it.
-          `<div>${request}<p>Your order number is on the receipt.</p></div>`,
-          `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>`,
-          // Its text alone in a `<div>`, which Readability puts in a new paragraph of its own.
-          "<div>Click the button below to continue.</div><div><p>Your order number is on the receipt.</p>" +
-          "<p>Enter your billing address, then check the total.</p></div>",
-          // After line breaks, which Readability turns into a new paragraph that it moves the text into.
-          "<p><br><br>Click the button below to continue.</p>"
-        ]
-      ) {
+      const cases: ReadonlyArray<{ readonly answer: string; readonly title?: string }> = [
+        { answer: request },
+        // In blocks of its own, one of which Readability can pick, leaving out the `<details>` around it.
+        { answer: `<div>${request}<p>Your order number is on the receipt.</p></div>` },
+        { answer: `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>` },
+        // Its text alone in a `<div>`, which Readability puts in a new paragraph of its own.
+        {
+          answer: "<div>Click the button below to continue.</div><div><p>Your order number is on the receipt.</p>" +
+            "<p>Enter your billing address, then check the total.</p></div>"
+        },
+        // After line breaks, which Readability turns into a new paragraph that it moves the text into.
+        { answer: "<p><br><br>Click the button below to continue.</p>" },
+        // A heading that repeats most of the page's title, which Markdown and text put back above the content.
+        {
+          answer: "<h2>Click the button below to continue.</h2>",
+          title: "How to continue when the button below is unavailable"
+        }
+      ]
+      for (const { answer, title } of cases) {
         for (const mode of ["headless", "http"] as const) {
-          const closed = yield* inspect(Pages.helpPageWithDetails(false, answer), mode)
+          const closed = yield* inspect(Pages.helpPageWithDetails(false, answer, title), mode)
           assert.isFalse(closed.asksToContinue, `closed, ${mode}: ${answer}`)
           // Opened, the details show the request, and the page asks for it.
-          const opened = yield* inspect(Pages.helpPageWithDetails(true, answer), mode)
+          const opened = yield* inspect(Pages.helpPageWithDetails(true, answer, title), mode)
           assert.isTrue(opened.asksToContinue, `open, ${mode}: ${answer}`)
         }
       }

@@ -483,9 +483,9 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * as its Formats parse it, read as `mode` reads it, left as it is, with the
  * heading they would put above it: found as `renderPage` finds it, in a
  * cleaned copy, before Markdown and text give the whole page for a sliver of
- * it (`leastMainContentCharacters`), but in a copy without what closed
- * `<details>` fold (`removeFolded`), so that it holds only what a reader
- * sees. None when the search finds none, or
+ * it (`leastMainContentCharacters`), but without what closed `<details>`
+ * fold (`removeFolded`), in the copy searched and in the page the heading is
+ * read from, so that both hold only what a reader sees. None when the search finds none, or
  * finds what they do not take for the page's content (`notContentBecause`),
  * but for a pick that is mostly the page's frame (`frame`): a short notice
  * that a page puts in its header is what it asks of its visitor, though
@@ -505,14 +505,16 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
       return undefined
     }
     // As `renderPage` does: Readability reads a copy that still has `<noscript>`, and the page is measured once a
-    // browser's `<noscript>` is gone, or unwrapped where no script ran. Unlike there, the copy loses what closed
-    // `<details>` fold, which a reader does not see however Readability rearranges it.
+    // browser's `<noscript>` is gone, or unwrapped where no script ran. Unlike there, both then lose what closed
+    // `<details>` fold, which a reader does not see however Readability rearranges it, nor as the heading put
+    // back above the content.
     const copy = page.cloneNode(true)
     if (!isDocument(copy)) return undefined
     removeFolded(copy)
     if (scriptsRan) removeNoscript(page)
     else unwrapNoscript(page)
     if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
+    removeFolded(page)
     removeTitles(page)
     const main = mainContentOf(copy, base, { scriptsRan })
     if (main === undefined) return undefined
