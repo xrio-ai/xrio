@@ -1021,16 +1021,17 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   {
     path: "/post-about-a-captcha",
     about:
-      "the site's own page whose first post's picture, drawn large and named by its id and class, is named after the post's title, which holds the word CAPTCHA, as a forum names its pictures",
+      "the site's own page whose first post's picture, drawn large in the first screen and named by its id and class, is named after the post's title, which holds the word CAPTCHA, as a forum names its pictures",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) =>
       send(
         response,
         200,
-        sitesOwnPage(
-          "<article><h2>Has anyone met this CAPTCHA?</h2>" +
+        page(
+          `${siteMenu}<article><h2>Has anyone met this CAPTCHA?</h2>` +
             "<img id=\"post-image\" class=\"post-picture\" src=\"/pictures/has-anyone-met-this-captcha-v0-k3x9.png\" alt=\"Has anyone met this CAPTCHA?\" style=\"display: block; width: 640px; height: 480px\">" +
-            "</article>"
+            `</article>${rivers}`,
+          "<title>Rivers</title>"
         )
       )
   },
