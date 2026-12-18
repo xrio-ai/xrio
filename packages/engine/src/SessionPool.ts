@@ -348,12 +348,18 @@ export interface SeenExit {
   /** When the Session was made, on the monotonic clock. */
   readonly at: Monotonic.Moment
   /**
-   * When the Exit IP the Session took from an earlier Direct check stops
-   * being reused (`directExitIpMaxAgeMs`), on the monotonic clock, so that
-   * what it presents is not taken as the exit's own past then; none for a
-   * Session that checked its own.
+   * When the Session was made, on the wall clock, in milliseconds since the
+   * epoch: unlike `at`, it counts the time the machine slept since, after
+   * which a laptop may wake on another network.
    */
-  readonly until?: Monotonic.Moment
+  readonly wallAt: number
+  /**
+   * When the Exit IP the Session took from an earlier Direct check stops
+   * being reused (`directExitIpMaxAgeMs`), on both clocks, so that what it
+   * presents is not taken as the exit's own once either has passed it; none
+   * for a Session that checked its own.
+   */
+  readonly until?: Monotonic.Readings
 }
 
 /** The route cannot choose the country asked for: Sessions go Direct, or the proxy's user name has no `-country-`. */
@@ -505,10 +511,10 @@ export class SessionPool extends Context.Service<SessionPool, {
    * own: no BrowserContext for it, and no request to the IP echo endpoint.
    * A check that learned none is never reused. The Exit IP's age is read on
    * the monotonic clock and on the wall clock, which goes on while the
-   * machine sleeps. A Session that presents the machine and reuses an Exit IP
-   * before any has read the browser's own languages, as `lastExit` needs,
-   * still reads them in a BrowserContext of the check's, which asks the
-   * endpoint nothing.
+   * machine sleeps, and counts from when the check learned it. A Session
+   * that presents the machine and reuses an Exit IP before any has read the
+   * browser's own languages, as `lastExit` needs, reads them in its own
+   * BrowserContext, before its first page.
    *
    * Through a Proxy Source, a Session whose check cannot reach the IP echo
    * endpoint at all takes another exit, with a warning, since its pages
@@ -1208,9 +1214,11 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // (`fresh`). Kept by this pool alone, so that no other Engine reads it.
   let directExit: { readonly exitIp: ExitIp.ExitIp; readonly at: Monotonic.Readings } | undefined
   const directExitIpMaxAgeMs = options.directExitIpMaxAgeMs ?? defaultDirectExitIpMaxAgeMs
+  // Both clocks, read in one step.
+  const readings = Clock.clockWith((clock) => Effect.sync(() => Monotonic.bothOf(clock)))
   /**
    * The Exit IP a Direct Session may reuse now, and the moment its reuse
-   * ends, on the monotonic clock. Its age is read on both clocks, and it is
+   * ends, on both clocks. Its age is read on both clocks, and it is
    * reused only while younger on each: the monotonic clock stops while the
    * machine sleeps, after which a laptop may wake on another network, and
    * the wall clock may be stepped back, as by a time sync.
@@ -1221,7 +1229,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const { now, wallNow } = Monotonic.bothOf(clock)
       const { at } = directExit
       return now - at.now < directExitIpMaxAgeMs && wallNow - at.wallNow < directExitIpMaxAgeMs
-        ? { exitIp: directExit.exitIp, until: Monotonic.after(at.now, directExitIpMaxAgeMs) }
+        ? {
+          exitIp: directExit.exitIp,
+          until: { now: Monotonic.after(at.now, directExitIpMaxAgeMs), wallNow: at.wallNow + directExitIpMaxAgeMs }
+        }
         : undefined
     })
   )
@@ -1579,14 +1590,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // A Direct Session leaves from the machine's one exit, which an
         // earlier Direct check may have learned recently enough to reuse.
         const reused = direct ? yield* reusableDirectExit : undefined
-        const reusedChecked: Checked | undefined = reused === undefined
-          ? undefined
-          : { exitIp: reused.exitIp, failure: undefined }
-        // A Session that reuses an Exit IP still makes the check's
-        // BrowserContext while the browser's languages are to be read, but
-        // asks the endpoint nothing.
-        const check = reusedChecked !== undefined && !readsLanguages
-          ? Effect.succeed(reusedChecked)
+        // Both clocks as the check learned its Exit IP, which the reuse of
+        // that Exit IP counts from, not from the end of the wait for the
+        // browser's languages after it.
+        let learnedAt: Monotonic.Readings | undefined
+        const check = reused !== undefined
+          ? Effect.succeed<Checked>({ exitIp: reused.exitIp, failure: undefined })
           : timely
           ? Effect.scoped(Effect.gen(function*() {
             const answer = yield* Effect.gen(function*() {
@@ -1597,7 +1606,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
               const languages = readsLanguages
                 ? yield* Effect.forkScoped(browserLanguages(context, maxWait))
                 : undefined
-              return { exitIp: reused?.exitIp ?? (yield* ExitIp.check(context, { endpoint, maxWait })), languages }
+              const exitIp = yield* ExitIp.check(context, { endpoint, maxWait })
+              learnedAt = yield* readings
+              return { exitIp, languages }
             }).pipe(
               // The check's time covers the whole check, its BrowserContext
               // and page opened and its answer read, not the navigation alone.
@@ -1618,7 +1629,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
             Effect.map((answer): Checked =>
               Option.isSome(answer)
                 ? { exitIp: answer.value, failure: undefined }
-                : reusedChecked ?? failed("the check took longer than its time", false)
+                : failed("the check took longer than its time", false)
             ),
             Effect.catchTags({
               ExitIpUnknown: (error) => Effect.succeed(failed(error.reason, false)),
@@ -1630,7 +1641,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
               CdpTargetGone: () => Effect.succeed(failed("the check's page went away", false))
             })
           )
-          : Effect.succeed(reusedChecked ?? failed("no time was left for the check", false))
+          : Effect.succeed(failed("no time was left for the check", false))
         // Whether the route carries UDP, asked of its source beside the
         // check, about the check's own host, which the Session reaches
         // anyway, and within the check's time: a source that has not
@@ -1648,17 +1659,29 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           { concurrency: 2 }
         )
         // Only an Exit IP a check learned, never a failure, so that the next Direct Session checks again.
-        if (direct && reused === undefined && checked.exitIp !== undefined) {
-          directExit = {
-            exitIp: checked.exitIp,
-            at: yield* Clock.clockWith((clock) => Effect.sync(() => Monotonic.bothOf(clock)))
-          }
+        if (direct && checked.exitIp !== undefined && learnedAt !== undefined) {
+          directExit = { exitIp: checked.exitIp, at: learnedAt }
         }
         const { location, unplaced } = yield* placed(checked.exitIp)
         // The location database's country, or else the echo endpoint's.
         const exitCountry = location.country ?? checked.exitIp?.country
         const reusedUntil = reused?.until
-        return { id, scope, relayPort, carriesUdp, ...checked, location, unplaced, exitCountry, reusedUntil }
+        // A Session that reused an Exit IP made no check, so the browser's
+        // languages, when none has read them yet, are read in its own
+        // BrowserContext, which presents the machine as the check's would.
+        const languagesUnread = reused !== undefined && readsLanguages
+        return {
+          id,
+          scope,
+          relayPort,
+          carriesUdp,
+          ...checked,
+          location,
+          unplaced,
+          exitCountry,
+          reusedUntil,
+          languagesUnread
+        }
       })
 
       // Why the Session's pages should not leave from `route`'s exit, if they
@@ -1713,7 +1736,18 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         yield* discard(route)
         route = next
       }
-      const { id, relayPort, exitIp, failure, carriesUdp, location, unplaced, exitCountry, reusedUntil } = route
+      const {
+        id,
+        relayPort,
+        exitIp,
+        failure,
+        carriesUdp,
+        location,
+        unplaced,
+        exitCountry,
+        reusedUntil,
+        languagesUnread
+      } = route
       const { proxyServer } = relayPort
       const warn = warnOf(id)
       if (failure !== undefined) {
@@ -1727,18 +1761,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         yield* warn("The Session keeps the browser's own timezone", "the location database has none for its Exit IP")
       }
       const settings = yield* sessionSettings(entered.xrioBrowser, drawn, exitCountry, location.timezone)
-      // What the Session shows of its exit, kept for a client that asks as
-      // it would (`lastExit`): with a device, its exit's country's languages;
-      // presenting the machine, the browser's own, read only when Direct.
-      const shownLanguages = drawn === undefined ? ownLanguages : exitLanguages(exitCountry)
-      if (exitIp !== undefined && shownLanguages !== undefined) {
-        lastExit = {
-          languages: shownLanguages,
-          country: exitCountry,
-          at: yield* Monotonic.now,
-          ...(reusedUntil === undefined ? {} : { until: reusedUntil })
-        }
-      }
       const browserContext = settings === undefined
         ? yield* BrowserContext.make(connection, { proxyServer })
         : yield* makeSessionContext(
@@ -1747,6 +1769,25 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
           warn
         )
+      // Before its targets are followed, so that the page they are read in
+      // is none of the Session's own; within what is left of the check's time.
+      if (languagesUnread) {
+        ownLanguages ??= yield* browserLanguages(browserContext, Duration.millis(Math.max(0, yield* timeLeftForChecks)))
+      }
+      // What the Session shows of its exit, kept for a client that asks as
+      // it would (`lastExit`): with a device, its exit's country's languages;
+      // presenting the machine, the browser's own, read only when Direct.
+      const shownLanguages = drawn === undefined ? ownLanguages : exitLanguages(exitCountry)
+      if (exitIp !== undefined && shownLanguages !== undefined) {
+        const { now, wallNow } = yield* readings
+        lastExit = {
+          languages: shownLanguages,
+          country: exitCountry,
+          at: now,
+          wallAt: wallNow,
+          ...(reusedUntil === undefined ? {} : { until: reusedUntil })
+        }
+      }
       // All before its first page, so that every target of the Session is
       // followed. The timezone first, so that its follow ends last: while it
       // closes the Session's pages, it still hears its pages and frames go,

@@ -1050,8 +1050,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           // No languages read, so nothing kept of the exit.
           assert.isUndefined(yield* pool.lastExit)
           const before = receivedOf(browser, "Page.createIsolatedWorld").length
+          const contexts = receivedOf(browser, "Target.createBrowserContext").length
           const next = yield* freshClosed(pool)
+          // Read again in the next Session's own BrowserContext, the one BrowserContext it made.
           assert.isAbove(receivedOf(browser, "Page.createIsolatedWorld").length, before)
+          assert.strictEqual(receivedOf(browser, "Target.createBrowserContext").length, contexts + 1)
           // The first Session's Exit IP, with no request to the endpoint past the first Session's.
           assert.deepStrictEqual(next.exitIp, session.exitIp)
           assert.strictEqual(echoRequests(browser), 1)
@@ -1320,10 +1323,28 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         assert.notProperty(checked, "until")
         yield* freshClosed(pool)
         const reused = yield* pool.lastExit
-        // A minute from the first Session's check, which came before that Session was made, and still ahead.
-        const until = reused?.until ?? 0
-        assert.isAtMost(until, (checked?.at ?? 0) + 60_000)
-        assert.isAbove(until, reused?.at ?? Infinity)
+        // A minute from the first Session's check, which came before that Session was made, and still ahead, on each clock.
+        const until = reused?.until
+        assert.isAtMost(until?.now ?? Infinity, (checked?.at ?? 0) + 60_000)
+        assert.isAbove(until?.now ?? 0, reused?.at ?? Infinity)
+        assert.isAtMost(until?.wallNow ?? Infinity, (checked?.wallAt ?? 0) + 60_000)
+        assert.isAbove(until?.wallNow ?? 0, reused?.wallAt ?? Infinity)
+      }).pipe(Effect.scoped))
+
+    it.effect("counts the Exit IP's age from the check's answer, not from the end of the wait for the browser's languages", () =>
+      Effect.gen(function*() {
+        // The languages read, held past the reuse's 300 ms until the first Session's check's time runs out.
+        const hold = yield* holding((command) =>
+          command.method === "Runtime.callFunctionOn" && command.params["awaitPromise"] === true
+        )
+        const { browser, pool } = yield* poolOn(firstOf(hold.answer, ownLanguages, echoing("ip=1.1.1.1")), undefined, {
+          directExitIpMaxAgeMs: 300
+        })
+        const first = yield* freshClosed(pool)
+        assert.deepStrictEqual(first.exitIp, { address: "1.1.1.1", country: undefined })
+        yield* freshClosed(pool)
+        assert.strictEqual(echoRequests(browser), 2)
+        yield* hold.release
       }).pipe(Effect.scoped))
 
     it.effect("checks every Session through a Proxy Source, each on its own exit", () =>
