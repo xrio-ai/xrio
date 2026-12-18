@@ -81,7 +81,8 @@ export type Rendered = typeof Rendered.Type
  * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search,
  * found but too little of the page (`tooLittle`), a dialog over it
  * (`dialog`), its footer (`footer`), outside the main region it marks
- * (`outsideMain`) or its frame, its header, menus and footer (`frame`), or
+ * (`outsideMain`) or its frame, its header, menus, side panels and footer
+ * (`frame`), or
  * `failed`, the reason given, so that they cover the whole page.
  */
 export const MainContentOutcome = Schema.Union([
@@ -272,8 +273,8 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * What Markdown and text of `page` cover, given Readability's pick in it,
  * `main`: the pick, or the whole page when there is none, when the pick is
  * mostly a dialog's text or the page's footer's, when it is mostly outside
- * the main region the page marks or the page's frame, its header, menus and
- * footer, or when it holds too little of the page's,
+ * the main region the page marks or the page's frame, its header, menus,
+ * side panels and footer, or when it holds too little of the page's,
  * as `leastMainContentCharacters` says. The whole page's text is read only
  * for a pick short enough to be too little.
  */
