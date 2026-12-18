@@ -359,8 +359,8 @@ class RetryRules(_Request):
     ``wait_ms``' default; a request that sets ``wait_ms`` sets this to the same value to keep that wait on a drawn
     CAPTCHA too. It applies to the first drawn CAPTCHA of a fetch, and to each after one whose wait ended with the
     CAPTCHA gone: once a wait on a drawn CAPTCHA has expired, a later Session that draws one is judged ``captcha`` at
-    once, with no wait, and the next step follows. A larger value lengthens only those first waits, and does not bring
-    back a wait in every Session."""
+    once, with no wait, and the next step follows, or the fetch ends as ``captcha`` when none can run. No setting
+    changes this: a larger value lengthens only those first waits, and does not bring back a wait in every Session."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None

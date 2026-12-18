@@ -2844,6 +2844,13 @@ interface AttemptPlan {
    */
   readonly drawnWaitExpired: Effect.Effect<void>
   /**
+   * Whether the rules now wait on no drawn CAPTCHA, a wait on one having
+   * expired in the Fetch (`drawnWaitExpired`), so that what else waits on a
+   * page within their wait, as a diagnosis's assertion does, takes no time on
+   * one either.
+   */
+  readonly skipsDrawnWaits: () => boolean
+  /**
    * Whether the rules' next action after a page read now as `verdict` would
    * be their `wait`, as `waitUntil` would take it, without taking it. None,
    * as for a diagnosis, reads as never: such an attempt judges its page only
@@ -4792,16 +4799,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
               )
               : deadline
             if (!drawn || !drawnWaitHasExpired) return waitEnds
-            // Logged with the time the wait would have taken, so that what skipping it saves can be read.
+            // Logged with the time the wait would have taken, so that what skipping it saves can be read: none, on a
+            // page read once its time has run out.
             yield* logRecord(
               "The Retry Rules skipped their wait on a drawn CAPTCHA, as one had expired earlier in the Fetch",
-              { verdict, drawn, skippedMs: Math.round(waitEnds - now) }
+              { verdict, drawn, skippedMs: Math.max(0, Math.round(waitEnds - now)) }
             )
             return undefined
           }),
           drawnWaitExpired: Effect.sync(() => {
             drawnWaitHasExpired = true
           }),
+          skipsDrawnWaits: () => drawnWaitHasExpired,
           // As `waitUntil` would read it for a block, without taking the wait.
           waitsAfter: (verdict) =>
             NextAction.next(rules, verdict, waited.has("block") ? waitTaken : taken, situation(true)) === "wait",
@@ -7029,11 +7038,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const drawn = block !== undefined && Verdict.drawsACaptcha(retained.drawnSizes)
           const waitEnds = block === undefined ? undefined : yield* plan.waitUntil(block, drawn)
           // `budget`, cut to the page's time left and, while the page is a block
-          // that an action of the rules could follow, to the end of their wait,
-          // or to nothing when they took none.
+          // that an action of the rules could follow, or a drawn CAPTCHA the
+          // rules no longer wait on (`skipsDrawnWaits`), to the end of their
+          // wait, or to nothing when they took none.
           const withinRules = Effect.fn("Fetcher.withinRules")(function*(budget: number) {
             const now = yield* Monotonic.now
-            const actionEnds = block !== undefined && plan.retryActionCanFollow(block) ? waitEnds ?? now : Infinity
+            const ruled = block !== undefined && (plan.retryActionCanFollow(block) || (drawn && plan.skipsDrawnWaits()))
+            const actionEnds = ruled ? waitEnds ?? now : Infinity
             return Math.max(0, Math.min(budget, yield* remaining(), actionEnds - now))
           })
           // Set by `awaitNetwork`. TypeScript does not follow that assignment, so
@@ -7056,8 +7067,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
               if (!(yield* capture())) break
               block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
             }
-            // Ended on a block, a wait on a drawn CAPTCHA has expired, as a Fetch's does.
-            if (drawn && block !== undefined) yield* plan.drawnWaitExpired
+            // A wait on a drawn CAPTCHA has expired, as a Fetch's does, when the page is still a block as it ends:
+            // read again, since a CAPTCHA that goes in place brings no navigation for the loop to see.
+            if (drawn && block !== undefined && (yield* capture())) {
+              block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
+              if (block !== undefined) yield* plan.drawnWaitExpired
+            }
           }
           if (!quiet) notes.push("network idle timed out")
           if (
