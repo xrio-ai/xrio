@@ -382,6 +382,12 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
           [["mcp", "--log-level", "error"], 0]
         ]
         for (const [command, code] of commands) {
+          // The Engine of this release the command before started, stopped, since a command of the older release
+          // never stops one of a later release.
+          if (recordedPid(stateDirectory) !== undefined) {
+            const stopped = yield* run(["stop"], {}, [])
+            assert.strictEqual(stopped.code, 0, stopped.stderr)
+          }
           // An Engine of the older release, which a command of that release starts in the background.
           const started = yield* run(
             ["job", "show", noBatch, "--log-level", "debug"],
