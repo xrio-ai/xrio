@@ -5680,59 +5680,64 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // (`drawn`) is waited on though it reads as idle, and its first wait takes no reading of it as idle for its end
     // until `drawnQuietMs` after it began, so that a request for the data it draws, sent a moment after its frame,
     // keeps that wait until its data has come; the same bounds end it.
-    const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen, replaced = false, drawn = false) {
-      const settles = replaced && actions === undefined && ready === undefined && read.verdict === "ok" &&
-        !isSettledRead(read)
-      if (!settles && !waitsOnNetwork(read, drawn)) return read
-      const now = yield* Monotonic.now
-      const left = Math.max(0, deadline - now)
-      const capBy = now + idleWaitMs
-      const bounds: IdleBounds = {
-        idleBy: Monotonic.at(Math.min(capBy, now + left * idleShare)),
-        dataBy: Monotonic.at(Math.min(capBy, now + left * dataShare))
+    const idleRead = Effect.fn("Fetcher.idleRead")(
+      function*(read: Read, seen: Seen, replaced: boolean = false, drawn: boolean = false) {
+        const settles = replaced && actions === undefined && ready === undefined && read.verdict === "ok" &&
+          !isSettledRead(read)
+        if (!settles && !waitsOnNetwork(read, drawn)) return read
+        const now = yield* Monotonic.now
+        const left = Math.max(0, deadline - now)
+        const capBy = now + idleWaitMs
+        const bounds: IdleBounds = {
+          idleBy: Monotonic.at(Math.min(capBy, now + left * idleShare)),
+          dataBy: Monotonic.at(Math.min(capBy, now + left * dataShare))
+        }
+        const { idleBy } = bounds
+        const readByAfter = (waitEnded: number) => {
+          const from = Math.max(idleBy, waitEnded)
+          return retriedVerdicts.some(plan.retryActionCanFollow)
+            ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
+            : deadline
+        }
+        let current = read
+        if (settles) {
+          current = yield* settledUnlessBlock(request, opened, keep, read, {
+            settleBy: idleBy,
+            readBy: readByAfter(now)
+          })
+          yield* seen(current)
+        }
+        // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
+        // page given its time to settle, which has then been read once its network went quiet, as a first read is.
+        let idleFrom = drawn && !settles ? Monotonic.after(now, drawnQuietMs) : undefined
+        while (waitsOnNetwork(current, idleFrom !== undefined)) {
+          const shown = current.navigation
+          idledOn.add(shown.loaderId)
+          const took = yield* Stopwatch.start
+          const awaitingData = () => opened.snapshot.awaitingData(shown.loaderId)
+          const { endedBy: ended } = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData, idleFrom)
+          idleFrom = undefined
+          const waitedMs = Math.round(yield* took)
+          const waitEnded = yield* Monotonic.now
+          const idle = ended === "idle"
+          const readBy = readByAfter(waitEnded)
+          const again = yield* judged(request, opened, keep).pipe(
+            Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
+          )
+          // What ended the wait, as the wait said, and the bound that governed it.
+          const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, bounds, capBy)
+          yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
+            idle,
+            waitedMs,
+            endedBy
+          })
+          if (Option.isNone(again)) return current
+          yield* seen(again.value)
+          current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
+        }
+        return current
       }
-      const { idleBy } = bounds
-      const readByAfter = (waitEnded: number) => {
-        const from = Math.max(idleBy, waitEnded)
-        return retriedVerdicts.some(plan.retryActionCanFollow)
-          ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
-          : deadline
-      }
-      let current = read
-      if (settles) {
-        current = yield* settledUnlessBlock(request, opened, keep, read, { settleBy: idleBy, readBy: readByAfter(now) })
-        yield* seen(current)
-      }
-      // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
-      // page given its time to settle, which has then been read once its network went quiet, as a first read is.
-      let idleFrom = drawn && !settles ? Monotonic.after(now, drawnQuietMs) : undefined
-      while (waitsOnNetwork(current, idleFrom !== undefined)) {
-        const shown = current.navigation
-        idledOn.add(shown.loaderId)
-        const took = yield* Stopwatch.start
-        const awaitingData = () => opened.snapshot.awaitingData(shown.loaderId)
-        const { endedBy: ended } = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData, idleFrom)
-        idleFrom = undefined
-        const waitedMs = Math.round(yield* took)
-        const waitEnded = yield* Monotonic.now
-        const idle = ended === "idle"
-        const readBy = readByAfter(waitEnded)
-        const again = yield* judged(request, opened, keep).pipe(
-          Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
-        )
-        // What ended the wait, as the wait said, and the bound that governed it.
-        const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, bounds, capBy)
-        yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
-          idle,
-          waitedMs,
-          endedBy
-        })
-        if (Option.isNone(again)) return current
-        yield* seen(again.value)
-        current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
-      }
-      return current
-    })
+    )
     // The waits on a document as the attempt judged it: on its network, should it be judged `ok` (`idleRead`); on
     // its content, should it, or a page it goes on to meanwhile, be judged `empty` (`contentWait`); and on its
     // network again, should that wait end on a page judged `ok`, though it reads as idle then, so that an app

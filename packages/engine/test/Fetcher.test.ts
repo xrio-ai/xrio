@@ -1669,7 +1669,7 @@ describe("awaitNetworkIdle", () => {
       assert.strictEqual((yield* Monotonic.now) - started, 500)
       // It asks for its data 300 ms in, answered a second later and idle half a second after: the wait goes on until then.
       const again = yield* Monotonic.now
-      const asking = yield* Effect.forkChild(
+      const sending = yield* Effect.forkChild(
         awaitNetworkIdle(
           snapshot,
           current,
@@ -1684,10 +1684,10 @@ describe("awaitNetworkIdle", () => {
       yield* TestClock.adjust("300 millis")
       current = { ...current, networkIdle: false }
       yield* TestClock.adjust("1500 millis")
-      assert.isUndefined(asking.pollUnsafe())
+      assert.isUndefined(sending.pollUnsafe())
       current = { ...current, networkIdle: true }
       yield* TestClock.adjust("100 millis")
-      assert.deepStrictEqual((yield* Fiber.join(asking)).endedBy, "idle")
+      assert.deepStrictEqual((yield* Fiber.join(sending)).endedBy, "idle")
       assert.strictEqual((yield* Monotonic.now) - again, 1_900)
     }))
 })
