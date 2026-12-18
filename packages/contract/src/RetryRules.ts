@@ -185,7 +185,9 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    */
   drawnCaptchaWaitMs: Schema.optionalKey(described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
-    `How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run: ${drawnCaptchaWaitMsByDefault.toLocaleString("en-US")} when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts at most until the time the request gives the page runs out, and ends sooner if the block clears, whichever of the two settings applies. No wait waits past the time the request gives the page`
+    `How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run: ${
+      drawnCaptchaWaitMsByDefault.toLocaleString("en-US")
+    } when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, lasts at most until the time the request gives the page runs out, and ends sooner if the block clears, whichever of the two settings applies. No wait waits past the time the request gives the page`
   )),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
   challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
