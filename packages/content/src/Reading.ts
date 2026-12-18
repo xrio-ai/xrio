@@ -286,7 +286,10 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean
 ) {
-  return yield* Effect.try({ try: () => coverOf(mainContentOf(copy, base, { scriptsRan }), page), catch: unreadable })
+  return yield* Effect.try({
+    try: () => coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page),
+    catch: unreadable
+  })
     .pipe(
       Effect.catch((error) =>
         Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
@@ -464,9 +467,10 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * as its Formats parse it, read as `mode` reads it, left as it is, with the
  * heading they would put above it: found as `renderPage` finds it, in a
  * cleaned copy, before Markdown and text give the whole page for a sliver of
- * it (`leastMainContentCharacters`), but without what closed `<details>`
- * fold (`removeFolded`), in the copy searched and in the page the heading is
- * read from, so that both hold only what a reader sees. None when the search finds none, or
+ * it (`leastMainContentCharacters`), and Readability's pick even where they
+ * give the listing that pick is one item of, but without what closed
+ * `<details>` fold (`removeFolded`), in the copy searched and in the page the
+ * heading is read from, so that both hold only what a reader sees. None when the search finds none, or
  * finds what they do not take for the page's content (`notContentBecause`),
  * but for a pick that is mostly the page's frame (`frame`): a short notice
  * that a page puts in its header is what it asks of its visitor, though
@@ -497,7 +501,8 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
     removeFolded(page)
     removeTitles(page)
-    const main = mainContentOf(copy, base, { scriptsRan })
+    // Readability's pick, before a listing takes its place: the Verdict asks of it whether it is a short notice.
+    const main = mainContentOf(copy, base, { scriptsRan, listings: false })
     if (main === undefined) return undefined
     const notContent = notContentBecause(main)
     if (notContent !== undefined && notContent !== "frame") return undefined

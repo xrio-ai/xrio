@@ -852,6 +852,26 @@ describe("Content.render, how deep a page is searched for its main content", () 
 })
 
 describe("Content.render, a listing's page", () => {
+  // The listing's items as Markdown and text give them: each title a link to its item, under the page's heading.
+  const assertListed = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
+    const { markdown = "", text = "" } = rendered
+    assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
+    Pages.listedTitles.forEach((title, index) => {
+      assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
+      assert.include(text, title, label)
+    })
+    for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
+      assert.include(text, shown, label)
+    }
+    // The real picture the fourth item loads lazily, not its placeholder.
+    assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
+    assert.notInclude(markdown, "blank.gif", label)
+    // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
+    for (const left of ["Copyright Tidepools", "Popular", "Sort by", "Buy a boat today", "Folded shipping notes"]) {
+      assert.notInclude(text, left, label)
+    }
+  }
+
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
       for (const shape of Pages.listingShapes) {
@@ -861,41 +881,70 @@ describe("Content.render, a listing's page", () => {
             render(Pages.listingWithLongItem(shape), ["markdown", "text"], { mode })
           )
           assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-          const { markdown = "", text = "" } = rendered.value
-          assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
-          Pages.listedTitles.forEach((title, index) => {
-            assert.include(markdown, `](https://example.com/items/${index})`, label)
-            assert.include(text, title, label)
-          })
-          for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
-            assert.include(text, shown, label)
-          }
-          assert.notInclude(text, "Copyright Tidepools", label)
+          assertListed(rendered.value, label)
         }
       }
     }))
 
-  it.effect("keeps an article that holds lists of links, its steps and its further reading among them", () =>
+  it.effect("gives a listing whose items are each one link around a whole card as title links above their text", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink: true }), ["markdown", "text"], {
+            mode
+          })
+          assertListed(rendered, label)
+          // No link's text runs on past its title into the card's byline and text.
+          assert.notMatch(rendered.markdown ?? "", /\[[^\]]{100,}\]\(/, label)
+        }
+      }
+    }))
+
+  it.effect("gives a listing whose items are the page's body's own children", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const page = Pages.listingWithLongItem(Pages.listingShapes[0]!, { bare: true })
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+        Pages.listedTitles.forEach((title, index) =>
+          assert.include(markdown, `[${title}](https://example.com/items/${index})`, mode)
+        )
+      }
+    }))
+
+  it.effect("keeps an article that holds lists of links, a long step among its steps and its further reading", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         const rendered = yield* mainContentOutcomes(render(Pages.howToWithLinkedSteps, ["text"], { mode }))
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         const { text = "" } = rendered.value
-        for (const shown of ["A tide gauge is simple to read", "Read the staff", "Keep the log dry", "Datums"]) {
+        for (
+          const shown of [
+            "A tide gauge is simple to read",
+            "three times a minute apart",
+            "Log the reading",
+            "Keep the log dry"
+          ]
+        ) {
           assert.include(text, shown, mode)
         }
         assert.notInclude(text, "Copyright Coastal Notes", mode)
       }
     }))
 
-  it.effect("keeps an article that holds the page's heading in one of the alike blocks the page is laid out in", () =>
+  it.effect("keeps an article laid out in one of the alike blocks of a page, the others lists of stories", () =>
     Effect.gen(function*() {
-      for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.articleAmongAlikeBlocks, ["text"], { mode }))
-        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
-        const { text = "" } = rendered.value
-        assert.include(text, "Local geography shapes every tide.", mode)
-        assert.notInclude(text, "A story about the coast", mode)
+      for (const headingInBlock of [true, false]) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${headingInBlock ? "heading in its block" : "heading above"} in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.articleAmongAlikeBlocks(headingInBlock), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          const { text = "" } = rendered.value
+          assert.include(text, "Storms add a surge on top.", label)
+          assert.notInclude(text, "A story about the coast", label)
+        }
       }
     }))
 })

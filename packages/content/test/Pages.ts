@@ -1067,59 +1067,109 @@ export const listingShapes: ReadonlyArray<ListingShape> = [
   { name: "grid", open: `<ul class="grid">`, close: "</ul>", item: "li", itemClass: "card", between: "" }
 ]
 
-const listedItem = (shape: ListingShape, title: string, index: number, body: string) => {
-  const inner = `<a href="/items/${index}"><h3>${title}</h3></a><span>by harbor_${index}, ${
-    index + 2
-  } hours ago</span>${body}`
-  const cell = shape.item === "tr" ? `<td>${inner}</td><td>${index * 3} replies</td>` : inner
+/** The text a listed item shows below its title: four paragraphs for the first, one for the others. */
+const listedText = (title: string, index: number) =>
+  index === 0
+    ? [
+      paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
+      paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
+      paragraph("Wind from the west, held for two days or more, raised every reading I took."),
+      paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
+    ].join("")
+    : paragraph(`A short note on ${title.toLowerCase()}.`)
+
+/**
+ * What an item shows: its title as a link, a byline, its picture, which the
+ * fourth item loads lazily with the real one in `<noscript>`, its text in
+ * blocks of its own, nested as a feed's post body is, and on the last, a closed
+ * `<details>` of shipping notes. With `cardLink`, one link wraps the title,
+ * byline and text, as a clickable card does.
+ */
+const listedCard = (title: string, index: number, cardLink: boolean) => {
+  const picture = index === 3
+    ? `<img src="/images/blank.gif" data-src="/images/kelp.jpg" class="lazy" alt=""><noscript><img src="/images/kelp.jpg" alt="Kelp at low tide"></noscript>`
+    : ""
+  const details = index === listedTitles.length - 1
+    ? "<details><summary>Shipping</summary><p>Folded shipping notes for the sounding line.</p></details>"
+    : ""
+  const byline = `<span>by harbor_${index}, ${index + 2} hours ago</span>`
+  // As deep as a feed's post body sits, past the ancestors Readability credits a paragraph's score to.
+  const text = `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
+    listedText(title, index)
+  }</div></div></div></div>`
+  return cardLink
+    ? `<a href="/items/${index}"><h3>${title}</h3>${byline}${text}</a>${picture}${details}`
+    : `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+}
+
+const listedItem = (shape: ListingShape, title: string, index: number, cardLink: boolean) => {
+  const card = listedCard(title, index, cardLink)
+  const cell = shape.item === "tr" ? `<td>${card}</td><td>${index * 3} replies</td>` : card
   return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
 }
 
+/** What a listing holds beside its items: a sort menu above them and an advertisement among them. */
+const listingExtras = (shape: ListingShape) =>
+  shape.item === "tr"
+    ? {
+      above: `<tr class="sort"><td>Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></td></tr>`,
+      advert: `<tr class="advert"><td>Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></td></tr>`
+    }
+    : {
+      above: `<div class="sort">Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></div>`,
+      advert: `<div class="advert">Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></div>`
+    }
+
 /**
  * A listing page of `shape`, as a subreddit, a forum board, a search or a
- * store shows one: a header with the page's heading, then the listing, whose
- * first item shows several paragraphs of its text and the others a line,
- * which Readability takes for the page's main content, and a footer.
+ * store shows one: a header with the page's heading, then the listing, a
+ * sort menu above its items and an advertisement among them, whose first
+ * item shows several paragraphs of its text and the others one, which
+ * Readability takes for the page's main content, and a footer. With
+ * `cardLink`, each item is one link (`listedCard`); with `bare`, the items
+ * are the body's own children, with no element around them.
  */
-export const listingWithLongItem = (shape: ListingShape) =>
-  `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
+export const listingWithLongItem = (
+  shape: ListingShape,
+  options: { readonly cardLink?: boolean; readonly bare?: boolean } = {}
+) => {
+  const extras = listingExtras(shape)
+  const items = listedTitles.map((title, index) =>
+    `${index === 2 ? extras.advert : ""}${listedItem(shape, title, index, options.cardLink ?? false)}`
+  ).join(shape.between)
+  const listing = options.bare === true
+    ? items
+    : `<div class="page">${shape.open}${extras.above}\n${items}\n${shape.close}</div>`
+  return `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
-<div class="page">${shape.open}
-${
-    listedTitles.map((title, index) =>
-      listedItem(
-        shape,
-        title,
-        index,
-        index === 0
-          ? [
-            paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
-            paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
-            paragraph("Wind from the west, held for two days or more, raised every reading I took."),
-            paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
-          ].join("")
-          : `<p>A short note on ${title.toLowerCase()}.</p>`
-      )
-    ).join(shape.between)
-  }
-${shape.close}</div>
+${listing}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
 </body></html>`
+}
 
 /**
  * An article that holds lists of links of its own: the steps of a how-to,
- * each a link with a line of text, and a list of further reading after it.
+ * each a link with a line of text, but for one step that runs to several
+ * paragraphs, and a list of further reading after it.
  */
 export const howToWithLinkedSteps = `<!DOCTYPE html><html><head><title>Reading a tide gauge</title></head><body>
 <nav><a href="/">Home</a> <a href="/guides">Guides</a></nav>
 <article><h1>Reading a tide gauge</h1>
 ${paragraph("A tide gauge is simple to read once you know where to look.")}
+${paragraph("Most harbors keep one on the end of a pier, painted in tenths of a meter.")}
 <ol class="steps">${
   ["Find the datum", "Note the time", "Read the staff", "Correct for waves", "Log the reading"].map((step, index) =>
-    `<li class="step"><a href="/steps/${index}">${step}</a>: one step of the reading, done in order.</li>`
+    `<li class="step"><a href="/steps/${index}">${step}</a>: ${
+      index === 2
+        ? `${paragraph("Read the staff at eye level, three times a minute apart.")}${
+          paragraph("Write down the middle one.")
+        }`
+        : "one step of the reading, done in order."
+    }</li>`
   ).join("")
 }</ol>
 ${paragraph("Keep the log dry, and keep it in one place.")}
+${paragraph("Compare your readings with the published tables at the end of each month.")}
 <h2>Further reading</h2>
 <ul class="links">${
   ["Tides", "Datums", "Gauges", "Logs", "Waves"].map((name) => `<li class="link"><a href="/${name}">${name}</a></li>`)
@@ -1131,22 +1181,26 @@ ${paragraph("Keep the log dry, and keep it in one place.")}
 
 /**
  * An article laid out beside the page's other parts in alike blocks, as some
- * sites build every page: its block holds the page's heading, and each other
- * block a list of stories elsewhere on the site.
+ * sites build every page, each other block a list of stories elsewhere on the
+ * site. With `headingInBlock`, the article's block holds the page's heading;
+ * otherwise the heading is in the page's header, above the blocks.
  */
-export const articleAmongAlikeBlocks = `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
-<div class="layout">
-<div class="block lead"><h1>How tides work</h1>${paragraph("The Moon pulls on the oceans.")}${
-  paragraph("The Sun pulls too, about half as strongly.")
-}${paragraph("Local geography shapes every tide.")}<p>See <a href="/moon">the Moon</a>.</p></div>
+export const articleAmongAlikeBlocks = (headingInBlock: boolean) =>
+  `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
+${headingInBlock ? "" : "<header><h1>How tides work</h1></header>"}
+<main><div class="layout">
+<div class="block lead">${headingInBlock ? "<h1>How tides work</h1>" : ""}${
+    paragraph("The Moon pulls on the oceans.")
+  }${paragraph("The Sun pulls too, about half as strongly.")}${paragraph("Local geography shapes every tide.")}${
+    paragraph("Storms add a surge on top.")
+  }<p>See <a href="/moon">the Moon</a>.</p></div>
 ${
-  ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
-    `<div class="block"><h2>${name}</h2><ul>${
-      [1, 2, 3].map((index) =>
-        `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`
-      )
-        .join("")
-    }</ul></div>`
-  ).join("\n")
-}
-</div></body></html>`
+    ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
+      `<div class="block"><h2>${name}</h2><ul>${
+        [1, 2, 3].map((index) =>
+          `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`
+        ).join("")
+      }</ul></div>`
+    ).join("\n")
+  }
+</div></main></body></html>`

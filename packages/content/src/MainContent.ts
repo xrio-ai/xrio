@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { elementAt, type Listing, listingPickedFrom, listingsOf, markItems, pathTo, unmarkItems } from "./Listings.ts"
+import {
+  copiesOf,
+  type Listing,
+  type ListingCopy,
+  listingPickedFrom,
+  listingsOf,
+  markItems,
+  pruneToItems,
+  unmarkItems,
+  unwrapCardLinks
+} from "./Listings.ts"
 import {
   appendAll,
   childrenOf,
@@ -843,11 +853,18 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
 const holdsPageHeading = (element: Element): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => part.localName === "h1" || isMainRegion(part))
 
+/** The listings of a page, and how much text each of its elements shows. */
+interface PageListings {
+  readonly listings: ReadonlyArray<Listing>
+  readonly lengthOf: (element: Element) => number
+}
+
 /**
  * The listings of the page (`listingsOf`), as it shows them, but those in
  * its frame, footer, dialogs or outside the main regions it marks, as
  * `markParts` marked them: a menu is a list of links too, and no listing a
- * reader came to the page for. An item that holds the page's own content
+ * reader came to the page for. The page's body can be one, as a feed whose
+ * posts are its children. An item that holds the page's own content
  * (`holdsPageHeading`) is none of a listing's items. A listing none of whose
  * items shows half the text a pick needs to be taken for the main content,
  * of a page that shows `pageLength` characters (`leastMainContentCharacters`,
@@ -856,52 +873,23 @@ const holdsPageHeading = (element: Element): boolean =>
  * copying the many such lists a page holds, as an article whose every
  * paragraph holds a link, costs memory for nothing.
  */
-const listingsIn = (document: Document, pageLength: number): ReadonlyArray<Listing> => {
+const listingsIn = (document: Document, pageLength: number): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
+  const lengthOf = (element: Element): number => lengths.get(element) ?? 0
   // A pick mostly from one item shows at most twice its text, and one shorter
   // than these bounds gives the whole page, which holds the listing.
   const leastItemLength = Math.min(leastMainContentCharacters, leastMainContentShare * pageLength) / 2
-  const elements = [...body.querySelectorAll("*")].filter((element) =>
-    (lengths.get(element) ?? 0) > 0 &&
+  const elements = [body, ...body.querySelectorAll("*")].filter((element) =>
+    lengthOf(element) > 0 &&
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  return listingsOf(elements, (element) => lengths.get(element) ?? 0).flatMap((listing) => {
+  const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
     const items = listing.items.filter((item) => !holdsPageHeading(item))
-    return items.some((item) => (lengths.get(item) ?? 0) >= leastItemLength) ? [{ ...listing, items }] : []
+    return items.some((item) => lengthOf(item) >= leastItemLength) ? [{ ...listing, items }] : []
   })
-}
-
-/**
- * A copy of each listing's container, as the page shows it before
- * Readability rearranges it: the outermost containers are copied, each once,
- * and a listing inside one is found in that copy by its path (`pathTo`), so
- * that no part of the page is copied twice.
- */
-const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing, () => Element | undefined> => {
-  const containers: ReadonlySet<Element> = new Set(listings.map((listing) => listing.container))
-  const outermostOf = (container: Element): Element => {
-    let outermost = container
-    for (let node = container.parentElement; node !== null; node = node.parentElement) {
-      if (containers.has(node)) outermost = node
-    }
-    return outermost
-  }
-  const copies = new Map<Element, Element>()
-  return new Map(listings.map((listing) => {
-    const outermost = outermostOf(listing.container)
-    let copy = copies.get(outermost)
-    if (copy === undefined) {
-      const cloned = outermost.cloneNode(true)
-      if (!isElement(cloned)) return [listing, () => undefined] as const
-      copy = cloned
-      copies.set(outermost, copy)
-    }
-    const top = copy
-    const path = pathTo(outermost, listing.container)
-    return [listing, () => elementAt(top, path)] as const
-  }))
+  return { listings, lengthOf }
 }
 
 /**
@@ -923,43 +911,72 @@ const wrapped = (element: Element): Element => {
   return wrapper
 }
 
+/**
+ * Puts the image of each `<noscript>` under `root` that holds a single image
+ * (`isSingleImage`) in place of the image just before it, as Readability
+ * does for its pick: a page that loads its images lazily shows a placeholder
+ * there, and its real image, with its description, for browsers without
+ * scripts. The placeholder's address is kept on the image as
+ * `data-placeholder-src`.
+ */
+const recoverNoscriptImages = (root: Element): void => {
+  for (const noscript of root.querySelectorAll("noscript")) {
+    const before = noscript.previousElementSibling
+    const image = noscript.querySelector("img")
+    if (before === null || image === null || !isSingleImage(noscript) || !isSingleImage(before)) continue
+    const placeholder = before.localName === "img" ? before : before.querySelector("img")
+    const source = placeholder?.getAttribute("src")
+    if (source !== undefined && source !== null && source !== "" && source !== image.getAttribute("src")) {
+      image.setAttribute("data-placeholder-src", source)
+    }
+    before.replaceWith(image)
+  }
+}
+
 /** Whether shares say a main content is not the page's: mostly a dialog's, its footer's, its frame's or outside its main regions. */
 const isMostlyAside = (shares: Shares): boolean =>
   shares.mostlyDialog || shares.mostlyFooter || shares.mostlyFrame || shares.mostlyOutsideMain
 
 /**
  * The main content to take, given Readability's pick, `picked`, from a page
- * whose `listings` were marked (`markItems`) and copied (`copiesOf`), and
+ * whose listings were marked (`markItems`) and copied (`copiesOf`), and
  * where its text came from (`sharesOf`): the listing, when the pick is one of
- * its items (`listingPickedFrom`), as a feed's longest post is, and when
- * the listing is not mostly what the page shows around its content
+ * its items (`listingPickedFrom`), as a feed's longest post is, and when the
+ * listing is not mostly what the page shows around its content
  * (`isMostlyAside`); otherwise the pick. A reader who asks for a listing's
- * page wants its items, not the one Readability scored highest. The listing
- * is its copy, with what a reader does not see left out, as Readability
- * leaves it out, and what a `<noscript>` holds removed where scripts ran and
- * unwrapped where they did not.
+ * page wants its items, not the one Readability scored highest.
+ *
+ * The listing is its copy, made ready as Readability makes its pick: only
+ * its items and the headings around them (`pruneToItems`); with the images
+ * a `<noscript>` holds recovered (`recoverNoscriptImages`), and what is left
+ * of `<noscript>` removed where scripts ran and unwrapped where they did not;
+ * without what a reader does not see (`isUnseen`) or what a closed
+ * `<details>` folds (`isFolded`); and with each link that wraps a whole card
+ * made a title link above the card's text (`unwrapCardLinks`).
  */
 const listedOrPicked = (
   picked: Element,
-  listings: ReadonlyArray<Listing>,
-  copies: ReadonlyMap<Listing, () => Element | undefined>,
+  page: PageListings,
+  copies: ReadonlyMap<Listing, ListingCopy>,
   scriptsRan: boolean
 ): { readonly content: Element; readonly shares: Shares } => {
-  const found = listingPickedFrom(picked, listings)
+  const found = listingPickedFrom(picked, page.listings, page.lengthOf)
   unmarkItems(picked)
   const pickedShares = sharesOf(picked)
-  if (found === undefined) return { content: picked, shares: pickedShares }
-  const copy = copies.get(found.listing)?.()
+  const copy = found === undefined ? undefined : copies.get(found)
   if (copy === undefined) return { content: picked, shares: pickedShares }
-  const listed = wrapped(copy)
+  pruneToItems(copy)
+  const listed = wrapped(copy.container)
   unmarkItems(listed)
-  for (const part of listed.querySelectorAll("*")) {
-    if (isUnseen(part)) part.remove()
-  }
+  recoverNoscriptImages(listed)
   for (const noscript of listed.querySelectorAll("noscript")) {
     if (scriptsRan) noscript.remove()
     else replaceWithAll(noscript, childrenOf(noscript))
   }
+  for (const part of listed.querySelectorAll("*")) {
+    if (isUnseen(part) || isFolded(part)) part.remove()
+  }
+  unwrapCardLinks(listed)
   const listedShares = sharesOf(listed)
   return isMostlyAside(listedShares)
     ? { content: picked, shares: pickedShares }
@@ -998,11 +1015,16 @@ const listedOrPicked = (
  * Readability left outside any table become `<div>`s, as
  * `turnStrayTablePartsIntoDivs` says. Readability also writes the URLs of
  * lazily loaded images as the page wrote them, so they are made absolute.
+ *
+ * With `listings`, the page's listings are found before the search
+ * (`listingsIn`) and their items marked, so that a pick that is one item of
+ * a listing gives the listing instead (`listedOrPicked`); without, the pick
+ * is Readability's.
  */
 export const mainContentOf = (
   document: Document,
   base: URL,
-  options: { readonly scriptsRan: boolean }
+  options: { readonly scriptsRan: boolean; readonly listings: boolean }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
   putTitleAloneInHead(document)
@@ -1014,9 +1036,9 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
-  const listings = listingsIn(document, pageLength)
-  markItems(listings)
-  const listingCopies = copiesOf(listings)
+  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0 }
+  markItems(listings.listings)
+  const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined

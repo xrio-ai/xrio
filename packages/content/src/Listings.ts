@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { collapseWhiteSpace, descendantsOf, isElement, isText } from "./Parsing.ts"
+import {
+  appendAll,
+  childrenOf,
+  collapseWhiteSpace,
+  descendantsOf,
+  isElement,
+  isText,
+  replaceWithAll
+} from "./Parsing.ts"
 
 /**
  * A part of a page that lists items of one kind, as a feed lists posts, a
@@ -64,11 +72,11 @@ interface Found extends Listing {
 
 /**
  * The listing among the children of `container` that show text, by
- * `lengthOf`: when they are mostly of one tag, at least `leastListingItems` of
- * them of one kind (`kindOf`) and holding a link that shows text, and at
- * least half of that tag's children so. Those children are its items; the
- * rest, such as the rules a feed draws between its posts, or an
- * advertisement among them, are not.
+ * `lengthOf`: of the tag most of them share, at least `leastListingItems` of
+ * one kind (`kindOf`) and holding a link that shows text, and at least half
+ * of that tag's children so. Those children are its items; the rest, such as
+ * the rules a feed draws between its posts, or an advertisement among them,
+ * are not.
  */
 const foundIn = (container: Element, lengthOf: (element: Element) => number): Found | undefined => {
   const groups = new Map<string, Array<Element>>()
@@ -99,19 +107,19 @@ const holderOf = (elements: ReadonlyArray<Element>): Element | undefined => {
 }
 
 /**
- * `found` widened to every item of its kind among `elements` (`isOfKind`),
- * those inside another left out, when the element that holds them all shows
- * mostly their text: a feed that draws its first posts in one element and
- * loads the rest into another beside them lists them all. Otherwise, as
- * when items of its kind are also a menu's elsewhere on the page, `found`
- * as it is.
+ * The listing of every item of `kind` among `elements` (`isOfKind`), those
+ * inside another left out, with the element that holds them all as its
+ * container, when that element shows mostly their text, by `lengthOf`: a
+ * feed that draws its first posts in one element and loads the rest into
+ * another beside them lists them all. Undefined otherwise, as when items of
+ * the kind are also a menu's elsewhere on the page.
  */
-const widened = (
-  found: Found,
+const widenedTo = (
+  kind: Kind,
   elements: ReadonlyArray<Element>,
   lengthOf: (element: Element) => number
-): Listing => {
-  const ofKind = elements.filter((element) => isOfKind(element, found.kind))
+): Listing | undefined => {
+  const ofKind = elements.filter((element) => isOfKind(element, kind))
   const kindSet: ReadonlySet<Element> = new Set(ofKind)
   const outermost = ofKind.filter((element) => {
     for (let node = element.parentElement; node !== null; node = node.parentElement) {
@@ -120,34 +128,35 @@ const widened = (
     return true
   })
   const holder = holderOf(outermost)
-  if (holder === undefined || outermost.length <= found.items.length) return found
+  if (holder === undefined) return undefined
   const shown = outermost.reduce((sum, element) => sum + lengthOf(element), 0)
-  if (shown * 2 <= lengthOf(holder)) return found
+  if (shown * 2 <= lengthOf(holder)) return undefined
   return { container: holder, items: outermost.filter((item) => holdsShownLink(item, lengthOf)) }
 }
 
 /**
  * The listings among `elements`, each an element whose children are a
  * listing's items (`foundIn`), widened to the other items of their kind that
- * the page shows beside them (`widened`), each container once. `lengthOf` is
- * how much text an element shows, 0 for what a reader does not see.
+ * the page shows beside them (`widenedTo`) when there are more of those, each
+ * container once. `lengthOf` is how much text an element shows, 0 for what a
+ * reader does not see. The widened listing is read once for each kind, which
+ * many groups of a page can share, as a directory's sections do.
  */
 export const listingsOf = (
   elements: ReadonlyArray<Element>,
   lengthOf: (element: Element) => number
 ): ReadonlyArray<Listing> => {
   const listings = new Map<Element, Listing>()
-  const byKind = new Map<string, ReadonlyArray<Element>>()
+  const widenedByKind = new Map<string, Listing | undefined>()
   for (const container of elements) {
     const found = foundIn(container, lengthOf)
     if (found === undefined) continue
     const key = `${found.kind.tag} ${found.kind.className ?? ""}`
-    let ofKind = byKind.get(key)
-    if (ofKind === undefined) {
-      ofKind = elements.filter((element) => isOfKind(element, found.kind))
-      byKind.set(key, ofKind)
-    }
-    const listing = widened(found, ofKind, lengthOf)
+    if (!widenedByKind.has(key)) widenedByKind.set(key, widenedTo(found.kind, elements, lengthOf))
+    const wide = widenedByKind.get(key)
+    const listing = wide !== undefined && wide.items.length > found.items.length && wide.container.contains(container)
+      ? wide
+      : { container: found.container, items: found.items }
     if (!listings.has(listing.container)) listings.set(listing.container, listing)
   }
   return [...listings.values()]
@@ -184,16 +193,20 @@ export const unmarkItems = (root: Element): void => {
  * The listing whose single item `content`, Readability's pick from a page
  * whose items `markItems` marked, is mostly: the first of `listings` one of
  * whose items more than half of its text, each text node counted by its own
- * length, white space collapsed, comes from, as the marks show. The text a
- * reader does not see is left out of the pick by then. Readability can take
- * one item of a listing for a page's main content, as the post of a feed
- * that has the most paragraphs, when the page's content is the listing.
+ * length, white space collapsed, comes from, as the marks show, when that
+ * item shows less than half of the text its listing's items show, by
+ * `lengthOf`. Readability can take one item of a listing for a page's main
+ * content, as the post of a feed that has the most paragraphs, when the
+ * page's content is the listing; an item that shows most of what its
+ * listing does, as an article laid out beside a few short lists of links,
+ * or a guide's long step among its short ones, is the content itself.
  * Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
-  listings: ReadonlyArray<Listing>
-): { readonly listing: Listing; readonly item: Element } | undefined => {
+  listings: ReadonlyArray<Listing>,
+  lengthOf: (element: Element) => number
+): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
   for (const node of descendantsOf(content)) {
@@ -210,7 +223,9 @@ export const listingPickedFrom = (
     const [listingIndex, itemIndex] = key.split(".").map(Number)
     const listing = listings[listingIndex ?? -1]
     const item = listing?.items[itemIndex ?? -1]
-    if (listing !== undefined && item !== undefined) return { listing, item }
+    if (listing === undefined || item === undefined) continue
+    const listed = listing.items.reduce((sum, each) => sum + lengthOf(each), 0)
+    if (lengthOf(item) * 2 < listed) return listing
   }
   return undefined
 }
@@ -219,7 +234,7 @@ export const listingPickedFrom = (
  * The path from `ancestor` down to `element`, inside it, as the index of
  * each element among its parent's element children.
  */
-export const pathTo = (ancestor: Element, element: Element): ReadonlyArray<number> => {
+const pathTo = (ancestor: Element, element: Element): ReadonlyArray<number> => {
   const path: Array<number> = []
   for (let node = element; node !== ancestor; node = node.parentElement ?? ancestor) {
     const parent = node.parentElement
@@ -230,8 +245,121 @@ export const pathTo = (ancestor: Element, element: Element): ReadonlyArray<numbe
 }
 
 /** The element at `path` (`pathTo`) under `root`, or undefined when there is none. */
-export const elementAt = (root: Element, path: ReadonlyArray<number>): Element | undefined => {
+const elementAt = (root: Element, path: ReadonlyArray<number>): Element | undefined => {
   let node: Element | undefined = root
   for (const index of path) node = node?.children[index]
   return node !== undefined && isElement(node) ? node : undefined
+}
+
+/** A copy of a listing's container, as the page showed it, and the copies of its items. */
+export interface ListingCopy {
+  readonly container: Element
+  readonly items: ReadonlySet<Element>
+}
+
+/**
+ * A copy of each listing's container and items, as the page shows them
+ * before Readability rearranges it: the outermost containers are copied,
+ * each once, and a listing inside one, and each item, is found in that copy
+ * by its path, so that no part of the page is copied twice.
+ */
+export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing, ListingCopy> => {
+  const containers: ReadonlySet<Element> = new Set(listings.map((listing) => listing.container))
+  const outermostOf = (container: Element): Element => {
+    let outermost = container
+    for (let node = container.parentElement; node !== null; node = node.parentElement) {
+      if (containers.has(node)) outermost = node
+    }
+    return outermost
+  }
+  const copies = new Map<Element, Element>()
+  const result = new Map<Listing, ListingCopy>()
+  for (const listing of listings) {
+    const outermost = outermostOf(listing.container)
+    let copy = copies.get(outermost)
+    if (copy === undefined) {
+      const cloned = outermost.cloneNode(true)
+      if (!isElement(cloned)) continue
+      copy = cloned
+      copies.set(outermost, copy)
+    }
+    const container = elementAt(copy, pathTo(outermost, listing.container))
+    const items = listing.items.flatMap((item) => elementAt(copy, pathTo(outermost, item)) ?? [])
+    if (container !== undefined) result.set(listing, { container, items: new Set(items) })
+  }
+  return result
+}
+
+const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
+
+/**
+ * Leaves in `copy`'s container only its items and what holds them, with the
+ * headings outside them, as a section's: what else the container holds, as
+ * an advertisement among a feed's posts, a sort menu above them or a note
+ * below, is no item of the listing.
+ */
+export const pruneToItems = (copy: ListingCopy): void => {
+  const holding = new Set<Element>()
+  for (const item of copy.items) {
+    for (let node = item.parentElement; node !== null && !holding.has(node); node = node.parentElement) {
+      holding.add(node)
+      if (node === copy.container) break
+    }
+  }
+  const pending: Array<Element> = [copy.container]
+  for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
+    for (const child of childrenOf(element)) {
+      if (isElement(child)) {
+        if (copy.items.has(child) || headingNames.has(child.localName)) continue
+        if (holding.has(child)) pending.push(child)
+        else child.remove()
+      } else if (!isText(child) || child.data.trim() !== "") {
+        child.remove()
+      }
+    }
+  }
+}
+
+// What a link that wraps a whole card holds besides its text: blocks, which a
+// title link does not.
+const blockNames: ReadonlySet<string> = new Set([
+  "address",
+  "article",
+  "blockquote",
+  "div",
+  "dl",
+  "figure",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "table",
+  "ul"
+])
+
+/**
+ * Turns each link under `root` that holds blocks, as one that wraps a whole
+ * card, its title, byline and preview, into what it holds, with the link
+ * kept on the text of the first heading inside it: a reader gets the item's
+ * title as its link and its preview as text, rather than the whole card as
+ * one link's text.
+ */
+export const unwrapCardLinks = (root: Element): void => {
+  for (const link of root.querySelectorAll("a[href]")) {
+    if (![...link.querySelectorAll("*")].some((part) => blockNames.has(part.localName))) continue
+    const heading = [...link.querySelectorAll("*")].find((part) => headingNames.has(part.localName))
+    if (heading !== undefined) {
+      const title = link.ownerDocument.createElement("a")
+      for (const attribute of link.attributes) title.setAttribute(attribute.name, attribute.value)
+      appendAll(title, childrenOf(heading))
+      heading.append(title)
+    }
+    replaceWithAll(link, childrenOf(link))
+  }
 }
