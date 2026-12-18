@@ -61,8 +61,8 @@ import {
   type ScriptResult,
   Timeout,
   toErrorBody,
-  Verdict as Verdicts,
-  type Verdict as VerdictName
+  type Verdict as VerdictName,
+  Verdict as Verdicts
 } from "xrio-contract"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
