@@ -4,7 +4,7 @@
 
 ## How Xrio compares
 
-**2x the real pages of the best AI model's fetch**
+**Fetch: how often each tool returns the real page**
 
 | Tool     | Real pages returned | Compared to Xrio |
 | -------- | ------------------: | ---------------: |
