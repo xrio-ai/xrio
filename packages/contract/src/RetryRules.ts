@@ -169,18 +169,19 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * How long a `wait` lasts on a page that draws a CAPTCHA over itself, as
    * large as one a person must answer, when an action after it in its rule
    * can still run: by default 8 seconds, shorter than `waitMs`, since Xrio
-   * never solves a CAPTCHA, and one that passes by itself, as a check in the
-   * browser does, was seen to pass within about 6 seconds, so that the rest
-   * of the request's time is left for a new Session. A CAPTCHA named in the
-   * page but not drawn so, and every other wait, lasts `waitMs`. Like
-   * `waitMs`, it never waits past the time the request gives the page, and a
-   * wait on a block that no action of the rules could follow, such as a
-   * refusal with `maxAttempts: 1`, lasts at most until that time runs out,
-   * and ends sooner if the block clears, whichever of the two settings
-   * applies. Left out, it is `drawnCaptchaWaitMsByDefault`, which the Engine
-   * applies, so that a request that leaves it out is sent without it. 15,000 gives the wait of `waitMs`' default;
-   * a request that sets `waitMs` sets this to the same value to keep that
-   * wait on a drawn CAPTCHA too.
+   * never solves a CAPTCHA, and most of those that pass by themselves, as a
+   * check in the browser does, were logged as passing within about 6 seconds
+   * (see `drawnCaptchaWaitMsByDefault`), so that the rest of the request's
+   * time is left for a new Session. A CAPTCHA named in the page but not
+   * drawn so, and every other wait, lasts `waitMs`. Like `waitMs`, it never
+   * waits past the time the request gives the page, and a wait on a block
+   * that no action of the rules could follow, such as a refusal with
+   * `maxAttempts: 1`, lasts at most until that time runs out, and ends
+   * sooner if the block clears, whichever of the two settings applies. Left
+   * out, it is `drawnCaptchaWaitMsByDefault`, which the Engine applies, so
+   * that a request that leaves it out is sent without it. 15,000 gives the
+   * wait of `waitMs`' default; a request that sets `waitMs` sets this to the
+   * same value to keep that wait on a drawn CAPTCHA too.
    */
   drawnCaptchaWaitMs: Schema.optionalKey(described(
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
