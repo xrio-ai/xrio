@@ -360,8 +360,8 @@ class RetryRules(_Request):
     CAPTCHA too. It applies to the first drawn CAPTCHA of a fetch, and to each after one whose wait cleared, ending on
     a page no longer judged a block: once a wait on a drawn CAPTCHA has expired, a later Session that draws one is
     judged ``captcha`` at once, with no wait, and the next step follows, or the fetch ends as ``captcha`` when none can
-    run. No setting changes this: a larger value lengthens only those first waits, and does not bring back a wait in
-    every Session."""
+    run. No setting changes this: a larger value lengthens only the waits taken until one expires, and does not bring
+    back a wait after that."""
     challenge: list[RetryAction] | None = None
     """The steps after a check page still running: ``wait``, ``escalate``, ``new-session`` by default."""
     blocked: list[RetryAction] | None = None

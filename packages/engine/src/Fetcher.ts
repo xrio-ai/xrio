@@ -440,6 +440,8 @@ export class Fetcher extends Context.Service<Fetcher, {
    * otherwise until the time the request gives the page runs out,
    * `timeoutMs` less a tenth kept for reading and rendering, and less the
    * time a Screenshot keeps for drawing it when the request asks for one.
+   * Once a wait on a drawn CAPTCHA has expired in the Fetch, a page that
+   * draws one is not waited on at all.
    * Chrome's own error page for a refusal without a body runs nothing of the
    * site's, and is not waited for. A page in a browser Mode the Verdict reads
    * as `empty` may not yet be filled by its scripts, so the rules' `wait`
