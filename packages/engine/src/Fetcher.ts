@@ -3970,6 +3970,24 @@ export const settlesFirst = (
 ): boolean => (replaced || drawn) && read.verdict === "ok" && !isSettledRead(read)
 
 /**
+ * Whether `idleRead` still waits on the network of `settled`, the page
+ * `read` became once given its time to settle (`settlesFirst`), though it is
+ * judged `empty`: the same document, read `ok` before its load and blank
+ * once it had loaded and its network had gone quiet, with a request still in
+ * flight (`waitsForIdle`, as were it `ok`), as an app that clears its frame
+ * at its load while it asks for its data, which then draws the page. The
+ * Retry Rules' wait for its content has already ended on it, so without this
+ * wait the attempt would end on the blank page before its data came.
+ */
+export const blanksOnSettling = (
+  read: { readonly verdict: VerdictName; readonly navigation: { readonly loaderId: string } },
+  settled: Parameters<typeof waitsForIdle>[0],
+  idledOn: ReadonlySet<string>
+): boolean =>
+  read.verdict === "ok" && settled.verdict === "empty" &&
+  settled.navigation.loaderId === read.navigation.loaderId && waitsForIdle({ ...settled, verdict: "ok" }, idledOn)
+
+/**
  * The Verdict a diagnostic attempt ended with, for the Retry Rules to act on:
  * its page's, `error` for a page that could not be loaded. The browser's
  * failures, which a diagnostic attempt gives as `browserFailure`
@@ -5714,7 +5732,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // last judgement that ended. A page the Retry Rules' wait for content went on to (`replaced`), or has just read
     // with words in the document it read blank (`drawn`), judged `ok` before it had loaded and its network gone
     // quiet (`settlesFirst`), as an app that asks for its data after its load, is first given its time to settle
-    // (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it not be idle. A page that
+    // (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it not be idle, even blank, as
+    // an app that clears its frame at its load while it asks for its data (`blanksOnSettling`). A page that
     // wait has just read with words that had settled when it was read is waited on though it reads as idle, and its
     // first wait takes no reading of it as idle for its end until `drawnQuietMs` after it began, so that a request
     // for the data it draws, sent a moment after its frame, keeps that wait until its data has come; the same
@@ -5748,7 +5767,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
         // page given its time to settle, which has then been read once its network went quiet, as a first read is.
         let idleFrom = drawn && !settles ? Monotonic.after(now, drawnQuietMs) : undefined
-        while (waitsOnNetwork(current, idleFrom !== undefined)) {
+        // A page given its time to settle that went blank at its load, its data still to come, is waited on once
+        // all the same (`blanksOnSettling`).
+        let blanked = settles && blanksOnSettling(read, current, idledOn)
+        while (blanked || waitsOnNetwork(current, idleFrom !== undefined)) {
+          blanked = false
           const shown = current.navigation
           idledOn.add(shown.loaderId)
           const took = yield* Stopwatch.start

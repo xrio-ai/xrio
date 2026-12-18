@@ -51,6 +51,7 @@ import {
   autoModesFrom,
   awaitNetworkIdle,
   awaitOwnNavigation,
+  blanksOnSettling,
   browserFailureOf,
   captureNote,
   captureOfJudged,
@@ -1850,6 +1851,45 @@ describe("settlesFirst", () => {
     assert.isFalse(settlesFirst({ ...loading, verdict: "empty" }, false, true))
     assert.isFalse(settlesFirst({ ...loading, verdict: "blocked" }, true, true))
     assert.isFalse(settlesFirst(loading, false, false))
+  })
+})
+
+describe("blanksOnSettling", () => {
+  /** A frame judged `ok` before its load, as a picture holds it. */
+  const frame = { verdict: "ok" as const, navigation: { loaderId: "L1" } }
+  /** The same document once it has loaded and its network has gone quiet, blank, a request for its data in flight. */
+  const cleared = {
+    verdict: "empty" as const,
+    pdf: false,
+    response: { mimeType: "text/html" },
+    navigation: {
+      loaderId: "L1",
+      errorPage: false,
+      loaded: true,
+      networkQuiet: true,
+      networkIdle: false,
+      navigating: false
+    }
+  }
+
+  it("waits on a frame that went blank at its load while it asks for its data", () => {
+    assert.isTrue(blanksOnSettling(frame, cleared, new Set()))
+  })
+
+  it("leaves a blank page with nothing in flight, another document, an error page and one waited on before", () => {
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, networkIdle: true } }, new Set())
+    )
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, loaderId: "L2" } }, new Set())
+    )
+    assert.isFalse(
+      blanksOnSettling(frame, { ...cleared, navigation: { ...cleared.navigation, errorPage: true } }, new Set())
+    )
+    assert.isFalse(blanksOnSettling(frame, cleared, new Set(["L1"])))
+    // A page that settled `ok`, or as a block, has its own wait: the network's, or the Retry Rules'.
+    assert.isFalse(blanksOnSettling(frame, { ...cleared, verdict: "ok" }, new Set()))
+    assert.isFalse(blanksOnSettling(frame, { ...cleared, verdict: "blocked" }, new Set()))
   })
 })
 

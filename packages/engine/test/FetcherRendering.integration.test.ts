@@ -115,6 +115,14 @@ const blankShellFrameMs = 500 * timeScale
 const blankShellPictureMs = blankShellFrameMs + 1_500
 
 /**
+ * How long the site takes to answer the data `/clearing-shell` asks for at
+ * its load: past its network's going quiet half a second after its load, as
+ * Chrome measures quiet with one request in flight, and within the 5 seconds
+ * the attempt waits at most for its network to go idle.
+ */
+const clearingDataMs = 2_000
+
+/**
  * How long the site takes to begin the answer of `/silent-body`'s request,
  * whose body it then holds open with no more data: past that page's network
  * going quiet, so that the attempt waits on it.
@@ -276,6 +284,9 @@ const frameLater = (then: string) =>
  * load on a picture the site answers `blankShellPictureMs` later, draws its
  * frame `blankShellFrameMs` after it begins, and asks for its data, answered
  * `shellDataMs` later, once it has loaded;
+ * `/limited-then-clearing-shell` goes on the same way to `/clearing-shell`,
+ * which is `/blank-shell` but for its load, at which it clears its frame and
+ * asks for its data, answered `clearingDataMs` later;
  * and `/fills-then-refused` is blank until it draws its
  * frame `goMs` after its load, holding a request the site never answers, and
  * goes on `refuseMs` later to `/refused-then-clears`, a refusal that goes on
@@ -316,6 +327,7 @@ const makeAppSite = Effect.gen(function*() {
     "/after-check-data": afterCheckMs,
     "/leave-check-data": leaveDataMs,
     "/shell-data": shellDataMs,
+    "/clearing-data": clearingDataMs,
     "/feed-data": feedMs,
     "/leave-feed-data": leaveFeedMs,
     "/post-data": postDataMs,
@@ -407,6 +419,20 @@ const makeAppSite = Effect.gen(function*() {
         }); document.title = "Loading" }, ${blankShellFrameMs}); addEventListener("load", () => { ${
           appScript("/shell-data")
         } })</script>`
+      )
+    } else if (pathname === "/limited-then-clearing-shell") {
+      answer(
+        `<h1>Too many requests</h1><script>addEventListener("load", () => setTimeout(() => location.replace("/clearing-shell"), ${limitedLeavesMs}))</script>`,
+        "",
+        429
+      )
+    } else if (pathname === "/clearing-shell") {
+      answer(
+        `<img src="/later-picture" alt=""><script>setTimeout(() => { document.body.insertAdjacentHTML("afterbegin", ${
+          JSON.stringify(`${sideBox}<main id="main"></main>`)
+        }); document.title = "Loading" }, ${blankShellFrameMs}); addEventListener("load", () => { document.body.innerHTML = ${
+          JSON.stringify(`<main id="main"></main>`)
+        }; document.title = ""; ${appScript("/clearing-data")} })</script>`
       )
     } else if (pathname === "/later-picture") {
       setTimeout(() => response.writeHead(404).end(), blankShellPictureMs)
@@ -584,6 +610,35 @@ const fetchTimed = (url: string, fields: Readonly<Record<string, unknown>> = {})
       Effect.provide(Logger.layer([logger]))
     )
     return { result, tookMs: yield* took, idleWaits, ruleWaits }
+  })
+
+/**
+ * Fetches `path`, a refusal that goes on once quiet to an app drawn in place before its load, and checks that
+ * the app is read whole, its data drawn. The attempt's first read lands on the app, blank, only when the app
+ * begins after the navigation has settled on the refusal and before that read, which no run can choose. Then
+ * the wait for its content reads its frame before it has loaded, in the same document, the case these are
+ * for. Otherwise the read finds the refusal, and the Retry Rules' wait on it gives the app its time to settle,
+ * which reads it whole as well; or the navigation follows the app, should it begin before the navigation
+ * settles, and no wait of the rules runs. The unit tests of `settlesFirst` and `blanksOnSettling` hold the
+ * case every run.
+ */
+const readsDrawnShell = (path: string) =>
+  Effect.gen(function*() {
+    const origin = yield* makeAppSite
+    const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}${path}`, {
+      timeoutMs: 60_000 * timeScale
+    })
+    const waits = JSON.stringify(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]))
+    assert.oneOf(waits, [
+      JSON.stringify([]),
+      JSON.stringify([["empty", "cleared"]]),
+      JSON.stringify([["blocked", "cleared"]])
+    ])
+    assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1], waits)
+    assert.strictEqual(data.metadata?.title, "Rivers of Europe", waits)
+    assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+    // Read once its network was idle: after a wait of the rules, by a wait on it that ended idle.
+    if (ruleWaits.length > 0) assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], waits)
   })
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
@@ -845,28 +900,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
 
       it.effect(
         "settles and waits on the network of an app a refusal goes on to once quiet, though the Retry Rules' wait for its content read its frame before it loaded",
-        () =>
-          Effect.gen(function*() {
-            const origin = yield* makeAppSite
-            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
-              `${origin}/limited-then-blank-shell`,
-              { timeoutMs: 60_000 * timeScale }
-            )
-            // The attempt's first read lands on the app, blank, only when the app begins after the navigation has
-            // settled on the refusal and before that read, which no run can choose. Then the wait for its content
-            // reads its frame before it has loaded, in the same document, the case this one is for. Otherwise the
-            // read finds the refusal, and the Retry Rules' wait on it gives the app its time to settle, which reads
-            // it whole as well. The unit test of `settlesFirst` holds the case every run.
-            const waits = ruleWaits.map(({ outcome, verdict }) => [verdict, outcome])
-            assert.oneOf(JSON.stringify(waits), [
-              JSON.stringify([["empty", "cleared"]]),
-              JSON.stringify([["blocked", "cleared"]])
-            ])
-            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
-            assert.strictEqual(data.metadata?.title, "Rivers of Europe", JSON.stringify(waits))
-            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
-            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true], JSON.stringify(waits))
-          }),
+        () => readsDrawnShell("/limited-then-blank-shell"),
+        { timeout: 120_000 * timeScale }
+      )
+
+      it.effect(
+        "waits on the network of an app a refusal goes on to once quiet, read with its frame before its load, that clears its frame at its load to ask for its data",
+        () => readsDrawnShell("/limited-then-clearing-shell"),
         { timeout: 120_000 * timeScale }
       )
 
