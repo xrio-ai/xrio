@@ -481,8 +481,9 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * and `<footer>` or the elements with their roles, each outside every
    * other, holding no `<h1>`, `<article>` or `<main>` and inside no
    * `<article>`, `<aside>`, `<main>`, `<nav>` or `<section>`, however much of
-   * the page it shows, as on a store's front page that has drawn little more
-   * than its header; or is a sliver of it: under 1,000 characters
+   * the page it shows, while the page shows text the main content leaves
+   * out, as on a store's front page that has drawn little more than its
+   * header; or is a sliver of it: under 1,000 characters
    * of the text it shows, on a page that shows more than four times as much,
    * as on a store's front page, a profile or a listing, where it can be a
    * promotion or one item's caption, and as for a short article under long
@@ -490,7 +491,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    */
   fullPage: described(
     Schema.Boolean,
-    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or the page's footer while it holds no h1, article or main element and shows less than half of the page's text, or outside a main region the page shows with text in it, or the page's header, menus, side panels and footer while none of them holds an h1, article or main element, or shows under 1,000 characters on a page that shows more than four times as much",
+    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or the page's footer while it holds no h1, article or main element and shows less than half of the page's text, or outside a main region the page shows with text in it, or the page's header, menus, side panels and footer while none of them holds an h1, article or main element and the page shows text it leaves out, or shows under 1,000 characters on a page that shows more than four times as much",
     {
       default: fullPageByDefault
     }
