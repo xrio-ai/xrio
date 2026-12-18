@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber } from "effect"
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
@@ -13,6 +13,7 @@ import { Exit as CliExit, exitCodes, usageError } from "../src/ExitCode.ts"
 import { endCodeOf, endedWith, foundEngineProblem, makeLineWriter, readInput, settleOutput } from "../src/McpCommand.ts"
 import type { ReadLine } from "../src/McpRelay.ts"
 import { printableLine } from "../src/Output.ts"
+import * as ProcessStages from "./ProcessStages.ts"
 import * as StandardErrorProcess from "./StandardErrorProcess.ts"
 import * as StuckOutputProcess from "./StuckOutputProcess.ts"
 
@@ -59,43 +60,160 @@ describe("xrio mcp's writing of standard output", () => {
 })
 
 /**
- * How a process of `args`, run by Node, ended within 10 s, its standard
- * output and standard error pipes, each read unless `held` names it, held
- * open and never read, or `closed` names it, whose reading end is closed at
- * once: its exit code, or still running, and its standard error, as read.
+ * How long `ran` gives a process to end, its pipes closed, before it says it
+ * is still running: 30 s on Windows, 10 s elsewhere. The process ends itself
+ * after waits it is configured with, which a slow runner can stretch: a
+ * config file's refusal whose standard error is not read waits up to 2 s for
+ * its line (`WorkerOutput.diagnosticOutput`), then up to 2 s at its end for
+ * its output (`McpCommand.settleOutput`); the command line's refusal, which
+ * goes through Node's console, and a process whose output is held wait for
+ * the end's 2 s alone. On a hosted Windows runner of ordinary speed, its
+ * start took 1.5 to 2.2 s, and each later stage its configured wait and
+ * under 0.5 s more. On slow ones, a case with no such wait took up to 7.4 s
+ * from spawn to close. 30 s leaves 26 s past the longest configured wait,
+ * over three times that, for the start, the refusal, any stretch of the
+ * waits and the test hearing of the end, together. `ran` gives each
+ * process's stages, so that a run past the limit names the stage it was in.
  */
-const ran = (
+const endLimitMs = process.platform === "win32" ? 30_000 : 10_000
+
+/**
+ * The mark `ran` judges a process at where its limit is longer, as on
+ * Windows: 10 s after its spawn, the limit before it grew there. A process not
+ * ended by then, its pipes closed, is said to have passed it, with its stages
+ * so far and, on Windows, whether the system still ran it, and is let run on
+ * to its limit, so that a slow run that still ends names its slow stage too.
+ */
+const markMs = 10_000
+
+/** The limit of a case that makes `runs` runs of `ran`, each up to `endLimitMs`, with 10 s for the rest. */
+const limitFor = (runs = 1) => ({ timeout: runs * endLimitMs + 10_000 })
+
+/**
+ * A process `ran` ran: its exit code, or still running where it had not
+ * exited or its pipes had not closed by the limit; its standard error, as
+ * read; and its stages (`stagesOf`).
+ */
+interface Ran {
+  readonly code: number | null | "still running"
+  readonly stderr: string
+  readonly stages: string
+}
+
+/**
+ * The stages of a process `ran` ran, in milliseconds after its spawn was
+ * called, `begun`, in the order they came: what the test saw, `spawn`,
+ * `exit`, `close`, its pipes' close, `mark`, where it passed `markMs`, and
+ * `limit`, where the limit ran out,
+ * among the lines `ProcessStages.ts` wrote from within, `marked`, `began`,
+ * `loaded` and each `worker`; then those of `spawn`, `exit` and `close` the
+ * test did not see. On Windows, the last `worker` is `xrio mcp`'s standard
+ * streams made, once its modules have loaded and before its command line is
+ * read: before it, the process's start; from it to `exit`, its command and
+ * its end's waits; from `exit` to `close`, its pipes' close.
+ */
+const stagesOf = (begun: number, seen: ReadonlyArray<readonly [string, number]>, marked: string) => {
+  const within = marked.split("\n").flatMap((line) => {
+    const [stage, at] = line.split(" ")
+    return stage === undefined || stage === "" || at === undefined ? [] : [[stage, Number(at)] as const]
+  })
+  const unseen = ["spawn", "exit", "close"].filter((stage) => !seen.some(([name]) => name === stage))
+  const times = [...seen, ...within].toSorted(([, one], [, other]) => one - other)
+    .map(([stage, at]) => `${stage} ${Math.round(at - begun)}`)
+  return [times.join(", "), ...unseen.map((stage) => `no ${stage}`)].join("; ")
+}
+
+/** Whether the system runs a process of `pid`, by a signal 0 that only asks. */
+const stillRunning = (pid: number | undefined) => {
+  if (pid === undefined) return false
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}
+
+/** The text of the file at `path`, or nothing where the process wrote none. */
+const textOf = (path: string) => {
+  try {
+    return readFileSync(path, "utf8")
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * How a process of `args`, run by Node, ended within `endLimitMs`, its
+ * standard output and standard error pipes, each read unless `held` names it,
+ * held open and never read, or `closed` names it, whose reading end is closed
+ * at once. On Windows each process's stages are also written to the test's
+ * output, so that a run that passes gives them too.
+ */
+const ran = Effect.fn("McpCommandTest.ran")(function*(
   args: ReadonlyArray<string>,
   options: { readonly held?: "stdout" | "stderr"; readonly closed?: "stderr" } = {}
-) =>
-  Effect.promise(() => {
+) {
+  return yield* Effect.promise((): Promise<Ran> => {
+    const folder = mkdtempSync(join(tmpdir(), "xrio-stages-"))
+    const marks = join(folder, "stages")
+    const seen: Array<readonly [string, number]> = []
+    const see = (stage: string) => () => void seen.push([stage, ProcessStages.now()])
+    const begun = ProcessStages.now()
     // With Node's compile cache off, which `xrio` would otherwise write in the developer's own folder for caches.
-    const child = spawn(process.execPath, args, {
+    const child = spawn(process.execPath, ["--import", ProcessStages.url, ...args], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1" }
+      env: { ...process.env, NODE_DISABLE_COMPILE_CACHE: "1", [ProcessStages.variable]: marks }
     })
+    child.once("spawn", see("spawn"))
+    child.once("exit", see("exit"))
+    child.once("close", see("close"))
     let stderr = ""
     for (const stream of ["stdout", "stderr"] as const) {
       if (stream === options.held) child[stream].pause()
       else if (stream === options.closed) child[stream].destroy()
       else child[stream].on("data", (chunk: Buffer) => void (stream === "stderr" && (stderr += chunk.toString())))
     }
+    // On Windows, whether the system still runs the process as it is judged, which the test's own thread may not have
+    // heard yet, if it was held. Elsewhere a process that ended meanwhile is not yet reaped, and would count as
+    // running, so nothing is said.
+    const judge = (stage: string) =>
+      see(process.platform === "win32" ? `${stage} (${stillRunning(child.pid) ? "running" : "ended"})` : stage)()
+    const mark = endLimitMs > markMs
+      ? setTimeout(() => {
+        judge("mark")
+        const sofar = stagesOf(begun, seen, textOf(marks))
+        // oxlint-disable-next-line no-console -- a slow run's stages, read in the runner's log, whether it ends or not.
+        console.log(`The process passed ${markMs} ms; its stages so far, in ms after its spawn: ${sofar}`)
+      }, markMs)
+      : undefined
+    let limit: NodeJS.Timeout | undefined
     return Promise.race([
       new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code))),
-      new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 10_000))
+      new Promise<"still running">((resolve) => {
+        limit = setTimeout(() => {
+          judge("limit")
+          resolve("still running")
+        }, endLimitMs)
+      })
     ]).then((code) => {
+      clearTimeout(mark)
+      clearTimeout(limit)
       if (code === "still running") child.kill("SIGKILL")
-      return { code, stderr }
+      const stages = stagesOf(begun, seen, textOf(marks))
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+      // oxlint-disable-next-line no-console -- the hosted runner's log is where a passing run's stages are read.
+      if (process.platform === "win32") console.log(`The process's stages, in ms after its spawn: ${stages}`)
+      return { code, stderr, stages }
     })
   })
+})
 
 /**
- * How `StuckOutputProcess` ended within 10 s, its standard output, or its
+ * How `StuckOutputProcess` ended within `endLimitMs`, its standard output, or its
  * standard error with `stream` so, a pipe held open and never read, so that
- * its write of a long line waits on it: its exit code, or still running.
+ * its write of a long line waits on it.
  */
-const stuckExit = (stream: "stdout" | "stderr") =>
-  Effect.map(ran([StuckOutputProcess.path, stream], { held: stream }), ({ code }) => code)
+const stuckRan = (stream: "stdout" | "stderr") => ran([StuckOutputProcess.path, stream], { held: stream })
 
 describe("xrio mcp's end", () => {
   it.live("gives up on standard output past its wait when a write is still pending, as to a client that reads no more", () =>
@@ -144,10 +262,10 @@ describe("xrio mcp's end", () => {
         const config = join(folder, "xrio.yaml")
         writeFileSync(config, "noSuchSetting: 1\n")
         const refused = yield* ran([main, "mcp", "--config", config])
-        assert.strictEqual(refused.code, usageError, refused.stderr)
+        assert.strictEqual(refused.code, usageError, `${refused.stages}\n${refused.stderr}`)
         assert.include(refused.stderr, `The config file ${printableLine(config)} cannot be used`)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -161,9 +279,9 @@ describe("xrio mcp's end", () => {
         const config = join(folder, "xrio.yaml")
         writeFileSync(config, `? ${"k".repeat(128 * 1024)}\n: 1\n`)
         const refused = yield* ran([main, "mcp", "--config", config], { held: "stderr" })
-        assert.strictEqual(refused.code, usageError)
+        assert.strictEqual(refused.code, usageError, refused.stages)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -172,11 +290,13 @@ describe("xrio mcp's end", () => {
       Effect.gen(function*() {
         // An unknown option of 20,000 zero-width spaces, within the 32,767 characters a Windows command line holds,
         // which the refusal quotes, each as its six-character escape, with the help: some 137 KB, more than the pipe
-        // holds. `xrio` gives `xrio mcp` its streams before the command line is read, so the end's own wait ends it.
+        // holds. `xrio` gives `xrio mcp` its streams before the command line is read, so the end's own wait ends it:
+        // the parser's refusal and the help go through Node's console, whose write waits for nothing, onto standard
+        // error's worker, which alone waits on the reader, and the end then gives that write 2 s.
         const refused = yield* ran([main, "mcp", `--${"\u200B".repeat(20_000)}`], { held: "stderr" })
-        assert.strictEqual(refused.code, usageError)
+        assert.strictEqual(refused.code, usageError, refused.stages)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -190,9 +310,9 @@ describe("xrio mcp's end", () => {
         const config = join(folder, "xrio.yaml")
         writeFileSync(config, "noSuchSetting: 1\n")
         const refused = yield* ran([main, "mcp", "--config", config], { closed: "stderr" })
-        assert.strictEqual(refused.code, exitCodes.internal)
+        assert.strictEqual(refused.code, exitCodes.internal, refused.stages)
       }).pipe(Effect.scoped),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live(
@@ -200,12 +320,12 @@ describe("xrio mcp's end", () => {
     () =>
       Effect.gen(function*() {
         const said = yield* ran([StandardErrorProcess.path])
-        assert.strictEqual(said.code, 0, said.stderr.slice(-500))
+        assert.strictEqual(said.code, 0, `${said.stages}\n${said.stderr.slice(-500)}`)
         const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
         assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
         assert.include(said.stderr, "the last line")
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live(
@@ -213,11 +333,11 @@ describe("xrio mcp's end", () => {
     () =>
       Effect.gen(function*() {
         const said = yield* ran([StandardErrorProcess.path, "console"])
-        assert.strictEqual(said.code, 0, said.stderr.slice(-500))
+        assert.strictEqual(said.code, 0, `${said.stages}\n${said.stderr.slice(-500)}`)
         const numbers = said.stderr.split("\n").flatMap((line) => /^xrio: (\d+) /u.exec(line)?.[1] ?? [])
         assert.deepStrictEqual(numbers, Array.from({ length: StandardErrorProcess.lines.count }, (_, at) => `${at}`))
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -229,9 +349,9 @@ describe("xrio mcp's end", () => {
         // Linux and macOS.
         const logged = yield* ran([StandardErrorProcess.path, "console"], { closed: "stderr" })
         const own = yield* ran([StandardErrorProcess.path], { closed: "stderr" })
-        assert.deepStrictEqual([logged.code, own.code], [0, exitCodes.internal])
+        assert.deepStrictEqual([logged.code, own.code], [0, exitCodes.internal], `${logged.stages}\n${own.stages}`)
       }),
-    { timeout: 30_000 }
+    limitFor(2)
   )
 
   it.live(
@@ -241,9 +361,10 @@ describe("xrio mcp's end", () => {
         // The process ends of itself, with no failure, which Effect's runtime ends no process on, and its held line keeps
         // it running: only the end's own wait, past its 2 s, ends it, with that end's code, 0. On Windows its end is
         // TerminateProcess, with the same code.
-        assert.strictEqual(yield* stuckExit("stdout"), 0)
+        const stuck = yield* stuckRan("stdout")
+        assert.strictEqual(stuck.code, 0, stuck.stages)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live.runIf(process.platform === "win32")(
@@ -251,9 +372,10 @@ describe("xrio mcp's end", () => {
     () =>
       Effect.gen(function*() {
         // Node writes standard error synchronously too there: routed through a worker, the end still comes.
-        assert.strictEqual(yield* stuckExit("stderr"), 0)
+        const stuck = yield* stuckRan("stderr")
+        assert.strictEqual(stuck.code, 0, stuck.stages)
       }),
-    { timeout: 20_000 }
+    limitFor()
   )
 
   it.live("waits for standard output's pending writes, and gives up on nothing once they are done", () =>
