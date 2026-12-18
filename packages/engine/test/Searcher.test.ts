@@ -1470,6 +1470,7 @@ describe("Searcher", () => {
       assert.deepStrictEqual(spans.map((span) => span.name), [
         "Searcher.make",
         "Searcher.search",
+        "Searcher.tryOn",
         "Searcher.readPages",
         "Searcher.readPage",
         "Searcher.directPageOf",
@@ -4288,6 +4289,45 @@ const searcherRacing = (
     return { requests, searcher }
   })
 
+/**
+ * The Engine's own client as a stand-in, answering each backend's first
+ * page as `answer` gives, and keeping each page asked, by its backend, with
+ * the moment it was asked on the test's clock.
+ */
+const clientStandIn = (
+  answer: (backend: SearchBackendName) => Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>
+) => {
+  const asked: Array<readonly [SearchBackendName, number]> = []
+  const direct: Searcher.DirectPages = {
+    read: (url) =>
+      Effect.gen(function*() {
+        const backend = SearchBackendName.literals.find((each) => clientHostOf(each) === new URL(url).hostname) ??
+          assert.fail(`no backend's page is read without a browser at ${url}`)
+        asked.push([backend, yield* Monotonic.now])
+        return yield* answer(backend)
+      }),
+    exit: exitIn(undefined),
+    rates: {}
+  }
+  return { asked, direct }
+}
+
+/** `backend`'s first page about night trains as the Engine's own client reads it. */
+const clientRead = (backend: SearchBackendName): Effect.Effect<PageClient.ClientPage> =>
+  Effect.succeed({ html: clientPageOf(backend).body, status: 200, connection: "1", bytes: 1_000 })
+
+/** The client's request refused by the site with 403, once `dispatched`, or never sent, as one kept waiting. */
+const refusedClient = (dispatched: boolean) =>
+  Effect.fail(
+    new PageClient.PageClientFailed({
+      reason: dispatched ? "the site answered 403" : "its Site's limits gave it no turn",
+      unanswered: false,
+      dispatched,
+      ...(dispatched ? { status: 403 } : {}),
+      bytes: 0
+    })
+  )
+
 describe("A Search that names no backend, asking the Engine's other backend beside the first", () => {
   const [first, next] = backendsByDefault
 
@@ -4312,9 +4352,11 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.deepStrictEqual(requests.map((request) => request.backend), [first])
       // That page is stopped, with all it opened, though the Search answered without waiting for it to close.
       yield* Deferred.await(stopped).pipe(Effect.timeout("2 seconds"))
-      // Both clients' requests are counted: the refused one's bytes as well as the page read.
+      // The page read counts its bytes, and no browser time was spent on any page that ended.
       assert.isAbove(meta.cost.bytes, 0)
       assert.strictEqual(meta.cost.browserMs, 0)
+      // The page that answered gives the Search's extras too: the other backend's page without scripts shows none.
+      assert.deepStrictEqual([data.peopleAlsoAsk, data.relatedSearches, data.answerBox], [[], [], undefined])
     })))
 
   it.live("asks the other backend nothing when the first answers within the wait", () =>
@@ -4332,35 +4374,65 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.effect("asks the other backend at once when the first's page read without a browser falls short, without the wait", () =>
     Effect.gen(function*() {
-      // Each page asked of the Engine's own client, by its backend, at a moment of the test's clock, which nothing
-      // moves: the first's site refuses it, and the other's reads.
-      const asked: Array<readonly [SearchBackendName, number]> = []
-      const direct: Searcher.DirectPages = {
-        read: (url) =>
-          Effect.gen(function*() {
-            const backend = SearchBackendName.literals.find((each) => clientHostOf(each) === new URL(url).hostname) ??
-              assert.fail(`no backend's page is read without a browser at ${url}`)
-            asked.push([backend, yield* Monotonic.now])
-            if (backend === first) {
-              return yield* new PageClient.PageClientFailed({
-                reason: "the site answered 403",
-                unanswered: false,
-                dispatched: true,
-                status: 403,
-                bytes: 0
-              })
-            }
-            return { html: clientPageOf(next).body, status: 200, connection: "1", bytes: 1_000 }
-          }),
-        exit: exitIn(undefined),
-        rates: {}
-      }
+      // The test's clock, which nothing moves: the first's site refuses its client, and the other's reads.
+      const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(true) : clientRead(next))
       // The first backend's page in a Session never comes.
       const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
       const at = asked[0]?.[1] ?? assert.fail("no page was asked of the Engine's own client")
       assert.deepStrictEqual(asked, [[first, at], [next, at]])
+    }))
+
+  it.effect("asks the other backend once the first's page read without a browser has not answered within the wait", () =>
+    Effect.gen(function*() {
+      // The first's client never answers; the other's reads.
+      const { asked, direct } = clientStandIn((backend) => backend === first ? Effect.never : clientRead(next))
+      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
+      const searching = yield* Effect.forkChild(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
+      yield* TestClock.adjust(Searcher.nextBackendAfterMs - 1)
+      assert.deepStrictEqual(asked.map(([backend]) => backend), [first])
+      yield* TestClock.adjust(1)
+      const { meta } = yield* Fiber.join(searching)
+      assert.strictEqual(meta.backend, next)
+      assert.deepStrictEqual(asked.map(([backend]) => backend), [first, next])
+    }))
+
+  it.live("answers with the other backend's page read without a browser that comes after the first ended without results", () =>
+    Effect.gen(function*() {
+      const failed = new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" })
+      // The first's client is refused, and its pages in a Session and a browser cannot be loaded, an error the other
+      // backend is not tried for; the other's client answers a moment later.
+      const ending = (other: Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>) => {
+        const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(true) : other)
+        const searcher = searcherOver(() => Effect.fail(failed), undefined, undefined, undefined, direct)
+        return Effect.map(
+          Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))),
+          (ended) => ({ asked, ended })
+        )
+      }
+      const answered = yield* ending(Effect.andThen(Effect.sleep("300 millis"), clientRead(next)))
+      assert.strictEqual(Result.getOrThrow(answered.ended).meta.backend, next)
+      // One that falls short leaves the first's error standing, and asks the other's page nowhere else.
+      const fellShort = yield* ending(Effect.andThen(Effect.sleep("300 millis"), refusedClient(true)))
+      assert.deepStrictEqual(Result.isFailure(fellShort.ended) ? fellShort.ended.failure : undefined, failed)
+      assert.deepStrictEqual(fellShort.asked.map(([backend]) => backend), [first, next])
+    }))
+
+  it.effect("holds nothing after the other backend answered Searches while the first's client waited for its Site's turn", () =>
+    Effect.gen(function*() {
+      // The first's client never sends its request, as one its Site's limits keep waiting, and its page in a Session
+      // never comes; the other's client reads.
+      const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(false) : clientRead(next))
+      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, direct)
+      for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
+        assert.strictEqual((yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))).meta.backend, next)
+      }
+      // Every Search started on the first backend.
+      assert.deepStrictEqual(
+        asked.map(([backend]) => backend),
+        Array.from({ length: Searcher.firstBackendHeldAfter + 1 }, () => [first, next]).flat()
+      )
     }))
 
   it.live("asks the other backend's page in a browser only once the first has fallen, and its client once", () =>
@@ -4420,12 +4492,18 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.deepStrictEqual(requests.map((request) => request.backend), [first])
     })))
 
-  it.live("starts Searches on the other backend after two in a row it answered beside the first", () =>
+  it.live("starts Searches on the other backend after two in a row it answered beside the first, but for one that needs the first's browser page", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite((path) =>
         path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
       )
-      const { searcher } = yield* searcherRacing(site.direct, () => Effect.never)
+      // The first's pages in a Session never come, until they answer at the end.
+      let answering = false
+      const { requests, searcher } = yield* searcherRacing(
+        site.direct,
+        (backend, request) =>
+          answering ? Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10)))) : Effect.never
+      )
       for (let count = 0; count < Searcher.firstBackendHeldAfter; count++) {
         assert.strictEqual((yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))).meta.backend, next)
       }
@@ -4434,5 +4512,19 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.strictEqual(meta.backend, next)
       // Started on the other backend, whose client answered at once: the first was not asked.
       assert.deepStrictEqual(site.asked.slice(before).map((asked) => asked.path), [clientPathOf(next)])
+      // A query whose page on the first shows a part only a browser's page holds still starts there.
+      const query = ["night trains weather", "100 usd to eur"].find((each) =>
+        backends[first].readsWithoutBrowser?.needsBrowser(each) === true
+      ) ?? assert.fail("no query needs a browser on the first backend")
+      answering = true
+      const asked = requests.length
+      const shown = yield* searcher.search(searchNamingNone({ query, timeoutMs: 10_000 }))
+      assert.strictEqual(shown.meta.backend, first)
+      assert.deepStrictEqual(
+        requests.slice(asked).map((request) =>
+          request.backend
+        ),
+        [first]
+      )
     })))
 })

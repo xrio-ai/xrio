@@ -222,12 +222,17 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * page cannot be read, or whose results page the site's limits, as a
    * refusal's `Retry-After`, hold past the time it has left, is tried once
    * more on another backend; the result's `meta.backend` says which answered.
-   * Once two Searches in a row whose site refused them or whose results
-   * page could not be read went from the Engine's first backend to the
-   * other, and the other answered them with results, Searches that name
-   * none start on the other for ten minutes,
-   * and one that ends there without results, but for an error of the
-   * Engine's own, is tried once more on the first while it has time left.
+   * Where the other backend's first results page is read without a browser,
+   * it is also asked beside the first, by that read alone, once the first
+   * has not answered within a short wait, and the first backend to answer
+   * with results answers the Search. Once two Searches in a row went from
+   * the Engine's first backend to the other so, the first having answered
+   * them badly, and the other answered them with results, Searches that
+   * name none start on the other for ten minutes, but for a query whose
+   * results page on the first shows a part only a browser's page holds, as
+   * an answer box, and one that ends there without results, but for an
+   * error of the Engine's own, is tried once more on the first while it has
+   * time left.
    */
   backend: Schema.optionalKey(
     described(

@@ -82,28 +82,33 @@ export const marketHeldAfter = 2
 
 /**
  * How many Searches that name no backend in a row the Engine's next backend
- * answers with results before its first does, before Searches that name
- * none start on the next backend for `firstBackendHeldForMs`: the first's
- * site having refused them, their pages being ones it could not read or that
- * did not answer their queries (`nextBackendMayAnswer`), or the first still
- * asking for its page as the next answered (`nextBackendAfterMs`). Where the
- * first backend's site answers an exit badly, each such Search spends a
- * request, and often a Session, on that backend before the next answers it.
- * One such Search between Searches the first backend answers is a query's
- * own, and holds nothing. Every other Search that names none starts the
- * count again, whatever it ended with: one the first backend answers, one
- * the next answers with no results or ends with any error, `Timeout` among
- * them, and one that fell only because its Site's limits held its page past
- * its time (`PageHeld`), which the Engine's own interval between a Site's
- * requests can do with no answer from the site. One that ends once the
- * first is held counts toward no later hold.
+ * answers with results, the first having answered them badly, before
+ * Searches that name none start on the next backend for
+ * `firstBackendHeldForMs`: the first's site having refused them, their pages
+ * being ones it could not read or that did not answer their queries
+ * (`nextBackendMayAnswer`), or the first's page read without a browser
+ * having been sent to its site and not taken, and the next answering before
+ * the first's page in a Session or a browser did (`nextBackendAfterMs`).
+ * Where the first backend's site answers an exit badly, each such Search
+ * spends a request, and often a Session, on that backend before the next
+ * answers it. One such Search between Searches the first backend answers is
+ * a query's own, and holds nothing. Every other Search that names none
+ * starts the count again, whatever it ended with: one the first backend
+ * answers, one the next answers with no results or ends with any error,
+ * `Timeout` among them, one that fell only because its Site's limits held
+ * its page past its time (`PageHeld`), which the Engine's own interval
+ * between a Site's requests can do with no answer from the site, and one the
+ * next answered while the first's client still waited for its Site's turn.
+ * One that ends once the first is held counts toward no later hold.
  */
 export const firstBackendHeldAfter = 2
 
 /**
  * How long Searches that name no backend start on the Engine's next backend
  * once its first is held (`firstBackendHeldAfter`), before the first is tried
- * first again. The first is their other backend meanwhile: asked as the next
+ * first again, but for a query whose page on the first holds a part only a
+ * browser's page holds, as an answer box, which still starts on the first.
+ * The first is their other backend meanwhile: asked as the next
  * backend is (`nextBackendAfterMs`), and once the next ends with any error
  * but one of the Engine's own, or with an answer with no results, while time
  * is left (`heldFirstMayAnswer`), so that a Search the next backend cannot
@@ -265,15 +270,16 @@ interface SearchRun {
   readonly spent: Array<FetchCost>
   /**
    * Run before the try asks for a page the Engine's own client did not
-   * read, in a Session or as a browser builds it. For the try a Search
-   * starts on, it tells the Search so, which then asks its other backend
-   * without waiting out `nextBackendAfterMs`; for the try on that other
-   * backend, asked beside the first, it waits for the first's try to end so
-   * that this one may answer, the try being stopped otherwise, so that a
-   * Search asks no page of its second backend in a browser that it would
-   * not have asked before.
+   * read, in a Session or as a browser builds it, told whether the client's
+   * request for it was sent to the site and its page not taken
+   * (`fellShort`). For the try a Search starts on, it tells the Search so,
+   * which then asks its other backend without waiting out
+   * `nextBackendAfterMs`; for the try on that other backend, asked beside
+   * the first, it waits for the first's try to end so that this one may
+   * answer, the try being stopped otherwise, so that a Search asks no page
+   * of its second backend in a browser that it would not have asked before.
    */
-  readonly beyondClient: Effect.Effect<void>
+  readonly beyondClient: (fellShort: boolean) => Effect.Effect<void>
 }
 
 /** A Search's answer on one backend: its data, and how each results page it read was read. */
@@ -406,18 +412,23 @@ export class Searcher extends Context.Service<Searcher, {
    * `nextBackendAfterMs` without its answer. Whichever backend first answers
    * with results gives the Search's answer, and the other's try is stopped;
    * the next goes on to a page in a Session or one a browser builds only
-   * once the first has ended as above. Its `meta.backend` names the backend
-   * that answered, its `meta.pages` are that backend's pages, and its
-   * `meta.cost` counts every Fetch it took, on either backend, as far as
-   * each had ended when the Search answered. A backend named is the only
+   * once the first has ended as above, and when the first ends otherwise
+   * without results, the next's page read without a browser, once asked,
+   * still answers the Search if it holds results. Its `meta.backend` names
+   * the backend that answered, its `meta.pages` are that backend's pages,
+   * and its `meta.cost` counts every Fetch it took, on either backend, as
+   * far as each had ended when the Search answered. A backend named is the only
    * one tried. Any other error of a page's Fetch, one that could not load a
    * page a browser builds among them, ends the Search where it is, on either
    * backend, its message naming no URL. Once `firstBackendHeldAfter`
    * Searches in a row that named none were answered with results in time by
-   * the next backend, before the first answered or after the first ended so
-   * with `Blocked` or `UnreadableResultsPage`, not with a `Timeout` its
-   * Site's limits gave, Searches that name none start on the next backend for
-   * `firstBackendHeldForMs`, and one the next backend ends with any error
+   * the next backend, after the first ended so with `Blocked` or
+   * `UnreadableResultsPage`, not with a `Timeout` its Site's limits gave, or
+   * before the first answered, the first's page read without a browser
+   * having been sent to its site and not taken, Searches that name none
+   * start on the next backend for `firstBackendHeldForMs`, but for a query
+   * whose page on the first holds a part only a browser's page holds, and
+   * one the next backend ends with any error
    * but the Engine's own, or answers with no results, with time left, is
    * searched once more on the first; when the first then fails, but for an
    * error of the Engine's own, the answer with no results stands, unless the
@@ -1516,8 +1527,9 @@ export const make = Effect.fn("Searcher.make")(function*(
       ? undefined
       : yield* readDirect(backend, query, withoutBrowser, soFar, run)
     // Past the client's read: a try beside the first waits here, and the
-    // first's tells its Search so (`SearchRun.beyondClient`).
-    if (read?.page?._tag !== "Read") yield* run.beyondClient
+    // first's tells its Search so, and whether that read was sent to the
+    // site and not taken (`SearchRun.beyondClient`).
+    if (read?.page?._tag !== "Read") yield* run.beyondClient(read !== undefined && read.dispatched)
     // The request without a browser counts among the page's attempts when it
     // went out and did not answer the page itself, whose own count holds it.
     const directAttempts = read !== undefined && read.page === undefined && read.dispatched ? 1 : 0
@@ -1616,18 +1628,18 @@ export const make = Effect.fn("Searcher.make")(function*(
    * A Search's try on `backend`, in a run of its own, which `runs` keeps so
    * that what every try spent is counted once the Search ends.
    */
-  const tryOn = (
+  const tryOn = Effect.fn("Searcher.tryOn")(function*(
     backend: SearchBackendName,
     request: SearchRequest,
     time: SearchTime,
     requestId: string,
     runs: Array<SearchRun>,
-    beyondClient: Effect.Effect<void> = Effect.void
-  ) => {
+    beyondClient: SearchRun["beyondClient"] = () => Effect.void
+  ) {
     const run: SearchRun = { time, requestId, firstPageOnly: request.limit === undefined, spent: [], beyondClient }
     runs.push(run)
-    return readPages(backends[backend], request, run)
-  }
+    return yield* readPages(backends[backend], request, run)
+  })
 
   /**
    * The Search of `request` that names no backend, on the Engine's two in
@@ -1639,14 +1651,16 @@ export const make = Effect.fn("Searcher.make")(function*(
    * read so lacks (`needsBrowser`). Whichever of the two first answers with
    * results gives the Search's answer, and the other's try is stopped,
    * without waiting for what its pages close, which goes on in the
-   * Searcher's scope. A try
-   * that ends otherwise never ends the Search while the other may still
-   * answer: once `name`'s ends without results, `next`'s goes on, or starts,
-   * when `mayAnswer` says that it may answer, as without a try beside, and
-   * is stopped otherwise, so that the Search ends as `name`'s try did. Gives
-   * how the Search ended, the backend whose try gave it, how `name`'s try
-   * ended, none when it was stopped for `next`'s answer, and whether `next`
-   * was asked.
+   * Searcher's scope. A try that ends otherwise never ends the Search while
+   * the other may still answer: once `name`'s ends without results, `next`'s
+   * goes on, or starts, when `mayAnswer` says that it may answer, as without
+   * a try beside; otherwise `next`'s page read without a browser, if already
+   * asked, may still answer with results, and nothing more of `next` is
+   * asked, so that the Search ends as `name`'s try did unless that page
+   * answers. Gives how the Search ended, the backend whose try gave it, how
+   * `name`'s try ended, none when it was stopped for `next`'s answer,
+   * whether `name`'s page read without a browser was sent to its site and
+   * not taken, and whether `next` was asked.
    */
   const searchOnBoth = Effect.fn("Searcher.searchOnBoth")(function*(
     name: SearchBackendName,
@@ -1665,30 +1679,32 @@ export const make = Effect.fn("Searcher.make")(function*(
     // lacks.
     const mayAskBeside = direct !== undefined && backends[next].readsWithoutBrowser !== undefined &&
       backends[name].readsWithoutBrowser?.needsBrowser(request.query) !== true
+    let startedFellShort = false
     const tried = Effect.gen(function*() {
-      // That `name`'s try went past its page read without a browser, and
-      // that `next`'s may.
+      // That `name`'s try went past its page read without a browser; and
+      // whether `next`'s may go past its own.
       const startedBeyondClient = yield* Deferred.make<void>()
-      const goesOn = yield* Deferred.make<void>()
+      const goesOn = yield* Deferred.make<boolean>()
       let beside: Fiber.Fiber<BackendAnswer, TryError> | undefined
       const askedBeside = Effect.gen(function*() {
         yield* Effect.race(Effect.sleep(nextBackendAfterMs), Deferred.await(startedBeyondClient))
         const firstPage = { query: request.query, page: 0, country: request.country, language: request.language }
         const page = yield* directPageOf(backends[next], firstPage, request.limit ?? searchLimitByDefault, time)
         if (page === undefined) return yield* Effect.never
-        beside = yield* Effect.forkIn(tryOn(next, request, time, requestId, runs, Deferred.await(goesOn)), stoppedPages)
+        // Stopped at its first page that its client did not answer, unless `name`'s try ended so that it may answer.
+        const besideGoesOn = () => Effect.flatMap(Deferred.await(goesOn), (go) => go ? Effect.void : Effect.interrupt)
+        beside = yield* Effect.forkIn(tryOn(next, request, time, requestId, runs, besideGoesOn), stoppedPages)
         forked.push(beside)
         const besideTried = yield* Fiber.await(beside)
         return answeredWithResults(besideTried) ? besideTried : yield* Effect.never
       })
-      const startedTry = tryOn(
-        name,
-        request,
-        time,
-        requestId,
-        runs,
-        Effect.asVoid(Deferred.succeed(startedBeyondClient, undefined))
-      )
+      const startedTry = tryOn(name, request, time, requestId, runs, (fellShort) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            startedFellShort ||= fellShort
+          }),
+          Deferred.succeed(startedBeyondClient, undefined)
+        ))
       const started = mayAskBeside ? yield* Effect.forkIn(startedTry, stoppedPages) : undefined
       if (started !== undefined) forked.push(started)
       const first = started === undefined
@@ -1703,16 +1719,24 @@ export const make = Effect.fn("Searcher.make")(function*(
       }
       const startedOn: Tried = first.exit
       const fell = !answeredWithResults(startedOn) && mayAnswer(startedOn, yield* Monotonic.nowExact, time)
+      yield* Deferred.succeed(goesOn, fell)
       if (!fell) {
-        beside?.interruptUnsafe()
-        return { answeredBy: name, ended: startedOn, startedOn, nextAsked: beside !== undefined }
+        // `next`'s page read without a browser, still being read, answers
+        // with results over an answer without them or an error; the try
+        // asks nothing past it.
+        const besideTried = answeredWithResults(startedOn) || beside === undefined
+          ? undefined
+          : yield* Fiber.await(beside)
+        if (answeredWithResults(startedOn)) beside?.interruptUnsafe()
+        return besideTried !== undefined && answeredWithResults(besideTried)
+          ? { answeredBy: next, ended: besideTried, startedOn, nextAsked: true }
+          : { answeredBy: name, ended: startedOn, startedOn, nextAsked: beside !== undefined }
       }
       yield* Effect.logInfo(
         "A Search that ended without results on one backend is tried once more on the Engine's other backend"
       ).pipe(
         Effect.annotateLogs({ backend: name, next })
       )
-      yield* Deferred.succeed(goesOn, undefined)
       const again: Tried = beside === undefined
         ? yield* Effect.exit(tryOn(next, request, time, requestId, runs))
         : yield* Fiber.await(beside)
@@ -1724,7 +1748,8 @@ export const make = Effect.fn("Searcher.make")(function*(
         ? { answeredBy: name, ended: startedOn, startedOn, nextAsked: true }
         : { answeredBy: next, ended: again, startedOn, nextAsked: true }
     })
-    return yield* tried.pipe(Effect.onInterrupt(() => Fiber.interruptAll(forked)))
+    const ended = yield* tried.pipe(Effect.onInterrupt(() => Fiber.interruptAll(forked)))
+    return { ...ended, startedFellShort }
   })
 
   const search = Effect.fn("Searcher.search")(function*(request: SearchRequest, options: SearchOptions = {}) {
@@ -1734,7 +1759,11 @@ export const make = Effect.fn("Searcher.make")(function*(
     const time: SearchTime = { deadline: Monotonic.after(started, request.timeoutMs), timeoutMs: request.timeoutMs }
     const named = request.backend ?? settings.backend
     const [first, second] = backendsByDefault
-    const held = named === undefined && (yield* firstHeld)
+    // While the first is held, a query whose page there holds a part that
+    // only a browser's page holds, as an answer box, still starts there, so
+    // that the hold costs it nothing of its answer.
+    const held = named === undefined && backends[first].readsWithoutBrowser?.needsBrowser(request.query) !== true &&
+      (yield* firstHeld)
     // A backend named is the only one tried; else the Engine's, the next
     // first while the first is held.
     const [name, next] = named !== undefined ? [named] : held ? [second, first] : backendsByDefault
@@ -1746,11 +1775,12 @@ export const make = Effect.fn("Searcher.make")(function*(
     })
     // Each try's run, apart, since two can run at once.
     const runs: Array<SearchRun> = []
-    const { answeredBy, ended, nextAsked, startedOn } = next === undefined
+    const { answeredBy, ended, nextAsked, startedFellShort, startedOn } = next === undefined
       ? {
         answeredBy: name,
         ended: yield* Effect.exit(tryOn(name, request, time, requestId, runs)),
         startedOn: undefined,
+        startedFellShort: false,
         nextAsked: false
       }
       : yield* searchOnBoth(
@@ -1797,12 +1827,14 @@ export const make = Effect.fn("Searcher.make")(function*(
     // Counted on the Searches that started on the first backend, and only
     // while it is not held: one that ends once a hold has begun counts toward
     // no later hold. Counted by how the Search ends: only one the next backend
-    // answers with results, in time, before the first did or after its first
-    // try fell for its site or its page, counts; any other starts the count
-    // again.
+    // answers with results, in time, after the first's try ended for its site
+    // or its page, or before it ended, its page read without a browser having
+    // been sent to its site and not taken, counts; any other starts the count
+    // again. One whose first try was stopped while it waited for its Site's
+    // turn, its client's request never sent, says nothing of the site.
     if (named === undefined && !held && !(yield* firstHeld)) {
-      const answeredByNext = answeredBy === next && !late &&
-        !(startedOn !== undefined && endedWith(startedOn, "PageHeld")) && answeredWithResults(ended)
+      const firstAnsweredBadly = startedOn === undefined ? startedFellShort : !endedWith(startedOn, "PageHeld")
+      const answeredByNext = answeredBy === next && !late && firstAnsweredBadly && answeredWithResults(ended)
       firstFallen = answeredByNext ? firstFallen + 1 : 0
       if (firstFallen >= firstBackendHeldAfter) {
         firstFallen = 0
