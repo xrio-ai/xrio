@@ -186,11 +186,12 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
    * same value to keep that wait on a drawn CAPTCHA too.
    *
    * The wait applies to the first drawn CAPTCHA of a Fetch, and to each after
-   * one whose wait ended with the CAPTCHA gone. Once a wait on a drawn
-   * CAPTCHA has expired, the page still a block, a later Session of the same
-   * Fetch that draws one is judged `captcha` at once, with no wait, and the
-   * rules go on to their next action, or the Fetch ends with it when none can
-   * follow. Of 944 Fetches measured on real sites, through a residential
+   * one whose wait cleared, ending on a page that is no longer a block: one
+   * whose CAPTCHA goes and leaves a refusal has expired. Once a wait on a
+   * drawn CAPTCHA has expired, the page still a block, a later Session of
+   * the same Fetch that draws one is judged `captcha` at once, with no wait,
+   * and the rules go on to their next action, or the Fetch ends with it when
+   * none can follow. Of 944 Fetches measured on real sites, through a residential
    * proxy and from a datacenter address, 74 waits on a drawn CAPTCHA came
    * after an earlier one in the same Fetch had expired, and none of them
    * cleared, while all 23 that cleared were their Fetch's first: a site that
@@ -204,7 +205,7 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
     Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300_000 })),
     `How long a wait on a page that draws a CAPTCHA over itself lasts, in milliseconds, when an action after it in its rule can still run: ${
       drawnCaptchaWaitMsByDefault.toLocaleString("en-US")
-    } when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, waits until the time the request gives the page runs out for the page to go on to another, and ends earlier only when the Engine sees the block clear, whichever of the two settings applies. It applies to the first drawn CAPTCHA of a Fetch, and to each after one whose wait ended with the CAPTCHA gone: once a wait on a drawn CAPTCHA has expired, a later Session that draws one is judged captcha at once, with no wait, and the Retry Rules go on to their next action, or the Fetch ends as captcha when none can run. No setting changes this: a larger value lengthens only those first waits, and does not bring back a wait in every Session. No wait waits past the time the request gives the page`
+    } when left out; every other such wait lasts waitMs. A wait on a block that no action of the rules can follow, such as a refusal with maxAttempts 1, waits until the time the request gives the page runs out for the page to go on to another, and ends earlier only when the Engine sees the block clear, whichever of the two settings applies. It applies to the first drawn CAPTCHA of a Fetch, and to each after one whose wait cleared, ending on a page no longer judged a block: once a wait on a drawn CAPTCHA has expired, a later Session that draws one is judged captcha at once, with no wait, and the Retry Rules go on to their next action, or the Fetch ends as captcha when none can run. No setting changes this: a larger value lengthens only those first waits, and does not bring back a wait in every Session. No wait waits past the time the request gives the page`
   )),
   /** A check page still running: by default `wait`, `escalate`, `new-session`. */
   challenge: rule(RetryAction, ["wait", "escalate", "new-session"], "challenge, a check page still running"),
