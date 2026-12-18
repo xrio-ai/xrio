@@ -920,6 +920,87 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page when Readability's pick is the page's header and menus, as frame", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontUnderItsHeader, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["frame"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Open Holiday Menu Dropdown", `${mode} ${format}`)
+        }
+        // The deals' names are only their images' alt text, which Markdown writes and text does not.
+        for (const deal of Pages.storeDeals) assert.include(rendered.value.markdown, deal, mode)
+      }
+    }))
+
+  it.effect("keeps a short note whose pick holds less of the page's header than of the note", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortNoteUnderStoreHeader, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          // The pick holds the header's sale link beside the note, and not its menu.
+          assert.include(rendered.value[format], "FERNHOUSE GIFT CARDS", `${mode} ${format}`)
+          assert.include(rendered.value[format], "Our showrooms open at nine", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Open Holiday Menu Dropdown", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a guide inside a <nav> or <header> that wraps the page's layout with its main heading or region", () =>
+    Effect.gen(function*() {
+      const layouts = [
+        ["<nav>", "</nav>", "<main>", "</main>"],
+        ["<nav>", "</nav>", "<div>", "</div>"],
+        [`<div role="navigation">`, "</div>", "<main>", "</main>"],
+        ["<header>", "</header>", "<div>", "</div>"]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [open, close, main, mainEnd] of layouts) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.guideInsideLayout(open, close, main, mainEnd), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${mode} ${open} ${main}`)
+          assert.include(rendered.value.text, "Iron it damp", `${mode} ${open} ${main}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a menu as the main content of a page that hides the rest, beside a button's label or a heading that repeats the title", () =>
+    Effect.gen(function*() {
+      for (
+        const [page, about] of [[Pages.profileWithMenuButton, "button"], [
+          Pages.profileUnderItsName,
+          "heading"
+        ]] as const
+      ) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${about} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.notInclude(rendered.value[format], "rings stayed sharp", `${about} ${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a footer that shows most of the page as the main content, beside a short link", () =>
+    Effect.gen(function*() {
+      for (const [open, close] of [["<footer>", "</footer>"], [`<div role="contentinfo">`, "</div>"]] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.returnsPolicyInFooter(open, close), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${open} ${mode}`)
+          assert.include(rendered.value.text, "Returns are free within 30 days", `${open} ${mode}`)
+        }
+      }
+    }))
+
   it.effect("keeps a guide in the main region the page marks, fixed in place or named after a footer", () =>
     Effect.gen(function*() {
       const regions = [

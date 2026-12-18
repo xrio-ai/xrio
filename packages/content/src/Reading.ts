@@ -80,9 +80,10 @@ export type Rendered = typeof Rendered.Type
  * (`fullPage`), or its main content, which was `found`, `notFound`, not looked
  * for in a page too large (`tooLarge`) or too deep (`tooDeep`) to search,
  * found but too little of the page (`tooLittle`), a dialog over it
- * (`dialog`), its footer (`footer`) or outside the main region it marks
- * (`outsideMain`), or `failed`, the reason given, so that they cover the
- * whole page.
+ * (`dialog`), its footer (`footer`), outside the main region it marks
+ * (`outsideMain`) or its frame, its header, menus, side panels and footer
+ * (`frame`), or
+ * `failed`, the reason given, so that they cover the whole page.
  */
 export const MainContentOutcome = Schema.Union([
   Schema.TaggedStruct("Outcome", {
@@ -95,7 +96,8 @@ export const MainContentOutcome = Schema.Union([
       "tooLittle",
       "dialog",
       "footer",
-      "outsideMain"
+      "outsideMain",
+      "frame"
     ])
   }),
   Schema.TaggedStruct("Failed", { reason: Schema.String })
@@ -156,8 +158,9 @@ const leastMainContentCharacters = 1_000
 const leastMainContentShare = 0.25
 
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
-const wholePage = (outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog" | "footer" | "outsideMain") =>
-  ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
+const wholePage = (
+  outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog" | "footer" | "outsideMain" | "frame"
+) => ({ main: undefined, outcome: { _tag: "Outcome", outcome } as const }) as const
 
 /**
  * Whether any element under `root` is deeper than `depth`, its children being
@@ -270,7 +273,8 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * What Markdown and text of `page` cover, given Readability's pick in it,
  * `main`: the pick, or the whole page when there is none, when the pick is
  * mostly a dialog's text or the page's footer's, when it is mostly outside
- * the main region the page marks, or when it holds too little of the page's,
+ * the main region the page marks or the page's frame, its header, menus,
+ * side panels and footer, or when it holds too little of the page's,
  * as `leastMainContentCharacters` says. The whole page's text is read only
  * for a pick short enough to be too little.
  */
@@ -479,7 +483,10 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * heading they would put above it: found as `renderPage` finds it, in a
  * cleaned copy, before Markdown and text give the whole page for a sliver of
  * it (`leastMainContentCharacters`). None when the search finds none, or
- * finds what they do not take for the page's content (`notContentBecause`);
+ * finds what they do not take for the page's content (`notContentBecause`),
+ * but for a pick that is mostly the page's frame (`frame`): a short notice
+ * that a page puts in its header is what it asks of its visitor, though
+ * Markdown and text give the whole page around it;
  * for a page too large or too deep to search, measured as `renderPage`
  * measures it (`largestPageForMainContent`, `deepestPageForMainContent`);
  * and for one whose search fails, which leaves its signals as they are.
@@ -503,7 +510,9 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
     removeTitles(page)
     const main = mainContentOf(copy, base, { scriptsRan })
-    if (main === undefined || notContentBecause(main) !== undefined) return undefined
+    if (main === undefined) return undefined
+    const notContent = notContentBecause(main)
+    if (notContent !== undefined && notContent !== "frame") return undefined
     return { element: main.element, heading: headingFor(page, main) }
   })()
   return Option.getOrUndefined(found)

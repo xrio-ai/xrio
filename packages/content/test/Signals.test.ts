@@ -705,6 +705,13 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads a short notice in the page's header that asks its visitor to click the button below to continue", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(Pages.continueNoticeInHeader, mode)).asksToContinue, mode)
+      }
+    }))
+
   it.effect("reads no request to continue in a short main content that asks for none, a long one, or the page's frame alone", () =>
     Effect.gen(function*() {
       for (
