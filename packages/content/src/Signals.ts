@@ -823,15 +823,14 @@ const italianVerb = "(?:fai clic|fare clic|clicca)"
 // What a notice says when it asks its visitor to click, tap or press a button
 // to continue, in the words such notices use, in lower case: in English, and
 // common translations. A general list in several languages, which names no
-// site. A sentence that says it also asks for something else
-// (`otherRequest`) asks for none of it; and "click the button below" counts
-// only when it gives no purpose after it, as "to download your invoice"
-// does.
+// site. Each names the act of continuing, so that a page that asks for a
+// click to another end, as "to download your invoice, click the button
+// below", asks none; and a sentence that says it also asks for something else
+// (`otherRequest`) asks for none of it.
 const continuePhrases = new RegExp(
   [
-    `${englishVerb}${wordEnd}${sameSentence}${wordStart}to continue`,
-    `to continue,? (?:please )?${englishVerb}`,
-    `${englishVerb}(?: on)? the button below(?! (?:to|and|for|if) )`,
+    `${englishVerb}${wordEnd}${sameSentence}${wordStart}to (?:continue|proceed|go on)`,
+    `to (?:continue|proceed),? (?:please )?${englishVerb}`,
     "continue shopping",
     `${germanVerb}${wordEnd}${sameSentence}${wordStart}um fortzufahren`,
     `um fortzufahren,? ${germanVerb}`,
@@ -900,6 +899,10 @@ const otherRequest = new RegExp(
   "u"
 )
 
+// A word each of `continuePhrases` holds, for the act of continuing, which
+// `signalsOf` looks for in a page's text before it reads the text again.
+const continueWords = /continu|proceed|go on|weiter|fortzufahren|seguir|继续|繼續|続/u
+
 // Where a sentence ends, in the languages above.
 const sentenceEnds = /[.!?。！？]+/u
 
@@ -938,13 +941,14 @@ export interface MainContentSearch {
 /**
  * The text of `document` that a browser running no scripts shows, its
  * `<noscript>` included, as `statedTextOf` reads a page's: what is outside
- * its scripts, styles and templates.
+ * its scripts, styles and templates, and outside elements with the `hidden`
+ * attribute, as a message a page keeps until it is needed.
  */
 const textWithoutScriptsOf = (document: Document): string =>
   statedTextOf(
     descendantsOf(
       document.querySelector("body") ?? document.documentElement,
-      (node) => isElement(node) && notContentNames.has(node.localName)
+      (node) => isElement(node) && (notContentNames.has(node.localName) || node.hasAttribute("hidden"))
     ).filter(isText)
   )
 
@@ -1032,8 +1036,10 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
 
 /**
  * The signals of a parsed page, left as it is: what is inside its scripts,
- * styles, templates and `<noscript>` does not count, nor, for `characters`,
- * what else it leaves out, so that the same document can then be cleaned for
+ * styles, templates and `<noscript>` does not count, but for
+ * `asksToContinue` in `http` Mode, which reads a `<noscript>` as Markdown
+ * and text show it there (`MainContentSearch`); nor, for `characters`, what
+ * else it leaves out, so that the same document can then be cleaned for
  * the Formats without being parsed again.
  * Its URLs are as the page wrote them, so the page's own address cannot name
  * a CAPTCHA. `mainContent` finds the page's main content for
@@ -1083,9 +1089,11 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
-    // The main content is searched for only on a page whose text, or the text its Formats read, asks so in
-    // some words: the search reads the whole page again.
-    asksToContinue: (continuePhrases.test(text) ||
+    // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
+    // or the text its Formats read, asks so in some words, since the search reads the whole page again. The page's
+    // own text is read so only when it names continuing somewhere, as every such request does, since that reads an
+    // attribute of every element.
+    asksToContinue: ((continueWords.test(text) && continuePhrases.test(statedTextOf(unhiddenTextsUnder(document)))) ||
       (mainContent.formatsParse !== undefined &&
         continuePhrases.test(textWithoutScriptsOf(mainContent.formatsParse)))) &&
       isANoticeToContinue(mainContent.find())

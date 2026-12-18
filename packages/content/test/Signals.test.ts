@@ -697,7 +697,7 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, and not folded away", () =>
+  it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, around a hidden message, and not folded away", () =>
     Effect.gen(function*() {
       const notice = "<h4>Click the button below to continue.</h4><form><button>OK</button></form>"
       // Shown only by a browser that runs no scripts, as `http` Mode reads the page.
@@ -732,6 +732,14 @@ describe("Content.inspect", () => {
       for (const mode of ["headless", "http"] as const) {
         assert.isTrue((yield* inspect(weighty, mode)).asksToContinue, mode)
       }
+      // Its words on either side of a message the page keeps hidden until it is needed.
+      const split = Pages.continueNotice("", "Next").replace(
+        "<h4></h4>",
+        "<h4>To continue,</h4><p hidden>Loading your session\u2026</p><p>Please click the Next button.</p>"
+      )
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(split, mode)).asksToContinue, `split by a hidden message, ${mode}`)
+      }
       // Folded in a closed <details>, which a reader opens, as the main content's length leaves it out.
       const folded = Pages.continueNotice("", "OK").replace(
         "<h4></h4>",
@@ -749,7 +757,8 @@ describe("Content.inspect", () => {
         "Press the button to continue",
         "Please tap here to continue!",
         "Click to continue.",
-        "Click on the button below.",
+        "Click the button below to proceed.",
+        "Tap here to go on.",
         "Continue shopping",
         "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
         "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
@@ -783,6 +792,9 @@ describe("Content.inspect", () => {
         "Cliquez ici pour continuer la lecture.",
         "Click the button below to continue reading.",
         "Click the button below to download your invoice.",
+        "To download your invoice, click the button below.",
+        "Click the button below, then save your invoice.",
+        "Click on the button below.",
         "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
         "Appuyez et maintenez le bouton pour continuer.",
         "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
