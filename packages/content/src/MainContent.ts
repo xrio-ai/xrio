@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
+import { elementAt, type Listing, listingPickedFrom, listingsOf, markItems, pathTo, unmarkItems } from "./Listings.ts"
 import {
   appendAll,
   childrenOf,
@@ -9,6 +10,7 @@ import {
   isElement,
   isHtmlElement,
   isText,
+  replaceWithAll,
   titlesOf
 } from "./Parsing.ts"
 
@@ -788,6 +790,151 @@ const removeTextareas = (document: Document): void => {
 }
 
 /**
+ * How much text each element under `root` that a reader sees shows, as
+ * `partLengthOf` counts it, read in one walk: what a reader does not see
+ * (`isHidden`) and what a `<noscript>` holds count for nothing, and an
+ * element inside them has no length.
+ */
+const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
+  const lengths = new Map<Element, number>()
+  const shown = descendantsOf(root, (node) => isHidden(node) || isNoscript(node)).filter(isElement)
+  // Children come after their parent in document order, so each is counted before it.
+  for (const element of [root, ...shown].toReversed()) {
+    let length = 0
+    for (const child of childrenOf(element)) {
+      if (isHidden(child)) continue
+      if (isText(child)) length += collapseWhiteSpace(child.data).length
+      else if (isElement(child)) length += lengths.get(child) ?? 0
+    }
+    lengths.set(element, length)
+  }
+  return lengths
+}
+
+/**
+ * Whether an element holds the page's own content rather than an item of a
+ * listing: an `<h1>`, the page's main heading, or a main region. A layout
+ * that puts the article beside its other parts in alike blocks holds the
+ * article's heading in its block.
+ */
+const holdsPageHeading = (element: Element): boolean =>
+  [element, ...element.querySelectorAll("*")].some((part) => part.localName === "h1" || isMainRegion(part))
+
+/**
+ * The listings of the page (`listingsOf`), as it shows them, but those in
+ * its frame, footer, dialogs or outside the main regions it marks, as
+ * `markParts` marked them: a menu is a list of links too, and no listing a
+ * reader came to the page for. An item that holds the page's own content
+ * (`holdsPageHeading`) is none of a listing's items.
+ */
+const listingsIn = (document: Document): ReadonlyArray<Listing> => {
+  const body = document.querySelector("body") ?? document.documentElement
+  const lengths = shownLengthsOf(body)
+  const elements = [...body.querySelectorAll("*")].filter((element) =>
+    (lengths.get(element) ?? 0) > 0 &&
+    element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
+    !hasAncestor(element, isDialog)
+  )
+  return listingsOf(elements, (element) => lengths.get(element) ?? 0).map((listing) => ({
+    ...listing,
+    items: listing.items.filter((item) => !holdsPageHeading(item))
+  }))
+}
+
+/**
+ * A copy of each listing's container, as the page shows it before
+ * Readability rearranges it: the outermost containers are copied, each once,
+ * and a listing inside one is found in that copy by its path (`pathTo`), so
+ * that no part of the page is copied twice.
+ */
+const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing, () => Element | undefined> => {
+  const containers: ReadonlySet<Element> = new Set(listings.map((listing) => listing.container))
+  const outermostOf = (container: Element): Element => {
+    let outermost = container
+    for (let node = container.parentElement; node !== null; node = node.parentElement) {
+      if (containers.has(node)) outermost = node
+    }
+    return outermost
+  }
+  const copies = new Map<Element, Element>()
+  return new Map(listings.map((listing) => {
+    const outermost = outermostOf(listing.container)
+    let copy = copies.get(outermost)
+    if (copy === undefined) {
+      const cloned = outermost.cloneNode(true)
+      if (!isElement(cloned)) return [listing, () => undefined] as const
+      copy = cloned
+      copies.set(outermost, copy)
+    }
+    const top = copy
+    const path = pathTo(outermost, listing.container)
+    return [listing, () => elementAt(top, path)] as const
+  }))
+}
+
+/**
+ * `element` inside a `<div>`, as Readability returns its pick, since
+ * Markdown is written from what the main content holds, not the element
+ * itself; a row group, as a board's rows of threads are held in, goes in a
+ * `<table>` there first, where a parser puts every row group.
+ */
+const wrapped = (element: Element): Element => {
+  const document = element.ownerDocument
+  const wrapper = document.createElement("div")
+  if (tablePartParents.get(element.localName)?.has("table") === true) {
+    const table = document.createElement("table")
+    table.append(element)
+    wrapper.append(table)
+  } else {
+    wrapper.append(element)
+  }
+  return wrapper
+}
+
+/** Whether shares say a main content is not the page's: mostly a dialog's, its footer's, its frame's or outside its main regions. */
+const isMostlyAside = (shares: Shares): boolean =>
+  shares.mostlyDialog || shares.mostlyFooter || shares.mostlyFrame || shares.mostlyOutsideMain
+
+/**
+ * The main content to take, given Readability's pick, `picked`, from a page
+ * whose `listings` were marked (`markItems`) and copied (`copiesOf`), and
+ * where its text came from (`sharesOf`): the listing, when the pick is one of
+ * its items (`listingPickedFrom`), as a feed's longest post is, and when
+ * the listing is not mostly what the page shows around its content
+ * (`isMostlyAside`); otherwise the pick. A reader who asks for a listing's
+ * page wants its items, not the one Readability scored highest. The listing
+ * is its copy, with what a reader does not see left out, as Readability
+ * leaves it out, and what a `<noscript>` holds removed where scripts ran and
+ * unwrapped where they did not.
+ */
+const listedOrPicked = (
+  picked: Element,
+  listings: ReadonlyArray<Listing>,
+  copies: ReadonlyMap<Listing, () => Element | undefined>,
+  scriptsRan: boolean
+): { readonly content: Element; readonly shares: Shares } => {
+  const found = listingPickedFrom(picked, listings)
+  unmarkItems(picked)
+  const pickedShares = sharesOf(picked)
+  if (found === undefined) return { content: picked, shares: pickedShares }
+  const copy = copies.get(found.listing)?.()
+  if (copy === undefined) return { content: picked, shares: pickedShares }
+  const listed = wrapped(copy)
+  unmarkItems(listed)
+  for (const part of [...listed.querySelectorAll("*")]) {
+    if (isUnseen(part)) part.remove()
+  }
+  for (const noscript of [...listed.querySelectorAll("noscript")]) {
+    if (scriptsRan) noscript.remove()
+    else replaceWithAll(noscript, childrenOf(noscript))
+  }
+  const listedShares = sharesOf(listed)
+  return isMostlyAside(listedShares)
+    ? { content: picked, shares: pickedShares }
+    : { content: listed, shares: listedShares }
+}
+
+/**
  * Finds a page's main content with Readability, or returns undefined when it
  * finds none. Readability rearranges the document it reads, so `document`
  * must be a copy of the cleaned page, taken while it still has `<noscript>`,
@@ -835,10 +982,14 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
+  const listings = listingsIn(document)
+  markItems(listings)
+  const listingCopies = copiesOf(listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
-  const content = article?.content
-  if (content === null || content === undefined || !isElement(content)) return undefined
-  const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = sharesOf(content)
+  const picked = article?.content
+  if (picked === null || picked === undefined || !isElement(picked)) return undefined
+  const { content, shares } = listedOrPicked(picked, listings, listingCopies, options.scriptsRan)
+  const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)

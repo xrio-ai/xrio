@@ -851,6 +851,55 @@ describe("Content.render, how deep a page is searched for its main content", () 
     }))
 })
 
+describe("Content.render, a listing's page", () => {
+  it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.listingWithLongItem(shape), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          const { markdown = "", text = "" } = rendered.value
+          assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
+          Pages.listedTitles.forEach((title, index) => {
+            assert.include(markdown, `](https://example.com/items/${index})`, label)
+            assert.include(text, title, label)
+          })
+          for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
+            assert.include(text, shown, label)
+          }
+          assert.notInclude(text, "Copyright Tidepools", label)
+        }
+      }
+    }))
+
+  it.effect("keeps an article that holds lists of links, its steps and its further reading among them", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.howToWithLinkedSteps, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        const { text = "" } = rendered.value
+        for (const shown of ["A tide gauge is simple to read", "Read the staff", "Keep the log dry", "Datums"]) {
+          assert.include(text, shown, mode)
+        }
+        assert.notInclude(text, "Copyright Coastal Notes", mode)
+      }
+    }))
+
+  it.effect("keeps an article that holds the page's heading in one of the alike blocks the page is laid out in", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleAmongAlikeBlocks, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        const { text = "" } = rendered.value
+        assert.include(text, "Local geography shapes every tide.", mode)
+        assert.notInclude(text, "A story about the coast", mode)
+      }
+    }))
+})
+
 describe("Content.render, a main content that is not what the page shows", () => {
   it.effect("gives the whole page when Readability's pick is a sliver of it, as tooLittle", () =>
     Effect.gen(function*() {

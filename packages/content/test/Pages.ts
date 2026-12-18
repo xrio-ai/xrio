@@ -1024,3 +1024,125 @@ export const articleWithBasketDrawer = shopPage(
         .repeat(12)
     }</article>`
 )
+
+/** The titles of the items each listing below lists, the long one first. */
+export const listedTitles = [
+  "A month of tide readings from the north jetty",
+  "Which gauge for a small harbor?",
+  "Moorings lost in the November storm",
+  "Kelp counts are up this year",
+  "Ferry timetable changes in spring",
+  "Selling a used sounding line"
+]
+
+/**
+ * The shape of a listing, as sites build theirs: the element that holds the
+ * items and the element of each item, with its class.
+ */
+export interface ListingShape {
+  readonly name: string
+  readonly open: string
+  readonly close: string
+  readonly item: string
+  readonly itemClass: string
+  /** What goes between two items, as the rule a feed draws between its posts. */
+  readonly between: string
+}
+
+export const listingShapes: ReadonlyArray<ListingShape> = [
+  // A feed of posts, each an article, with a rule between them.
+  { name: "feed", open: `<div class="feed">`, close: "</div>", item: "article", itemClass: "post", between: "<hr>" },
+  // A forum board's threads, as rows of a table.
+  {
+    name: "board",
+    open: `<table class="topics"><tbody>`,
+    close: "</tbody></table>",
+    item: "tr",
+    itemClass: "topic",
+    between: ""
+  },
+  // A site's search results, as an ordered list.
+  { name: "search", open: `<ol class="results">`, close: "</ol>", item: "li", itemClass: "result", between: "" },
+  // A store's grid of products.
+  { name: "grid", open: `<ul class="grid">`, close: "</ul>", item: "li", itemClass: "card", between: "" }
+]
+
+const listedItem = (shape: ListingShape, title: string, index: number, body: string) => {
+  const inner = `<a href="/items/${index}"><h3>${title}</h3></a><span>by harbor_${index}, ${index + 2} hours ago</span>${body}`
+  const cell = shape.item === "tr" ? `<td>${inner}</td><td>${index * 3} replies</td>` : inner
+  return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
+}
+
+/**
+ * A listing page of `shape`, as a subreddit, a forum board, a search or a
+ * store shows one: a header with the page's heading, then the listing, whose
+ * first item shows several paragraphs of its text and the others a line,
+ * which Readability takes for the page's main content, and a footer.
+ */
+export const listingWithLongItem = (shape: ListingShape) =>
+  `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
+<div class="page">${shape.open}
+${
+    listedTitles.map((title, index) =>
+      listedItem(
+        shape,
+        title,
+        index,
+        index === 0
+          ? [
+            paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
+            paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
+            paragraph("Wind from the west, held for two days or more, raised every reading I took."),
+            paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
+          ].join("")
+          : `<p>A short note on ${title.toLowerCase()}.</p>`
+      )
+    ).join(shape.between)
+  }
+${shape.close}</div>
+<footer>Copyright Tidepools. <a href="/about">About</a></footer>
+</body></html>`
+
+/**
+ * An article that holds lists of links of its own: the steps of a how-to,
+ * each a link with a line of text, and a list of further reading after it.
+ */
+export const howToWithLinkedSteps = `<!DOCTYPE html><html><head><title>Reading a tide gauge</title></head><body>
+<nav><a href="/">Home</a> <a href="/guides">Guides</a></nav>
+<article><h1>Reading a tide gauge</h1>
+${paragraph("A tide gauge is simple to read once you know where to look.")}
+<ol class="steps">${
+  ["Find the datum", "Note the time", "Read the staff", "Correct for waves", "Log the reading"].map((step, index) =>
+    `<li class="step"><a href="/steps/${index}">${step}</a>: one step of the reading, done in order.</li>`
+  ).join("")
+}</ol>
+${paragraph("Keep the log dry, and keep it in one place.")}
+<h2>Further reading</h2>
+<ul class="links">${
+  ["Tides", "Datums", "Gauges", "Logs", "Waves"].map((name) => `<li class="link"><a href="/${name}">${name}</a></li>`)
+    .join("")
+}</ul>
+</article>
+<footer>Copyright Coastal Notes.</footer>
+</body></html>`
+
+/**
+ * An article laid out beside the page's other parts in alike blocks, as some
+ * sites build every page: its block holds the page's heading, and each other
+ * block a list of stories elsewhere on the site.
+ */
+export const articleAmongAlikeBlocks = `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
+<div class="layout">
+<div class="block lead"><h1>How tides work</h1>${paragraph("The Moon pulls on the oceans.")}${
+  paragraph("The Sun pulls too, about half as strongly.")
+}${paragraph("Local geography shapes every tide.")}<p>See <a href="/moon">the Moon</a>.</p></div>
+${
+  ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
+    `<div class="block"><h2>${name}</h2><ul>${
+      [1, 2, 3].map((index) => `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`)
+        .join("")
+    }</ul></div>`
+  ).join("\n")
+}
+</div></body></html>`
