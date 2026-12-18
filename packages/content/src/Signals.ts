@@ -575,8 +575,9 @@ export const captchaSelector = `:is(${namedForACaptcha}, :is([id], [class], [nam
  * The elements named for a CAPTCHA whose drawn sizes a page's Verdict reads,
  * as a CSS selector: those `captchaSelector` matches outside the page's forms,
  * but for an element it matches by its address alone, which counts only as a
- * frame, or as a picture whose parent also holds a text field, directly or
- * in a label, as a picture of letters to type is shown.
+ * frame, or as a picture whose parent also holds a text field anywhere
+ * inside it, in a label or a form among them, as a picture of letters to
+ * type is shown.
  *
  * A CAPTCHA in a form is the form's own, a checkbox or a picture to read, and
  * the element named for it is often a wrapper as wide as the form, so its
