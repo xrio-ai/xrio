@@ -1088,8 +1088,13 @@ export interface ListingOptions {
    * a styled `<div>`, or written in the link itself, before the card's blocks.
    */
   readonly cardLink?: "heading" | "div" | "text"
-  /** What a card that is one link shows before its title: a badge naming its section, or its byline. */
-  readonly beforeTitle?: "badge" | "byline" | undefined
+  /**
+   * What a card that is one link shows before its title: a badge naming its
+   * section, its byline, or a byline longer than its title.
+   */
+  readonly beforeTitle?: "badge" | "byline" | "longByline" | undefined
+  /** Each item's text but the first's a preview in a `<div class="summary">`, longer than its title, not a paragraph. */
+  readonly summaries?: boolean
   /** The advertisement among the items as a card that is one link on its own, with no element around it. */
   readonly bareAdvert?: boolean
   /** The items as the body's own children, with no element around them. */
@@ -1102,6 +1107,8 @@ export interface ListingOptions {
    * role, `complementary`.
    */
   readonly recommended?: "aside" | "section" | "complementary"
+  /** A box of recommended posts between the second item and the third, a `<div>` whose role is `complementary`. */
+  readonly recommendedBetween?: boolean
   /**
    * The first item's text a paragraph shorter, too short to be taken for the
    * page's main content, beside a directory of the site's departments that
@@ -1115,9 +1122,11 @@ export interface ListingOptions {
  * in blocks of its own, nested as a feed's post body is, and on the last, a
  * closed `<details>` of shipping notes written straight after its summary.
  * The first item's picture is loaded lazily from its `data-original`, and
- * its text ends in a tracking pixel in `<noscript>`; the second item's
- * picture is loaded lazily from its `data-src`, and the fourth's has its
- * real picture in `<noscript>`. With `cardLink`, one link wraps the title,
+ * its text ends in a tracking pixel in `<noscript>`, and a figure loaded
+ * lazily from its own `data-src`; the second item's picture is loaded lazily
+ * from its `data-src`, the third's is a thumbnail in a figure that links to
+ * the picture at full size, and the fourth's has its real picture in
+ * `<noscript>`. With `cardLink`, one link wraps the title,
  * byline and text, as a clickable card does, with `beforeTitle` before the
  * title.
  */
@@ -1127,18 +1136,25 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     ? `<img class="lazy" src="/images/blank.gif" data-original="/images/harbor.jpg" alt="The harbor at noon">`
     : index === 1
     ? `<img src="/images/blank.gif" data-src="/images/tides.jpg" class="lazy" alt="Tides at dawn">`
+    : index === 2
+    ? `<a href="/images/full/moorings.jpg"><figure><img src="/images/moorings.jpg" alt="Moorings after the storm"></figure></a>`
     : index === 3
     ? `<img src="/images/blank.gif" class="lazy" alt=""><noscript><img src="/images/kelp.jpg" alt="Kelp at low tide"></noscript>`
     : ""
   const details = index === listedTitles.length - 1
     ? "<details><summary>Shipping</summary>Folded shipping notes for the sounding line.</details>"
     : ""
-  const pixel = index === 0 ? `<noscript><img src="/images/pixel.gif" width="1" height="1" alt=""></noscript>` : ""
+  const pixel = index === 0
+    ? `<noscript><img src="/images/pixel.gif" width="1" height="1" alt=""></noscript>` +
+      `<figure data-src="/images/sounding.jpg"><figcaption>A sounding line</figcaption></figure>`
+    : ""
   const byline = `<span>by harbor_${index}, ${index + 2} hours ago</span>`
   // As deep as a feed's post body sits, past the ancestors Readability credits a paragraph's score to.
-  const text = `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
-    listedText(title, index, options.shortPickBesideDirectory === true)
-  }</div></div></div></div>${pixel}`
+  const text = options.summaries === true && index > 0
+    ? `<div class="summary">${listedText(title, index, false).replace(/<\/?p>/g, "")}</div>`
+    : `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
+      listedText(title, index, options.shortPickBesideDirectory === true)
+    }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     return `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
   }
@@ -1147,8 +1163,15 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     : cardLink === "div"
     ? `<div class="title">${title}</div>`
     : title
-  const before = beforeTitle === "badge" ? "<span>Local News</span>" : beforeTitle === "byline" ? byline : ""
-  const after = beforeTitle === "byline" ? "" : byline
+  const longByline = "<span>By Eleanor Morgan, coastal affairs correspondent for the harbor</span>"
+  const before = beforeTitle === "badge"
+    ? "<span>Local News</span>"
+    : beforeTitle === "byline"
+    ? byline
+    : beforeTitle === "longByline"
+    ? longByline
+    : ""
+  const after = beforeTitle === "byline" || beforeTitle === "longByline" ? "" : byline
   return `<a href="/items/${index}">${before}${heading}${after}${text}</a>${picture}${details}`
 }
 
@@ -1203,8 +1226,12 @@ export const recommendedTitles = ["Recommended: rock pools of the north shore", 
  */
 export const listingWithLongItem = (shape: ListingShape, options: ListingOptions = {}) => {
   const extras = listingExtras(shape, options.bareAdvert === true)
+  const between = options.recommendedBetween === true
+    ? `<div role="complementary" aria-label="Recommended"><h2>Recommended posts</h2><p><a href="/recommended/0">` +
+      `${recommendedTitles[0]}</a> A short preview of the rock pools along the north shore.</p></div>`
+    : ""
   const drawn = listedTitles.map((title, index) =>
-    `${index === 2 ? extras.advert : ""}${listedItem(shape, title, index, options)}`
+    `${index === 2 ? `${between}${extras.advert}` : ""}${listedItem(shape, title, index, options)}`
   )
   const items = options.split === true
     ? `<div class="batch">${drawn.slice(0, 3).join(shape.between)}</div><div class="batch">${

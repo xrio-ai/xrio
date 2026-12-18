@@ -876,6 +876,9 @@ const assertListed = (rendered: { readonly markdown?: string; readonly text?: st
   assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
   assert.notInclude(markdown, "blank.gif", label)
   assert.notInclude(markdown, "pixel.gif", label)
+  // The picture a figure loads lazily from its own attribute, and the full-size picture a thumbnail links to.
+  assert.include(markdown, "(https://example.com/images/sounding.jpg)", label)
+  assert.include(markdown, "](https://example.com/images/full/moorings.jpg)", label)
   // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
   for (const left of ["Copyright Tidepools", "Popular", "Sort by", "Buy a boat today", "Folded shipping notes"]) {
     assert.notInclude(text, left, label)
@@ -903,16 +906,20 @@ describe("Content.render, a listing's page", () => {
         for (const mode of ["http", "headless"] as const) {
           const label = `${shape.name} in ${mode}`
           for (
-            const [cardLink, beforeTitle] of [
-              ["heading", undefined],
-              ["div", undefined],
-              ["div", "badge"],
-              ["div", "byline"],
-              ["text", undefined]
+            const [cardLink, beforeTitle, summaries] of [
+              ["heading", undefined, false],
+              ["div", undefined, false],
+              ["div", "badge", false],
+              ["div", "byline", false],
+              ["div", "longByline", false],
+              ["div", undefined, true],
+              ["text", undefined, false]
             ] as const
           ) {
-            const about = `${label}, title in ${cardLink}${beforeTitle === undefined ? "" : ` after a ${beforeTitle}`}`
-            const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink, beforeTitle }), [
+            const about = `${label}, title in ${cardLink}${beforeTitle === undefined ? "" : ` after a ${beforeTitle}`}${
+              summaries ? ", with summaries" : ""
+            }`
+            const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink, beforeTitle, summaries }), [
               "markdown",
               "text"
             ], { mode })
@@ -949,10 +956,11 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("leaves out items of the listing's template in a box of their own beside it", () =>
     Effect.gen(function*() {
-      for (const box of ["aside", "section", "complementary"] as const) {
+      for (const box of ["aside", "section", "complementary", "between"] as const) {
         for (const mode of ["http", "headless"] as const) {
           const label = `${box} in ${mode}`
-          const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, { recommended: box }), [
+          const options = box === "between" ? { recommendedBetween: true } : { recommended: box }
+          const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, options), [
             "markdown",
             "text"
           ], { mode })

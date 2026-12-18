@@ -122,10 +122,21 @@ const holderOf = (elements: ReadonlyArray<Element>): Element | undefined => {
 const sectioningNames: ReadonlySet<string> = new Set(["aside", "main", "nav", "section"])
 const sectioningRoles: ReadonlySet<string> = new Set(["complementary", "main", "navigation", "region"])
 
+/** The roles an element names, in lower case. */
+const rolesOf = (element: Element): ReadonlyArray<string> =>
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).filter((role) => role !== "")
+
 /** Whether an element is a section of the page's own: a sectioning element, or one whose role is a landmark's of them. */
 const isSection = (element: Element): boolean =>
-  sectioningNames.has(element.localName) ||
-  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => sectioningRoles.has(role))
+  sectioningNames.has(element.localName) || rolesOf(element).some((role) => sectioningRoles.has(role))
+
+/**
+ * Whether an element is a part of the page beside its content, by its tag or
+ * its role: an `<aside>`, as a box of recommendations, or a `<nav>`.
+ */
+const isBesideContent = (element: Element): boolean =>
+  element.localName === "aside" || element.localName === "nav" ||
+  rolesOf(element).some((role) => role === "complementary" || role === "navigation")
 
 /** The innermost section (`isSection`) that holds `element`, or the page's root. */
 const sectionAround = (element: Element): Element => {
@@ -422,7 +433,9 @@ const holdsContentBlock = (element: Element): boolean => {
  * them is content (`holdsContentBlock`), as a section's heading, a
  * listing's description or the paragraphs and code a long document keeps
  * between its sections: what else the container holds, as an advertisement
- * among a feed's posts or a sort menu above them, is no item of the listing.
+ * among a feed's posts or a sort menu above them, is no item of the listing,
+ * and neither is a part beside the page's content (`isBesideContent`), as a
+ * box of recommended posts between them, whatever it holds.
  */
 export const pruneToItems = (copy: ListingCopy): void => {
   const holding = new Set<Element>()
@@ -438,7 +451,7 @@ export const pruneToItems = (copy: ListingCopy): void => {
       if (isElement(child)) {
         if (copy.items.has(child)) continue
         if (holding.has(child)) pending.push(child)
-        else if (!holdsContentBlock(child)) child.remove()
+        else if (isBesideContent(child) || !holdsContentBlock(child)) child.remove()
       } else if (!isText(child) || child.data.trim() !== "") {
         element.removeChild(child)
       }
@@ -468,13 +481,18 @@ const blockSelector = [...blockNames].join(", ")
 /** Whether an element is a block that holds prose, as a paragraph or a list: any of `blockNames` but a `<div>`. */
 const isProseBlock = (element: Element): boolean => element.localName !== "div" && blockNames.has(element.localName)
 
+// A class that names the part of a card it is on as the card's title.
+const titleClass = /title|headline/i
+
 /**
- * The part of a card's link that is its title: its first heading, or else
- * its longest part that shows text, holds no block and sits in no block of
+ * The part of a card's link that is its title: its first heading; or else,
+ * among its parts that show text, hold no block and sit in no block of
  * prose, a `<div>` aside, as a title a page styles in a `<span>` or a
- * `<div>`, longer than the badge or byline a card can show before it.
- * Text written in the link itself, as a title can be, is a part of its own
- * in a `<span>`. Undefined when it has none.
+ * `<div>`, the first whose class names a title (`titleClass`), and the
+ * first of them all when none does. A badge, a byline or a preview in such
+ * a part, before the title or longer than it, is no title. Text written in
+ * the link itself, as a title can be, is a part of its own in a `<span>`.
+ * Undefined when it has none.
  */
 const titleOf = (link: Element): Element | undefined => {
   for (const node of childrenOf(link)) {
@@ -486,24 +504,18 @@ const titleOf = (link: Element): Element | undefined => {
   const parts = [...link.querySelectorAll("*")]
   const heading = parts.find((part) => headingNames.has(part.localName))
   if (heading !== undefined) return heading
-  let title: Element | undefined
-  let titleLength = 0
-  for (const part of parts) {
-    const length = textLengthOf(part)
-    if (length <= titleLength || isProseBlock(part) || part.querySelector(blockSelector) !== null) continue
-    let inProse = false
+  const textParts = parts.filter((part) => {
+    if (textLengthOf(part) === 0 || isProseBlock(part) || part.querySelector(blockSelector) !== null) return false
     for (let node = part.parentElement; node !== null && node !== link; node = node.parentElement) {
-      if (isProseBlock(node)) inProse = true
+      if (isProseBlock(node)) return false
     }
-    if (inProse) continue
-    title = part
-    titleLength = length
-  }
-  return title
+    return true
+  })
+  return textParts.find((part) => titleClass.test(part.getAttribute("class") ?? "")) ?? textParts[0]
 }
 
 /**
- * Turns each link under `root` that holds blocks, as one that wraps a whole
+ * Turns each link under `root` that holds blocks and shows text, as one that wraps a whole
  * card, its title, byline and preview, into what it holds, with the link
  * kept on the text of its title (`titleOf`): a reader gets the item's title
  * as its link and its preview as text, rather than the whole card as one
@@ -511,7 +523,8 @@ const titleOf = (link: Element): Element | undefined => {
  */
 export const unwrapCardLinks = (root: Element): void => {
   for (const link of root.querySelectorAll("a[href]")) {
-    if (link.querySelector(blockSelector) === null) continue
+    // A link that shows no text, as one around a picture's figure, is the picture's, not a card's.
+    if (link.querySelector(blockSelector) === null || textLengthOf(link) === 0) continue
     const title = titleOf(link)
     if (title !== undefined) {
       const titleLink = link.ownerDocument.createElement("a")

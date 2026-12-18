@@ -944,10 +944,12 @@ const lazySource = /^\s*\S+\.(jpg|jpeg|png|webp)\S*\s*$/
  * whose class names it lazy, takes the address in any other attribute that
  * holds one, as `data-src` or `data-original`, as its `src`, or its
  * `srcset` for a list of them, since the page shows a placeholder until a
- * script swaps it. A placeholder's address is kept as `data-placeholder-src`.
+ * script swaps it; a `<figure>` that holds no image and has such an address
+ * gets an image of it. A placeholder's address is kept as
+ * `data-placeholder-src`.
  */
 const loadLazyImages = (root: Element): void => {
-  for (const image of root.querySelectorAll("img, picture")) {
+  for (const image of root.querySelectorAll("img, picture, figure")) {
     const placeholder = image.getAttribute("src") ?? ""
     const ownSet = image.getAttribute("srcset") ?? ""
     const lazy = (image.getAttribute("class") ?? "").toLowerCase().includes("lazy")
@@ -958,6 +960,13 @@ const loadLazyImages = (root: Element): void => {
       if (name === "src" || name === "srcset" || name === "alt") continue
       const copyTo = lazySourceSet.test(value) ? "srcset" : lazySource.test(value) ? "src" : undefined
       if (copyTo === undefined) continue
+      if (image.localName === "figure") {
+        if (image.querySelector("img, picture") !== null) continue
+        const made = image.ownerDocument.createElement("img")
+        made.setAttribute(copyTo, value)
+        image.append(made)
+        continue
+      }
       if (copyTo === "src" && placeholder !== "" && placeholder !== value) {
         image.setAttribute("data-placeholder-src", placeholder)
       }
