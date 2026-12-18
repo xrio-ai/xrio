@@ -972,7 +972,12 @@ describe("Content.render, a main content that is not what the page shows", () =>
 
   it.effect("keeps a menu as the main content of a page that hides the rest, beside a button's label or a heading that repeats the title", () =>
     Effect.gen(function*() {
-      for (const [page, about] of [[Pages.profileWithMenuButton, "button"], [Pages.profileUnderItsName, "heading"]]) {
+      for (
+        const [page, about] of [[Pages.profileWithMenuButton, "button"], [
+          Pages.profileUnderItsName,
+          "heading"
+        ]] as const
+      ) {
         for (const mode of ["http", "headless"] as const) {
           const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
           assert.deepStrictEqual(rendered.outcomes, ["found"], `${about} ${mode}`)
