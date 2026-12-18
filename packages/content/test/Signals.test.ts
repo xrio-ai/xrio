@@ -836,7 +836,10 @@ describe("Content.inspect", () => {
           request,
           // In blocks of its own, one of which Readability can pick, leaving out the `<details>` around it.
           `<div>${request}<p>Your order number is on the receipt.</p></div>`,
-          `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>`
+          `<div class="answer"><div>${request}<p>You will be taken to a secure payment page.</p></div></div>`,
+          // Its text alone in a `<div>`, which Readability puts in a new paragraph of its own.
+          "<div>Click the button below to continue.</div><div><p>Your order number is on the receipt.</p>" +
+          "<p>Enter your billing address, then check the total.</p></div>"
         ]
       ) {
         for (const mode of ["headless", "http"] as const) {
