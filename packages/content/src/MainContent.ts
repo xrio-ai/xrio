@@ -150,7 +150,7 @@ const isFolded = (node: Node): boolean => {
 export const removeFolded = (document: Document): void => {
   for (const details of document.querySelectorAll("details:not([open])")) {
     for (const child of childrenOf(details)) {
-      if (isFolded(child)) child.remove()
+      if (isFolded(child)) details.removeChild(child)
     }
   }
 }
