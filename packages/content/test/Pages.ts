@@ -293,6 +293,308 @@ export const storeFrontUnderBareDialogShownByLaterStyle = storeFrontUnderBareDia
   `<div style="display:none;display:flex" role=" Dialog "`
 )
 
+const profileMenu = [
+  "Home",
+  "Search",
+  "Activity",
+  "Saved",
+  "Lists",
+  "Messages",
+  "Events",
+  "Groups",
+  "Settings",
+  "Help",
+  "Profile",
+  "More"
+]
+
+const profilePosts = [
+  "Set up the small refractor on the ridge tonight, and the rings stayed sharp until the clouds came in at two.",
+  "The club's spring star party moves to the lake field this year, with parking by the old boathouse gate.",
+  "Three hours on one faint galaxy, and the stacked frames finally show its dust lanes. Worth every cold minute.",
+  "New eyepiece case finished: walnut sides, foam cut by hand, and room left over for the red flashlight.",
+  "Reminder that the library lends two telescopes to card holders, each with a printed guide to the season.",
+  "Caught the space station crossing the full disc of the moon, a dark dot gone in less than a second."
+]
+
+/**
+ * A profile page: a menu longer than the dialog below, then the profile and its posts, each post's reply
+ * button labeled by an icon's text the page marks `aria-hidden="true"`.
+ * With `signUp`, a modal sign-up dialog, `aria-modal="true"`, is shown over
+ * it, and the page marks everything behind the dialog `aria-hidden="true"`,
+ * as a page hides its background from screen readers while a modal is open,
+ * though a reader still sees it behind the dialog. Without, the same profile
+ * stays `aria-hidden="true"`, as text a page keeps from being read.
+ */
+export const profileBehindSignUp = (signUp: boolean) =>
+  `<!DOCTYPE html><html><head><title>Mara Quill</title></head><body>
+<nav>${profileMenu.map((item) => `<a href="/${item.toLowerCase()}">${item}</a>`).join(" ")}</nav>
+<div aria-hidden="true"><main><h1>Mara Quill</h1><p>Amateur astronomer, eyepiece maker, club secretary.</p>
+${
+    profilePosts.map((post) =>
+      `<article><p>${post}</p><button><span aria-hidden="true">Reply icon</span> Reply</button></article>`
+    ).join("\n")
+  }
+</main></div>
+${
+    signUp
+      ? `<div role="dialog" aria-modal="true"><h2>Say more on Starboard</h2>
+<p>Join to share what you see, follow the people you know and more.</p><button>Sign up</button></div>`
+      : ""
+  }
+</body></html>`
+
+/**
+ * The profile with its sign-up dialog inside a closed `<details>`, which
+ * folds it out of view, so no dialog is shown over the profile.
+ */
+export const profileBehindFoldedSignUp = profileBehindSignUp(true)
+  .replace(`<div role="dialog"`, `<details><summary>Help</summary><div role="dialog"`)
+  .replace("<button>Sign up</button></div>", "<button>Sign up</button></div></details>")
+
+/**
+ * An article a reader sees whole, with a modal sign-up dialog,
+ * `aria-modal="true"`, shown beside it, while the article marks out of view
+ * an icon's label and a gallery's slide, each `aria-hidden="true"`, as it
+ * would with no dialog.
+ */
+export const articleBesideSignUp = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Field notes from the lake</h1>
+<p><span aria-hidden="true">Share icon</span> Share these notes</p>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<p>Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.</p>
+<figure><figcaption>Slide one: the north bay in April</figcaption></figure>
+<figure aria-hidden="true"><figcaption>Slide two: the boathouse at dusk</figcaption></figure>
+<p>On the last morning a heron stood in the shallows for an hour, taking one small fish after another.</p>
+<p>Water samples from the inlet show the same clear readings as last year, well within the usual range.</p>
+</article>
+<div role="dialog" aria-modal="true"><h2>Join the lake club</h2><p>Sign up for the newsletter.</p></div>
+</body></html>`
+
+/**
+ * An article that holds a modal sign-up `<dialog>`, open, with
+ * `aria-modal="true"`, among its paragraphs, as a page may place one where a
+ * script shows it.
+ */
+export const articleHoldingNativeModal = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Field notes from the lake</h1>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<p>Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.</p>
+<dialog open aria-modal="true"><p>Join the lake club for the newsletter.</p></dialog>
+<p>On the last morning a heron stood in the shallows for an hour, taking one small fish after another.</p>
+<p>Water samples from the inlet show the same clear readings as last year, well within the usual range.</p>
+</article>
+</body></html>`
+
+/**
+ * The profile behind its sign-up dialog, beside a longer copy of the posts
+ * for small screens that the page also marks `aria-hidden="true"` and hides
+ * with an inline style, as a layout for another screen width is kept.
+ */
+export const profileBehindSignUpBesideHiddenLayout = profileBehindSignUp(true).replace(
+  "</body>",
+  `<div aria-hidden="true" style="display: none">${
+    [...profilePosts, ...profilePosts].map((post) => `<p>${post}</p>`).join("")
+  }</div></body>`
+)
+
+const longPrompt = [
+  "We use cookies and similar technologies to keep you signed in, to remember your settings, and to measure use.",
+  "Our partners use them to show you offers on other sites, based on the pages you read and the people you follow.",
+  "You can accept them all, refuse those that are not needed, or choose them one by one in the settings below.",
+  "Whatever you choose, you can change it at any time from the privacy page linked at the foot of every page."
+]
+
+/**
+ * The profile behind a modal consent prompt, `aria-modal="true"`, longer
+ * than the profile itself, instead of the sign-up dialog.
+ */
+export const profileBehindLongPrompt = profileBehindSignUp(false).replace(
+  "</body>",
+  `<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${
+    [...longPrompt, ...longPrompt].map((sentence) => `<p>${sentence}</p>`).join("\n")
+  }<button>Accept all</button></div></body>`
+)
+
+/**
+ * The profile behind a modal consent notice, `aria-modal="true"`, several
+ * times as long as the profile, which is the whole of the page's content.
+ */
+export const profileBehindLongNotice = profileBehindSignUp(false).replace(
+  "</body>",
+  `<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${Array.from({ length: 8 }, () => longPrompt).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<button>Accept all</button></div></body>`
+)
+
+/**
+ * An article a reader sees whole, beside a modal sign-up dialog, that keeps
+ * an inactive gallery slide marked `aria-hidden="true"` whose caption is
+ * longer than the article's own text.
+ */
+export const articleWithLongSlideBesideSignUp = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Field notes from the lake</h1>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<figure><figcaption>Slide one: the north bay in April</figcaption></figure>
+<figure aria-hidden="true"><figcaption>${
+  longPrompt.join(" ").replaceAll("cookies", "photos")
+} Slide two: the boathouse at dusk.</figcaption></figure>
+</article>
+<div role="dialog" aria-modal="true"><h2>Join the lake club</h2><p>Sign up for the newsletter.</p></div>
+</body></html>`
+
+/** The article that holds a modal dialog among its paragraphs, the dialog having the `alertdialog` role. */
+export const articleHoldingAlertDialog = articleHoldingNativeModal
+  .replace(`<dialog open aria-modal="true">`, `<div role="alertdialog" aria-modal="true">`)
+  .replace("</dialog>", "</div>")
+
+const shopShelves = [
+  [
+    "Kitchen",
+    "Cast iron skillet, ten inch",
+    "Walnut cutting board",
+    "Enamel kettle in sage",
+    "Linen tea towels, set of three",
+    "Stoneware mixing bowls",
+    "Copper measuring cups",
+    "Olive wood spoons, pair"
+  ],
+  [
+    "Garden",
+    "Galvanized watering can",
+    "Cedar raised bed kit",
+    "Pruning shears with holster",
+    "Seed starting trays, set of six",
+    "Canvas kneeling pad",
+    "Ash handled hand trowel",
+    "Jute twine on a spool"
+  ],
+  [
+    "Workshop",
+    "Japanese pull saw",
+    "Brass marking gauge",
+    "Block plane, low angle",
+    "Bench hook in maple",
+    "Set of four bench chisels",
+    "Card scraper in a case",
+    "Waxed canvas tool roll"
+  ]
+]
+
+/**
+ * A shop's front page whose three shelves of products are each marked
+ * `aria-hidden="true"` on their own behind a modal sign-up dialog, as a page
+ * hides each part of its background apart. Each shelf shows less text than
+ * the menu, promotion and footer a reader sees beside them, and all three
+ * more.
+ */
+export const shopBehindSignUpInParts = `<!DOCTYPE html><html><head><title>Long Bench</title></head><body>
+<nav><a href="/">Home</a> <a href="/new">New arrivals</a> <a href="/sale">Sale</a> <a href="/help">Help</a></nav>
+<div class="promo"><p>Gift cards, in any amount, are sent the same day, by email, with a note of your own.</p>
+<p>Free shipping on every order over $25, this week only, from any of our stores.</p></div>
+${
+  shopShelves.map(([shelf, ...items]) =>
+    `<section aria-hidden="true"><h2>${shelf}</h2><ul>${
+      items.map((item) => `<li>${item}</li>`).join("")
+    }</ul></section>`
+  ).join("\n")
+}
+<footer><a href="/stores">Find a store</a> <a href="/returns">Returns and exchanges</a> Long Bench, makers' tools and goods</footer>
+<div role="dialog" aria-modal="true"><h2>Join Long Bench</h2><p>Sign up for early sales.</p><button>Sign up</button></div>
+</body></html>`
+
+/** The profile with its background and its sign-up dialog side by side inside the page's `<main>`. */
+export const profileBehindSignUpInMain = profileBehindSignUp(true)
+  .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
+  .replace("</main></div>", "</section></div>")
+  .replace("</body>", "</main></body>")
+
+/**
+ * A page that shows only its menu and a modal `alertdialog`, `aria-modal="true"`, that says the reader's session
+ * has ended, with nothing behind it.
+ */
+export const menuUnderSignInWall = `<!DOCTYPE html><html><head><title>Starboard</title></head><body>
+<nav>${profileMenu.map((item) => `<a href="/${item.toLowerCase()}">${item}</a>`).join(" ")}</nav>
+<div role="alertdialog" aria-modal="true"><h2>Your session has ended</h2>
+<p>Sign in again to keep reading. Your drafts and your saved posts are kept for you until you come back.</p>
+<button>Sign in</button></div>
+</body></html>`
+
+/** The sign-in wall with a prompt shorter than the page's menu: a heading, a sentence and a button. */
+export const menuUnderShortSignInWall = menuUnderSignInWall.replace(
+  /<h2>Your session has ended<\/h2>\n<p>[^<]*<\/p>/,
+  "<h2>Session expired</h2><p>Sign in again to keep reading.</p>"
+)
+
+/** The profile, shown, under the long consent prompt: nothing behind the prompt is marked `aria-hidden="true"`. */
+export const profileUnderLongPrompt = profileBehindLongPrompt.replace(`<div aria-hidden="true"><main>`, "<div><main>")
+
+const lakeNotes = [
+  "The ice went out of the north bay a week early this spring, and the loons came back two days after it.",
+  "Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.",
+  "On the last morning a heron stood in the shallows for an hour, taking one small fish after another.",
+  "Water samples from the inlet show the same clear readings as last year, well within the usual range."
+]
+
+/**
+ * A long article a reader sees whole, under a modal consent notice,
+ * `aria-modal="true"`, longer still, with nothing marked
+ * `aria-hidden="true"` behind it.
+ */
+export const longArticleUnderLongNotice = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/maps">Maps</a></nav>
+<article><h1>Field notes from the lake</h1>
+${Array.from({ length: 7 }, () => lakeNotes).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+</article>
+<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${Array.from({ length: 8 }, () => longPrompt).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<button>Accept all</button></div>
+</body></html>`
+
+// A sign-up dialog shorter than the profile's menu, as the shortest prompts are.
+const shortSignUp = `<div role="dialog" aria-modal="true"><h2>Join Starboard</h2><button>Sign up</button></div>`
+
+/** The profile with its background inside the page's `<main>`, and a short sign-up dialog after `</main>`. */
+export const profileInMainBehindSignUpAfterIt = profileBehindSignUp(false)
+  .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
+  .replace("</main></div>", `</section></div></main>${shortSignUp}`)
+
+/**
+ * The profile behind a short sign-up dialog, with a promotion shown above it
+ * and a footer of many topic links, longer than the profile, shown below it,
+ * so that the menu and the promotion are a quarter of what the page shows
+ * outside the profile.
+ */
+export const profileBehindSignUpWithLongFooter = profileBehindSignUp(false)
+  .replace(
+    `<div aria-hidden="true"><main>`,
+    `<div class="promo"><p>Members get early access to the spring star party tickets, this week only, before they go on sale.</p>
+<p>Bring a red flashlight and a folding chair; the field opens at dusk and the telescopes are set up by nine.</p>
+<p>Parking is by the old boathouse gate, and the shuttle runs from the library every half hour until midnight.</p></div>
+<div aria-hidden="true"><main>`
+  )
+  .replace(
+    "</main></div>",
+    `</main></div><footer>${
+      Array.from({ length: 40 }, (_, index) => `<a href="/topics/${index}">Topic number ${index + 1}</a>`).join(" ")
+    }</footer>${shortSignUp}`
+  )
+
+/**
+ * The store's front page with its product grids and footer marked
+ * `aria-hidden="true"` behind a modal sign-up dialog, `aria-modal="true"`,
+ * as the profile above is. Readability still takes the promotion, a sliver
+ * of what a reader sees.
+ */
+export const storeFrontBehindSignUp = storeFront
+  .replace("<section>", `<div aria-hidden="true"><section>`)
+  .replace(
+    "</body>",
+    `</div><div role="dialog" aria-modal="true"><h2>Join Harbor Goods</h2>
+<p>Sign up for early sales.</p><button>Sign up</button></div></body>`
+  )
+
 /**
  * A short article holding a small dialog whose text is a third of the
  * article's, its parts in headings and a `<span>` straight inside it.

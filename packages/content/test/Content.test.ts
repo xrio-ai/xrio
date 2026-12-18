@@ -1013,6 +1013,251 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads the page behind a modal dialog, though the page marks it aria-hidden, as a reader sees it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUp(true), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Mara Quill", "rings stayed sharp", "dark dot gone in less than a second"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+          // The dialog is not the content, and an icon's label the page hides with or without it stays out.
+          assert.notInclude(rendered.value[format], "Say more on Starboard", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Reply icon", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("counts what a page marks aria-hidden behind a modal dialog in what it shows, reading a sliver whole", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.storeFrontBehindSignUp, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("leaves out what a page marks aria-hidden when no modal dialog is shown over it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUp(false), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("leaves out what a page marks aria-hidden when its modal dialog is folded out of view", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindFoldedSignUp, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps out what a page marks aria-hidden beside a modal dialog when its content is shown", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleBesideSignUp, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "the loons came back", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Share icon", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "boathouse at dusk", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("leaves a modal <dialog> out of the main content, as one with a dialog's role", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleHoldingNativeModal, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "a heron stood in the shallows", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Join the lake club", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads the page behind a modal dialog, though a longer layout it hides is marked aria-hidden too", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUpBesideHiddenLayout, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Mara Quill", `${mode} ${format}`)
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads the page behind a modal dialog whose prompt is longer than the page", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindLongPrompt, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Accept all", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads every part of the page hidden apart behind a modal dialog", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.shopBehindSignUpInParts, ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Cast iron skillet", "Cedar raised bed kit", "Japanese pull saw"]) {
+            assert.include(rendered[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps out an inactive slide inside an article beside a modal dialog, though it is longer than the article", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleWithLongSlideBesideSignUp, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "the loons came back", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "boathouse at dusk", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("leaves a modal alertdialog out of the main content, as one with the dialog role", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleHoldingAlertDialog, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "a heron stood in the shallows", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Join the lake club", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads the page behind a modal dialog that shares the page's main element with it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUpInMain, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page, prompt included, when a modal dialog over nothing but a menu shows more than the pick", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.menuUnderSignInWall, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Sign in again to keep reading", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("takes the page behind a modal dialog whole, though the dialog shows several times its text", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindLongNotice, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Accept all", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page, prompt included, when a sign-in prompt shorter than the menu is over nothing else", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.menuUnderShortSignInWall, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["dialog"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Sign in again to keep reading", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  for (
+    const [name, page, expected] of [
+      ["a profile", Pages.profileUnderLongPrompt, "rings stayed sharp"],
+      ["a long article", Pages.longArticleUnderLongNotice, "a heron stood in the shallows"]
+    ] as const
+  ) {
+    it.effect(`takes ${name} a reader sees whole under a longer modal notice, without the notice`, () =>
+      Effect.gen(function*() {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+            assert.notInclude(rendered.value[format], "Accept all", `${mode} ${format}`)
+          }
+        }
+      }))
+  }
+
+  it.effect("reads the page behind a modal dialog mounted after the page's main element that holds it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileInMainBehindSignUpAfterIt, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("reads the page behind a modal dialog though the footer it shows is longer than it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindSignUpWithLongFooter, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
