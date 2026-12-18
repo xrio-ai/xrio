@@ -315,10 +315,31 @@ const pathTo = (
   return path.toReversed()
 }
 
-/** The element at `path` (`pathTo`) under `root`, or undefined when there is none. */
-const elementAt = (root: Element, path: ReadonlyArray<number>): Element | undefined => {
+/**
+ * Each element's element children, listed once for each element as it is
+ * asked for: linkedom lists them anew on every read, which a walk to each of
+ * a flat directory's thousands of items would repeat for each.
+ */
+const childLists = () => {
+  const lists = new Map<Element, ReadonlyArray<Element>>()
+  return (parent: Element): ReadonlyArray<Element> => {
+    let children = lists.get(parent)
+    if (children === undefined) {
+      children = [...parent.children]
+      lists.set(parent, children)
+    }
+    return children
+  }
+}
+
+/** The element at `path` (`pathTo`) under `root`, each element's children read by `childrenOf`, or undefined when there is none. */
+const elementAt = (
+  root: Element,
+  path: ReadonlyArray<number>,
+  childrenOf: (parent: Element) => ReadonlyArray<Element>
+): Element | undefined => {
   let node: Element | undefined = root
-  for (const index of path) node = node?.children[index]
+  for (const index of path) node = node === undefined ? undefined : childrenOf(node)[index]
   return node !== undefined && isElement(node) ? node : undefined
 }
 
@@ -344,6 +365,7 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
     return outermost
   }
   const indexOf = childIndexes()
+  const copiedChildren = childLists()
   const copies = new Map<Element, Element>()
   const result = new Map<Listing, ListingCopy>()
   for (const listing of listings) {
@@ -355,8 +377,10 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
       copy = cloned
       copies.set(outermost, copy)
     }
-    const container = elementAt(copy, pathTo(outermost, listing.container, indexOf))
-    const items = listing.items.flatMap((item) => elementAt(copy, pathTo(outermost, item, indexOf)) ?? [])
+    const container = elementAt(copy, pathTo(outermost, listing.container, indexOf), copiedChildren)
+    const items = listing.items.flatMap((item) =>
+      elementAt(copy, pathTo(outermost, item, indexOf), copiedChildren) ?? []
+    )
     if (container !== undefined) result.set(listing, { container, items: new Set(items) })
   }
   return result
