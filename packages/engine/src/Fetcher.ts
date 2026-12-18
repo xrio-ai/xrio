@@ -7068,11 +7068,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
               block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
             }
             // A wait on a drawn CAPTCHA has expired, as a Fetch's does, when the page is still a block as it ends:
-            // read again, since a CAPTCHA that goes in place brings no navigation for the loop to see.
-            if (drawn && block !== undefined && (yield* capture())) {
-              block = retained.navigation.errorPage ? undefined : yield* retainedBlock()
-              if (block !== undefined) yield* plan.drawnWaitExpired
-            }
+            // read again, since a CAPTCHA that goes in place brings no navigation for the loop to see. That read
+            // decides the expiry alone; what waits after it keeps to the rules' wait on `block`, as it did before,
+            // so that a page the rules leave for a new Session leaves it its time.
+            if (
+              drawn && block !== undefined && (yield* capture()) && !retained.navigation.errorPage &&
+              (yield* retainedBlock()) !== undefined
+            ) yield* plan.drawnWaitExpired
           }
           if (!quiet) notes.push("network idle timed out")
           if (
