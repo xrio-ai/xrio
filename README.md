@@ -1,64 +1,69 @@
-<div align="center">
-  <img src=".github/assets/xrio.svg" alt="Xrio logo" width="96" height="96">
-  <h1>Xrio</h1>
-  <p>Fetch, search, map and crawl the web for AI agents, with Xrio Browser, its own Chromium.</p>
-  <p>
-    <a href="https://xrio.com">Website</a>
-    ·
-    <a href="https://xrio.com/docs">Documentation</a>
-  </p>
-</div>
+[![Xrio. Give your agent the web.](.github/assets/banner.svg)](https://xrio.com)
 
-## What it is
+<p align="center">
+  <a href="https://www.npmjs.com/package/xrio-ai"><img alt="xrio-ai on npm" src="https://img.shields.io/npm/v/xrio-ai?logo=npm&amp;label=npm&amp;color=cfea6a"></a>
+  <a href="https://pypi.org/project/xrio/"><img alt="xrio on PyPI" src="https://img.shields.io/pypi/v/xrio?logo=pypi&amp;logoColor=white&amp;label=PyPI&amp;color=cfea6a"></a>
+  <a href="https://github.com/xrio-ai/xrio/pkgs/container/xrio"><img alt="GHCR image publishing" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/image.yml?event=release&amp;label=GHCR&amp;logo=docker&amp;logoColor=white"></a>
+  <a href="https://github.com/xrio-ai/xrio/actions/workflows/ci.yml"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white"></a>
+  <a href="https://xrio.com/docs/install#requirements"><img alt="Node versions for xrio-ai" src="https://img.shields.io/node/v/xrio-ai?logo=nodedotjs&amp;logoColor=white&amp;label=Node&amp;color=cfea6a"></a>
+  <a href="LICENSE"><img alt="xrio-ai license" src="https://img.shields.io/npm/l/xrio-ai?color=cfea6a"></a>
+</p>
 
-Xrio gives AI agents the web as tools they can call: fetch a page as clean Markdown, search the web, map a site's URLs, and crawl a whole site as a background job. Use it from the `xrio` command, its REST API, its MCP server, or the TypeScript and Python SDKs. Pages that need a browser load in Xrio Browser, Xrio's own build of Chromium, which Xrio installs and runs for you.
+<p align="center">
+  <a href="https://xrio.com/docs/getting-started">Quickstart</a> ·
+  <a href="https://xrio.com/docs/mcp">MCP</a> ·
+  <a href="https://xrio.com/docs/cli">CLI</a> ·
+  <a href="https://xrio.com/docs/typescript-sdk">TypeScript</a> ·
+  <a href="https://xrio.com/docs/python-sdk">Python</a> ·
+  <a href="https://xrio.com/docs/rest-api">REST API</a>
+</p>
 
-## Install
+**Xrio gets the real page where other tools get blocked.** It runs on your machine and gives AI agents fast web search and clean Markdown, even on pages that load their content with JavaScript.
+
+Xrio Browser is a custom build of Chromium. It keeps details like the browser version, language and time zone consistent. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
+
+## Try it
+
+On Linux x64 or macOS with Apple silicon, install Xrio and its browser.
 
 ```sh
 curl -fsSL https://xrio.com/install.sh | bash
 ```
 
-Or install each part yourself:
-
-```sh
-# The xrio command, then Xrio Browser
-npm install -g xrio-ai
-xrio browser install
-
-# The Python SDK
-pip install xrio
-
-# The Engine and its REST API, as a Docker image
-docker pull ghcr.io/xrio-ai/xrio:0.1.0
-```
-
-The image needs a server key and a seccomp profile to run: [Install](https://xrio.com/docs/install#docker) gives the whole `docker run` command.
-
-To update an install made by the script or by `npm install -g` later, run `xrio update`: it stops the Engine, installs the newest `xrio-ai` with npm, then the build of Xrio Browser that release pins. `xrio update --check` says what is newer and changes nothing.
-
-## First command
+Follow any PATH instructions the installer prints, then fetch a page as Markdown.
 
 ```sh
 xrio fetch https://example.com/
 ```
 
-It prints the page's main content as Markdown. [Getting started](https://xrio.com/docs/getting-started) goes on to search, map and the REST API.
+## From a search to a whole site
 
-## Requirements
+Search returns titles, links and snippets without loading every page. Pick a result and use **Fetch** to read it. You can wait for text to appear, click a button or take a screenshot.
 
-- Linux x64 or macOS on Apple silicon; Windows comes later.
-- Node `^24.22.1 || >=26.12.1`, the range the packages declare, and 26.12.1 or later on macOS.
-- On Linux, `xz` and `libatomic.so.1`, which the installer checks for.
-- On a Linux server or in a container, also the shared libraries Xrio Browser links against, which desktop systems have; [Requirements](https://xrio.com/docs/install#requirements) lists them with the line that installs them, and the Docker image `ghcr.io/xrio-ai/xrio` brings them.
+```sh
+xrio search "Python pathlib documentation"
+xrio fetch https://docs.python.org/3/library/pathlib.html
+```
 
-[Requirements](https://xrio.com/docs/install#requirements) explains each.
+- **Map** lists URLs from a site's links and sitemaps.
+- **Batch** fetches a list of URLs you already have.
+- **Crawl** starts at one URL and follows links to fetch pages across the site.
 
-## What Xrio sends on its own
+Batch and Crawl run in the background. [Follow a job](https://xrio.com/docs/rest-api#jobs-and-server-sent-events) to read pages as they arrive.
 
-Once a day at most, for each release list and state directory, the Engine reads Xrio Browser's public release list over this machine's own connection, to warn when a newer security build is out. It is on by default, and `--release-check false` turns it off. Sessions also learn their Exit IP, the address sites see them come from, by asking Xrio's IP echo endpoint, `https://ip.xrio.com`, over the Session's own route; `--echo-endpoint` names another. Each Session through a proxy asks it. Without a proxy, a Session reuses the Exit IP a Session without one learned within the last hour, which `--direct-exit-ip-max-age-ms` changes, and asks only when none did, as for the first Session or after a check that learned none. [Configuration](https://xrio.com/docs/configuration#settings-reference) covers these settings.
+## Connect your agent
 
-`xrio update` reads the npm registry, `https://registry.npmjs.org/`, only when it runs: the manifest of `xrio-ai`'s newest release, and, where that release is newer, its package, for the build of Xrio Browser it pins, which npm then installs, unless `--check` was given or the update stops before npm runs, as for a release that doesn't run on this Node. `xrio update --browser-only` reads neither.
+Give your MCP client the command `xrio` and the argument `mcp`. The [MCP server](https://xrio.com/docs/mcp#add-it-to-a-client) gives your agent the same tools, including job results.
+
+Building an app? Use the [TypeScript SDK](https://xrio.com/docs/typescript-sdk) (`npm install xrio-sdk`), the [Python SDK](https://xrio.com/docs/python-sdk) (`pip install xrio`) or the [REST API](https://xrio.com/docs/rest-api).
+
+## Install options
+
+- **npm** requires Node `^24.22.1 || >=26.12.1`, the range supported on Linux. On macOS use 26.12.1 or later. Run `npm install -g xrio-ai`, then `xrio browser install`.
+- **Linux** needs `xz`, `libatomic.so.1` and [the browser's shared libraries](https://xrio.com/docs/install#requirements).
+- **Docker** includes the browser and its libraries. [Run the image](https://xrio.com/docs/install#docker) with a server key and the supplied seccomp profile.
+
+See [network requests and updates](.github/NETWORK.md) for the browser security check, IP address lookup and `xrio update`.
 
 ## Contributing
 
