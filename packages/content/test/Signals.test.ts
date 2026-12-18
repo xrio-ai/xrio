@@ -125,6 +125,19 @@ describe("Content.inspect", () => {
       assert.strictEqual((yield* inspect(page)).words, 2)
     }))
 
+  it.effect("counts no words in a title the parse puts in the body after an element a script put in the head before it", () =>
+    Effect.gen(function*() {
+      // A browser keeps a frame a script put in the head there, before the title, and draws no text. Parsed again,
+      // the frame ends the head, and the title after it goes into the body.
+      const shell = `<head><iframe hidden></iframe><title>Book a Room | Harbour Hotels</title></head><body></body>`
+      const signals = yield* inspect(shell)
+      assert.deepStrictEqual([signals.words, signals.characters], [0, "Book a Room | Harbour Hotels".length])
+      // Nor a title the page put in its body itself, nor what names a drawing, which a browser draws no more.
+      const page = `<body><title>Rivers</title><p>Rivers run to the sea.</p>` +
+        `<svg><title>Map of rivers</title><desc>A map of the rivers of Europe</desc></svg></body>`
+      assert.strictEqual((yield* inspect(page)).words, 5)
+    }))
+
   it.effect("counts the characters of the text a page shows, its title included, each run of white space as one", () =>
     Effect.gen(function*() {
       // Not its scripts, no-script fallback or other text in its head; text in blocks side by side is not run together.

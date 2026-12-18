@@ -628,10 +628,11 @@ const blockOf = (attempt: Loaded): Verdict => {
  * are `PageSignals.namesAnError`'s.
  *
  * A page whose body shows no words, and plays no video or sound
- * (`PageSignals.playsMedia`), is `empty`. A page whose body is only a frame
- * shows none of its own, as a page of frames does, whatever fallback the
- * frame holds for a browser without frames: the frame's document, which may
- * be the site's page or a refusal, is not read.
+ * (`PageSignals.playsMedia`), is `empty`. Its title is none of them,
+ * wherever the parse put it, since the Formats leave every title out. A page
+ * whose body is only a frame shows none of its own, as a page of frames
+ * does, whatever fallback the frame holds for a browser without frames: the
+ * frame's document, which may be the site's page or a refusal, is not read.
  *
  * Every other page with content is `ok`, its status returned with it.
  */

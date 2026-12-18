@@ -18,6 +18,7 @@ import {
   forbiddenResponsesReportPage,
   frameOnlyErrorPage,
   frameOnlyPage,
+  headFrameShellPage,
   keyboardHelpPage,
   linkOnlyNoticePage,
   membersPage,
@@ -995,6 +996,11 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, yield* signalsOf(frameOnlyErrorPage)), "empty")
       // A player, whose fallback is left out as a frame's is, is the page's content.
       assert.strictEqual(loaded(200, yield* signalsOf(videoPage)), "ok")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a blank page whose only words are a title the parse put in the body as empty, from the HTML a browser serializes", () =>
+    Effect.gen(function*() {
+      assert.strictEqual(loaded(200, yield* signalsOf(headFrameShellPage)), "empty")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a drawing whose only words are labels it draws through <use> as the site's own page, from the HTML a server sends", () =>
