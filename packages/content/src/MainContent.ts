@@ -853,10 +853,11 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
 const holdsPageHeading = (element: Element): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => part.localName === "h1" || isMainRegion(part))
 
-/** The listings of a page, and how much text each of its elements shows. */
+/** The listings of a page, how much text each of its elements shows, and how much the page shows. */
 interface PageListings {
   readonly listings: ReadonlyArray<Listing>
   readonly lengthOf: (element: Element) => number
+  readonly pageLength: number
 }
 
 /**
@@ -889,7 +890,7 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     const items = listing.items.filter((item) => !holdsPageHeading(item))
     return items.some((item) => lengthOf(item) >= leastItemLength) ? [{ ...listing, items }] : []
   })
-  return { listings, lengthOf }
+  return { listings, lengthOf, pageLength }
 }
 
 /**
@@ -941,9 +942,12 @@ const isMostlyAside = (shares: Shares): boolean =>
  * The main content to take, given Readability's pick, `picked`, from a page
  * whose listings were marked (`markItems`) and copied (`copiesOf`), and
  * where its text came from (`sharesOf`): the listing, when the pick is one of
- * its items (`listingPickedFrom`), as a feed's longest post is, and when the
- * listing is not mostly what the page shows around its content
- * (`isMostlyAside`); otherwise the pick. A reader who asks for a listing's
+ * its items (`listingPickedFrom`), as a feed's longest post is, when the pick
+ * is long enough to be taken for the main content (`leastMainContentCharacters`,
+ * `leastMainContentShare`), and when the listing is not mostly what the page
+ * shows around its content (`isMostlyAside`); otherwise the pick. A pick too
+ * short to be taken gives the whole page, which holds the listing and every
+ * other part of a page such as a store's front, with several. A reader who asks for a listing's
  * page wants its items, not the one Readability scored highest.
  *
  * The listing is its copy, made ready as Readability makes its pick: only
@@ -960,10 +964,13 @@ const listedOrPicked = (
   copies: ReadonlyMap<Listing, ListingCopy>,
   scriptsRan: boolean
 ): { readonly content: Element; readonly shares: Shares } => {
+  const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
   unmarkItems(picked)
   const pickedShares = sharesOf(picked)
-  const copy = found === undefined ? undefined : copies.get(found)
+  // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
+  const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
+  const copy = found === undefined || !taken ? undefined : copies.get(found)
   if (copy === undefined) return { content: picked, shares: pickedShares }
   pruneToItems(copy)
   const listed = wrapped(copy.container)
@@ -1036,7 +1043,7 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
-  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0 }
+  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0, pageLength }
   markItems(listings.listings)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
