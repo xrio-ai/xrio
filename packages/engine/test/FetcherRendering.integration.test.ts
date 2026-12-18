@@ -717,12 +717,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           Effect.gen(function*() {
             const origin = yield* makeAppSite
             const { result: { data, meta }, ruleWaits } = yield* fetchTimed(`${origin}/head-frame-app`)
-            // Its title is no text it draws, so the page first reads as empty, and the wait for its content reads the
-            // article.
-            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.strictEqual(data.metadata?.title, "Rivers of Europe")
             assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            // Its title is no text it draws, so the page first read as empty, and the wait for its content read the
+            // article.
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [["empty", "cleared"]])
           }),
         { timeout: 60_000 * timeScale }
       )
