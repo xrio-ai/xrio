@@ -617,7 +617,8 @@ const homes = [
 
 const homeCard = ([address, price, beds, baths]: (typeof homes)[number], index: number) =>
   `<li><a href="/home/${index}"><img src="/photos/${index}.jpg" alt="">
-<span>${price}</span> <span>${beds} bds</span> <span>${baths} ba</span> <span>${address}</span></a></li>`
+<span>${price}</span> <span>${beds} bds</span> <span>${baths} ba</span> <span>${address}</span>
+<span>Active, listed by Valley Realty</span></a></li>`
 
 const legalNotices = [
   "Harrow Homes is committed to making its site usable by everyone, including people with disabilities, and we welcome requests for help.",
