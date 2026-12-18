@@ -76,7 +76,9 @@ const fetchTimed = (url: string) =>
       }
     })
     const took = yield* Stopwatch.start
-    const result = yield* fetcher.fetch(yield* request({ url })).pipe(Effect.provide(Logger.layer([logger])))
+    const result = yield* fetcher.fetch(yield* request({ url, formats: ["markdown", "metadata"] })).pipe(
+      Effect.provide(Logger.layer([logger]))
+    )
     return { result, tookMs: yield* took, idleWaits }
   })
 
@@ -84,16 +86,20 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and an app's site",
     (it) => {
-      it.effect("reads a page an app draws from data it asks for after its load once that data has come", () =>
-        Effect.gen(function*() {
-          const origin = yield* makeAppSite
-          const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/app`)
-          assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts], ["ok", "headless", 1])
-          assert.include(data.markdown ?? "", "Rivers of Europe")
-          assert.include(data.markdown ?? "", "old stone bridges. The river runs")
-          assert.strictEqual(data.metadata?.title, "Rivers of Europe")
-          assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
-        }), { timeout: 60_000 * timeScale })
+      it.effect(
+        "reads a page an app draws from data it asks for after its load once that data has come",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/app`)
+            assert.deepStrictEqual([meta.verdict, meta.mode, meta.attempts], ["ok", "headless", 1])
+            assert.include(data.markdown ?? "", "Rivers of Europe")
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [true])
+          }),
+        { timeout: 60_000 * timeScale }
+      )
 
       it.effect("reads a page drawn in its own document without waiting on it", () =>
         Effect.gen(function*() {
@@ -106,15 +112,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isBelow(tookMs, 5_000 * timeScale)
         }), { timeout: 60_000 * timeScale })
 
-      it.effect("waits on a page whose request stays open no longer than the idle wait's bound", () =>
-        Effect.gen(function*() {
-          const origin = yield* makeAppSite
-          const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/held`)
-          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
-          assert.include(data.markdown ?? "", "Rivers of Europe")
-          assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
-          assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs + 1_000 * timeScale)
-        }), { timeout: 60_000 * timeScale })
+      it.effect(
+        "waits on a page whose request stays open no longer than the idle wait's bound",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/held`)
+            assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
+            assert.include(data.markdown ?? "", "Rivers of Europe")
+            assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
+            assert.isBelow(Number(idleWaits[0]?.["waitedMs"]), Fetcher.idleWaitMs + 1_000 * timeScale)
+          }),
+        { timeout: 60_000 * timeScale }
+      )
     }
   )
 })

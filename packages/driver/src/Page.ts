@@ -583,7 +583,7 @@ const advance = (progress: Progress, item: NavigationEvent): Progress => {
     // can, loaded and went quiet before it was kept, and its lifecycle events
     // do not come again.
     return item.params.type === "BackForwardCacheRestore"
-      ? { ...reached, lifecycle: new Set([...reached.lifecycle, "load", "networkAlmostIdle"]) }
+      ? { ...reached, lifecycle: new Set([...reached.lifecycle, "load", "networkAlmostIdle", "networkIdle"]) }
       : reached
   }
   const event = item.params
@@ -2334,6 +2334,13 @@ const watchDocument = (page: Page) =>
          * this document since, though it came back to it.
          */
         revision: before,
+        /**
+         * Whether the document's network has gone idle: no connection open
+         * for half a second, as Chrome measures it, where `networkQuiet`
+         * allows two. A page an app draws from data it asks for after its
+         * load can hold two such requests open long after it is quiet.
+         */
+        networkIdle: reached.lifecycle.has("networkIdle"),
         networkError: failures.get(reached.loaderId),
         /**
          * Whether the page has asked to take the main frame to another

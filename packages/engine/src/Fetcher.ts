@@ -3257,6 +3257,55 @@ export const awaitOwnNavigation = Effect.fn("Fetcher.awaitOwnNavigation")(functi
   }
 })
 
+/**
+ * Waits until the page's document `loaderId`, at `revision`, has gone idle,
+ * no connection open for half a second as Chrome measures it, or until the
+ * page has gone on to another document, or until `by`; checked at least
+ * once. The page's document when the wait ends. A check the browser holds
+ * past a command's limit is made again (`HeldRead.untilAnswered`), so a
+ * caller bounds the wait by `by` itself.
+ */
+export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
+  S extends {
+    readonly loaderId: string
+    readonly revision: number
+    readonly networkIdle: boolean
+  },
+  E extends { readonly _tag: string },
+  R
+>(
+  snapshot: () => Effect.Effect<S, E, R>,
+  loaderId: string,
+  revision: number,
+  by: Monotonic.Moment
+) {
+  while (true) {
+    const current = yield* HeldRead.untilAnswered(snapshot())
+    if (current.networkIdle || current.loaderId !== loaderId || current.revision !== revision) return current
+    const left = by - (yield* Monotonic.now)
+    if (left <= 0) return current
+    yield* Effect.sleep(Duration.millis(Math.min(100, left)))
+  }
+})
+
+/**
+ * How long at most a page with no wait condition and no actions, once it
+ * has loaded and its network has gone quiet, at most two connections open
+ * for half a second, is waited on until its network goes idle, none open
+ * for half a second (`idleRead`): an app that draws its page from data it
+ * asks for after its load can hold two such requests open, and is read
+ * before it has drawn the page. A page drawn in its own document is idle
+ * as soon as it is quiet, and is not waited on; one that keeps a request
+ * open, as a stream of updates, is waited on this long.
+ */
+export const idleWaitMs = 5_000
+
+/**
+ * The share of the page's time left that `idleRead` waits at most, so that
+ * the rest is left to the Retry Rules' actions and to reading the page.
+ */
+const idleShare = 0.25
+
 /** How often an attempt looks, while its page loads, for a CAPTCHA the page draws over its viewport. */
 const captchaLookMs = 500
 
@@ -5371,20 +5420,61 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ))
         : latest
     }
+    // The documents already waited on until their network went idle, each at most once an attempt (`idleRead`).
+    const idledOn = new Set<string>()
+    // A page that has loaded and whose network has gone quiet, at most two connections open for half a second,
+    // but not idle, none open for half a second, is waited on until it is, or until `idleWaitMs`, or `idleShare`
+    // of the page's time left, has passed, and judged again: an app that draws its page from data it asks for
+    // after its load can hold two such requests open, and is read before it has drawn the page. Only a page that
+    // is no block, as the Retry Rules wait on a block themselves, and an HTML page, which a script of the site's
+    // fills (`fillsItself`); and not with actions or a wait condition, which say themselves when the page is
+    // ready. A document the page went on to meanwhile is given its time to settle (`settledUnlessBlock`). The
+    // judgement after the wait ends by the page's deadline and half the time kept for reading and rendering after
+    // it, or else the page is taken as first judged.
+    const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen) {
+      const { navigation } = read
+      if (
+        actions !== undefined || ready !== undefined || isBlock(read.verdict) || navigation.errorPage || read.pdf ||
+        !fillsItself(read.response) || !isSettledRead(read) || navigation.networkIdle ||
+        idledOn.has(navigation.loaderId)
+      ) return read
+      idledOn.add(navigation.loaderId)
+      const took = yield* Stopwatch.start
+      const now = yield* Monotonic.now
+      const idleBy = Monotonic.at(Math.min(now + idleWaitMs, now + Math.max(0, deadline - now) * idleShare))
+      const reached = yield* awaitNetworkIdle(opened.snapshot, navigation.loaderId, navigation.revision, idleBy).pipe(
+        Effect.timeoutOption(Duration.millis(Math.max(0, idleBy - now)))
+      )
+      const idle = Option.isSome(reached) && reached.value.networkIdle
+      const latest = Monotonic.after(deadline, request.timeoutMs * renderShare / 2)
+      const again = yield* judged(request, opened, keep).pipe(
+        Effect.timeoutOption(Duration.millis(Math.max(0, latest - (yield* Monotonic.now))))
+      )
+      yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
+        idle,
+        waitedMs: Math.round(yield* took)
+      })
+      if (Option.isNone(again)) return read
+      yield* seen(again.value)
+      return yield* settledUnlessBlock(request, opened, keep, again.value, yield* settleBounds)
+    })
     const retryWaits = Effect.fn("Fetcher.retryWaits")(
       function*(judgedRead: Read, blockedFor: Stopwatch.Elapsed | undefined, seen: Seen = seenByNone) {
         // A block met before that this document cleared is timed now, as it is first judged.
         const clearedFirst = blockedFor !== undefined && !isBlock(judgedRead.verdict)
           ? yield* clearedAt(blockedFor, judgedRead)
           : undefined
-        let read = yield* contentWait(judgedRead, seen)
+        let read = yield* contentWait(yield* idleRead(judgedRead, seen), seen)
         const timing = blockedFor ?? (isBlock(read.verdict) ? yield* Stopwatch.start : undefined)
         const waitEnds = isBlock(read.verdict) && !read.navigation.errorPage
           ? yield* plan.waitUntil(read.verdict)
           : undefined
         if (waitEnds !== undefined) {
           const holdBy = holdByOf(read.verdict, waitEnds)
-          read = yield* waitForCheck(request, opened, keep, read, waitEnds, settleBounds, holdBy, seen)
+          read = yield* idleRead(
+            yield* waitForCheck(request, opened, keep, read, waitEnds, settleBounds, holdBy, seen),
+            seen
+          )
         }
         const clearedBy = clearedFirst ?? (yield* clearedAt(timing, read))
         read = yield* contentWait(read, seen)
