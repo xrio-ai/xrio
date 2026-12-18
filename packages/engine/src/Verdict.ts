@@ -407,7 +407,10 @@ const blockOf = (attempt: Loaded): Verdict => {
  * in its place, a person must solve it before using the page. A CAPTCHA in
  * an ordinary page's form is the form's, and one that runs unseen is not
  * drawn, or drawn small; the HTML alone cannot tell those from one laid over
- * the page, since all of them are in it. A CAPTCHA whose named element has
+ * the page, since all of them are in it. An element named for one only by its
+ * address counts only as a frame, or as a picture whose parent holds a text field
+ * (`Content.drawnCaptchaSelector`), since a site may name a post's picture
+ * after its title. A CAPTCHA whose named element has
  * no height of its own, its content drawn by an element it does not name, is
  * missed, and so is one named only inside a frame's document or a shadow
  * root.
