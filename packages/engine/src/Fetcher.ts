@@ -5491,7 +5491,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // before it had loaded and its network gone quiet, as an app that shows its frame in its own document at once
     // and asks for its data after its load, is first given its time to settle (`settledUnlessBlock`), by the same
     // end, `idleBy`, and then waited on so should it not be idle.
-    const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen, replaced = false) {
+    const idleRead = Effect.fn("Fetcher.idleRead")(function*(read: Read, seen: Seen, replaced: boolean = false) {
       const settles = replaced && actions === undefined && ready === undefined && read.verdict === "ok" &&
         !isSettledRead(read)
       if (!settles && !waitsOnNetwork(read)) return read
