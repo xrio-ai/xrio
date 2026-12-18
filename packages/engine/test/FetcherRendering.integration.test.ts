@@ -53,17 +53,17 @@ const clearsMs = checkWaitMs - 500 * timeScale
 const afterCheckMs = 3_000
 
 /**
- * How long the site takes on `/leaves-after-data` to answer the request for
- * data after which the page goes on to `/arrives-late`: past that page's
- * network going quiet, in every variant, and, with `arrivesMs`, within the 5
- * seconds the attempt waits at most for its network to go idle.
+ * How long the site takes to answer each of the requests for its data the
+ * app of `/check-clears-then-leaves` makes once the check has cleared in
+ * place, after which it goes on to `/arrives-late`: with `arrivesMs`, within
+ * the 5 seconds the attempt waits at most for its network.
  */
-const leaveDataMs = Math.min(1_500 * timeScale, 2_500)
+const leaveDataMs = 1_500
 
 /**
- * How long the site takes to answer the navigation to `/arrives-late`: past
- * the half second after which the page it leaves, its own requests ended,
- * goes idle.
+ * How long the site takes to answer the navigation to `/arrives-late`: well
+ * past the half second after which the page it leaves, its own requests
+ * ended, would read as idle were it not leaving.
  */
 const arrivesMs = 2_000
 
@@ -76,9 +76,12 @@ const sideBox = `<aside><h2>Trending</h2><ol>${
     .map((topic) => `<li>${topic}</li>`).join("")
 }</ol><p>Privacy, Terms and Help</p></aside>`
 
-/** The app's script: it asks for its title and its posts under `data`, and draws its main content from them. */
-const appScript = (data: string) =>
-  `Promise.all([fetch("${data}/title"), fetch("${data}/posts")].map((asked) => asked.then((answered) => answered.text()))).then(([title, posts]) => { document.title = title; document.getElementById("main").innerHTML = "<article><h1>" + title + "</h1>" + posts + "</article>" })`
+/**
+ * The app's script: it asks for its title and its posts under `data`, draws
+ * its main content from them, and then runs `then`.
+ */
+const appScript = (data: string, then = "") =>
+  `Promise.all([fetch("${data}/title"), fetch("${data}/posts")].map((asked) => asked.then((answered) => answered.text()))).then(([title, posts]) => { document.title = title; document.getElementById("main").innerHTML = "<article><h1>" + title + "</h1>" + posts + "</article>"; ${then} })`
 
 /**
  * A site that stands in for the web's apps: `/app` draws its main content
@@ -100,8 +103,8 @@ const appScript = (data: string) =>
  * is drawn in its own document, holds such a request, and goes on `goMs`
  * after its load to `/blank-loading`, a blank page whose picture never comes,
  * so that it never loads, and is `/static`'s page after it; and
- * `/leaves-after-data` is drawn in its own document, asks for data that the
- * site answers `leaveDataMs` later, and then goes on to `/arrives-late`,
+ * `/check-clears-then-leaves` is `/check-clears-in-place` whose app's data
+ * comes `leaveDataMs` later, after which the app goes on to `/arrives-late`,
  * whose answer takes `arrivesMs`.
  */
 const makeAppSite = Effect.gen(function*() {
@@ -111,7 +114,8 @@ const makeAppSite = Effect.gen(function*() {
   const dataDelays: Readonly<Record<string, number>> = {
     "/data": dataMs,
     "/soon-data": soonMs,
-    "/after-check-data": afterCheckMs
+    "/after-check-data": afterCheckMs,
+    "/leave-check-data": leaveDataMs
   }
   // How many times each page was asked for.
   const asked = new Map<string, number>()
@@ -144,13 +148,14 @@ const makeAppSite = Effect.gen(function*() {
       )
     } else if (pathname === "/blank-loading") {
       answer(`<img src="/never" alt="">`)
-    } else if (pathname === "/leaves-after-data") {
+    } else if (pathname === "/check-clears-then-leaves") {
       answer(
-        `${sideBox}${article}<script>fetch("/leave-data").then((answered) => answered.text()).then(() => location.replace("/arrives-late"))</script>`,
-        "<title>Rivers of Europe</title>"
+        `<div id="check" style="display: none"><div></div></div><p>Powered and protected by <a href="/privacy">Example Shield</a></p><script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
+          JSON.stringify(`${sideBox}<main id="main"></main>`)
+        }; document.title = "Loading"; ${
+          appScript("/leave-check-data", `location.replace("/arrives-late")`)
+        } }, ${clearsMs}))</script>`
       )
-    } else if (pathname === "/leave-data") {
-      setTimeout(() => response.writeHead(200, { "content-type": "text/plain" }).end("go"), leaveDataMs)
     } else if (pathname === "/arrives-late") {
       setTimeout(
         () =>
@@ -360,18 +365,28 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
 
       it.effect(
-        "waits on a page that idles as it leaves for another until the other arrives, and reads that one",
+        "reads the page an app goes on to once its data has come, though that page's answer comes late",
         () =>
           Effect.gen(function*() {
             const origin = yield* makeAppSite
-            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/leaves-after-data`)
+            // Its check's network went idle before it cleared, so the requests the app the check puts in its place
+            // makes are counted by the driver; once the last has ended, the app starts a navigation whose answer
+            // takes `arrivesMs`, and the page it is leaving is never read as idle meanwhile.
+            const { idleWaits, result: { data, meta }, ruleWaits } = yield* fetchTimed(
+              `${origin}/check-clears-then-leaves`,
+              { retryRules: { waitMs: checkWaitMs }, timeoutMs: 60_000 * timeScale }
+            )
+            assert.deepStrictEqual(ruleWaits.map(({ outcome, verdict }) => [verdict, outcome]), [[
+              "challenge",
+              "cleared"
+            ]])
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
             assert.strictEqual(data.metadata?.title, "Harbours of the North")
             assert.include(data.markdown ?? "", "Harbours of the North")
-            // The wait on the page it left ended as the other arrived, not as the page it left went idle.
+            // The wait on the app's page ended without its reading as idle.
             assert.strictEqual(idleWaits[0]?.["idle"], false)
           }),
-        { timeout: 60_000 * timeScale }
+        { timeout: 120_000 * timeScale }
       )
     }
   )
