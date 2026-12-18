@@ -77,6 +77,15 @@ describe("xrio mcp's writing of standard output", () => {
  */
 const endLimitMs = process.platform === "win32" ? 30_000 : 10_000
 
+/**
+ * The mark `ran` judges a process at where its limit is longer, as on
+ * Windows: 10 s after its spawn, the limit before it grew there. A process not
+ * ended by then, its pipes closed, is said to have passed it, with its stages
+ * so far and, on Windows, whether the system still ran it, and is let run on
+ * to its limit, so that a slow run that still ends names its slow stage too.
+ */
+const markMs = 10_000
+
 /** The limit of a case that makes `runs` runs of `ran`, each up to `endLimitMs`, with 10 s for the rest. */
 const limitFor = (runs = 1) => ({ timeout: runs * endLimitMs + 10_000 })
 
@@ -94,7 +103,8 @@ interface Ran {
 /**
  * The stages of a process `ran` ran, in milliseconds after its spawn was
  * called, `begun`, in the order they came: what the test saw, `spawn`,
- * `exit`, `close`, its pipes' close, and `limit`, where the limit ran out,
+ * `exit`, `close`, its pipes' close, `mark`, where it passed `markMs`, and
+ * `limit`, where the limit ran out,
  * among the lines `ProcessStages.ts` wrote from within, `marked`, `began`,
  * `loaded` and each `worker`; then those of `spawn`, `exit` and `close` the
  * test did not see. On Windows, the last `worker` is `xrio mcp`'s standard
@@ -163,20 +173,30 @@ const ran = Effect.fn("McpCommandTest.ran")(function*(
       else if (stream === options.closed) child[stream].destroy()
       else child[stream].on("data", (chunk: Buffer) => void (stream === "stderr" && (stderr += chunk.toString())))
     }
+    // On Windows, whether the system still runs the process as it is judged, which the test's own thread may not have
+    // heard yet, if it was held. Elsewhere a process that ended meanwhile is not yet reaped, and would count as
+    // running, so nothing is said.
+    const judge = (stage: string) =>
+      see(process.platform === "win32" ? `${stage} (${stillRunning(child.pid) ? "running" : "ended"})` : stage)()
+    const mark = endLimitMs > markMs
+      ? setTimeout(() => {
+        judge("mark")
+        const sofar = stagesOf(begun, seen, textOf(marks))
+        // oxlint-disable-next-line no-console -- a slow run's stages, read in the runner's log, whether it ends or not.
+        console.log(`The process passed ${markMs} ms; its stages so far, in ms after its spawn: ${sofar}`)
+      }, markMs)
+      : undefined
     let limit: NodeJS.Timeout | undefined
     return Promise.race([
       new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code))),
       new Promise<"still running">((resolve) => {
         limit = setTimeout(() => {
-          // On Windows, whether the system still runs the process as the limit is judged, which the test's own thread
-          // may not have heard yet, if it was held. Elsewhere a process that ended meanwhile is not yet reaped, and
-          // would count as running, so nothing is said.
-          if (process.platform === "win32") see(stillRunning(child.pid) ? "limit (running)" : "limit (ended)")()
-          else see("limit")()
+          judge("limit")
           resolve("still running")
         }, endLimitMs)
       })
     ]).then((code) => {
+      clearTimeout(mark)
       clearTimeout(limit)
       if (code === "still running") child.kill("SIGKILL")
       const stages = stagesOf(begun, seen, textOf(marks))
