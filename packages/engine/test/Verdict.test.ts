@@ -555,13 +555,6 @@ describe("judge", () => {
     assert.strictEqual(signInAt("https://example.com/login?next=%2Faccount", "https://example.com/account"), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt("https://example.com/sign-in", "https://example.com/account", 401), "blocked")
-    // A thin page with a password field that leads nowhere, at an address that names the page to return to, and
-    // under a title and at a path that name no sign-in.
-    const bare = { words: thin, links: few }
-    assert.strictEqual(
-      signInAt("https://example.com/session/new?return_to=%2Facme", "https://example.com/acme", 200, bare),
-      "blocked"
-    )
     // Led on by the page renaming its own address, as `history.replaceState` does: its sign-in page is shown in
     // place of the page asked for all the same.
     assert.strictEqual(signInAt("https://example.com/login", "https://example.com/account"), "blocked")
@@ -578,9 +571,15 @@ describe("judge", () => {
         `${words} words, ${links} links`
       )
     }
-    // So too a thin page with a password field that leads nowhere and names no page to return to, as a short home
-    // page with a small menu may be: a stated limit, which a title or an address that names signing in lifts.
-    assert.strictEqual(signInAt("https://example.com/", "https://example.com/acme", 200, { words: 48, links: 6 }), "ok")
+    // So too a thin sign-in page that leads nowhere, under a title and at a path that name no sign-in, though its
+    // query names a page to return to: a stated limit, which a title or an address that names signing in lifts.
+    assert.strictEqual(
+      signInAt("https://example.com/session/new?return_to=%2Facme", "https://example.com/acme", 200, {
+        words: thin,
+        links: few
+      }),
+      "ok"
+    )
     // Sent to its secure or canonical address, with a trailing slash, a query or a fragment of the site's: the page
     // asked for, however much it reads as a sign-in page.
     assert.strictEqual(pageAt("https://www.example.com/a/?ref=x#top", "http://example.com/a", 200, signInPage), "ok")
@@ -625,6 +624,24 @@ describe("judge", () => {
     assert.strictEqual(toSignIn(true, false), "ok")
     assert.strictEqual(toSignIn(false, true), "ok")
     assert.strictEqual(toSignIn(false, false), "blocked")
+  })
+
+  it("keeps a short home page with a sign-in box in its header the site's own, whatever its query holds", () => {
+    // A club's old page redirected to its home page of 48 words and six links, whose header holds a sign-in box,
+    // with a query whose value holds a slash, as a time zone or a campaign does.
+    for (
+      const home of [
+        "https://club.example/",
+        "https://club.example/?timezone=America%2FNew_York",
+        "https://club.example/?utm_campaign=summer%2Ffall"
+      ]
+    ) {
+      assert.strictEqual(
+        signInAt(home, "https://club.example/old-classes", 200, { words: 48, links: 6 }),
+        "ok",
+        home
+      )
+    }
   })
 
   it.prop(

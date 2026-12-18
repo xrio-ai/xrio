@@ -212,7 +212,7 @@ const checkNamedBy = (name: string): "captcha" | "check" | undefined => {
 }
 
 /** Whether two addresses name the same document, whatever their fragments. */
-export const sameDocument = (one: string, other: string): boolean => {
+const sameDocument = (one: string, other: string): boolean => {
   const [a, b] = [URL.parse(one), URL.parse(other)]
   if (a === null || b === null) return one === other
   a.hash = ""
@@ -286,25 +286,15 @@ const placeOf = (address: string): string => {
 }
 
 /**
- * Whether `address`, led on to from `askedFor`, says where to return once
- * signed in: a parameter it has that `askedFor` did not (`newParametersOf`)
- * has a value that names a place (`namesAPlace`), as `?next=%2Facme` does.
- */
-const returnsTo = (address: string, askedFor: string): boolean =>
-  newParametersOf(address, askedFor).some(([, value]) => namesAPlace(value, address, askedFor))
-
-/**
  * Whether the page is a sign-in page the site sent its visitor to in place
  * of the page asked for: the site led the page asked for to it (`ledOnFrom`),
  * to another place (`placeOf`), from an address that names no sign-in page
  * itself (`addressNamesSignIn`); and it asks to sign in: it has a form or a
  * password field, and its title or its address names signing in
- * (`PageSignals.titleNamesSignIn`, `addressNamesSignIn`), or it shows a
- * password field and next to nothing else, thin and leading nowhere, at an
- * address that says where to return once signed in (`returnsTo`), as a
- * short home page of the site's with a small menu does not. Not when the request's
- * actions are still to run, which may sign in, nor when the response asks
- * for HTTP authentication, which asks for credentials in its own way.
+ * (`PageSignals.titleNamesSignIn`, `addressNamesSignIn`). Not when the
+ * request's actions are still to run, which may sign in, nor when the
+ * response asks for HTTP authentication, which asks for credentials in its
+ * own way.
  */
 const sentToSignIn = (attempt: Loaded): boolean => {
   const { signals, url } = attempt
@@ -312,8 +302,7 @@ const sentToSignIn = (attempt: Loaded): boolean => {
   if (from === undefined || attempt.actionsToRun === true || attempt.asksForAuthentication) return false
   if (placeOf(url) === placeOf(from) || addressNamesSignIn(from)) return false
   if (!signals.form && !signals.passwordField) return false
-  return signals.titleNamesSignIn || addressNamesSignIn(url) ||
-    (signals.passwordField && isThin(signals) && leadsNowhereIn(signals) && returnsTo(url, from))
+  return signals.titleNamesSignIn || addressNamesSignIn(url)
 }
 
 /**
@@ -453,9 +442,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  * ASCII letter or digit and where a lowercase letter meets a capital. The
  * site then serves its page only to a visitor who signs in. This reads a
  * sign-in page that the rule on sign-in pages below does not, as one at an
- * address and under a title that name no sign-in, past thin, or one at the
- * address asked for with only a query added. A parameter the address asked for had, as a search's terms, is carried over
- * and not read; a value that names a place, the page to return to after
+ * address and under a title that name no sign-in, or one at the address
+ * asked for with only a query added. A parameter the address asked for had,
+ * as a search's terms, is carried over and not read; a value that names a place, the page to return to after
  * signing in, by holding a slash or by naming the page asked for as an
  * address relative to the sign-in page, on the same origin, the two paths
  * compared decoded, may
@@ -545,30 +534,28 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   each segment decoded apart, as `/accounts/login/`, whose words, split as
  *   a query's are above, but for an extension after its last dot, are
  *   "login", "signin", "logon" or "signon", run together or apart, and
- *   nothing else, written in ASCII alone; or it shows a password field, is
- *   thin, leads nowhere, and its address says where to return once signed
- *   in, by a parameter the address asked for did not have whose value names
- *   a place, as `?next=%2Facme` does.
+ *   nothing else, written in ASCII alone.
  * - The request has no actions still to run on it, which may sign in
  *   themselves; and its response asks for no HTTP authentication, which
  *   asks for credentials in its own way.
  *
  * A content page with a sign-in box in its header, titled with the site's
- * name, at an address that names no sign-in and says nowhere to return to,
- * is the site's own, wherever the site led the page asked for, however short
- * and however few its links. Its limits: a page only members may read, whose site sends every
- * visitor to sign in, is read as a block too, and so tried again in another
+ * name, at an address that names no sign-in, is the site's own, wherever the
+ * site led the page asked for, whatever its query holds, however short and
+ * however few its links. Its limits: a page only members may read, whose
+ * site sends every visitor to sign in, is read as a block too, and so tried again in another
  * Session; a site's own page that the site leads on to, at an address or
  * under a title that names signing in, as a help page titled "Login
  * problems" reached from a short link, is read so too; a sign-in page with
  * no form and no password field in the document read, as one a script
  * builds in `http` Mode, or one whose address and title name signing in in
- * no words above, as `/account` titled with the site's name alone, is not,
- * unless it is thin, leads nowhere, has a password field and says where to
- * return. A sign-in page shown in a frame that fills the page is read as the
- * Fetcher reads such a frame (`Attempt`'s `askedFor`): led on from the
- * address asked for when the site led the page there, and otherwise from
- * the frame's own address.
+ * no words above, as `/account` titled with the site's name alone, or
+ * `/session/new?return_to=%2Facme`, however little else it shows, is not;
+ * and a sign-in page inside a frame that fills the page isn't read as a
+ * redirect to sign-in: the frame is read as the Fetcher reads such a frame,
+ * led on from its own address (`Attempt`'s `askedFor`), so a site that
+ * redirects the page asked for to a portal whose frame loads its sign-in
+ * page directly is not read so.
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no

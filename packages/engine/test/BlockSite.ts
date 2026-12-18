@@ -1166,8 +1166,8 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   {
     path: "/members-portal",
     about:
-      "a page for members only, which redirects its visitor to the portal above, whose frame as large as the page shows its sign-in page in place of the page",
-    expected: { _tag: "Blocked", verdict: "blocked" },
+      "a page for members only, which redirects its visitor to the portal above, whose frame as large as the page loads its sign-in page for a tenant named Robot directly: the frame is read from its own address, so neither the sign-in page nor the tenant's name is read as a reason the site sent its visitor there",
+    expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 302, "", { location: "/portal" })
   },
   {
