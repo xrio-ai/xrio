@@ -25,6 +25,7 @@ import { Fetcher } from "../src/Fetcher.ts"
 import * as Guard from "../src/Guard.ts"
 import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
+import * as Relay from "../src/Relay.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
@@ -1584,10 +1585,14 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${site.origin}/trace`, browser }))
               const pool = Context.get(engine, SessionPool)
               if (browser !== executablePath) assert.isFalse(pool.presentsPersonas, "the reference browser")
-              const direct = yield* Searcher.directPages(pool).pipe(
-                Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({})))
+              // The client's own Relay, whose UDP sockets bind the loopback, for no Route of a Proxy Source here.
+              const relay = Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
+                Layer.provide(Layer.merge(Guard.layer({ allow: [] }), NodeServices.layer))
               )
-              assert.isDefined(direct, "a Direct pool gives the Engine's own client")
+              const direct = yield* Searcher.directPages(pool).pipe(
+                Effect.provide(Layer.mergeAll(Guard.layer({ allow: [] }), Politeness.layer({}), relay))
+              )
+              assert.isTrue(direct.direct, "a Direct pool")
               // Nothing before a Session has served a page, and no Session made to learn it.
               assert.isUndefined(yield* direct.exit)
               assert.strictEqual(made.length, 0)
@@ -1614,7 +1619,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
                 browserVersion: pool.browserVersion,
                 certificates: backend.certificates
               }).pipe(
-                Effect.provide(Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Politeness.layer({})))
+                Effect.provide(Layer.mergeAll(Guard.layer({ allow: ["127.0.0.1"] }), Politeness.layer({}), relay))
               )
               const fetcher = Context.get(engine, Fetcher)
               const searcher = yield* Searcher.make(

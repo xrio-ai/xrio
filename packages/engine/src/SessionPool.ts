@@ -341,10 +341,17 @@ export interface Session extends SessionUsage {
   readonly browserIsRetired: Effect.Effect<boolean>
 }
 
-/** What a Session presents of its exit (`SessionPool.lastExit`), and when it was made. */
+/** What a Session presents of its exit (`SessionPool.lastExit`), by which Route, and when it was made. */
 export interface SeenExit {
   readonly languages: ReadonlyArray<string>
   readonly country: CountryCode | undefined
+  /**
+   * The Session's Route: Direct, or the Proxy Source with the Session's own
+   * `-session-`, so that a client that leaves by it leaves from the same
+   * Exit IP while the proxy keeps that sticky session. It holds the Proxy
+   * Source's credentials, so nothing logs it.
+   */
+  readonly route: Route
   /** When the Session was made, on the monotonic clock. */
   readonly at: Monotonic.Moment
   /**
@@ -420,14 +427,15 @@ export class SessionPool extends Context.Service<SessionPool, {
    */
   readonly direct: boolean
   /**
-   * What the last Session learned of its exit, when its check learned its
-   * Exit IP: the languages it presents, and that country. A Session made
-   * with a Persona's device presents its exit's country's languages
-   * (`exitLanguages`); one that presents the machine, when Sessions go
-   * Direct, the browser's own, which its check's BrowserContext reads
+   * What the last Session asked for no country learned of its exit, when its
+   * check learned its Exit IP: the languages it presents, that country, and
+   * its Route. A Session made with a Persona's device presents its exit's
+   * country's languages (`exitLanguages`); one that presents the machine,
+   * the browser's own, which its check's BrowserContext reads
    * (`browserLanguages`). None before such a Session. For a client of the
    * Engine's own that asks as a Session on the same exit would, so that it
-   * learns the exit from the Sessions that serve pages, with none of its own.
+   * learns the exit from the Sessions that serve pages, with none of its own,
+   * and leaves where a request that names no country would.
    */
   readonly lastExit: Effect.Effect<SeenExit | undefined>
   /**
@@ -1579,9 +1587,8 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // Random, so that each Session leaves from an exit of its own.
         const id = randomBytes(8).toString("hex")
         const scope = yield* Scope.fork(sessionScope)
-        const relayPort = yield* Effect.flatMap(routeFor(proxySource, id, freshOptions.country), relay.open).pipe(
-          Scope.provide(scope)
-        )
+        const sessionRoute = yield* routeFor(proxySource, id, freshOptions.country)
+        const relayPort = yield* relay.open(sessionRoute).pipe(Scope.provide(scope))
         routes.push(relayPort)
         const left = yield* timeLeftForChecks
         const maxWait = Duration.millis(Math.max(0, left))
@@ -1589,10 +1596,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // No check is made that opening its route left no time for: its
         // BrowserContext could not be made and closed in no time.
         const timely = left > 0
-        // A Direct Session that presents the machine reads the languages the
-        // browser presents beside the check, in its BrowserContext, until one
-        // has: what the pool keeps of its exit (`lastExit`).
-        const readsLanguages = direct && drawn === undefined && ownLanguages === undefined
+        // A Session that presents the machine reads the languages the browser
+        // presents beside the check, in its BrowserContext, until one has:
+        // what the pool keeps of its exit (`lastExit`).
+        const readsLanguages = drawn === undefined && ownLanguages === undefined
         // A Direct Session leaves from the machine's one exit, which an
         // earlier Direct check may have learned recently enough to reuse.
         const reused = direct ? yield* reusableDirectExit : undefined
@@ -1674,6 +1681,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         return {
           id,
           scope,
+          sessionRoute,
           relayPort,
           carriesUdp,
           ...checked,
@@ -1739,6 +1747,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       }
       const {
         id,
+        sessionRoute,
         relayPort,
         exitIp,
         failure,
@@ -1780,13 +1789,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       }
       // What the Session shows of its exit, kept for a client that asks as
       // it would (`lastExit`): with a device, its exit's country's languages;
-      // presenting the machine, the browser's own, read only when Direct.
+      // presenting the machine, the browser's own. Only of a Session asked
+      // for no country, whose exit is where such a client's request, which
+      // names none, would leave from in a Session of its own.
       const shownLanguages = drawn === undefined ? ownLanguages : exitLanguages(exitCountry)
-      if (exitIp !== undefined && shownLanguages !== undefined) {
+      if (exitIp !== undefined && shownLanguages !== undefined && requested === undefined) {
         const { now, wallNow } = yield* readings
         lastExit = {
           languages: shownLanguages,
           country: exitCountry,
+          route: sessionRoute,
           at: now,
           wallAt: wallNow,
           ...(reusedUntil === undefined ? {} : { until: reusedUntil })

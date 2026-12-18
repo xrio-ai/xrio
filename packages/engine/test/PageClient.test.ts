@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
 import { constants } from "node:http2"
@@ -8,8 +9,9 @@ import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
+import * as Relay from "../src/Relay.ts"
 import * as Site from "../src/Site.ts"
-import { makeHttp2Site } from "./Servers.ts"
+import { makeFakeProxy, makeHttp2Site } from "./Servers.ts"
 
 // The Engine's own HTTP/2 client, against a site over HTTP/2 at 127.0.0.1
 // with a certificate made for the run.
@@ -35,10 +37,17 @@ const clientOf = (
       certificates,
       ...(resolve === undefined ? {} : { resolve })
     }).pipe(
-      Effect.provide(Layer.merge(Guard.layer({ allow }), Layer.succeed(Politeness.Politeness, politeness)))
+      Effect.provide(Layer.mergeAll(
+        Guard.layer({ allow }),
+        relayLayer.pipe(Layer.provide(Guard.layer({ allow }))),
+        Layer.succeed(Politeness.Politeness, politeness)
+      ))
     )
     return { client, politeness }
   })
+
+/** The Relay, whose own UDP sockets bind the loopback, so that nothing listens on the machine's network. */
+const relayLayer = Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(Layer.provide(NodeServices.layer))
 
 /** A resolver that gives `localhost` 127.0.0.1, after `waitMs`, and every other name nothing. */
 const localhostAfter = (waitMs: number) => (host: string) =>
@@ -56,7 +65,9 @@ const pastList = (html: string) => {
 const urlAt = (origin: string, path = "/search?q=night+trains") => Schema.decodeSync(HttpUrl)(`${origin}${path}`)
 
 const askWithin = (ms: number) =>
-  Effect.map(Monotonic.now, (now) => ({ readEnd: pastList, until: Monotonic.after(now, ms) }))
+  Effect.map(Monotonic.now, (now) => ({ readEnd: pastList, until: Monotonic.after(now, ms), route: direct }))
+
+const direct: Relay.Route = { _tag: "Direct" }
 
 describe("PageClient", () => {
   it.live(
@@ -323,5 +334,55 @@ describe("PageClient", () => {
       const asked = performance.now()
       yield* next.start
       assert.isBelow(performance.now() - asked, intervalMs / 2)
+    })))
+})
+
+/** The Route of a Session whose sticky session is `standin`, through a stand-in Proxy Source at `port`. */
+const routeThrough = (port: number): Relay.Route => ({
+  _tag: "ProxySource",
+  url: `http://user-session-standin:secret@127.0.0.1:${port}`
+})
+
+describe("PageClient through a Proxy Source", () => {
+  // A made-up name, which a stand-in Proxy Source at 127.0.0.1 tunnels to the test's site.
+  const host = "results.example.com"
+
+  it.live("reads each page by the Route through a Relay port and a connection of its own, resolving no name on the machine", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const body = gzipSync(listed("<li>Night trains</li>"))
+      const site = yield* makeHttp2Site((stream) => {
+        stream.respond({ ":status": 200, "content-encoding": "gzip" })
+        stream.end(body)
+      }, host)
+      const proxy = yield* makeFakeProxy({ tunnels: { [`${host}:443`]: Number(new URL(site.origin).port) } })
+      const resolved: Array<string> = []
+      const { client } = yield* clientOf(site.certificates, {
+        resolve: (name) => Effect.sync(() => resolved.push(name)).pipe(Effect.as([]))
+      })
+      const route = routeThrough(proxy.port)
+      const first = yield* client.read(urlAt(`https://${host}`), { ...(yield* askWithin(5_000)), route })
+      const second = yield* client.read(urlAt(`https://${host}`), { ...(yield* askWithin(5_000)), route })
+      assert.strictEqual(first.html, "<html><body><ol id=\"b_results\"><li>Night trains</li></ol>")
+      assert.deepStrictEqual(resolved, [])
+      assert.deepStrictEqual(proxy.received.map((received) => received.line), [
+        `CONNECT ${host}:443 HTTP/1.1`,
+        `CONNECT ${host}:443 HTTP/1.1`
+      ])
+      assert.notStrictEqual(first.connection, second.connection)
+      assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 2])
+      // What the source carried, the TLS handshake and the headers beside the body.
+      assert.isAbove(first.bytes, body.length)
+    })))
+
+  it.live("fails a page the Proxy Source gives no tunnel as unanswered, sending nothing, and naming no part of its Route", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy(502)
+      const { client } = yield* clientOf("")
+      const route = routeThrough(proxy.port)
+      const error = yield* Effect.flip(client.read(urlAt(`https://${host}`), { ...(yield* askWithin(5_000)), route }))
+      assert.isTrue(error.unanswered)
+      assert.isFalse(error.dispatched)
+      assert.strictEqual(proxy.accepted(), 1)
+      for (const part of ["standin", "secret", String(proxy.port)]) assert.notInclude(error.reason, part)
     })))
 })
