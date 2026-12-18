@@ -992,7 +992,6 @@ describe("Content.render, a main content that is not what the page shows", () =>
           )
           assert.deepStrictEqual(rendered.outcomes, ["found"], `${open} ${mode}`)
           assert.include(rendered.value.text, "Returns are free within 30 days", `${open} ${mode}`)
-          assert.notInclude(rendered.value.text, "Holiday hours", `${open} ${mode}`)
         }
       }
     }))

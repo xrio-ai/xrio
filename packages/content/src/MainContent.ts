@@ -38,10 +38,13 @@ export interface MainContent {
    * header, menus and side panels, with its footer, as on a store's front
    * page that has drawn little more than its top, where Readability can take
    * the header for the page's content when nothing below it holds a
-   * paragraph; while the page shows text it leaves out. A page that shows
-   * nothing but its menu, as one that marks the rest `aria-hidden="true"`,
-   * has its menu for content, and the whole page would add only what it
-   * hides.
+   * paragraph; while the page shows more text outside its frame than it
+   * holds there, a heading that Markdown and text put back above it
+   * (`restoredHeadingLengthOf`) among what it holds. A page that shows
+   * nothing outside its menu, as one that marks the rest
+   * `aria-hidden="true"`, has its menu for content, and the whole page would
+   * add only what it hides; the frame's own text is not compared, since
+   * Readability leaves the labels of a menu's buttons out of every pick.
    */
   readonly fromFrame: boolean
   /**
@@ -432,19 +435,27 @@ const isPageFooter = (element: Element, pageLength: number): boolean =>
   !hasAncestor(element, isSection) &&
   isSmallPart(element, pageLength)
 
+/** Whether an element is a `<footer>`, or one with the `contentinfo` role. */
+const isFooterElement = (element: Element): boolean =>
+  element.localName === "footer" || hasRoleIn(element, contentInfoRoles)
+
 /**
- * The parts of the page's frame (`isFrame`) among `elements`: each one that
- * is inside no other, holds no `<h1>`, article or main region
+ * The parts of the page's frame (`isFrame`) among `elements` but its footer:
+ * each one that is inside no other, holds no `<h1>`, article or main region
  * (`holdsContent`), and is inside no section (`isSection`), as
  * `isPageFooter` reads a footer, but however much of the page's text it
  * shows. A page that draws little more than its top shows little but its
  * header, so that a part of the frame showing most of the page is the very
  * case to read, while a layout that wraps the page's content in a `<nav>` or
  * a `<header>` holds its main heading or main region there, and is no frame.
+ * The footer, and all inside it, counts only as `isPageFooter` reads it,
+ * showing less than half of the page: a footer that shows most of it, as a
+ * page that keeps its returns policy there does, holds the page's content.
  */
 const framePartsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> =>
   elements.filter((element) =>
-    isFrame(element) && !hasAncestor(element, isFrame) && !holdsContent(element) && !hasAncestor(element, isSection)
+    isFrame(element) && !isFooterElement(element) && !hasAncestor(element, isFrame) && !holdsContent(element) &&
+    !hasAncestor(element, isSection)
   )
 
 /**
@@ -557,6 +568,14 @@ const markElements = (
   markTexts(document, ownTexts, textMark)
 }
 
+/** What `markParts` read of a page as it marked it. */
+interface Parts {
+  /** Whether the page has a main region (`mainRegionsOf`). */
+  readonly hasMain: boolean
+  /** How much text the page's frame shows (`partLengthOf`): its parts (`framePartsOf`) and its footer. */
+  readonly frameLength: number
+}
+
 /**
  * Marks the text of every dialog a reader sees in `document` with
  * `dialogTextMark`, the text of the page's footer (`isPageFooter`) with
@@ -565,24 +584,24 @@ const markElements = (
  * around none of them with `outsideMainMark`, and the text each such `<div>`
  * holds itself with `frameTextMark` or `outsideMainTextMark`
  * (`markElements`), each read as the page is now, which shows `pageLength`
- * characters of text (`partLengthOf`). Returns whether the page has a main
- * region.
+ * characters of text (`partLengthOf`).
  */
-const markParts = (document: Document, pageLength: number): boolean => {
+const markParts = (document: Document, pageLength: number): Parts => {
   const elements = [...document.querySelectorAll("*")]
   const mains = mainRegionsOf(elements)
   markText(document, elements.filter((element) => isDialog(element) && isShownDialog(element)), dialogTextMark)
-  markText(
-    document,
-    elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element)),
-    footerTextMark
-  )
-  const frame = framePartsOf(elements).flatMap((part) => [part, ...part.querySelectorAll("*")])
-  markElements(document, frame, frameMark, frameTextMark)
-  if (mains.length === 0) return false
+  const footers = elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element))
+  markText(document, footers, footerTextMark)
+  const parts = framePartsOf(elements)
+  markElements(document, parts.flatMap((part) => [part, ...part.querySelectorAll("*")]), frameMark, frameTextMark)
+  // Each part counted once: a footer inside another, or inside a part of the frame, is in that one's text.
+  const frameLength = [...parts.filter(isShownElement), ...footers]
+    .filter((part, _, all) => !all.some((other) => other !== part && other.contains(part)))
+    .reduce((sum, part) => sum + partLengthOf(part), 0)
+  if (mains.length === 0) return { hasMain: false, frameLength }
   const outside = elements.filter((element) => !mains.some((main) => main.contains(element) || element.contains(main)))
   markElements(document, outside, outsideMainMark, outsideMainTextMark)
-  return true
+  return { hasMain: true, frameLength }
 }
 
 /** Where most of a main content's text came from, by the marks `markParts` gave the page. */
@@ -591,6 +610,8 @@ interface Shares {
   readonly mostlyFooter: boolean
   readonly mostlyFrame: boolean
   readonly mostlyOutsideMain: boolean
+  /** How much of its text is outside the page's frame and footer. */
+  readonly outsideFrameLength: number
 }
 
 /**
@@ -603,11 +624,11 @@ const isMarked = (text: Text, mark: string, textMark: string): boolean =>
 /**
  * Whether more than half of the text of `content` came from dialogs, whether
  * more than half came from the page's footer, whether more than half came
- * from its frame, the footer's text with it, and whether more than half came
- * from outside its main regions, by the spans `markTexts` wrapped it in and
- * the elements `markParts` marked, each text node counted once by its own
- * length; then puts each such span's text back in its place, and takes the
- * marks off.
+ * from its frame, the footer's text with it, whether more than half came
+ * from outside its main regions, and how much came from outside the frame,
+ * by the spans `markTexts` wrapped it in and the elements `markParts`
+ * marked, each text node counted once by its own length; then puts each such
+ * span's text back in its place, and takes the marks off.
  */
 const sharesOf = (content: Element): Shares => {
   let total = 0
@@ -635,7 +656,8 @@ const sharesOf = (content: Element): Shares => {
     mostlyDialog: fromDialogs * 2 > total,
     mostlyFooter: fromFooter * 2 > total,
     mostlyFrame: fromFrame * 2 > total,
-    mostlyOutsideMain: fromOutsideMain * 2 > total
+    mostlyOutsideMain: fromOutsideMain * 2 > total,
+    outsideFrameLength: total - fromFrame
   }
 }
 
@@ -791,22 +813,25 @@ export const mainContentOf = (
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
-  const hasMain = markParts(document, pageLength)
+  const { hasMain, frameLength } = markParts(document, pageLength)
+  const headings = headingsOf(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain } = sharesOf(content)
+  const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = sharesOf(content)
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
-  const title = collapseWhiteSpace(article?.title ?? "")
+  const titleText = collapseWhiteSpace(article?.title ?? "")
+  const title = titleText === "" ? undefined : titleText
   return {
     element: content,
-    title: title === "" ? undefined : title,
+    title,
     fromDialog,
     fromFooter: mostlyFooter,
-    fromFrame: mostlyFrame && partLengthOf(content) < pageLength,
+    fromFrame: mostlyFrame &&
+      outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
     outsideMain: hasMain && mostlyOutsideMain
   }
 }
@@ -835,7 +860,50 @@ const coverage = (title: string, heading: string): number => {
 export const removedHeadingOf = (document: Document, title: string): string | undefined => {
   for (const heading of document.querySelectorAll("h1, h2")) {
     const text = collapseWhiteSpace(heading.textContent ?? "")
-    if (text !== "" && coverage(title, text) > 0.75) return text
+    if (repeatsTitle(title, text)) return text
   }
   return undefined
+}
+
+/** Whether Readability takes a heading of `text` out of its pick for repeating `title`, as `removedHeadingOf` reads it. */
+const repeatsTitle = (title: string, text: string): boolean => text !== "" && coverage(title, text) > 0.75
+
+/** An `<h1>` or `<h2>` of a page, and how much text it shows outside the page's frame. */
+interface PageHeading {
+  readonly text: string
+  readonly outsideFrameLength: number
+}
+
+/**
+ * The `<h1>`s and `<h2>`s of `document`, in its order, each with the text it
+ * shows (`partLengthOf`) outside the page's frame and footer, as `markParts`
+ * marked them: none for one inside them or one a reader does not see.
+ */
+const headingsOf = (document: Document): ReadonlyArray<PageHeading> =>
+  [...document.querySelectorAll("h1, h2")].map((heading) => ({
+    text: collapseWhiteSpace(heading.textContent ?? ""),
+    outsideFrameLength: isShownElement(heading) && heading.closest(`[${frameMark}]`) === null &&
+        heading.querySelector(`[${footerTextMark}]`) === null && heading.closest(`[${footerTextMark}]`) === null
+      ? partLengthOf(heading)
+      : 0
+  }))
+
+/**
+ * The text outside the page's frame that a heading of `headings` shows, when
+ * Readability took it out of `content` for repeating `title`
+ * (`removedHeadingOf`) and Markdown and text put it back above it, since
+ * `content` shows no heading of its text (`headingFor` in Reading.ts); none
+ * otherwise.
+ */
+const restoredHeadingLengthOf = (
+  headings: ReadonlyArray<PageHeading>,
+  title: string | undefined,
+  content: Element
+): number => {
+  if (title === undefined) return 0
+  const removed = headings.find((heading) => repeatsTitle(title, heading.text))
+  if (removed === undefined) return 0
+  const shown = [...content.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+    .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed.text)
+  return shown ? 0 : removed.outsideFrameLength
 }

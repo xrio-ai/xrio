@@ -482,7 +482,10 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
  * heading they would put above it: found as `renderPage` finds it, in a
  * cleaned copy, before Markdown and text give the whole page for a sliver of
  * it (`leastMainContentCharacters`). None when the search finds none, or
- * finds what they do not take for the page's content (`notContentBecause`);
+ * finds what they do not take for the page's content (`notContentBecause`),
+ * but for a pick that is mostly the page's frame (`frame`): a short notice
+ * that a page puts in its header is what it asks of its visitor, though
+ * Markdown and text give the whole page around it;
  * for a page too large or too deep to search, measured as `renderPage`
  * measures it (`largestPageForMainContent`, `deepestPageForMainContent`);
  * and for one whose search fails, which leaves its signals as they are.
@@ -506,7 +509,9 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
     removeTitles(page)
     const main = mainContentOf(copy, base, { scriptsRan })
-    if (main === undefined || notContentBecause(main) !== undefined) return undefined
+    if (main === undefined) return undefined
+    const notContent = notContentBecause(main)
+    if (notContent !== undefined && notContent !== "frame") return undefined
     return { element: main.element, heading: headingFor(page, main) }
   })()
   return Option.getOrUndefined(found)
