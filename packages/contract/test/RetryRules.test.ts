@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
-import { FetchRequest, HttpUrl, RetryRules } from "../src/index.ts"
+import { errorRuleByDefault, FetchRequest, HttpUrl, RetryRules } from "../src/index.ts"
 
 const decode = Schema.decodeUnknownEffect(FetchRequest)
 
@@ -12,7 +12,6 @@ const defaults: Readonly<Record<string, unknown>> = {
   blocked: ["wait", "new-session", "escalate", "switch-source"],
   captcha: ["wait", "new-session", "escalate"],
   empty: ["escalate", "wait", "new-session"],
-  error: ["new-exit"],
   timeout: ["new-exit"]
 }
 
@@ -43,9 +42,9 @@ describe("RetryRules", () => {
         ...defaults,
         maxAttempts: 2,
         blocked: ["new-session"],
-        empty: ["wait"],
-        error: []
+        empty: ["wait"]
       })
+      assert.deepStrictEqual(request.retryRules.error, [])
     }))
 
   it.effect.each([0, 15_000, 300_000])(
@@ -69,6 +68,22 @@ describe("RetryRules", () => {
       assert.notProperty(new RetryRules({}), "drawnCaptchaWaitMs")
       const sent = yield* Schema.encodeEffect(FetchRequest)(request)
       assert.sameMembers(Object.keys(sent.retryRules ?? {}), Object.keys(defaults))
+    }))
+
+  // The Engine reads the rule it applies to an `error` page a request gives no rule for by Mode, and follows a rule
+  // given as it orders, so a request that leaves it out, as the command line's own does, is sent without it.
+  it.effect("leaves the error rule out of a request that leaves it out, decoded and sent, and keeps one given", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(errorRuleByDefault, ["new-exit", "escalate"])
+      const request = yield* decode({ url: "https://example.com/" })
+      assert.notProperty(request.retryRules, "error")
+      assert.notProperty(new RetryRules({}), "error")
+      const sent = yield* Schema.encodeEffect(FetchRequest)(request)
+      assert.notProperty(sent.retryRules ?? {}, "error")
+      const given = yield* decode({ url: "https://example.com/", retryRules: { error: ["new-exit", "escalate"] } })
+      assert.deepStrictEqual(given.retryRules.error, ["new-exit", "escalate"])
+      const sentGiven = yield* Schema.encodeEffect(FetchRequest)(given)
+      assert.deepStrictEqual(sentGiven.retryRules?.error, ["new-exit", "escalate"])
     }))
 
   it.effect.each([

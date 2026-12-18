@@ -13,14 +13,16 @@ import { described } from "./Field.ts"
  *   never on a page in `http` Mode, which runs no script.
  * - `escalate`: try again in the next Mode, from `http` to `headless`, or
  *   from `headless` to `headed`; an `empty` page it moves from `http` to
- *   `headless` alone (see `RetryRules.empty`). From `http`, the page goes on
- *   in the same Session, whose cookies it keeps, unless the page was a
- *   block, when the attempt takes a new Session, as `new-session` does. A
- *   headed browser is one of its own, so `headed` always takes a new
- *   Session. Only a request in `auto` escalates, and to `headed` only where
- *   a headed browser's windows open on a display of Xrio's own, out of
- *   sight, as on Linux with Xvfb: elsewhere a page in `headless` skips it,
- *   as does a request that names its Mode or a page already in `headed`.
+ *   `headless` alone (see `RetryRules.empty`), and so does the rule an
+ *   `error` page takes when a request gives none (see `RetryRules.error`).
+ *   From `http`, the page goes on in the same Session, whose cookies it
+ *   keeps, unless the page was a block, when the attempt takes a new
+ *   Session, as `new-session` does. A headed browser is one of its own, so
+ *   `headed` always takes a new Session. Only a request in `auto`
+ *   escalates, and to `headed` only where a headed browser's windows open
+ *   on a display of Xrio's own, out of sight, as on Linux with Xvfb:
+ *   elsewhere a page in `headless` skips it, as does a request that names
+ *   its Mode or a page already in `headed`.
  *   While it can run, an action before it in a rule runs once in each Mode,
  *   so that the rule reaches it (see `RetryRules`).
  * - `new-session`: try again in a new Fresh Session, with a Persona of its
@@ -75,6 +77,14 @@ const waitMsByDefault = 15_000
  * refuses a field it does not know, still takes the request.
  */
 export const drawnCaptchaWaitMsByDefault = 8_000
+
+/**
+ * The rule for an `error` page when a request's Retry Rules give none, which
+ * the Engine applies: `new-exit`, then `escalate`, which it takes from `http`
+ * alone, so that in a browser Mode the rule is `new-exit` alone (see
+ * `RetryRules.error`).
+ */
+export const errorRuleByDefault: ReadonlyArray<RetryAction> = ["new-exit", "escalate"]
 
 /**
  * The Retry Rules: what a Fetch does when an attempt ends with a Verdict
@@ -259,13 +269,33 @@ export class RetryRules extends Schema.Class<RetryRules>("RetryRules")({
   empty: rule(RetryAction, ["escalate", "wait", "new-session"], "empty, a page with no content"),
   /**
    * A page that could not be loaded, or one served as a success that says
-   * only that it failed: by default `new-exit`, since another exit may reach
-   * a site that failed for this one. A page the browser failed, as when its
-   * renderer crashed, is no `error` of the page's: it is loaded again in a
-   * new Session whatever the rules say, but for a refused page asked for
-   * whose drawing it failed, which stays refused (see `RetryRules`).
+   * only that it failed. Left out, the Engine takes `errorRuleByDefault`,
+   * `new-exit` then `escalate`, with `escalate` from `http` alone. It takes
+   * a new exit first, since another exit may reach a site that failed for
+   * this one, at the cost of one more request in the same Mode. It then
+   * escalates from `http`, which runs no script, where a page may say it
+   * failed that a browser shows: in `auto`, while the request has attempts
+   * left, a page in `http` that fails again on its new exit, or at once
+   * where Sessions go Direct and have no other exit, moves to `headless`;
+   * a request that names `http` takes new exits there until its attempts
+   * run out. In a browser Mode, where the page has run its
+   * scripts as it would in the other, it takes `new-exit` alone. A rule a
+   * request gives is followed in every Mode as it orders, an escalation
+   * from `headless` to `headed` included.
+   *
+   * The decoder gives the field no default, so that a request that leaves
+   * it out is sent without it and the Engine can tell it from a rule given,
+   * which the Engine reads the same in every Mode.
+   *
+   * A page the browser failed, as when its renderer crashed, is no `error`
+   * of the page's: it is loaded again in a new Session whatever the rules
+   * say, but for a refused page asked for whose drawing it failed, which
+   * stays refused (see `RetryRules`).
    */
-  error: rule(ActionWithoutWait, ["new-exit"], "error, a page that could not be loaded"),
+  error: Schema.optionalKey(described(
+    Schema.Array(ActionWithoutWait).check(eachOnce),
+    "The actions to take, in order, each once, after an attempt whose Verdict is error, a page that could not be loaded or one served as a success that says only that it failed. Left out, new-exit then escalate, where escalate runs from http alone, so that a page in auto that fails in http on a new exit, or at once where Sessions go Direct, moves to headless, and a page in a browser Mode takes new exits alone. A rule given is followed in every Mode as it orders"
+  )),
   /** A page that did not answer in time: by default `new-exit`. */
   timeout: rule(ActionWithoutWait, ["new-exit"], "timeout, a page that did not answer in time")
 }) {}
