@@ -29,7 +29,7 @@ import {
 } from "./Parsing.ts"
 import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
-import { type PageSignals, signalsOf } from "./Signals.ts"
+import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
 
 /**
@@ -475,27 +475,36 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
 
 /**
  * The main content Markdown and text would find in `document`, a page parsed
- * as its Formats parse it, read as `mode` reads it, left as it is: found as
- * `renderPage` finds it, in a cleaned copy, before Markdown and text give the
- * whole page for a sliver of it (`leastMainContentCharacters`). None when the
- * search finds none, or finds what they do not take for the page's content
- * (`notContentBecause`); for a page too large or too deep to search, cleaned
- * (`largestPageForMainContent`, `deepestPageForMainContent`); and for one
- * whose search fails, which leaves its signals as they are.
+ * as its Formats parse it, read as `mode` reads it, left as it is, with the
+ * heading they would put above it: found as `renderPage` finds it, in a
+ * cleaned copy, before Markdown and text give the whole page for a sliver of
+ * it (`leastMainContentCharacters`). None when the search finds none, or
+ * finds what they do not take for the page's content (`notContentBecause`);
+ * for a page too large or too deep to search, measured as `renderPage`
+ * measures it (`largestPageForMainContent`, `deepestPageForMainContent`);
+ * and for one whose search fails, which leaves its signals as they are.
  */
 const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode) => {
   const scriptsRan = mode !== "http"
-  const found = Option.liftThrowable(() => {
-    const copy = document.cloneNode(true)
-    if (!isDocument(copy)) return undefined
-    const baseElement = baseOf(copy, { scripting: scriptsRan })
+  const found = Option.liftThrowable((): FoundMainContent | undefined => {
+    const page = document.cloneNode(true)
+    if (!isDocument(page)) return undefined
+    const baseElement = baseOf(page, { scripting: scriptsRan })
     const base = baseUrlOf(baseElement, pageUrl)
-    if (!clean(copy, base, baseElement, maxFormatsLength) || deeperThan(copy, deepestPageForMainContent)) {
+    if (!clean(page, base, baseElement, maxFormatsLength) || deeperThan(page, deepestPageForMainContent)) {
       return undefined
     }
-    if (serializeWithin(copy, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
+    // As `renderPage` does: Readability reads a copy that still has `<noscript>`, and the page is measured once a
+    // browser's `<noscript>` is gone, or unwrapped where no script ran.
+    const copy = page.cloneNode(true)
+    if (!isDocument(copy)) return undefined
+    if (scriptsRan) removeNoscript(page)
+    else unwrapNoscript(page)
+    if (serializeWithin(page, { scripting: scriptsRan }, largestPageForMainContent) === undefined) return undefined
+    removeTitles(page)
     const main = mainContentOf(copy, base, { scriptsRan })
-    return main === undefined || notContentBecause(main) !== undefined ? undefined : main.element
+    if (main === undefined || notContentBecause(main) !== undefined) return undefined
+    return { element: main.element, heading: headingFor(page, main) }
   })()
   return Option.getOrUndefined(found)
 }
@@ -543,8 +552,8 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
   // The signals read the page's shown text as one string, normalized, which
   // a page within the bound can make longer than JavaScript holds: a single
   // character can normalize to 18.
-  const mainContent = {
-    showsNoscript: mode === "http",
+  const mainContent: MainContentSearch = {
+    formatsParse: formatsParse === document ? undefined : formatsParse,
     find: () => formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, pageUrl, mode)
   }
   const signals = yield* Effect.try({ try: () => signalsOf(document, mainContent), catch: madeTooLong("verdictText") })

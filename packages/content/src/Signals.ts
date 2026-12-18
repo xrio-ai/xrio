@@ -803,53 +803,44 @@ const shortMainContent = 300
 // Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
 const wordStart = `(?<!${letterOrDigit})`
 const wordEnd = `(?!${letterOrDigit})`
-// Not reading or watching on, as "click here to continue reading" asks of a
-// link, in the languages below: a button's label may follow "to continue"
-// directly, since a page's text is read with a space between its elements'.
-const notReadingOn = "(?! (?:reading|watching|listening|la lecture|à lire|leyendo|lendo|a leggere|la lettura))"
 // Up to `characters` characters between a verb and what it asks for, within one sentence.
 const withinASentence = (characters: number) => `[^.!?。！？]{0,${characters}}`
 const sameSentence = withinASentence(80)
-// Not holding a button down, as "press and hold", "tap & hold", "appuyez et
-// maintenez", "drücken und halten" or "pulse y mantenga" ask: a check asks it
-// of its visitor, to tell a person from a program.
-const notHeld = "(?![- ](?:and|&|et|und|y|e)[- ](?:hold|maintenez|maintenir|halten|mantenga|mantén|segure))"
-// The verbs with which a notice asks its visitor to use a button, but to hold it down.
-const verbs = (...words: ReadonlyArray<string>) => `(?:${words.join("|")})${notHeld}`
-const englishVerb = verbs("click", "tap", "press")
-const germanVerb = verbs("klicken", "tippen", "drücken")
-const frenchVerb = verbs("cliquez", "cliquer", "appuyez", "appuyer", "touchez", "toucher")
-const spanishOrPortugueseVerb = verbs("haga clic", "haz clic", "clique", "pulse", "presione", "toque")
-const italianVerb = verbs("fai clic", "fare clic", "clicca")
+const englishVerb = "(?:click|tap|press)"
+const germanVerb = "(?:klicken|tippen|drücken)"
+const frenchVerb = "(?:cliquez|cliquer|appuyez|appuyer|touchez|toucher)"
+const spanishOrPortugueseVerb = "(?:haga clic|haz clic|clique|pulse|presione|toque)"
+const italianVerb = "(?:fai clic|fare clic|clicca)"
 
 // What a notice says when it asks its visitor to click, tap or press a button
 // to continue, in the words such notices use, in lower case: in English, and
 // common translations. A general list in several languages, which names no
-// site. Not holding a button down (`notHeld`), nor a link to read on, as
-// "continue reading" or "继续阅读"; and "click the button below" only when it
-// gives no other purpose after it, as "to download your invoice" does.
+// site. A sentence that says it also asks for something else
+// (`otherRequest`) asks for none of it; and "click the button below" counts
+// only when it gives no purpose after it, as "to download your invoice"
+// does.
 const continuePhrases = new RegExp(
   [
-    `${englishVerb}${wordEnd}${sameSentence}${wordStart}to continue${notReadingOn}`,
+    `${englishVerb}${wordEnd}${sameSentence}${wordStart}to continue`,
     `to continue,? (?:please )?${englishVerb}`,
-    `${englishVerb}(?: on)? the button below(?! (?:to|and|for) )`,
+    `${englishVerb}(?: on)? the button below(?! (?:to|and|for|if) )`,
     "continue shopping",
     `${germanVerb}${wordEnd}${sameSentence}${wordStart}um fortzufahren`,
     `um fortzufahren,? ${germanVerb}`,
     `(?:klicken|tippen) sie (?:bitte )?auf ["„“]?weiter`,
     "weiter einkaufen",
-    `${frenchVerb}${wordEnd}${sameSentence}${wordStart}pour continuer${notReadingOn}`,
+    `${frenchVerb}${wordEnd}${sameSentence}${wordStart}pour continuer`,
     `pour continuer,? (?:veuillez )?${frenchVerb}`,
     `cliquez sur ["«“]? ?continuer`,
     "continuer (?:mes|vos) achats",
-    `${spanishOrPortugueseVerb}${wordEnd}${sameSentence}${wordStart}para continuar${notReadingOn}`,
+    `${spanishOrPortugueseVerb}${wordEnd}${sameSentence}${wordStart}para continuar`,
     `para continuar,? (?:por favor,? )?${spanishOrPortugueseVerb}`,
     "(?:seguir|continuar) comprando",
-    `${italianVerb}${wordEnd}${sameSentence}${wordStart}per continuare${notReadingOn}`,
+    `${italianVerb}${wordEnd}${sameSentence}${wordStart}per continuare`,
     "continua (?:lo )?shopping"
   ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
     // Chinese and Japanese, which set no space between words.
-    `(?:点击|點擊|单击|單擊)${withinASentence(20)}(?:继续|繼續)(?!阅读|閱讀)`,
+    `(?:点击|點擊|单击|單擊)${withinASentence(20)}(?:继续|繼續)`,
     "(?:继续|繼續)(?:购物|購物)",
     `続行するには${withinASentence(30)}(?:クリック|タップ|押)`,
     "(?:買い物|ショッピング)を続ける"
@@ -857,36 +848,110 @@ const continuePhrases = new RegExp(
   "u"
 )
 
+// What a sentence asks for besides a button clicked to continue, in the
+// languages above, which makes it ask for none: a button held down, which a
+// check asks of its visitor to tell a person from a program, as "press and
+// hold", "appuyez sur le bouton et maintenez-le" or "長押し"; reading,
+// watching or listening on, which a link to the rest of an article asks, as
+// "continue reading", "Weiter lesen" or "继续阅读"; and a link or an email, as
+// a page that asks its visitor to confirm an address asks it to open.
+const otherRequest = new RegExp(
+  `${wordStart}(?:${
+    [
+      "hold",
+      "holding",
+      "maintenez(?:-le)?",
+      "maintenir",
+      "halten",
+      "gedrückt",
+      "mantenga",
+      "mantén",
+      "mantenha",
+      "segure",
+      "tieni premuto",
+      "reading",
+      "read on",
+      "watching",
+      "listening",
+      "lecture",
+      "lire",
+      "lesen",
+      "weiterlesen",
+      "leyendo",
+      "lendo",
+      "leggere",
+      "lettura",
+      "links?",
+      "liens?",
+      "enlaces?",
+      "e-?mails?",
+      "courriel",
+      "correo"
+    ].join("|")
+  })${wordEnd}|長押し|长按|長按|按住|阅读|閱讀|読む|链接|連結|リンク|邮件|郵件|メール`,
+  "u"
+)
+
+// Where a sentence ends, in the languages above.
+const sentenceEnds = /[.!?。！？]+/u
+
 /**
- * How `signalsOf` finds a page's main content, for `asksToContinue`: `find`
- * searches for it as Markdown and text find it, which `signalsOf` asks only
- * of a page whose text asks to click a button to continue somewhere; and
- * `showsNoscript` says whether they show what a `<noscript>` holds, as in
- * `http` Mode, where no script ran, so that its text is looked at too.
+ * Whether `text`, read as `statedTextOf` reads a page's, asks its reader to
+ * click a button to continue in a sentence that asks for nothing else
+ * (`continuePhrases`, `otherRequest`).
  */
-export interface MainContentSearch {
-  readonly showsNoscript: boolean
-  readonly find: () => Element | undefined
+const asksToContinueIn = (text: string): boolean =>
+  text.split(sentenceEnds).some((sentence) => continuePhrases.test(sentence) && !otherRequest.test(sentence))
+
+/**
+ * A page's main content as Markdown and text find it (`MainContentSearch`):
+ * the element they read, and the heading they put above it, which the
+ * search took out of it for repeating the page's title.
+ */
+export interface FoundMainContent {
+  readonly element: Element
+  readonly heading: string | undefined
 }
 
 /**
- * Whether a `<noscript>` of `document` asks to click a button to continue,
- * read in a parse with scripting on, which keeps what it holds as text, its
- * markup included, between the words.
+ * How `signalsOf` finds a page's main content, for `asksToContinue`. `find`
+ * searches for it as Markdown and text find it, which `signalsOf` asks only
+ * of a page whose text asks to click a button to continue somewhere, since
+ * the search reads the whole page again. `formatsParse` is the page as
+ * Markdown and text parse it, when that is not the parse the signals read,
+ * as in `http` Mode for a page with a `<noscript>`, which they show there:
+ * its text, `<noscript>`'s included, is looked at too.
  */
-const noscriptAsksToContinue = (document: Document): boolean =>
-  [...document.querySelectorAll("noscript")].some((noscript) =>
-    continuePhrases.test(statedOf(noscript.textContent ?? ""))
+export interface MainContentSearch {
+  readonly formatsParse: Document | undefined
+  readonly find: () => FoundMainContent | undefined
+}
+
+/**
+ * The text of `document` that a browser running no scripts shows, its
+ * `<noscript>` included, as `statedTextOf` reads a page's: what is outside
+ * its scripts, styles and templates.
+ */
+const textWithoutScriptsOf = (document: Document): string =>
+  statedTextOf(
+    descendantsOf(
+      document.querySelector("body") ?? document.documentElement,
+      (node) => isElement(node) && notContentNames.has(node.localName)
+    ).filter(isText)
   )
 
 /**
  * Whether `main`, a page's main content as Markdown and text find it, is a
  * short notice that asks its visitor to click a button to continue, as
- * `PageSignals.asksToContinue` reads it.
+ * `PageSignals.asksToContinue` reads it: what a reader sees of it, with the
+ * heading Markdown and text put above it.
  */
-const asksToContinueIn = (main: Element | undefined): boolean =>
-  main !== undefined && shownTextLengthOf(main) < shortMainContent &&
-  continuePhrases.test(statedTextOf(shownTextsUnder(main)))
+const isANoticeToContinue = (main: FoundMainContent | undefined): boolean => {
+  if (main === undefined) return false
+  const heading = collapseWhiteSpace(main.heading ?? "")
+  return shownTextLengthOf(main.element) + heading.length < shortMainContent &&
+    asksToContinueIn(statedOf(`${heading} ${statedTextOf(shownTextsUnder(main.element))}`))
+}
 
 /**
  * The text nodes under `root` that a page shows and does not hide with the
@@ -1010,9 +1075,11 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
-    // The main content is searched for only on a page whose text, or a `<noscript>` its Formats show, asks so
-    // somewhere: the search reads the whole page again.
-    asksToContinue: (continuePhrases.test(text) || (mainContent.showsNoscript && noscriptAsksToContinue(document))) &&
-      asksToContinueIn(mainContent.find())
+    // The main content is searched for only on a page whose text, or the text its Formats read, asks so in
+    // some words: the search reads the whole page again.
+    asksToContinue: (continuePhrases.test(text) ||
+      (mainContent.formatsParse !== undefined &&
+        continuePhrases.test(textWithoutScriptsOf(mainContent.formatsParse)))) &&
+      isANoticeToContinue(mainContent.find())
   }
 }

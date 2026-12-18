@@ -701,9 +701,29 @@ describe("Content.inspect", () => {
     Effect.gen(function*() {
       const notice = "<h4>Click the button below to continue.</h4><form><button>OK</button></form>"
       // Shown only by a browser that runs no scripts, as `http` Mode reads the page.
-      const inNoscript = Pages.continueNotice("", "OK").replace("<h4></h4>", `<noscript>${notice}</noscript>`)
-      assert.isTrue((yield* inspect(inNoscript, "http")).asksToContinue, "http")
-      assert.isFalse((yield* inspect(inNoscript, "headless")).asksToContinue, "headless")
+      for (
+        const shown of [
+          notice,
+          // Its words in elements of their own, which a parse with scripting on keeps as markup between them.
+          "<h4>To continue,<br>Please click the button marked Next.</h4><button>Next</button>",
+          "<h4>Click the button below to <strong>continue</strong>.</h4><button>OK</button>"
+        ]
+      ) {
+        const inNoscript = Pages.continueNotice("", "OK").replace("<h4></h4>", `<noscript>${shown}</noscript>`)
+        assert.isTrue((yield* inspect(inNoscript, "http")).asksToContinue, `http: ${shown}`)
+        assert.isFalse((yield* inspect(inNoscript, "headless")).asksToContinue, `headless: ${shown}`)
+      }
+      // An image's fallback in a <noscript> of 6 MiB, which a browser that runs scripts shows none of.
+      const heavyFallback = Pages.continueNotice("Click the button below to continue.", "OK").replace(
+        "</h4>",
+        `</h4><noscript><img src="/a.png" srcset="${"x".repeat(6 * 1024 * 1024)} 1x"></noscript>`
+      )
+      assert.isTrue((yield* inspect(heavyFallback, "headless")).asksToContinue, "a heavy fallback")
+      // The request in a heading that repeats the page's title, which Markdown and text put back above the content.
+      const titled = Pages.continueNotice("", "OK")
+        .replace("<title>Harbor Goods</title>", "<title>Click the button below to continue</title>")
+        .replace("<h4></h4>", "<h1>Click the button below to continue</h1>")
+      assert.isTrue((yield* inspect(titled)).asksToContinue, "a heading that repeats the title")
       // A script of 6 MiB, which Markdown and text leave out before they measure the page.
       const weighty = Pages.continueNotice("Click the button below to continue.", "OK").replace(
         "</head>",
@@ -767,6 +787,14 @@ describe("Content.inspect", () => {
         "Appuyez et maintenez le bouton pour continuer.",
         "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
         "To continue, press and hold the button.",
+        "To continue reading, click the button below.",
+        "Click the button below if you want to continue reading.",
+        "To continue, press the button and hold it for three seconds.",
+        "Pour continuer, appuyez sur le bouton et maintenez-le enfonc\u00e9.",
+        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u9577\u62bc\u3057\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "Click the link in your confirmation email to continue.",
+        "Cliquez sur \u00ab Continuer la lecture \u00bb",
+        "Klicken Sie auf \u201eWeiter lesen\u201c",
         "\u7ee7\u7eed\u9605\u8bfb",
         "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
         "Your order is on its way."

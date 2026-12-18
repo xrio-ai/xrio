@@ -4,7 +4,7 @@ import { signalsOf } from "../src/Signals.ts"
 import { parsed } from "./Parsed.ts"
 
 // No main content: these pages ask nothing of their visitor.
-const noMainContent = { showsNoscript: false, find: () => undefined }
+const noMainContent = { formatsParse: undefined, find: () => undefined }
 
 // A ratio of processor times, run in a project of its own, after the unit
 // tests and with nothing beside it, as vitest.config.ts says.
