@@ -508,8 +508,8 @@ describe("the JSON Schema of xrio.yaml", () => {
     const description = properties["directExitIpMaxAgeMs"]?.description ?? ""
     assert.include(
       description,
-      "Sessions keep the Exit IP and the timezone that follows from it, and a Session that presents a Persona the "
-        + "languages too, while one that presents the machine keeps the browser's own."
+      "and for a Session that presents a Persona the languages of its country, while one that presents the machine "
+        + "keeps the browser's own languages."
     )
     assert.notInclude(description, "timezone and languages")
   })

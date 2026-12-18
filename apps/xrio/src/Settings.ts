@@ -970,9 +970,9 @@ const flaggedSettings = {
     description: "How long, in milliseconds, a Session without a Proxy Source reuses the Exit IP the last such "
       + "Session's check learned, instead of asking the IP echo endpoint again: 3600000, an hour, by default, and 0 to "
       + "check every Session. A change of this machine's network, as a VPN turned on, is not noticed: until it is this "
-      + "old, Sessions keep the Exit IP and the timezone that follows from it, and a Session that presents a Persona "
-      + "the languages too, while one that presents the machine keeps the browser's own. Sessions through a "
-      + "Proxy Source each check their own exit. It loosens a bound, so a file found in the working directory may not set "
+      + "old, Sessions keep the Exit IP and what follows from it, its timezone when the location database has one, "
+      + "and for a Session that presents a Persona the languages of its country, while one that presents the machine "
+      + "keeps the browser's own languages. Sessions through a Proxy Source each check their own exit. It loosens a bound, so a file found in the working directory may not set "
       + "it: set it with the flag, the variable, the user's own file, or a file --config or XRIO_CONFIG names"
   }, Effect.succeed(EngineSchemas.defaultDirectExitIpMaxAgeMs)),
   nameResolver: optional({
