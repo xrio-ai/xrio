@@ -41,6 +41,7 @@ const settings: Settings = {
   contentWorkers: Option.none(),
   maxBodyMiB: 100,
   echoEndpoint: Schema.decodeUnknownSync(HttpUrl)("https://echo.test/"),
+  directExitIpMaxAgeMs: Engine.defaultDirectExitIpMaxAgeMs,
   nameResolver: Option.none(),
   pricePerGigabyte: Option.none(),
   pricePerBrowserHour: Option.none(),
@@ -134,6 +135,32 @@ const releaseCheckFor = (args: ReadonlyArray<string>, env: Record<string, string
         Effect.gen(function*() {
           found.push(
             engineOptions(valuesOf((yield* readSettings(Option.none(), flags)).reads), browser).releaseCheck
+          )
+        })
+    )
+    yield* Command.runWith(probe, { version: "test" })(args)
+    return found
+  }).pipe(
+    Effect.provideService(Place, { workingDirectory: home, platform: process.platform, home }),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+    Effect.provide(NodeServices.layer)
+  )
+
+/**
+ * How long a Direct Session reuses the last Direct Exit IP, as `xrio` gives
+ * the Engine for the command line `args`, with the variables `env` and no
+ * config file, as every command reads the settings.
+ */
+const directExitIpMaxAgeFor = (args: ReadonlyArray<string>, env: Record<string, string> = {}) =>
+  Effect.gen(function*() {
+    const found: Array<Engine.EngineOptions["directExitIpMaxAgeMs"]> = []
+    const probe = Command.make(
+      "probe",
+      { settings: settingsFlags },
+      ({ settings: flags }) =>
+        Effect.gen(function*() {
+          found.push(
+            engineOptions(valuesOf((yield* readSettings(Option.none(), flags)).reads), browser).directExitIpMaxAgeMs
           )
         })
     )
@@ -405,6 +432,13 @@ describe("engineOptions", () => {
       assert.deepStrictEqual(yield* releaseCheckFor([]), [{ list: settings.releaseList }])
       assert.deepStrictEqual(yield* releaseCheckFor(["--release-check", "false"]), [undefined])
       assert.deepStrictEqual(yield* releaseCheckFor([], { XRIO_RELEASE_CHECK: "false" }), [undefined])
+    }))
+
+  it.effect("gives the Engine how long a Direct Exit IP is reused, an hour by default, from a flag or a variable", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(yield* directExitIpMaxAgeFor([]), [3_600_000])
+      assert.deepStrictEqual(yield* directExitIpMaxAgeFor(["--direct-exit-ip-max-age-ms", "0"]), [0])
+      assert.deepStrictEqual(yield* directExitIpMaxAgeFor([], { XRIO_DIRECT_EXIT_IP_MAX_AGE_MS: "60000" }), [60_000])
     }))
 
   it("gives the Engine the Search Backend the settings name, and none when they name none, so that the Engine keeps its own", () => {

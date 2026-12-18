@@ -424,6 +424,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--content-workers`: How many worker processes turn pages into Formats.
 - `--max-body-mib`: The longest response body read whole, in MiB, from 1 to 100.
 - `--echo-endpoint`: The URL each Session learns its Exit IP from.
+- `--direct-exit-ip-max-age-ms`: How long, in milliseconds, Sessions without a proxy reuse the last Exit IP learned instead of asking the echo endpoint again; an hour by default, and `0` checks every Session.
 - `--name-resolver`: A DNS-over-HTTPS server for names a page's WebRTC asks for, reached through the proxy.
 - `--allow`: A private destination to let through: a host name, an IP address or a CIDR range; may be repeated.
 - `--webhook-allow`: A private destination a Crawl's webhook may reach, apart from `--allow`, which is the pages': a host name, an IP address or a CIDR range, to which a webhook may also be sent over plain `http:`; may be repeated. Without it, a webhook reaches public destinations alone, over `https:`.

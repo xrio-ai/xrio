@@ -36,6 +36,7 @@ import { availableParallelism, totalmem } from "node:os"
 import { type CountryCode, type PersonaId, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
+import { defaultDirectExitIpMaxAgeMs } from "./EngineSettings.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
 import * as Monotonic from "./Monotonic.ts"
@@ -109,6 +110,14 @@ export interface SessionPoolOptions {
   readonly proxySource?: ProxySource
   /** The IP echo endpoint; the default one if not given. */
   readonly echoEndpoint?: string
+  /**
+   * How long, in milliseconds, a Direct Session reuses the Exit IP the last
+   * Direct check learned, instead of checking its own, as
+   * `EngineSettings.DirectExitIpMaxAgeMs` says: an hour
+   * (`defaultDirectExitIpMaxAgeMs`) if not given, and 0 for none. Sessions
+   * through a Proxy Source each check their own exit whatever it is.
+   */
+  readonly directExitIpMaxAgeMs?: number
   /**
    * When a browser is replaced; each limit left out takes its default, as
    * `BrowserHealth.BrowserLimits` gives it.
@@ -483,6 +492,13 @@ export class SessionPool extends Context.Service<SessionPool, {
    * Exit IP's place. A Session that presents the machine checks with the
    * browser's own identity, which its pages show too. A Session no device
    * fits fails with `PersonaUnavailable` before it opens an exit.
+   *
+   * A Direct Session made within `directExitIpMaxAgeMs` of a Direct check
+   * that learned its Exit IP takes that Exit IP, and makes no check of its
+   * own: no BrowserContext for it, and no request to the IP echo endpoint.
+   * A check that learned none is never reused. A Session that presents the
+   * machine still checks until one has read the browser's own languages
+   * beside its check, as `lastExit` needs.
    *
    * Through a Proxy Source, a Session whose check cannot reach the IP echo
    * endpoint at all takes another exit, with a warning, since its pages
@@ -1178,6 +1194,15 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // the machine's for as long as the Engine runs. Sessions whose checks run
   // before any has kept them each read them.
   let ownLanguages: ReadonlyArray<string> | undefined
+  // The Exit IP the last Direct check learned, and when it learned it, which
+  // Direct Sessions reuse while it is younger than `directExitIpMaxAgeMs`
+  // (`fresh`). Kept by this pool alone, so that no other Engine reads it.
+  let directExit: { readonly exitIp: ExitIp.ExitIp; readonly at: Monotonic.Moment } | undefined
+  const directExitIpMaxAgeMs = options.directExitIpMaxAgeMs ?? defaultDirectExitIpMaxAgeMs
+  const reusableDirectExit = Effect.map(
+    Monotonic.now,
+    (now) => directExit !== undefined && now - directExit.at < directExitIpMaxAgeMs ? directExit.exitIp : undefined
+  )
   const recordCheck = (browser: Running, result: BrowserCheckResult) =>
     Effect.map(Clock.currentTimeMillis, (at) => {
       lastCheck = { at, headed: browser.slot.headed, result }
@@ -1529,7 +1554,12 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // browser presents beside the check, in its BrowserContext, until one
         // has: what the pool keeps of its exit (`lastExit`).
         const readsLanguages = direct && drawn === undefined && ownLanguages === undefined
-        const check = timely
+        // A Direct Session leaves from the machine's one exit, which an
+        // earlier Direct check may have learned recently enough to reuse.
+        const reused = direct && !readsLanguages ? yield* reusableDirectExit : undefined
+        const check = reused !== undefined
+          ? Effect.succeed<Checked>({ exitIp: reused, failure: undefined })
+          : timely
           ? Effect.scoped(Effect.gen(function*() {
             const answer = yield* Effect.gen(function*() {
               const context = yield* BrowserContext.make(connection, {
@@ -1589,6 +1619,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           ],
           { concurrency: 2 }
         )
+        // Only an Exit IP a check learned, never a failure, so that the next Direct Session checks again.
+        if (direct && reused === undefined && checked.exitIp !== undefined) {
+          directExit = { exitIp: checked.exitIp, at: yield* Monotonic.now }
+        }
         const { location, unplaced } = yield* placed(checked.exitIp)
         // The location database's country, or else the echo endpoint's.
         const exitCountry = location.country ?? checked.exitIp?.country
