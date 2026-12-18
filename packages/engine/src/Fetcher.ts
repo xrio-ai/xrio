@@ -2462,6 +2462,19 @@ const watchInTurn = Effect.fn("Fetcher.watchInTurn")(
 const errorName = (reason: string) => reason.replace(/^net::/, "")
 
 /**
+ * The failure of a page that went on to a document the browser could not
+ * load, which shows Chrome's own error page in its place: `url` is the
+ * address it could not reach, `networkError` the browser's error for it. It
+ * is `NavigationFailed`, whose Verdict is `error`, so the Retry Rules act on
+ * it as on a page whose first navigation failed.
+ */
+const couldNotLoad = (url: string, networkError: string) =>
+  new NavigationFailed({
+    message: `${UrlNaming.named(url)} could not be loaded: ${errorName(networkError)}`,
+    reason: errorName(networkError)
+  })
+
+/**
  * The browser's errors for a navigation that failed on its route: its TLS
  * handshake failed, or the proxy opened no tunnel to the site. Some exits of a
  * residential pool pass a Session's Exit IP check and then fail every TLS
@@ -4170,12 +4183,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           readJudged(page, snapshot, maxHtmlAnswerBytes)
         )
         const { networkError, response } = navigation
-        if (networkError !== undefined) {
-          return yield* new NavigationFailed({
-            message: `${UrlNaming.named(navigation.url)} could not be loaded: ${errorName(networkError)}`,
-            reason: errorName(networkError)
-          })
-        }
+        if (networkError !== undefined) return yield* couldNotLoad(navigation.url, networkError)
         if (response === undefined) {
           return yield* new Internal({
             message: `${
@@ -5591,6 +5599,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       navigation instanceof NoAnswer
     ) return yield* navigation
     if (navigation.response === undefined) {
+      // Chrome's own error page, with no response, stands in for a document the browser could not load, as when
+      // the page's script sends it on, once it has loaded, to an address its route cannot reach.
+      if (navigation.errorPage) {
+        const { networkError, url: unreachable } = yield* openedPage.snapshot()
+        if (networkError !== undefined) return yield* couldNotLoad(unreachable, networkError)
+      }
       // A response whose headers came, and whose document the page did not show in time, was still the site's answer.
       return navigation.loaded
         ? yield* new Internal({
