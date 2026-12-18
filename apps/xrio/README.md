@@ -2,11 +2,18 @@
 
 **Xrio gets the real page where other tools get blocked.** Give your AI agent fast web search and clean Markdown from pages that load with JavaScript. Xrio runs on your machine with Xrio Browser, its own build of Chromium.
 
-> **2x the real pages of the best AI model's fetch**
->
-> In our December 2026 test, Xrio returned the real page on 95.5% of attempts, against Gemini at 47.4%, Claude at 41.0% and ChatGPT at 14.7%. [How we measured](https://github.com/xrio-ai/xrio/blob/main/.github/MEASUREMENTS.md)
->
-> **Search** returns titles, links and snippets without loading every page.
+## How Xrio compares
+
+**2x the real pages of the best AI model's fetch**
+
+| Tool     | Real pages returned |
+| -------- | ------------------: |
+| **Xrio** |           **95.5%** |
+| Gemini   |               47.4% |
+| Claude   |               41.0% |
+| ChatGPT  |               14.7% |
+
+December 2026 · [How we measured](https://github.com/xrio-ai/xrio/blob/main/.github/MEASUREMENTS.md)
 
 ## Try it
 

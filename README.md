@@ -20,13 +20,18 @@
 
 **Xrio gets the real page where other tools get blocked.** It gives AI agents fast web search and clean Markdown, even from JavaScript apps.
 
-> **2x the real pages of the best AI model's fetch**
->
-> In our December 2026 test, Xrio returned the real page on 95.5% of attempts, against Gemini at 47.4%, Claude at 41.0% and ChatGPT at 14.7%. [How we measured](.github/MEASUREMENTS.md)
->
-> **Search** returns titles, links and snippets without loading every page.
+## How Xrio compares
 
-Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
+**2x the real pages of the best AI model's fetch**
+
+| Tool     | Real pages returned |
+| -------- | ------------------: |
+| **Xrio** |           **95.5%** |
+| Gemini   |               47.4% |
+| Claude   |               41.0% |
+| ChatGPT  |               14.7% |
+
+December 2026 · [How we measured](.github/MEASUREMENTS.md)
 
 ## Try it
 
@@ -56,6 +61,8 @@ Search for a topic, then use **Fetch** to read a result. You can wait for text t
 xrio search "Python pathlib documentation"
 xrio fetch https://docs.python.org/3/library/pathlib.html
 ```
+
+Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
 
 - **Map** lists URLs from a site's links and sitemaps.
 - **Batch** fetches a list of URLs you already have.
