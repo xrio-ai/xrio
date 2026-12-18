@@ -345,6 +345,47 @@ ${
 </body></html>`
 
 /**
+ * The profile with its sign-up dialog inside a closed `<details>`, which
+ * folds it out of view, so no dialog is shown over the profile.
+ */
+export const profileBehindFoldedSignUp = profileBehindSignUp(true)
+  .replace(`<div role="dialog"`, `<details><summary>Help</summary><div role="dialog"`)
+  .replace("<button>Sign up</button></div>", "<button>Sign up</button></div></details>")
+
+/**
+ * An article a reader sees whole, with a modal sign-up dialog,
+ * `aria-modal="true"`, shown beside it, while the page marks out of view an
+ * icon's label and a gallery's slide, each `aria-hidden="true"` and outside
+ * the article, as it would with no dialog.
+ */
+export const articleBesideSignUp = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<span aria-hidden="true">Menu icon</span>
+<article><h1>Field notes from the lake</h1>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<p>Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.</p>
+<p>On the last morning a heron stood in the shallows for an hour, taking one small fish after another.</p>
+<p>Water samples from the inlet show the same clear readings as last year, well within the usual range.</p>
+</article>
+<div class="gallery"><figure aria-hidden="true"><figcaption>Slide two: the boathouse at dusk</figcaption></figure></div>
+<div role="dialog" aria-modal="true"><h2>Join the lake club</h2><p>Sign up for the newsletter.</p></div>
+</body></html>`
+
+/**
+ * An article that holds a modal sign-up `<dialog>`, open, with
+ * `aria-modal="true"`, among its paragraphs, as a page may place one where a
+ * script shows it.
+ */
+export const articleHoldingNativeModal = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Field notes from the lake</h1>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<p>Along the east shore the beavers have raised their dam again, flooding the old trail by the cedar stand.</p>
+<dialog open aria-modal="true"><p>Join the lake club for the newsletter.</p></dialog>
+<p>On the last morning a heron stood in the shallows for an hour, taking one small fish after another.</p>
+<p>Water samples from the inlet show the same clear readings as last year, well within the usual range.</p>
+</article>
+</body></html>`
+
+/**
  * The store's front page with its product grids and footer marked
  * `aria-hidden="true"` behind a modal sign-up dialog, `aria-modal="true"`,
  * as the profile above is. Readability still takes the promotion, a sliver

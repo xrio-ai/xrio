@@ -1059,6 +1059,45 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("leaves out what a page marks aria-hidden when its modal dialog is folded out of view", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.profileBehindFoldedSignUp, ["markdown", "text"], { mode })
+        )
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps out what a page marks aria-hidden beside a modal dialog when its content is shown", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.articleBesideSignUp, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "the loons came back", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Menu icon", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "boathouse at dusk", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("leaves a modal <dialog> out of the main content, as one with a dialog's role", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.articleHoldingNativeModal, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "a heron stood in the shallows", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Join the lake club", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
