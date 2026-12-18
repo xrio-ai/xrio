@@ -4747,6 +4747,46 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
     { timeout: 180_000 }
   )
 
+  // On the live clock, as the build's start and the removal's pause are waited for on it.
+  it.live(
+    "stops at once while it waits out a hold on a build it refuses, leaving the build's folder",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const parent = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const directory = win32.join(parent, "browsers")
+        // Held until the test ends it, long past the removal's wait.
+        const { hold, ended } = holdIn(parent, Duration.minutes(2))
+        // A build whose browser, started, says another version than the list gives, which the install refuses.
+        const archive = yield* windowsArchiveOf(older, "answers", hold)
+        const { list } = yield* releases([{ version: library, archive, executable: "chrome.exe" }])
+        const { listUrl, runnable, usable } = yield* usableOf(list, library)
+        const refused = yield* Deferred.make<void>()
+        const installing = yield* BrowserBuilds.install(directory, library, usable, listUrl, runnable).pipe(
+          onRefusedRemove(Deferred.succeed(refused, undefined).pipe(Effect.asVoid)),
+          Effect.forkChild
+        )
+        // The hold is ended however this goes, an install that ends before any removal among it.
+        const { interrupted, took } = yield* Effect.gen(function*() {
+          const first = yield* Effect.race(
+            Deferred.await(refused).pipe(Effect.as("refused" as const)),
+            Fiber.await(installing).pipe(Effect.as("ended" as const))
+          )
+          assert.strictEqual(first, "refused", "the install ended before its folder's removal was refused")
+          const stopped = Date.now()
+          const ending = yield* Effect.andThen(Fiber.interrupt(installing), Fiber.await(installing))
+          return { interrupted: ending, took: Date.now() - stopped }
+        }).pipe(Effect.ensuring(ended))
+        // Within a pause, at most a second, and the rest of the cleanup: far short of the 10 s the tries would take.
+        assert.isBelow(took, 5_000, "the stop waited for the tries")
+        // Ended by the stop and the refusal that started the cleanup.
+        assert.isTrue(Exit.isFailure(interrupted) && Cause.hasInterrupts(interrupted.cause), "the stop was not seen")
+        // The held folder, left for the user to delete, as the warning says.
+        assert.lengthOf(readdirSync(directory).filter((name) => name.startsWith(".installing-")), 1)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    { timeout: 180_000 }
+  )
+
   // On the live clock, as the build's start and the rename's pause are waited for on it.
   it.live(
     "stops at once while it waits out a hold, letting go of the lock and making no default",

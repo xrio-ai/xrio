@@ -1022,11 +1022,11 @@ class HeldPastLimit extends Schema.TaggedError<HeldPastLimit>()("HeldPastLimit",
  * which carries the last refusal's message. Any other failure, and any
  * failure elsewhere, fails at once. Each pause runs through `pause`, so that
  * a caller in a step a stop does not cut can let a stop end the wait,
- * between tries; by default, they run as they are.
+ * between tries.
  */
 const whileHeld = Effect.fn("BrowserBuilds.whileHeld")(function*<A, R>(
   attempt: Effect.Effect<A, PlatformError.PlatformError, R>,
-  pause: (wait: Effect.Effect<void>) => Effect.Effect<void> = (wait) => wait
+  pause: (wait: Effect.Effect<void>) => Effect.Effect<void>
 ) {
   const deadline = (yield* SteadyClock.now) + Duration.toMillis(heldLimit)
   let next = Duration.toMillis(firstPause)
@@ -1350,17 +1350,17 @@ const startTimeout = Duration.seconds(30)
  * lock is still held; the build `xrio` ran is kept, which the failure says
  * only where `options.running` says there was one. On Windows, each of these
  * removals waits out another program, such as a scanner, that holds a file
- * in it, for up to 10 seconds, as the rename does (`whileHeld`), but after
- * a stop, where each is tried once, so that the stop ends at once. Of the
- * archive and the unpacked folder, each it cannot show gone, as a folder
- * another program still holds a file in on Windows, or one on a share that
- * stopped answering, a warning names, for the user to delete once no program
- * holds it: no later install can tell it from one that an install still
- * running uses. What opening the browser directory made or changed stays
- * (`openForBuilds`). Every build already installed stays, a build a default
- * file names that cannot be run among them, since an Engine still running may
- * be running one. Gives the executable's path, the version `xrio` now runs,
- * and whether another install made it current meanwhile.
+ * in it, for up to 10 seconds, as the rename does (`whileHeld`); a stop ends
+ * that wait, whenever it comes. Of the archive and the unpacked folder, each
+ * it cannot show gone, as a folder another program still holds a file in on
+ * Windows, or one on a share that stopped answering, a warning names, for
+ * the user to delete once no program holds it: no later install can tell it
+ * from one that an install still running uses. What opening the browser
+ * directory made or changed stays (`openForBuilds`). Every build already
+ * installed stays, a build a default file names that cannot be run among
+ * them, since an Engine still running may be running one. Gives the
+ * executable's path, the version `xrio` now runs, and whether another install
+ * made it current meanwhile.
  */
 export const install = Effect.fn("BrowserBuilds.install")(function*(
   directory: string,
@@ -1390,16 +1390,20 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     executable: listed.executable
   }
   const folderOf = (name: string) => joinedAsWritten(resolved, name)
-  // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them, once
-  // the install has ended with `exit`; waiting out another program's hold on a file in it on Windows (`whileHeld`),
-  // as a scanner's on the build that just ran, but after a stop, which it does not hold up. Gives whether it is gone:
-  // removed, or, where the removal failed, read as not there.
-  const removed = (path: string, exit: Exit.Exit<unknown, unknown>) => {
+  // Each of this install's own, whole, a folder in it unpacked without its user's write permission among them, waiting
+  // out another program's hold on a file in it on Windows (`whileHeld`), as a scanner's on the build that just ran.
+  // It runs where a stop does not cut it, as the install ends, so its pauses alone may be stopped, and a stop, before
+  // or during them, ends the wait. Gives whether it is gone: removed, or, where the removal failed or a stop ended its
+  // wait, read as not there.
+  const removed = (path: string) => {
     const remove = fileSystem.remove(path, { recursive: true, force: true })
     const whole = remove.pipe(Effect.catch(() => Effect.andThen(makeRemovable(path), remove)))
-    return (Exit.hasInterrupts(exit) ? whole : whileHeld(whole)).pipe(
-      Effect.as(true),
-      Effect.catch(() => fileSystem.exists(path).pipe(Effect.map((there) => !there), Effect.orElseSucceed(() => false)))
+    return Effect.exit(whileHeld(whole, Effect.interruptible)).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.succeed(true)
+          : fileSystem.exists(path).pipe(Effect.map((there) => !there), Effect.orElseSucceed(() => false))
+      )
     )
   }
   return yield* Effect.gen(function*() {
@@ -1494,7 +1498,7 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
         ).pipe(
           // Undone, while the lock is still held, only where this install placed its folder and the switch was not
           // made: the folder is this install's own, which nothing names.
-          Effect.onExit((exit) => placed && !published ? Effect.asVoid(removed(folder, exit)) : Effect.void)
+          Effect.onExit(() => placed && !published ? Effect.asVoid(removed(folder)) : Effect.void)
         )
       })
     )
@@ -1503,18 +1507,16 @@ export const install = Effect.fn("BrowserBuilds.install")(function*(
     Effect.mapError((error) =>
       error._tag === "BuildLibraryRefused" ? error : problemAfter(notInstalled(version, "", running), error)
     ),
-    Effect.onExit((exit) =>
-      Effect.gen(function*() {
-        const scratch = [archive, unpacked]
-        const gone = yield* Effect.forEach(scratch, (path) => removed(path, exit))
-        const left = scratch.filter((_, index) => !gone[index])
-        if (left.length > 0) {
-          yield* Effect.logWarning(
-            `${left.join(" and ")} could not be shown deleted, as while another program, such as a scanner, holds a `
-              + `file in it, or the browser directory cannot be read: delete it once it can be`
-          )
-        }
-      })
-    )
+    Effect.ensuring(Effect.gen(function*() {
+      const scratch = [archive, unpacked]
+      const gone = yield* Effect.forEach(scratch, removed)
+      const left = scratch.filter((_, index) => !gone[index])
+      if (left.length > 0) {
+        yield* Effect.logWarning(
+          `${left.join(" and ")} could not be shown deleted, as while another program, such as a scanner, holds a `
+            + `file in it, or the browser directory cannot be read: delete it once it can be`
+        )
+      }
+    }))
   )
 })
