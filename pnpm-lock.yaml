@@ -290,6 +290,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa)
+      tldts:
+        specifier: 'catalog:'
+        version: 7.5.4
       xrio-contract:
         specifier: workspace:^
         version: link:../contract

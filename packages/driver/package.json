@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
+    "tldts": "catalog:",
     "xrio-contract": "workspace:^"
   },
   "devDependencies": {

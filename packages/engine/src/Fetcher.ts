@@ -3441,7 +3441,8 @@ export const afterIdleWait = (
  * the page. A page drawn in its own document that asks for nothing
  * more is idle as soon as it is quiet, and is not waited on; one that keeps
  * a request open with no answer is waited on this long. A body gone silent,
- * or a beacon open a while, stops counting, so it holds the wait no longer.
+ * a beacon open a while, or a POST to another Site with no answer a while,
+ * stops counting, so it holds the wait no longer.
  */
 export const idleWaitMs = 5_000
 

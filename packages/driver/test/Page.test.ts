@@ -2476,6 +2476,27 @@ describe("Page", () => {
       assert.isFalse(yield* dataIdle)
     }))
 
+  it.effect("tells a document idle once a POST to another Site has had no response for two seconds, but not while one to its own Site waits", () =>
+    Effect.gen(function*() {
+      const { dataIdle, idle, lifecycle, sent } = yield* countingPage
+      yield* lifecycle("load")
+      // A report to an analytics service of another Site, never answered.
+      yield* sent("R1", "POST", "L1", "Fetch", "F1", "https://collect.b.test/events")
+      // Until its two seconds end, it may yet bring the page data; it stops counting then, and the network is idle
+      // half a second later.
+      yield* TestClock.adjust("2499 millis")
+      assert.isFalse(yield* idle)
+      assert.isFalse(yield* dataIdle)
+      yield* TestClock.adjust("1 millis")
+      assert.isTrue(yield* idle)
+      assert.isTrue(yield* dataIdle)
+      // A POST to another host of the document's own Site counts until it is answered.
+      yield* sent("R2", "POST", "L1", "Fetch", "F1", "https://api.a.test/graphql")
+      yield* TestClock.adjust("10 seconds")
+      assert.isFalse(yield* idle)
+      assert.isFalse(yield* dataIdle)
+    }))
+
   // Live, as the snapshot waits a real moment for a document's response.
   it.live("reads the frame again when a document commits while the response of the one it read is waited for", () =>
     Effect.gen(function*() {
