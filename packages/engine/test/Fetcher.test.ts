@@ -1652,7 +1652,7 @@ describe("awaitNetworkIdle", () => {
       assert.isBelow((yield* Monotonic.now) - third, 3_000)
     }))
 
-  it("takes a document read as idle before `idleFrom` for no end, so that a request sent meanwhile keeps the wait", () =>
+  it.effect("takes a document read as idle before `idleFrom` for no end, so that a request sent meanwhile keeps the wait", () =>
     Effect.gen(function*() {
       // Just drawn, and idle, its last request long ended.
       let current = { loaderId: "L1", revision: 0, networkIdle: true, navigating: false }
