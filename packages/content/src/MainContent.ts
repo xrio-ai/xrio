@@ -26,6 +26,20 @@ export interface MainContent {
    * that the prompt is not lost.
    */
   readonly fromDialog: boolean
+  /**
+   * Whether most of its text is the page's footer's (`isPageFooter`), such
+   * as the legal notices a home page of cards and links ends with, which
+   * Readability can take for the page's content when they are its only
+   * paragraphs.
+   */
+  readonly fromFooter: boolean
+  /**
+   * Whether the page marks its main content (`mainRegionsOf`) and most of
+   * this text is outside it, as a cookie notice with no dialog's role is,
+   * which Readability can take for the content of a page whose own main
+   * content is mostly images and links.
+   */
+  readonly outsideMain: boolean
 }
 
 // Marks the page's own `<h1>`s, which Readability turns into `<h2>`s. It
@@ -233,14 +247,148 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   return hiddenLength > rest ? behind : noElements
 }
 
-// Wraps each piece of a shown dialog's text in a `<span>` with this mark, so
-// that the main content shows which of its text came from a dialog, and none
-// that only repeats it. Readability moves text into new paragraphs, puts a
-// paragraph in place of a block that holds only it, and may read the page
-// again from what linkedom writes, so neither an element of the dialog's nor
-// a text node itself need reach the content; a `<span>` is moved with its
-// text, and its attribute is written and read again with it.
+// Wraps each piece of a shown dialog's text, or of the page's footer's, in a
+// `<span>` with these marks, so that the main content shows which of its text
+// came from a dialog or the footer, and none that only repeats it.
+// Readability moves text into new paragraphs, puts a paragraph in place of a
+// block that holds only it, and may read the page again from what linkedom
+// writes, so neither an element of the dialog's nor a text node itself need
+// reach the content; a `<span>` is moved with its text, and its attributes
+// are written and read again with it. A text both in a dialog and in the
+// footer is wrapped once, with both marks.
 const dialogTextMark = "data-xrio-dialog-text"
+const footerTextMark = "data-xrio-footer-text"
+
+// Marks each element outside the page's main regions, and around none of
+// them, so that the main content shows which of its text came from outside
+// them. A mark on each element, rather than a `<span>` around each text as a
+// dialog's or a footer's text gets, leaves the tree Readability scores as it
+// was on the many pages with a main region. Readability carries an element's
+// attributes when it changes its tag, but puts the text a `<div>` holds
+// itself in a new paragraph, and can then drop the `<div>`: so each such
+// text outside the main regions, as a cookie notice's written straight in
+// its `<div>`, is wrapped in a `<span>` with `outsideMainTextMark`, which is
+// moved with it.
+const outsideMainMark = "data-xrio-outside-main"
+const outsideMainTextMark = "data-xrio-outside-main-text"
+const textMarks = [dialogTextMark, footerTextMark, outsideMainTextMark]
+
+/** Whether an element is a `<span>` that `markTexts` wrapped a text in. */
+const isTextMark = (element: Element | null): element is Element =>
+  element !== null && textMarks.some((mark) => element.hasAttribute(mark))
+
+/** Whether a node is a `<noscript>`. */
+const isNoscript = (node: Node): boolean => isElement(node) && node.localName === "noscript"
+
+/**
+ * How long the text under `root` that a reader sees is, as
+ * `shownTextLengthOf` reads it, leaving out what a `<noscript>` holds: in a
+ * page whose scripts ran, a browser shows none of it, though Readability's
+ * copy keeps it for the images it recovers; in one whose scripts did not
+ * run, every `<noscript>` but those holding a single image has been
+ * unwrapped by then (`mainContentOf`).
+ */
+const partLengthOf = (root: Node): number =>
+  descendantsOf(root, (node) => isHidden(node) || isNoscript(node)).reduce(
+    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
+    0
+  )
+
+/**
+ * Whether `element` shows less than half of the text the page shows,
+ * `pageLength` (`partLengthOf`): a part of the page, such as its footer, and
+ * no wrapper around the whole page, which a page can name after the footer
+ * it keeps in view.
+ */
+const isSmallPart = (element: Element, pageLength: number): boolean => partLengthOf(element) * 2 < pageLength
+
+const mainRoles: ReadonlySet<string> = new Set(["main"])
+
+/** Whether an element is a `<main>`, or one with its role: where a page says its main content is. */
+const isMainRegion = (element: Element): boolean => element.localName === "main" || hasRoleIn(element, mainRoles)
+
+/**
+ * The page's main regions (`isMainRegion`) that a reader sees and that show
+ * text (`partLengthOf`), each inside no other. One in a `<noscript>`, which a
+ * browser that ran the page's scripts does not show, and which is no element
+ * at all to one that did not, is none. What the page marks
+ * `aria-hidden="true"` is unseen here as everywhere, unless it is the page
+ * behind a modal dialog, which `showBehindModal` has shown by then. A page
+ * that marks a main region holds its main content there, so text outside it
+ * is its frame or what is shown over it, such as a cookie notice; a `<main>`
+ * a page leaves empty while its scripts fill another part says nothing, and
+ * is passed over.
+ */
+const mainRegionsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> =>
+  elements.filter((element) =>
+    isMainRegion(element) && !hasAncestor(element, isMainRegion) && isShownElement(element) &&
+    !hasAncestor(element, isNoscript) && partLengthOf(element) > 0
+  )
+
+// The sections, by tag or role, whose own header or footer a `<footer>`
+// inside them is, as a browser maps them: only a footer outside all of them
+// is the page's content info.
+const sectionTags: ReadonlySet<string> = new Set(["article", "aside", "main", "nav", "section"])
+const sectionRoles: ReadonlySet<string> = new Set(["article", "complementary", "main", "navigation", "region"])
+
+/** Whether an element is a section whose own footer a `<footer>` inside it is. */
+const isSection = (element: Element): boolean => sectionTags.has(element.localName) || hasRoleIn(element, sectionRoles)
+
+// The role a browser gives the page's footer.
+const contentInfoRoles: ReadonlySet<string> = new Set(["contentinfo"])
+
+// Words that, before "footer" in one class or id, name a layout that has a
+// footer rather than the footer itself, as "has-sticky-footer", "with-footer"
+// or "showFooter" do.
+const footerLayoutWords: ReadonlySet<string> = new Set(["has", "with", "show"])
+
+/**
+ * Whether a class attribute or an id names a footer, as Readability reads one
+ * among the blocks unlikely to be content (`unlikelyCandidates` in
+ * Readability.js), such as "site-footer" or "SiteFooter": one of its names,
+ * split into words at every character that is not an ASCII letter or digit
+ * and where a lowercase letter or digit meets a capital, has a word holding
+ * "footer" with no "has", "with" or "show" before it, as a word of its own or
+ * the start of that word, as "hasfooter".
+ */
+const namesAFooter = (value: string): boolean =>
+  value.split(/\s+/).some((name) => {
+    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/)
+    const at = words.findIndex((word) => word.includes("footer"))
+    return at >= 0 && !words.slice(0, at + 1).some((word, index) =>
+      footerLayoutWords.has(word) || (index === at && [...footerLayoutWords].some((layout) => word.startsWith(layout)))
+    )
+  })
+
+/**
+ * Whether an element is or holds a page's content rather than its footer: an
+ * `<article>` or a main region (`isArticle`, `isMainRegion`), or one that
+ * holds such an element or an `<h1>`, the page's main heading. A footer's
+ * columns often have headings of lower levels, while a wrapper of the page
+ * whose class or id names a footer, as "page footer-pinned" may, often holds
+ * the page's masthead or its main region.
+ */
+const holdsContent = (element: Element): boolean =>
+  [element, ...element.querySelectorAll("*")].some((part) =>
+    part.localName === "h1" || isArticle(part) || isMainRegion(part)
+  )
+
+/**
+ * Whether an element is the page's footer, or part of it: one with the
+ * `contentinfo` role, a `<footer>`, or an element whose class or id names a
+ * footer; holding no `<h1>`, article or main region (`holdsContent`), inside
+ * no section (`isSection`), whose own footer it would be, and showing less
+ * than half of the page's text, `pageLength` (`isSmallPart`). Readability
+ * leaves a block named so out, but not one whose class also names the
+ * content, such as "SiteFooter main-content", and never a `<footer>` for its
+ * tag.
+ */
+const isPageFooter = (element: Element, pageLength: number): boolean =>
+  (hasRoleIn(element, contentInfoRoles) || element.localName === "footer" ||
+    namesAFooter(element.getAttribute("class") ?? "") || namesAFooter(element.id)) &&
+  !holdsContent(element) &&
+  !hasAncestor(element, isSection) &&
+  isSmallPart(element, pageLength)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -305,37 +453,105 @@ const showBehindModal = (document: Document): boolean => {
   return behind.size > 0
 }
 
-/** Wraps every text node of every dialog a reader sees in `document` in a marked `<span>`. */
-const markDialogText = (document: Document): void => {
-  const texts = [...document.querySelectorAll("*")]
-    .filter((element) => isDialog(element) && isShownDialog(element))
-    .flatMap((dialog) => descendantsOf(dialog, isHidden))
-    .filter((node): node is Text => isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement))
+/**
+ * Wraps each of `nodes` that is a text that is not blank, in an HTML element,
+ * in a `<span>` with `mark`, or gives the mark to the `<span>` it is in
+ * already.
+ */
+const markTexts = (document: Document, nodes: ReadonlyArray<Node>, mark: string): void => {
+  const texts = nodes.filter((node): node is Text =>
+    isText(node) && node.data.trim() !== "" && isHtmlElement(node.parentElement)
+  )
   for (const text of new Set(texts)) {
-    if (text.parentElement?.hasAttribute(dialogTextMark) === true) continue
+    if (isTextMark(text.parentElement)) {
+      text.parentElement.setAttribute(mark, "")
+      continue
+    }
     const span = document.createElement("span")
-    span.setAttribute(dialogTextMark, "")
+    span.setAttribute(mark, "")
     text.replaceWith(span)
     span.append(text)
   }
 }
 
+/** Marks every text a reader sees in each of `parts`, as `markTexts` does. */
+const markText = (document: Document, parts: ReadonlyArray<Element>, mark: string): void =>
+  markTexts(document, parts.flatMap((part) => descendantsOf(part, isHidden)), mark)
+
 /**
- * Whether more than half of the text of `content` came from dialogs, by the
- * spans `markDialogText` wrapped it in, each text node counted once by its
- * own length; then puts each such span's text back in its place.
+ * Marks the text of every dialog a reader sees in `document` with
+ * `dialogTextMark`, the text of the page's footer (`isPageFooter`) with
+ * `footerTextMark`, every element outside its main regions (`mainRegionsOf`)
+ * and around none of them with `outsideMainMark`, and the text each such
+ * `<div>` holds itself with `outsideMainTextMark`, each read as the page is
+ * now. Returns whether the page has a main region.
  */
-const isMostlyDialog = (content: Element): boolean => {
+const markParts = (document: Document): boolean => {
+  const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
+  const elements = [...document.querySelectorAll("*")]
+  const mains = mainRegionsOf(elements)
+  markText(document, elements.filter((element) => isDialog(element) && isShownDialog(element)), dialogTextMark)
+  markText(
+    document,
+    elements.filter((element) => isPageFooter(element, pageLength) && isShownElement(element)),
+    footerTextMark
+  )
+  if (mains.length === 0) return false
+  const outside = elements.filter((element) => !mains.some((main) => main.contains(element) || element.contains(main)))
+  for (const element of outside) element.setAttribute(outsideMainMark, "")
+  // A text a `<div>` holds itself, or the `<span>` a dialog's or the footer's
+  // text is in already.
+  const ownTexts = outside
+    .filter((element) => element.localName === "div")
+    .flatMap((div) =>
+      childrenOf(div).flatMap((child) => isElement(child) && isTextMark(child) ? childrenOf(child) : [child])
+    )
+  markTexts(document, ownTexts, outsideMainTextMark)
+  return true
+}
+
+/** Where most of a main content's text came from, by the marks `markParts` gave the page. */
+interface Shares {
+  readonly mostlyDialog: boolean
+  readonly mostlyFooter: boolean
+  readonly mostlyOutsideMain: boolean
+}
+
+/**
+ * Whether more than half of the text of `content` came from dialogs, whether
+ * more than half came from the page's footer, and whether more than half came
+ * from outside its main regions, by the spans `markTexts` wrapped it in and
+ * the elements `markParts` marked, each text node counted once by its own
+ * length; then puts each such span's text back in its place, and takes the
+ * marks off.
+ */
+const sharesOf = (content: Element): Shares => {
   let total = 0
   let fromDialogs = 0
+  let fromFooter = 0
+  let fromOutsideMain = 0
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     if (node.parentElement?.hasAttribute(dialogTextMark) === true) fromDialogs += length
+    if (node.parentElement?.hasAttribute(footerTextMark) === true) fromFooter += length
+    if (
+      node.parentElement?.hasAttribute(outsideMainTextMark) === true ||
+      node.parentElement?.closest(`[${outsideMainMark}]`) != null
+    ) fromOutsideMain += length
   }
-  for (const span of content.querySelectorAll(`[${dialogTextMark}]`)) span.replaceWith(...childrenOf(span))
-  return fromDialogs * 2 > total
+  for (const element of [content, ...content.querySelectorAll(`[${outsideMainMark}]`)]) {
+    element.removeAttribute(outsideMainMark)
+  }
+  for (const span of content.querySelectorAll(textMarks.map((mark) => `[${mark}]`).join(", "))) {
+    span.replaceWith(...childrenOf(span))
+  }
+  return {
+    mostlyDialog: fromDialogs * 2 > total,
+    mostlyFooter: fromFooter * 2 > total,
+    mostlyOutsideMain: fromOutsideMain * 2 > total
+  }
 }
 
 /**
@@ -464,9 +680,11 @@ const removeTextareas = (document: Document): void => {
  * `aria-hidden="true"` behind a modal dialog is shown, as `showBehindModal`
  * says; its modal dialogs go, as `removeModals` says; its closed dialogs and
  * what an inline style hides go, as `removeUnseenToReadability` says; and
- * the text of its shown dialogs is marked, as
- * `markDialogText` says, so that the result says whether its text is mostly
- * a dialog's (`fromDialog`); the marks are gone from the content returned.
+ * the text of its shown dialogs, of its footer and of its main regions is
+ * marked, as `markParts` says, so that the result says whether its text is
+ * mostly a dialog's (`fromDialog`), the footer's (`fromFooter`), or outside
+ * the main regions the page marks (`outsideMain`); the marks are gone from
+ * the content returned.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -487,16 +705,23 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
-  markDialogText(document)
+  const hasMain = markParts(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const content = article?.content
   if (content === null || content === undefined || !isElement(content)) return undefined
-  const fromDialog = isMostlyDialog(content) || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
+  const { mostlyDialog, mostlyFooter, mostlyOutsideMain } = sharesOf(content)
+  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const title = collapseWhiteSpace(article?.title ?? "")
-  return { element: content, title: title === "" ? undefined : title, fromDialog }
+  return {
+    element: content,
+    title: title === "" ? undefined : title,
+    fromDialog,
+    fromFooter: mostlyFooter,
+    outsideMain: hasMain && mostlyOutsideMain
+  }
 }
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")

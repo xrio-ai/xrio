@@ -603,3 +603,199 @@ export const articleHoldingDialog = articleWith(
   "Field notes",
   `<div role="dialog"><h3>Privacy</h3><span>${privacyNotice.slice(0, 2).join(" ")}</span><h4>Settings</h4></div>`
 )
+
+const homes = [
+  ["12 Alder Lane, Fernvale", "$412,000", 3, 2],
+  ["48 Quarry Road, Fernvale", "$750,000", 5, 4],
+  ["7 Heron Court, Millbrook", "$289,900", 2, 1],
+  ["301 Orchard Street, Millbrook", "$535,000", 4, 3],
+  ["19 Ledge Way, Stonebridge", "$618,500", 4, 2],
+  ["88 Willow Bend, Stonebridge", "$349,000", 3, 2],
+  ["5 Granary Row, Fernvale", "$999,000", 6, 5],
+  ["260 Mill Pond Drive, Millbrook", "$472,250", 3, 3]
+] as const
+
+const homeCard = ([address, price, beds, baths]: (typeof homes)[number], index: number) =>
+  `<li><a href="/home/${index}"><img src="/photos/${index}.jpg" alt="">
+<span>${price}</span> <span>${beds} bds</span> <span>${baths} ba</span> <span>${address}</span>
+<span>Active, listed by Valley Realty</span></a></li>`
+
+const legalNotices = [
+  "Harrow Homes is committed to making its site usable by everyone, including people with disabilities, and we welcome requests for help.",
+  "Harrow Homes, Inc. holds real estate brokerage licenses in several states, and its agents are licensed where they practice.",
+  "All mortgage products, rates and terms are provided by Harrow Home Loans, LLC, and are subject to approval, credit review and change.",
+  "Listings come from multiple listing services, are deemed reliable but not guaranteed, and may be withdrawn, sold or changed at any time.",
+  "By searching, you agree to the terms of use and the privacy policy, which say how we collect, use and share what you tell us.",
+  "Harrow Homes and the house logo are trademarks of Harrow Homes, Inc., registered or pending, and other marks belong to their owners.",
+  "Equal housing opportunity: we abide by the fair housing laws, and every listing is offered without regard to race, religion or origin.",
+  "If you use a screen reader, or have trouble reading this site, please call our support line, any day of the week, for help."
+]
+
+/**
+ * A home page of listings: a menu, a search box and three grids of homes,
+ * each a card of short labels inside a link, and, at the end, a footer of
+ * legal notices inside `open` and `close`. Its only paragraphs are the
+ * footer's, which Readability takes for the main content, though they are
+ * more than 1,000 characters and a quarter of what the page shows.
+ */
+export const homesAboveLegalFooter = (open: string, close: string) =>
+  `<!DOCTYPE html><html><head><title>Harrow Homes</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/buy">Buy</a> <a href="/rent">Rent</a> <a href="/sell">Sell</a></nav></header>
+<div class="layout"><form role="search"><input name="q" placeholder="Address, city or zip"></form>
+<section><h2>Trending homes in Fernvale</h2><ul>${homes.map(homeCard).join("\n")}</ul></section>
+<section><h2>New listings near you</h2><ul>${
+    homes.toReversed().map((home, index) => homeCard(home, index + 10)).join("\n")
+  }</ul></section>
+<section><h2>Open houses this weekend</h2><ul>${
+    homes.map((home, index) => homeCard(home, index + 20)).join("\n")
+  }</ul></section></div>
+${open}${legalNotices.map((notice) => `<p>${notice}</p>`).join("\n")}${close}
+</body></html>`
+
+/**
+ * A store's front page whose `<main>` holds two product grids under a
+ * heading, and a cookie notice outside it, with no dialog's role, that an
+ * inline style fixes over the page: the notice's paragraphs, which
+ * Readability takes for the main content, are less than 1,000 characters but
+ * more than a quarter of what the page shows. With `hiddenGrids`, the page
+ * marks the grids `aria-hidden="true"`, which leaves them out of what it
+ * shows, so the notice is more than half of it.
+ */
+export const tilesUnderNotice = (hiddenGrids: boolean) => {
+  const grid = (names: ReadonlyArray<string>, from: number) =>
+    `<ul${hiddenGrids ? ` aria-hidden="true"` : ""}>${
+      names.map((name, index) => productTile(name, index + from)).join("\n")
+    }</ul>`
+  return `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<div class="app">
+<header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
+<main><h2>Picked for you</h2>${grid(products, 0)}
+${grid(products.toReversed(), 20)}</main></div>
+<div class="consent" style="display: block; position: fixed; bottom: 0; z-index: 1000">
+${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div>
+</body></html>`
+}
+
+const archive = `<nav>${
+  Array.from({ length: 40 }, (_, index) => `<a href="/archive/${index}">Archive entry number ${index + 1}</a>`).join(
+    " "
+  )
+}</nav>`
+
+/**
+ * A guide inside `open` and `close`, beside an archive of links with more
+ * text than the guide, as a documentation site's navigation tree is.
+ */
+export const guideBesideLongerArchive = (open: string, close: string) =>
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+${archive}
+${open}<h1>Reading a tide table</h1>
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}${close}
+</body></html>`
+
+/**
+ * A short article whose own footer, with the `contentinfo` role, is an
+ * author's note longer than the article, beside an archive of links.
+ */
+export const articleWithLongOwnFooter = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+${archive}
+<article><h1>Low water</h1>
+${paragraph("The tide went out further than anyone remembered.")}
+<footer role="contentinfo">
+${paragraph("The author has walked this coast for thirty years, and writes about it every week.")}
+${paragraph("Letters to the author are answered in the column, though not all of them.")}
+</footer></article>
+</body></html>`
+
+/**
+ * A post's paragraphs in a wrapper whose class names the footer it keeps in
+ * view, beside a short menu, and an archive of links in `<noscript>`, longer
+ * than the post, that a browser running the page's scripts does not show.
+ */
+export const postBesideHiddenArchive = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/about">About</a></nav>
+<div class="post-body has-sticky-footer">
+${paragraph("The tide came in slowly over the flats.")}
+${paragraph("By evening the water had reached the dunes.")}
+${paragraph("At night it turned again, and the flats came back.")}
+</div>
+<noscript>${archive}${archive}</noscript>
+</body></html>`
+
+/**
+ * A guide written as text straight inside an element with the `main` role,
+ * with no paragraph of its own, beside a sidebar of archive links.
+ */
+export const bareGuideInMainRole = `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+<div role="main">Each row of a tide table gives one high or low water, and the heights are measured from chart datum, which is the lowest tide expected in a normal year, so a negative height means the water falls below it. Times are local, and summer time is not always applied, so check the table's note before you plan a crossing of the flats at low water.</div>
+<aside class="sidebar">${archive}</aside>
+</body></html>`
+
+/**
+ * A guide whose only heading, an `<h1>`, is in the page's masthead, inside a
+ * wrapper whose class names the footer it keeps in view, with the guide's
+ * paragraphs, beside an archive of links with more text than the guide.
+ */
+export const guideUnderMastheadInStickyFooterWrapper =
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+${archive}
+<div class="main-content has-sticky-footer"><header><h1>Reading a tide table</h1></header>
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}</div>
+</body></html>`
+
+/**
+ * A guide whose only heading, an `<h1>`, is in the page's masthead, outside
+ * the wrapper whose class names the footer it keeps in view and which holds
+ * the guide's paragraphs alone, beside an archive of links with more text
+ * than the guide.
+ */
+export const guideBelowMastheadInStickyFooterWrapper =
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+${archive}
+<header><h1>Reading a tide table</h1></header>
+<div class="main-content has-sticky-footer">
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}</div>
+</body></html>`
+
+/**
+ * An article beside a link to the archive, and a `<main>` inside a
+ * `<noscript>`, for browsers that run no script, which one that ran the page's
+ * scripts does not show.
+ */
+export const articleBesideMainInNoscript = articleWith("Field notes", "").replace(
+  "</body>",
+  `<a href="/archive">The archive</a>
+<noscript><main><p>Continue to the basic site if JavaScript is turned off.</p></main></noscript></body>`
+)
+
+const cookieDetails = [
+  "Strictly necessary cookies keep you signed in, remember what is in your bag, and keep the checkout safe, so they cannot be turned off.",
+  "Preference cookies remember your language, your currency and the size you last chose, so that the site opens as you left it.",
+  "Some partners process your data on the basis of legitimate interest, which you can object to in the settings, at any time."
+]
+
+/**
+ * A store's front page whose `<main>` holds a grid of twelve products, each
+ * a link around a photo and its name, and a cookie notice beside it, with no
+ * dialog's role, that an inline style fixes over the page: the notice's text
+ * is written straight in its `<div>`, with no paragraph of its own, which
+ * Readability puts in a new paragraph in place of the `<div>`, and takes for
+ * the main content.
+ */
+export const productsUnderBareNotice = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
+<main><h2>Picked for you</h2><div class="grid">${
+  products.map((name, index) =>
+    `<a class="card" href="/product/${index}"><img src="/images/${index}.jpg" alt="">${name}</a>`
+  )
+    .join("\n")
+}</div></main>
+<div class="consent" style="position: fixed; bottom: 0; z-index: 1000">
+${[...privacyNotice, ...cookieDetails].join(" ")} <button>Accept all</button></div>
+</body></html>`
