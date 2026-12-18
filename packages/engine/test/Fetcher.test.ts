@@ -1560,7 +1560,7 @@ describe("awaitOwnNavigation", () => {
     }))
 })
 
-// Reads of a page that commits no document while it is waited on, as its revision, which stays at 0, tells.
+// Reads of a page whose revision stays at 0, so that a case tells a document committed by its loader ID alone.
 const noCommits = <A extends () => unknown>(read: A) => Object.assign(read, { revision: () => 0 })
 
 describe("awaitNetworkIdle", () => {

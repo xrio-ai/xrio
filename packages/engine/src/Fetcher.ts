@@ -3360,7 +3360,8 @@ export type IdleWaitEnd = "idle" | "navigation" | "idleBy" | "dataBy"
  * the moment the page is no longer bringing the document its data. Once the
  * page has committed another document, as its `revision` tells, `idleBy`
  * no longer ends the wait: a read the browser held while a navigation
- * committed is followed by one of the document it committed, which ends it. A
+ * committed is followed by another, which ends it on the document committed
+ * should the browser answer it before `dataBy`. A
  * document read as idle before `idleFrom` does not end the wait, so that a
  * request the page sends meanwhile is seen and waited for
  * (`drawnQuietMs`); the bounds end it as they would otherwise.
@@ -3404,7 +3405,8 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
     }
     // A read the browser held tells nothing of the page, so the page's network as it is now ends the wait, unless
     // the page has committed another document since `shown`: the browser holds reads while a navigation is under
-    // way, and can answer the one held at the commit only once its poll has ended, so the next read gives it.
+    // way, and can answer the one held at the commit only once its poll has ended, so a later read, should the
+    // browser answer it before `dataBy`, gives that document.
     if (
       past && (quietBefore || Option.isNone(read)) && !(yield* Effect.sync(awaitingData)) &&
       snapshot.revision() === shown.revision
