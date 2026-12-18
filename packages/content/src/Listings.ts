@@ -394,16 +394,27 @@ const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5",
 // links and short labels, none of these.
 const contentNames: ReadonlySet<string> = new Set([...headingNames, "blockquote", "p", "pre", "table"])
 
-/** Whether an element is, or holds, content (`contentNames`). */
-const holdsContentBlock = (element: Element): boolean =>
-  contentNames.has(element.localName) || element.querySelector([...contentNames].join(", ")) !== null
+/** How long an element's text is, white space collapsed. */
+const textLengthOf = (element: Element): number => collapseWhiteSpace(element.textContent ?? "").length
+
+/**
+ * Whether an element is, or holds, content (`contentNames`) whose text is not
+ * mostly its links': a description or the prose between a document's
+ * sections, and not a promoted post among a feed's, whose card is one link.
+ */
+const holdsContentBlock = (element: Element): boolean => {
+  if (!contentNames.has(element.localName) && element.querySelector([...contentNames].join(", ")) === null) return false
+  const linked = [...element.querySelectorAll("a")].filter((link) => link.parentElement?.closest("a") === null)
+    .reduce((sum, link) => sum + textLengthOf(link), 0)
+  return linked * 2 <= textLengthOf(element)
+}
 
 /**
  * Leaves in `copy`'s container its items, what holds them, and what outside
- * them is content (`holdsContentBlock`), as a section's heading or the
- * paragraphs and code a long document keeps between its sections: what else
- * the container holds, as an advertisement among a feed's posts or a sort
- * menu above them, is no item of the listing.
+ * them is content (`holdsContentBlock`), as a section's heading, a
+ * listing's description or the paragraphs and code a long document keeps
+ * between its sections: what else the container holds, as an advertisement
+ * among a feed's posts or a sort menu above them, is no item of the listing.
  */
 export const pruneToItems = (copy: ListingCopy): void => {
   const holding = new Set<Element>()

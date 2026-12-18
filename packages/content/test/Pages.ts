@@ -1125,6 +1125,10 @@ const listedItem = (shape: ListingShape, title: string, index: number, cardLink:
   return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
 }
 
+/** An advertisement among a listing's items, a card that is one link, as a promoted post is. */
+const advertCard =
+  `<a href="https://ads.example/boats"><h4>Buy a boat today</h4><p>Sponsored. Hulls, sails and moorings, delivered.</p></a>`
+
 /** The description a listing shows above its items, as a community's or a board's. */
 export const listingDescription = "Tide pools: photos, counts and questions from the shore."
 
@@ -1137,12 +1141,12 @@ const listingExtras = (shape: ListingShape) =>
     ? {
       above: `<tr class="sort"><td>Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></td></tr>` +
         `<tr class="description"><td><div><div><div><p>${listingDescription}</p></div></div></div></td></tr>`,
-      advert: `<tr class="advert"><td>Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></td></tr>`
+      advert: `<tr class="advert"><td>${advertCard}</td></tr>`
     }
     : {
       above: `<div class="sort">Sort by <a href="?sort=hot">Hot</a> or <a href="?sort=new">New</a></div>` +
         `<div class="description"><div><div><div><p>${listingDescription}</p></div></div></div></div>`,
-      advert: `<div class="advert">Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></div>`
+      advert: `<div class="advert">${advertCard}</div>`
     }
 
 /** The titles of the items a box beside the listing recommends (`ListingOptions.recommended`). */
