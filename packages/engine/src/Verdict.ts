@@ -231,6 +231,60 @@ const sentToSignInAsABot = (attempt: Loaded): boolean => {
   return attempt.signals.passwordField && from !== undefined && reasonWordsOf(attempt.url, from).some(namesABotCheck)
 }
 
+// The words of a host's label or a path's segment that name a sign-in page
+// alone, as `wordsOf` splits them: "login", "signin", "logon" or "signon",
+// run together, or the same apart. A segment that holds other words beside
+// them, as an article's slug about signing in, is a page about it.
+const signInParts: ReadonlySet<string> = new Set(
+  ["log", "sign"].flatMap((verb) => ["in", "on"].flatMap((particle) => [`${verb}${particle}`, `${verb} ${particle}`]))
+)
+
+/**
+ * Whether `part`, a host's label or a path's segment, names a sign-in page:
+ * its words, but for an extension after its last dot, are words for signing
+ * in alone (`signInParts`), as `login`, `sign-in`, `signIn` or `login.php`.
+ */
+const namesSignIn = (part: string): boolean => signInParts.has(wordsOf([part.replace(/\.[^.]*$/, "")]).join(" "))
+
+/**
+ * Whether `address` names a sign-in page: a label of its host, as
+ * `login.example.net`, or a segment of its path, decoded, as
+ * `/accounts/login/`, does (`namesSignIn`). Its query and its fragment are
+ * not read: a page to return to after signing in may name anything.
+ */
+const addressNamesSignIn = (address: string): boolean => {
+  const url = URL.parse(address)
+  return url !== null && (url.hostname.split(".").some(namesSignIn) || decodedPathOf(url).split("/").some(namesSignIn))
+}
+
+/**
+ * Where `address` leads, without what does not move a page: its scheme, a
+ * leading `www.`, a trailing slash, its query and its fragment. A site that
+ * sends a page to its own address written so, as to its secure or canonical
+ * form or with a query of its own added, shows the page asked for.
+ */
+const placeOf = (address: string): string => {
+  const url = URL.parse(address)
+  return url === null ? address : `${url.host.replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}`
+}
+
+/**
+ * Whether the page is a sign-in page the site sent its visitor to in place
+ * of the page asked for: the site led the page asked for to it (`ledOnFrom`),
+ * to another place (`placeOf`), from an address that names no sign-in page
+ * itself (`addressNamesSignIn`); and it asks to sign in: it has a form or a
+ * password field, and its title or its address names signing in
+ * (`PageSignals.titleNamesSignIn`, `addressNamesSignIn`), or it shows a
+ * password field and little else (`isThin`).
+ */
+const sentToSignIn = (attempt: Loaded): boolean => {
+  const { signals, url } = attempt
+  const from = ledOnFrom(attempt)
+  if (from === undefined || placeOf(url) === placeOf(from) || addressNamesSignIn(from)) return false
+  if (!signals.form && !signals.passwordField) return false
+  return signals.titleNamesSignIn || addressNamesSignIn(url) || (signals.passwordField && isThin(signals))
+}
+
 /**
  * The check a site sent its visitor to as a bot, when the page is one: the
  * site led the page asked for to it (`ledOnFrom`); the name of a parameter of
@@ -353,11 +407,47 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   `PageSignals.statesItIsForbidden`'s.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
- * password field a block: that is a sign-in page, which may say access is
- * restricted.
+ * password field a block in these four ways: that is a sign-in page, which
+ * may say access is restricted.
  *
- * But a sign-in page the site sent its visitor to as a bot is `blocked`,
- * whatever its status: a page with a password field, at an address other
+ * But a sign-in page the site sent its visitor to in place of the page asked
+ * for is `blocked`, whatever its status, so that the Retry Rules try another
+ * Session, which the site may serve the page: a site sends a visitor it
+ * doubts to sign in, as it sends one it refuses to a refusal. It is an HTML
+ * page the site led the page asked for to, by a redirect or by replacing
+ * itself, before any input of the caller's, on any host, and all of these
+ * hold:
+ *
+ * - It is at another place than the one asked for, the two compared without
+ *   their schemes, a leading `www.`, a trailing slash, their queries and
+ *   their fragments, so that a page sent on to its secure or canonical
+ *   address, or with a query added, is no such page.
+ * - The address asked for names no sign-in page itself, by the words below,
+ *   so that a sign-in page asked for and led on to its next step, as
+ *   `/login` to `/login/?next=/`, stays the site's own.
+ * - It asks its visitor to sign in: it has a `<form>` or a password field,
+ *   and either its title names signing in, as "Example: Log In or Sign Up"
+ *   or "登录" (`PageSignals.titleNamesSignIn`), or its address does, in a
+ *   label of its host, as `login.example.net`, or a segment of its path,
+ *   decoded, as `/accounts/login/`, whose words, split as below, but for an
+ *   extension after its last dot, are "login", "signin", "logon" or
+ *   "signon", run together or apart, and nothing else; or it shows a
+ *   password field and is thin.
+ *
+ * A content page with a sign-in box in its header, titled with the site's
+ * name, at an address that names no sign-in, is the site's own, wherever the
+ * site led the page asked for. Its limits: a page only members may read,
+ * whose site sends every visitor to sign in, is read as a block too, and so
+ * tried again in another Session; a site's own page that the site leads on
+ * to, at an address or under a title that names signing in, as a help page
+ * titled "Login problems" reached from a short link, is read so too; and a
+ * sign-in page with no form and no password field in the document read, as
+ * one a script builds in `http` Mode, or one whose address and title name
+ * signing in in no words above, as `/account` titled with the site's name
+ * alone, is not, unless it is thin with a password field.
+ *
+ * A sign-in page the site sent its visitor to as a bot is `blocked` as well,
+ * whatever its status and wherever it is: a page with a password field, at an address other
  * than the one asked for, which the site led the page asked for to, by a
  * redirect or by replacing itself, as a refused page does once its check has
  * run, before any input of the caller's, and whose query says why, as
@@ -366,8 +456,10 @@ const blockOf = (attempt: Loaded): Verdict => {
  * holds "bot", "bots", "robot", "robots", "antibot" or a word that ends in
  * "captcha", as a word of its own, split at every character that is not an
  * ASCII letter or digit and where a lowercase letter meets a capital. The
- * site then serves its page only to a visitor who signs in. An ordinary
- * sign-in redirect gives no such reason, and is a sign-in page as before. A
+ * site then serves its page only to a visitor who signs in. This reads a
+ * sign-in page the rule above does not, as one at an address and under a
+ * title that name no sign-in, past thin, or one at the address asked for
+ * with only a query added. A
  * parameter the address asked for had, as a search's terms, is carried over
  * and not read; a value that names a place, the page to return to after
  * signing in, by holding a slash or by naming the page asked for as an
@@ -459,7 +551,7 @@ export const judge = (attempt: Attempt): Verdict => {
   if (attempt._tag === "Failed") return "error"
   if (attempt._tag === "TimedOut") return "timeout"
   if (drawsACaptcha(attempt.captchasDrawn ?? [])) return "captcha"
-  if (sentToSignInAsABot(attempt)) return "blocked"
+  if (sentToSignInAsABot(attempt) || sentToSignIn(attempt)) return "blocked"
   const check = botCheckSentTo(attempt)
   if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)

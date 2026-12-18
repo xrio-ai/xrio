@@ -159,6 +159,25 @@ export const PageSignals = Schema.Struct({
    */
   titleRefusesAccess: Schema.Boolean,
   /**
+   * Whether the page's title, which a browser shows as its name, names
+   * signing in: a part of it, between separators (as `titleRefusesAccess`
+   * reads them, or a colon, after which a site's name gives way to the
+   * page's own, as in "Example: Log In or Sign Up") or the title's ends,
+   * starts or ends with words for signing in. Those are "log in", "sign in",
+   * "log on" or "sign on", apart, with a hyphen or run together, as "Login"
+   * or "Sign-In", and their common translations, as "登录", "ログイン",
+   * "로그인", "Anmelden", "Connexion", "Iniciar sesión" or "Войти". Each
+   * stands as a word of its own, with no letter or digit beside it, but in
+   * the scripts that set no space between words, Chinese, Japanese and
+   * Korean. So "Log In or Sign Up", "Sign in - Example", "Example Login" and
+   * "登录_Example" name it, and "How to log in to your router" does not. A
+   * site names a page so when the page asks its visitor to sign in. Its
+   * limits: a site's own page whose title starts or ends so, as a help page
+   * titled "Login problems", names it too; a sign-in page titled with the
+   * site's name alone, or in other words, names it not.
+   */
+  titleNamesSignIn: Schema.Boolean,
+  /**
    * Whether the page plays a video or a sound that a reader can play, or that
    * plays itself: an HTML `<video>`, or an `<audio>` with `controls` or
    * `autoplay`, that is in no element with the `hidden` attribute and has a
@@ -666,6 +685,52 @@ const titleRefusal = new RegExp(
 const refusesAccess = (title: string): boolean =>
   title.split(titleSeparator).some((part) => titleRefusal.test(part.trim()))
 
+// What separates a title's parts when it names signing in: the separators
+// above, and a colon, after which a site's name gives way to the page's own,
+// as in "Example: Log In or Sign Up".
+const titleSeparatorOrColon = new RegExp(`${titleSeparator.source}|:\\s*`, "u")
+
+// Words for signing in, as a title written in lower case says them: in
+// English, "log in", "sign in", "log on" and "sign on", apart, with a hyphen
+// or run together; and common translations. Each is a word of its own, with
+// no letter or digit beside it. A general list in several languages, which
+// names no site.
+const signInWords = [
+  "(?:log|sign)[- ]?(?:in|on)",
+  "anmelden",
+  "connexion",
+  "se connecter",
+  "iniciar sesión",
+  "entrar",
+  "accedi",
+  "inloggen",
+  "zaloguj(?: się)?",
+  "войти",
+  "вход"
+].join("|")
+// The same in the scripts that set no space between words, where a letter
+// beside the word ends none: Chinese, Japanese and Korean.
+const signInWordsWithoutSpaces = ["登录", "登入", "登錄", "ログイン", "로그인"].join("|")
+const letterOrDigit = "[\\p{L}\\p{N}]"
+
+// A part of a title that starts or ends with words for signing in, with an
+// exclamation mark or a full stop after them or not. A part that only holds
+// them, as "How to log in to your router", is about signing in, not a
+// sign-in page.
+const titleSignIn = new RegExp(
+  [
+    `^(?:${signInWords})(?!${letterOrDigit})`,
+    `^(?:${signInWordsWithoutSpaces})`,
+    `(?<!${letterOrDigit})(?:${signInWords})[.!]*$`,
+    `(?:${signInWordsWithoutSpaces})[.!]*$`
+  ].join("|"),
+  "u"
+)
+
+/** Whether a part of `title`, read as `statedTextOf` reads text, names signing in (`titleSignIn`). */
+const namesSignIn = (title: string): boolean =>
+  title.split(titleSeparatorOrColon).some((part) => titleSignIn.test(part.trim()))
+
 // The elements a page marks as headings: HTML's, and any other whose `role`
 // attribute holds the word "heading", in any case. That is wider than what
 // assistive technology reads as a heading, which takes the first role it
@@ -813,6 +878,7 @@ export const signalsOf = (document: Document): PageSignals => {
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),
     titleRefusesAccess: refusesAccess(statedTextOf(title)),
+    titleNamesSignIn: namesSignIn(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.
     statesItIsForbidden: text.includes("403") && statesItIsForbiddenIn(unhiddenTextsUnder(document)),
     // Text nodes are read with a space between them, so a word in the

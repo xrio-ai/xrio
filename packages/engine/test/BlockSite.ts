@@ -788,8 +788,9 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   },
   {
     path: "/members",
-    about: "a page for members only, which redirects its visitor to an ordinary sign-in page that names it",
-    expected: { _tag: "Result", status: 200, verdict: "ok" },
+    about:
+      "a page for members only, which redirects its visitor to an ordinary sign-in page that names it, a sign-in page the site sent its visitor to in place of the page",
+    expected: { _tag: "Blocked", verdict: "blocked" },
     answer: (response) => send(response, 302, "", { location: memberSignInPath })
   },
   {

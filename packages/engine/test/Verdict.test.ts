@@ -57,6 +57,7 @@ const sitesOwnPage: Content.PageSignals = {
   suspectsABot: false,
   namesARefusal: false,
   titleRefusesAccess: false,
+  titleNamesSignIn: false,
   playsMedia: false,
   statesItIsForbidden: false,
   namesAnError: false,
@@ -99,7 +100,9 @@ const pageAt = (
   })
 
 // A site's own page with a sign-in form, with its password field, that a
-// page asked for at `askedFor` went on to at `url`, served with `status`.
+// page asked for at `askedFor` went on to at `url`, served with `status`:
+// past thin, and under a title that names no sign-in, so that only its
+// address can say it is a sign-in page.
 const signInAt = (
   url: string,
   askedFor: string | undefined,
@@ -125,6 +128,7 @@ const AnySignals = Schema.Struct({
   suspectsABot: Schema.Boolean,
   namesARefusal: Schema.Boolean,
   titleRefusesAccess: Schema.Boolean,
+  titleNamesSignIn: Schema.Boolean,
   playsMedia: Schema.Boolean,
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
@@ -158,6 +162,15 @@ const AnyAddress = Schema.Struct({
     ])
   ).check(Schema.isMaxLength(5)),
   fragment: AnyFragment
+})
+
+// How a site may write the address of the same page anew: its scheme, `www.`, a trailing slash, a query and a fragment.
+const AnyWriting = Schema.Struct({
+  scheme: Schema.Literals(["http", "https"]),
+  www: Schema.Boolean,
+  slash: Schema.Boolean,
+  query: Schema.Literals(["", "?ref=x", "?next=%2Fa", "?utm_source=mail&lang=en"]),
+  fragment: Schema.Literals(["", "#top", "#login"])
 })
 
 const addressOf = ({ host, path, query }: typeof AnyAddress.Type, fragment: string | undefined) => {
@@ -250,10 +263,12 @@ describe("judge", () => {
     assert.strictEqual(loaded(429, { words: thin }, undefined, true), "blocked")
   })
 
+  // The sign-in pages of the next two tests are at `/auth`, whose address names no sign-in page, so that only the
+  // rule on a check for bots can read them.
   it("calls a sign-in page that the page asked for led to, whose address's query says it was sent there for a check for bots, blocked", () => {
     const home = "https://site.test/"
     // Where a refused page replaced itself once its check ran, or a redirect led, on the site's accounts host.
-    const botDetection = "https://accounts.site.test/sign-in?continue=https%3A%2F%2Fsite.test%2F&from=bot-detection"
+    const botDetection = "https://accounts.site.test/auth?continue=https%3A%2F%2Fsite.test%2F&from=bot-detection"
     assert.strictEqual(signInAt(botDetection, home), "blocked")
     // Whatever the sign-in page is served with, as a 401 that asks for credentials.
     assert.strictEqual(signInAt(botDetection, home, 401), "blocked")
@@ -261,50 +276,50 @@ describe("judge", () => {
     // any word that ends in "captcha" among them.
     for (
       const address of [
-        "https://site.test/login?reason=BOT",
-        "https://site.test/login?reason=suspectedBot",
-        "https://site.test/login?is_robot=1",
-        "https://site.test/login?via=antibot",
-        "https://site.test/login?via=captcha",
-        "https://site.test/login?via=recaptcha",
-        "https://site.test/login?via=somecaptcha"
+        "https://site.test/auth?reason=BOT",
+        "https://site.test/auth?reason=suspectedBot",
+        "https://site.test/auth?is_robot=1",
+        "https://site.test/auth?via=antibot",
+        "https://site.test/auth?via=captcha",
+        "https://site.test/auth?via=recaptcha",
+        "https://site.test/auth?via=somecaptcha"
       ]
     ) {
       assert.strictEqual(signInAt(address, home), "blocked", address)
     }
     // A parameter the page asked for had with another value, or a search for bots that a check sends away, says why.
     assert.strictEqual(
-      signInAt("https://site.test/login?from=bot-detection", "https://site.test/?from=home"),
+      signInAt("https://site.test/auth?from=bot-detection", "https://site.test/?from=home"),
       "blocked"
     )
     assert.strictEqual(
-      signInAt("https://site.test/accounts/sign-in?from=bot-detection", "https://site.test/jobs?q=bot"),
+      signInAt("https://site.test/accounts/auth?from=bot-detection", "https://site.test/jobs?q=bot"),
       "blocked"
     )
     // A reason that, read beside a sign-in page on another origin, would name the path of the page asked for: no
     // return to it, since the page asked for is on its own origin.
     assert.strictEqual(
       signInAt(
-        "https://accounts.site.test/articles/sign-in?from=bot-detection",
+        "https://accounts.site.test/articles/auth?from=bot-detection",
         "https://www.site.test/articles/%62ot-detection"
       ),
       "blocked"
     )
     // A new reason a parameter of the same letters, split at another `=`, holds.
     assert.strictEqual(
-      signInAt("https://site.test/login?reason=bot%3Ddetected", "https://site.test/jobs?reason%3Dbot=detected"),
+      signInAt("https://site.test/auth?reason=bot%3Ddetected", "https://site.test/jobs?reason%3Dbot=detected"),
       "blocked"
     )
   })
 
-  it("keeps an ordinary sign-in redirect, a sign-in page asked for, and a page whose address names bots for itself the site's own page", () => {
+  it("reads no check for bots in a page to return to, a sign-in page asked for, or a page whose address names bots for itself", () => {
     // A page for members only, which sends its visitor to sign in and back.
-    assert.strictEqual(signInAt("https://shop.test/login?next=%2Faccount", "https://shop.test/account"), "ok")
+    assert.strictEqual(signInAt("https://shop.test/auth?next=%2Faccount", "https://shop.test/account"), "ok")
     // The page to return to names bots, however the address asked for spells it.
     for (const askedAt of ["https://forum.test/bots/list", "https://forum.test/%62ots/list"]) {
-      assert.strictEqual(signInAt("https://forum.test/login?next=%2Fbots%2Flist", askedAt), "ok", askedAt)
+      assert.strictEqual(signInAt("https://forum.test/auth?next=%2Fbots%2Flist", askedAt), "ok", askedAt)
       assert.strictEqual(
-        signInAt("https://forum.test/login?continue=https%3A%2F%2Fforum.test%2Fbots%2Flist", askedAt),
+        signInAt("https://forum.test/auth?continue=https%3A%2F%2Fforum.test%2Fbots%2Flist", askedAt),
         "ok",
         askedAt
       )
@@ -314,9 +329,9 @@ describe("judge", () => {
     for (
       const [address, from] of [
         ["https://blog.example/2026/12/07/teaching-robots-to-walk/", "https://blog.example/?p=42"],
-        ["https://bots.site.test/login", "https://bots.site.test/"],
-        ["https://site.test/captcha/sign-in", "https://site.test/"],
-        ["https://site.test/antibot/login", "https://site.test/"]
+        ["https://bots.site.test/auth", "https://bots.site.test/"],
+        ["https://site.test/captcha/auth", "https://site.test/"],
+        ["https://site.test/antibot/auth", "https://site.test/"]
       ] as const
     ) {
       assert.strictEqual(signInAt(address, from), "ok", address)
@@ -327,18 +342,18 @@ describe("judge", () => {
     // asked for spells it, and when its path does not decode, as written.
     for (
       const [address, askedAt] of [
-        ["https://forum.test/forums/login?next=bots", "https://forum.test/forums/bots"],
-        ["https://forum.test/forums/login?next=bots", "https://forum.test/forums/%62ots"],
-        ["https://forum.test/forums/login?next=bots%25E0", "https://forum.test/forums/bots%E0"]
+        ["https://forum.test/forums/auth?next=bots", "https://forum.test/forums/bots"],
+        ["https://forum.test/forums/auth?next=bots", "https://forum.test/forums/%62ots"],
+        ["https://forum.test/forums/auth?next=bots%25E0", "https://forum.test/forums/bots%E0"]
       ] as const
     ) {
       assert.strictEqual(signInAt(address, askedAt), "ok", askedAt)
     }
     // The reading chosen where a value both names the page asked for relative to the sign-in page and holds a word
     // for a check for bots: a return, as above, though a site might mean it as its reason. No reading of the value
-    // tells the two apart, and this one keeps every ordinary sign-in redirect the site's own page.
+    // tells the two apart, and this one reads no return to the page asked for as a reason.
     assert.strictEqual(
-      signInAt("https://site.test/articles/sign-in?from=bot-detection", "https://site.test/articles/bot-detection"),
+      signInAt("https://site.test/articles/auth?from=bot-detection", "https://site.test/articles/bot-detection"),
       "ok"
     )
     // A document the caller's own input led the page to, as its own search for robots, whose query holds the
@@ -346,7 +361,7 @@ describe("judge", () => {
     for (
       const address of [
         "https://forum.example/search?q=robot+vacuum",
-        "https://accounts.site.test/sign-in?from=bot-detection"
+        "https://accounts.site.test/auth?from=bot-detection"
       ]
     ) {
       assert.strictEqual(signInAt(address, undefined), "ok", address)
@@ -358,8 +373,8 @@ describe("judge", () => {
     // Words that only hold the letters, and the steps ordinary sign-in flows name "challenge".
     for (
       const address of [
-        "https://site.test/login?from=robotics&shelf=bottles",
-        "https://accounts.site.test/signin?step=challenge",
+        "https://site.test/auth?from=robotics&shelf=bottles",
+        "https://accounts.site.test/auth?step=challenge",
         "https://accounts.site.test/authorize?code_challenge=abc&code_challenge_method=S256"
       ]
     ) {
@@ -488,6 +503,125 @@ describe("judge", () => {
       const withoutTheRule = judgedAt("https://site.test/", "https://site.test/")
       assert.strictEqual(judgedAt(askedFor, askedFor), withoutTheRule, askedFor)
       assert.strictEqual(judgedAt(addressOf(address, otherFragment), askedFor), withoutTheRule, askedFor)
+    }
+  )
+
+  it("calls a sign-in page the site sent the page asked for to blocked, on its own host or another", () => {
+    // A profile page sent to the site's home page, which is its sign-in page: titled so, past thin, leading
+    // everywhere through its lists of links, with two forms, and a password field once a browser builds it.
+    const signInHome = { words: 1_700, links: 400, form: true, titleNamesSignIn: true }
+    for (const passwordField of [false, true]) {
+      assert.strictEqual(
+        pageAt("https://example.com/", "https://example.com/company/acme", 200, { ...signInHome, passwordField }),
+        "blocked",
+        String(passwordField)
+      )
+    }
+    // A product page sent to another host's sign-in page, whose form a script builds with its password field, and
+    // a footer below it: titled "登录" (`titleNamesSignIn`), or with a slogan, as its host names signing in.
+    const product = "https://shop.example.com/item/12345.html"
+    const footered = { words: 300, links: 40, passwordField: true }
+    for (const titleNamesSignIn of [true, false]) {
+      assert.strictEqual(
+        pageAt("https://login.example.net/", product, 200, { ...footered, titleNamesSignIn }),
+        "blocked",
+        String(titleNamesSignIn)
+      )
+    }
+    // A profile sent to the sign-in page at a path that names it, titled with the site's name alone, past thin
+    // with a long list of languages.
+    assert.strictEqual(
+      signInAt("https://example.com/accounts/login/?next=%2Facme%2F", "https://example.com/acme/", 200, {
+        words: 840,
+        links: 120
+      }),
+      "blocked"
+    )
+    // A page for members only, sent to sign in and back, as any visitor is: another Session may still be served it.
+    assert.strictEqual(signInAt("https://example.com/login?next=%2Faccount", "https://example.com/account"), "blocked")
+    // Whatever the sign-in page is served with, as a 401 that asks for credentials.
+    assert.strictEqual(signInAt("https://example.com/sign-in", "https://example.com/account", 401), "blocked")
+    // A thin page with a password field, at an address and under a title that name no sign-in.
+    assert.strictEqual(
+      signInAt("https://example.com/session/new", "https://example.com/acme", 200, { words: thin }),
+      "blocked"
+    )
+  })
+
+  it("keeps a page the site led the page asked for to its own, when it is no sign-in page, or when the page is not moved", () => {
+    const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
+    // A deep page sent to the site's home page, with a sign-in box in its header and the site's name as its title.
+    assert.strictEqual(
+      signInAt("https://news.example.com/", "https://news.example.com/2026/12/a-long-story", 200, { links: many }),
+      "ok"
+    )
+    // Sent to its secure or canonical address, with a trailing slash, a query or a fragment of the site's: the page
+    // asked for, however much it reads as a sign-in page.
+    assert.strictEqual(pageAt("https://www.example.com/a/?ref=x#top", "http://example.com/a", 200, signInPage), "ok")
+    // A sign-in page asked for, and led on to its next step.
+    for (
+      const [address, from] of [
+        ["https://example.com/login/?next=/", "https://example.com/login"],
+        ["https://example.com/login/identifier", "https://example.com/login"],
+        ["https://login.example.net/u/password", "https://login.example.net/"]
+      ] as const
+    ) {
+      assert.strictEqual(pageAt(address, from, 200, signInPage), "ok", address)
+    }
+    // A page the site did not lead on: at the address asked for, or one the caller's own input led the page to.
+    assert.strictEqual(pageAt("https://example.com/login", "https://example.com/login", 200, signInPage), "ok")
+    assert.strictEqual(pageAt("https://example.com/login", undefined, 200, signInPage), "ok")
+    // A page with neither a form nor a password field asks for nothing, however its title and address read.
+    assert.strictEqual(
+      pageAt("https://example.com/login", "https://example.com/acme", 200, { titleNamesSignIn: true }),
+      "ok"
+    )
+    // An article about signing in, with a search form, reached from its short link: its slug holds other words.
+    assert.strictEqual(
+      pageAt("https://example.com/help/how-to-log-in", "https://example.com/?p=7", 200, { form: true }),
+      "ok"
+    )
+  })
+
+  it.prop(
+    "reads a host's label or a path's segment as a sign-in page by its words alone, however written",
+    [
+      Schema.Literals(["log", "Log", "LOG", "sign", "Sign"]),
+      Schema.Literals(["in", "In", "IN", "on", "On"]),
+      Schema.Literals(["", "-", "_", " "]),
+      Schema.Literals(["", ".php", ".html", ".aspx"]),
+      Schema.Literals(["", "accounts/", "u/"]),
+      Schema.Literals(["", "-help", "how-to-"])
+    ],
+    ([verb, particle, joiner, extension, folder, otherWords]) => {
+      const named = `${verb}${joiner}${particle}`
+      const segment = otherWords === "how-to-" ? `how-to-${named}` : `${named}${otherWords}`
+      const signInPath = `https://example.com/${folder}${encodeURIComponent(`${segment}${extension}`)}`
+      const verdict = otherWords === "" ? "blocked" : "ok"
+      // Past thin, under a title that names no sign-in: only the address says what the page is.
+      assert.strictEqual(signInAt(signInPath, "https://example.com/acme"), verdict, signInPath)
+      // A host's label holds no underscore, space or extension.
+      if (joiner === "" || joiner === "-") {
+        const signInHost = `https://${named}${otherWords === "-help" ? otherWords : ""}.example.net/`
+        const hostVerdict = otherWords === "-help" ? "ok" : "blocked"
+        assert.strictEqual(signInAt(signInHost, "https://example.com/acme"), hostVerdict, signInHost)
+      }
+      // Asked for at such an address, the page is a sign-in page led on to its next step, wherever it goes.
+      if (otherWords === "") {
+        const welcome = { titleNamesSignIn: true, words: thin }
+        assert.strictEqual(signInAt("https://example.com/welcome", signInPath, 200, welcome), "ok", signInPath)
+      }
+    }
+  )
+
+  it.prop(
+    "never reads a sign-in page as one the site sent its visitor to when only the scheme, `www.`, a trailing slash, the query or the fragment changed",
+    [Schema.Literals(["", "a", "company/acme", "accounts/sign-in"]), AnyWriting, AnyWriting],
+    ([path, from, to]) => {
+      const written = ({ fragment, query, scheme, slash, www }: typeof AnyWriting.Type) =>
+        `${scheme}://${www ? "www." : ""}example.com/${path}${slash && path !== "" ? "/" : ""}${query}${fragment}`
+      const signInPage = { words: thin, links: few, passwordField: true, form: true, titleNamesSignIn: true }
+      assert.strictEqual(pageAt(written(to), written(from), 200, signInPage), "ok", written(to))
     }
   )
 

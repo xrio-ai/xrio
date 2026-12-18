@@ -282,7 +282,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notInclude(markdown, "The request failed.")
         }))
 
-      it.effect("reads a redirect to a sign-in page a site sends its visitor to as a bot as blocked in http too, and an ordinary one as the site's", () =>
+      it.effect("reads a redirect to a sign-in page a site sends its visitor to as blocked in http too, as a bot or not", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
           const { origin } = yield* makeBlockSite
@@ -294,17 +294,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               retryRules: { maxAttempts: 1 }
             })
               .pipe(Effect.flatMap((fetchRequest) => fetcher.fetch(fetchRequest)))
-          const refused = yield* Effect.flip(fetched("/sent-to-sign-in"))
-          assert.deepStrictEqual(
-            refused._tag === "Blocked" ? [refused._tag, refused.verdict] : [refused._tag, refused.message],
-            ["Blocked", "blocked"]
-          )
-          const members = yield* fetched("/members")
-          assert.deepStrictEqual([members.data.url, members.meta.status, members.meta.verdict], [
-            `${origin}/accounts/sign-in?next=%2Fmembers`,
-            200,
-            "ok"
-          ])
+          for (const path of ["/sent-to-sign-in", "/members"]) {
+            const refused = yield* Effect.flip(fetched(path))
+            assert.deepStrictEqual(
+              refused._tag === "Blocked" ? [refused._tag, refused.verdict] : [refused._tag, refused.message],
+              ["Blocked", "blocked"],
+              path
+            )
+          }
         }))
 
       it.effect("fetches the page a refused page replaces itself with once its check in a frame of another site passes", () =>
