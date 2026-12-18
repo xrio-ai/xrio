@@ -149,37 +149,54 @@ const hasAncestor = (element: Element, test: (ancestor: Element) => boolean): bo
   return false
 }
 
+/** Whether an element is a shown modal dialog: one with a dialog's role, or a `<dialog>`, with `aria-modal="true"`, that a reader sees. */
+const isShownModal = (element: Element): boolean =>
+  isDialogByRole(element) && isAriaModal(element) && isShownDialog(element)
+
+// The elements whose own content is the page's, inside which an element
+// marked `aria-hidden="true"` is one the page keeps from being read, as an
+// inactive slide or an icon's label, not the page behind a dialog.
+const contentRoles: ReadonlySet<string> = new Set(["main", "article"])
+
+/** Whether an element holds the page's own content: a `<main>` or an `<article>`, or one with either's role. */
+const isContent = (element: Element): boolean =>
+  contentRoles.has(element.localName) ||
+  (element.getAttribute("role") ?? "").toLowerCase().split(/\s+/).some((role) => contentRoles.has(role))
+
 /**
  * What a page marks `aria-hidden="true"` behind a modal dialog, as the page
- * a reader still sees there: while a reader sees (`isShownDialog`) a
- * `<dialog>`, or an element with a dialog's role, that has
- * `aria-modal="true"`, the element outside every such dialog, with
- * `aria-hidden="true"` and inside no other that has it, that shows the most
- * text, when it shows more than the rest of the page does. A page hides what
- * lies behind a modal dialog from screen readers so, as a sign-up prompt
- * over a profile does, while a reader still sees it behind the dialog. A
- * page that shows its content beside the dialog hid nothing of it so, and
- * what it marks `aria-hidden="true"` there, as an icon's label or a gallery's
- * slide out of view, stays unseen, as do such elements inside the element
- * found. Empty when there is no such element.
+ * a reader still sees there. While a reader sees a modal dialog
+ * (`isShownModal`), its candidates are the elements outside every such
+ * dialog that have `aria-hidden="true"` and are inside no other that has it,
+ * that nothing else hides, they and the elements around them (`isHidden`),
+ * and that are inside no `<main>` or `<article>` (`isContent`). They are the
+ * page behind the dialog when, together, they show more text than the page
+ * shows outside them and the dialogs. A page hides what lies behind a modal
+ * dialog from screen readers so, whole or in parts, as a sign-up prompt over
+ * a profile does, while a reader still sees it behind the dialog. A page
+ * that shows its content beside the dialog hid nothing of it so, and what it
+ * marks `aria-hidden="true"` there, as an icon's label or a slide out of
+ * view, stays unseen, as do such elements inside the page found. Empty when
+ * there is no such page.
  */
 export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   const elements = [...document.querySelectorAll("*")]
-  const modals = elements.filter((element) => isDialogByRole(element) && isAriaModal(element) && isShownDialog(element))
+  const modals = elements.filter((element) => isShownModal(element) && !hasAncestor(element, isShownModal))
   if (modals.length === 0) return noElements
-  let background: Element | undefined
-  let backgroundLength = 0
-  for (const element of elements) {
-    if (!isAriaHidden(element) || hasAncestor(element, isAriaHidden)) continue
-    if (modals.some((modal) => modal.contains(element))) continue
-    const length = shownTextLengthOf(element, new Set([element]))
-    if (length > backgroundLength) {
-      background = element
-      backgroundLength = length
+  const candidates = elements.filter((element) => {
+    if (!isAriaHidden(element) || hasAncestor(element, isAriaHidden)) return false
+    if (modals.some((modal) => modal.contains(element)) || hasAncestor(element, isContent)) return false
+    const self: ReadonlySet<Element> = new Set([element])
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      if (isHidden(node, self)) return false
     }
-  }
-  const rest = shownTextLengthOf(document.querySelector("body") ?? document.documentElement)
-  return background !== undefined && backgroundLength > rest ? new Set([background]) : noElements
+    return true
+  })
+  const behind: ReadonlySet<Element> = new Set(candidates)
+  const body = document.querySelector("body") ?? document.documentElement
+  const hiddenLength = shownTextLengthOf(body, behind) - shownTextLengthOf(body)
+  const rest = modals.reduce((length, modal) => length - shownTextLengthOf(modal), shownTextLengthOf(body))
+  return hiddenLength > rest ? behind : noElements
 }
 
 // Wraps each piece of a shown dialog's text in a `<span>` with this mark, so
@@ -207,29 +224,35 @@ const isHiddenByStyle = (element: Element): boolean =>
  * hides as the style finally gives it, which Readability can misread, as a
  * cookie dialog hidden with `display: none !important` once answered. So the
  * pick and the measure of what the page shows (`shownTextLengthOf`) agree on
- * what is seen. A `<dialog>` with `aria-modal="true"` goes too, as
- * Readability leaves out an element with a dialog's role that has it: a
- * modal dialog is shown over the page's content, not as part of it. An
- * element hidden by its `hidden` or `aria-hidden`
+ * what is seen. An element hidden by its `hidden` or `aria-hidden`
  * attribute is left to Readability, which reads those itself, but for what
  * a page marks `aria-hidden="true"` behind a modal dialog, which
  * `showBehindModal` shows.
  */
 const removeUnseenToReadability = (document: Document): void => {
   for (const element of document.querySelectorAll("*")) {
-    const isDialogElement = element.localName === "dialog"
-    if ((isDialogElement && (!element.hasAttribute("open") || isAriaModal(element))) || isHiddenByStyle(element)) {
+    if ((element.localName === "dialog" && !element.hasAttribute("open")) || isHiddenByStyle(element)) {
       element.remove()
     }
   }
 }
 
 /**
+ * Removes from the copy Readability reads every modal dialog a reader sees
+ * (`isShownModal`), as Readability itself leaves out an element with the
+ * `dialog` role and `aria-modal="true"`, but not a `<dialog>` nor one with
+ * the `alertdialog` role: a modal dialog is shown over the page's content,
+ * not as part of it.
+ */
+const removeModals = (document: Document): void => {
+  for (const modal of [...document.querySelectorAll("*")].filter(isShownModal)) modal.remove()
+}
+
+/**
  * Takes `aria-hidden="true"` off what the page marks so behind a modal
  * dialog (`behindModalOf`), so that Readability, which leaves out what has
- * it as unseen, reads what a reader sees behind the dialog. The dialog's own
- * text is still marked (`markDialogText`), so a pick made mostly of it is
- * known as the dialog's (`fromDialog`).
+ * it as unseen, reads what a reader sees behind the dialog. The dialog
+ * itself then goes (`removeModals`).
  */
 const showBehindModal = (document: Document): void => {
   for (const element of behindModalOf(document)) element.removeAttribute("aria-hidden")
@@ -380,8 +403,9 @@ const removeTextareas = (document: Document): void => {
  * First, the page's title goes alone into the `<head>`, and its textareas
  * go, as `putTitleAloneInHead` and `removeTextareas` say. What it marks
  * `aria-hidden="true"` behind a modal dialog is shown, as `showBehindModal`
- * says; its closed dialogs, its modal `<dialog>`s and what an inline style
- * hides go, as `removeUnseenToReadability` says; and the text of its shown dialogs is marked, as
+ * says; its modal dialogs go, as `removeModals` says; its closed dialogs and
+ * what an inline style hides go, as `removeUnseenToReadability` says; and
+ * the text of its shown dialogs is marked, as
  * `markDialogText` says, so that the result says whether its text is mostly
  * a dialog's (`fromDialog`); the marks are gone from the content returned.
  *
@@ -402,6 +426,7 @@ export const mainContentOf = (
   removeTextareas(document)
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
   showBehindModal(document)
+  removeModals(document)
   removeUnseenToReadability(document)
   markDialogText(document)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()

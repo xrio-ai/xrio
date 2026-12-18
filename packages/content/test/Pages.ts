@@ -387,6 +387,70 @@ export const articleHoldingNativeModal = `<!DOCTYPE html><html><head><title>Fiel
 </body></html>`
 
 /**
+ * The profile behind its sign-up dialog, beside a longer copy of the posts
+ * for small screens that the page also marks `aria-hidden="true"` and hides
+ * with an inline style, as a layout for another screen width is kept.
+ */
+export const profileBehindSignUpBesideHiddenLayout = profileBehindSignUp(true).replace(
+  "</body>",
+  `<div aria-hidden="true" style="display: none">${
+    [...profilePosts, ...profilePosts].map((post) => `<p>${post}</p>`).join("")
+  }</div></body>`
+)
+
+const longPrompt = [
+  "We use cookies and similar technologies to keep you signed in, to remember your settings, and to measure use.",
+  "Our partners use them to show you offers on other sites, based on the pages you read and the people you follow.",
+  "You can accept them all, refuse those that are not needed, or choose them one by one in the settings below.",
+  "Whatever you choose, you can change it at any time from the privacy page linked at the foot of every page."
+]
+
+/**
+ * The profile behind a modal consent prompt longer than the page's menu,
+ * `aria-modal="true"`, instead of the sign-up dialog.
+ */
+export const profileBehindLongPrompt = profileBehindSignUp(false).replace(
+  "</body>",
+  `<div role="dialog" aria-modal="true"><h2>Your privacy</h2>
+${longPrompt.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div></body>`
+)
+
+/**
+ * An article a reader sees whole, beside a modal sign-up dialog, that keeps
+ * an inactive gallery slide marked `aria-hidden="true"` whose caption is
+ * longer than the article's own text.
+ */
+export const articleWithLongSlideBesideSignUp = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<article><h1>Field notes from the lake</h1>
+<p>The ice went out of the north bay a week early this spring, and the loons came back two days after it.</p>
+<figure><figcaption>Slide one: the north bay in April</figcaption></figure>
+<figure aria-hidden="true"><figcaption>${
+  longPrompt.join(" ").replaceAll("cookies", "photos")
+} Slide two: the boathouse at dusk.</figcaption></figure>
+</article>
+<div role="dialog" aria-modal="true"><h2>Join the lake club</h2><p>Sign up for the newsletter.</p></div>
+</body></html>`
+
+/** The article that holds a modal dialog among its paragraphs, the dialog having the `alertdialog` role. */
+export const articleHoldingAlertDialog = articleHoldingNativeModal
+  .replace(`<dialog open aria-modal="true">`, `<div role="alertdialog" aria-modal="true">`)
+  .replace("</dialog>", "</div>")
+
+/**
+ * The store's front page with each of its two product grids marked
+ * `aria-hidden="true"` on its own behind a modal sign-up dialog, as a page
+ * hides each part of its background apart, and Readability still takes the
+ * promotion.
+ */
+export const storeFrontBehindSignUpInParts = storeFront
+  .replaceAll("<section>", `<section aria-hidden="true">`)
+  .replace(
+    "</body>",
+    `<div role="dialog" aria-modal="true"><h2>Join Harbor Goods</h2>
+<p>Sign up for early sales.</p><button>Sign up</button></div></body>`
+  )
+
+/**
  * The store's front page with its product grids and footer marked
  * `aria-hidden="true"` behind a modal sign-up dialog, `aria-modal="true"`,
  * as the profile above is. Readability still takes the promotion, a sliver
