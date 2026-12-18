@@ -140,6 +140,22 @@ const isFolded = (node: Node): boolean => {
 }
 
 /**
+ * Removes what each closed `<details>` in `document` folds (`isFolded`),
+ * leaving its `<summary>`, for a search of the main content that must find
+ * only what a reader sees. Readability can rewrite the details and what they
+ * fold, turning them into a `<div>` or building the content around a block
+ * inside them, and the folded text is then no longer under a closed
+ * `<details>`.
+ */
+export const removeFolded = (document: Document): void => {
+  for (const details of document.querySelectorAll("details:not([open])")) {
+    for (const child of childrenOf(details)) {
+      if (isFolded(child)) details.removeChild(child)
+    }
+  }
+}
+
+/**
  * Whether a reader does not see a node: an element that is unseen
  * (`isUnseen`, given `behindModal`), or what a closed `<details>` folds.
  */
@@ -164,6 +180,23 @@ export const shownTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> 
  * what a reader does not see (`isHidden`), as `shownTextLengthOf` counts them.
  */
 export const shownTextsUnder = (root: Node): Array<Text> => descendantsOf(root, (node) => isHidden(node)).filter(isText)
+
+/** Whether a node is a `<noscript>`. */
+const isNoscript = (node: Node): boolean => isElement(node) && node.localName === "noscript"
+
+/**
+ * How long the text under `root` that a reader sees is, as
+ * `shownTextLengthOf` reads it, given `behindModal`, leaving out what a
+ * `<noscript>` holds: in a page whose scripts ran, a browser shows none of
+ * it, though Readability's copy keeps it for the images it recovers; in one
+ * whose scripts did not run, every `<noscript>` but those holding a single
+ * image has been unwrapped by then (`mainContentOf`).
+ */
+const partLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements): number =>
+  descendantsOf(root, (node) => isHidden(node, behindModal) || isNoscript(node)).reduce(
+    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
+    0
+  )
 
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
@@ -248,10 +281,14 @@ const isShownElement = (element: Element): boolean => {
  * dialogs' and its frame's (`isFrame`), the menus and footer it shows on
  * every page. A page hides what lies behind a modal dialog from screen
  * readers so, whole or in parts, as a sign-up prompt over a profile does,
- * while a reader still sees it behind the dialog. A page that shows its
- * content beside the dialog hid nothing of it so, and what it marks
- * `aria-hidden="true"` there, as an icon's label or a slide out of view in
- * an article, stays unseen, as do such elements inside the page found.
+ * while a reader still sees it behind the dialog. Text is measured as
+ * `partLengthOf` measures it, so that a `<noscript>`, which a browser that
+ * ran the page's scripts does not show, as a notice to turn on JavaScript,
+ * does not count as content the page shows beside the dialog. A page that
+ * shows its content beside the dialog hid nothing of it so, and what it
+ * marks `aria-hidden="true"` there, as an icon's label or a slide out of
+ * view in an article, stays unseen, as do such elements inside the page
+ * found.
  * Empty when there is no such page.
  */
 export const behindModalOf = (document: Document): ReadonlySet<Element> => {
@@ -272,14 +309,14 @@ export const behindModalOf = (document: Document): ReadonlySet<Element> => {
   })
   const behind: ReadonlySet<Element> = new Set(candidates)
   const body = document.querySelector("body") ?? document.documentElement
-  const hiddenLength = shownTextLengthOf(body, behind) - shownTextLengthOf(body)
+  const hiddenLength = partLengthOf(body, behind) - partLengthOf(body)
   const frames = elements.filter((element) =>
     isFrame(element) && !hasAncestor(element, isFrame) && isShownElement(element) &&
     !modals.some((modal) => modal.contains(element))
   )
   const rest = [...modals, ...frames].reduce(
-    (length, part) => length - shownTextLengthOf(part),
-    shownTextLengthOf(body)
+    (length, part) => length - partLengthOf(part),
+    partLengthOf(body)
   )
   return hiddenLength > rest ? behind : noElements
 }
@@ -321,23 +358,6 @@ const textMarks = [dialogTextMark, footerTextMark, outsideMainTextMark, frameTex
 /** Whether an element is a `<span>` that `markTexts` wrapped a text in. */
 const isTextMark = (element: Element | null): element is Element =>
   element !== null && textMarks.some((mark) => element.hasAttribute(mark))
-
-/** Whether a node is a `<noscript>`. */
-const isNoscript = (node: Node): boolean => isElement(node) && node.localName === "noscript"
-
-/**
- * How long the text under `root` that a reader sees is, as
- * `shownTextLengthOf` reads it, leaving out what a `<noscript>` holds: in a
- * page whose scripts ran, a browser shows none of it, though Readability's
- * copy keeps it for the images it recovers; in one whose scripts did not
- * run, every `<noscript>` but those holding a single image has been
- * unwrapped by then (`mainContentOf`).
- */
-const partLengthOf = (root: Node): number =>
-  descendantsOf(root, (node) => isHidden(node) || isNoscript(node)).reduce(
-    (sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum,
-    0
-  )
 
 /**
  * Whether `element` shows less than half of the text the page shows,

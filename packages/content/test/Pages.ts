@@ -504,6 +504,24 @@ ${
 <div role="dialog" aria-modal="true"><h2>Join Long Bench</h2><p>Sign up for early sales.</p><button>Sign up</button></div>
 </body></html>`
 
+/**
+ * The profile behind its sign-up dialog, with a blurb shown under the menu
+ * and a `<noscript>` that asks the reader to turn on JavaScript, longer than
+ * the profile once the menu and the blurb are added to it. A browser that
+ * ran the page's scripts shows none of the `<noscript>`.
+ */
+export const profileBehindSignUpWithNoscript = profileBehindSignUp(true).replace(
+  `<div aria-hidden="true"><main>`,
+  `<div class="blurb"><p>Starboard is where amateur astronomers share what they see: nights out with a telescope, ` +
+    `photographs stacked from hundreds of frames, notes on eyepieces and mounts, and the dates of star parties near ` +
+    `them. Clubs post their meetings here, libraries list the telescopes they lend, and members trade the parts ` +
+    `they no longer need. Follow the people you know to see their nights out, and the clubs near you for their ` +
+    `meetings. Every profile shows its owner's posts, newest first, with the replies under each one. Sign up ` +
+    `free to post, reply and follow.</p></div>
+<noscript><p>${"Turn on JavaScript to use Starboard. ".repeat(5)}</p></noscript>
+<div aria-hidden="true"><main>`
+)
+
 /** The profile with its background and its sign-up dialog side by side inside the page's `<main>`. */
 export const profileBehindSignUpInMain = profileBehindSignUp(true)
   .replace(`<div aria-hidden="true"><main>`, `<main><div aria-hidden="true"><section>`)
@@ -536,6 +554,19 @@ const lakeNotes = [
   "On the last morning a heron stood in the shallows for an hour, taking one small fish after another.",
   "Water samples from the inlet show the same clear readings as last year, well within the usual range."
 ]
+
+/**
+ * A long article, whose last section is a note folded in a closed
+ * `<details>`: a paragraph that names a setting in `<tt>` after a space, and
+ * a `<div>` whose text holds an image between two spaces.
+ */
+export const articleWithFoldedNote = `<!DOCTYPE html><html><head><title>Field notes</title></head><body>
+<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/maps">Maps</a></nav>
+<article><h1>Field notes from the lake</h1>
+${Array.from({ length: 4 }, () => lakeNotes).flat().map((sentence) => `<p>${sentence}</p>`).join("\n")}
+<details><summary>About the readings</summary><p>Each reading is logged with the station setting <tt>inlet-depth</tt>, in meters below the surface.</p><div>Select the <img src="/gear.svg" alt="Settings"> icon to open settings.</div></details>
+</article>
+</body></html>`
 
 /**
  * A long article a reader sees whole, under a modal consent notice,
@@ -945,6 +976,21 @@ export const continueNotice = (notice: string, button: string) =>
       `<div class="notice"><h4>${notice}</h4><form action="/continue" method="post">` +
       `<button>${button}</button></form></div>`
   )
+
+/**
+ * A store's help page, short, whose answer in a `<details>`, closed unless
+ * `open`, asks its visitor to click the button below to continue, with a
+ * button to contact the store under it. `answer` is the markup of the
+ * answer, a paragraph by default, and `title` the page's title.
+ */
+export const helpPageWithDetails = (
+  open: boolean,
+  answer = "<p>Click the button below to continue.</p>",
+  title = "Store help"
+) =>
+  `<!DOCTYPE html><html><head><title>${title}</title></head><body><main><h1>Order help</h1>` +
+  `<details${open ? " open" : ""}><summary>Paying by card</summary>${answer}` +
+  `</details><button>Contact us</button></main></body></html>`
 
 /** A shop's short product page, whose description ends in a link to read on. */
 export const shortProductPage = shopPage(
