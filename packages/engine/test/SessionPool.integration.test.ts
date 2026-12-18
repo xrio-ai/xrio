@@ -475,12 +475,16 @@ const assertCheckShows = (
     languages: pool.presentsPersonas && languages !== undefined ? languages : headerOf(firstPage, "accept-language")
   })
 
-/** Every line `effect` logged, at any level, Debug and Trace included, as its message and annotations written out. */
+/**
+ * Every line `effect` logged, at any level, Debug and Trace included, as its level, message and annotations written
+ * out.
+ */
 const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const logs: Array<string> = []
     const logger = Logger.make((options) => {
       logs.push(JSON.stringify({
+        level: options.logLevel,
         message: String(options.message),
         annotations: options.fiber.getRef(References.CurrentLogAnnotations)
       }))
@@ -1655,6 +1659,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.strictEqual(error._tag, "PersonaUnavailable")
         assert.deepStrictEqual(proxy.received, [])
         assert.strictEqual(proxy.accepted(), 0, "no connection reached the stand-in proxy")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "logs, at info, a Session's exit country and what it presents, but not its name, its Exit IP or the proxy's user",
+    () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolWithExits(["US"])
+        const { value: session, logs } = yield* withLogs(pool.fresh())
+        const LoggedLine = Schema.fromJsonString(Schema.Struct({
+          level: Schema.String,
+          message: Schema.String,
+          annotations: Schema.Record(Schema.String, Schema.Unknown)
+        }))
+        const started = logs
+          .map((line) => Schema.decodeUnknownSync(LoggedLine)(line))
+          .filter((line) => line.message === "A Session started")
+        assert.lengthOf(started, 1)
+        assert.strictEqual(started[0]?.level, "Info")
+        assert.deepStrictEqual(started[0]?.annotations, {
+          exitCountry: "US",
+          os: session.os,
+          device: session.personaId ?? "the machine"
+        })
+        // The Session's name is the proxy session in its user name.
+        const line = JSON.stringify(started[0])
+        for (const secret of [session.id, "8.8.8.8", "user-country", "secret"]) assert.notInclude(line, secret)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "gives the Session when a logger fails on its start's line, which is only a record",
+    () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolWithExits(["US"])
+        const failing = Logger.make((options) => {
+          if (String(options.message) === "A Session started") throw new Error("the log's sink failed")
+        })
+        const session = yield* pool.fresh().pipe(Effect.provide(Logger.layer([failing])))
+        assert.strictEqual(session.exitCountry, "US")
       })
   )
 
