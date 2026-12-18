@@ -207,8 +207,9 @@ describe("xrio fetch through an Engine's REST API", () => {
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>
     Effect.gen(function*() {
       // That Engine refuses a field it does not know, and a running one is used whatever its version, so a field
-      // added since, which the command line leaves out, is not sent: the Engine applies its default.
-      const previousFields = ["maxAttempts", "waitMs", "challenge", "blocked", "captcha", "empty", "error", "timeout"]
+      // added since, which the command line leaves out, is not sent: the Engine applies its default. So is the
+      // `error` rule, which the Engine reads by Mode only when a request leaves it out.
+      const previousFields = ["maxAttempts", "waitMs", "challenge", "blocked", "captcha", "empty", "timeout"]
       const urls = ["https://a.test/", "https://b.test/"]
       for (
         const [args, answer] of [
