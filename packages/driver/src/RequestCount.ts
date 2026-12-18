@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { getDomain } from "tldts"
 
 /**
  * The count of a document's requests in flight that tells whether its
@@ -11,11 +12,15 @@
  * the site never answers: a page that holds one is never idle by Chrome's
  * measure, though it has long since drawn what it shows. So a request also
  * stops counting here once its response has come and no data for it has come
- * for `silentMs`, and a beacon or a CORS preflight once it has been open
- * `briefMs`. Any other request waiting for its response counts until it has
- * one, however long that takes: an app's data can come from a chain of
- * requests, each sent once the one before it has ended, the first taking
- * seconds, and a site's own API can answer a POST with the page's data late.
+ * for `silentMs`; a beacon or a CORS preflight once it has been open
+ * `briefMs`; and a POST to another Site than its document's once it has been
+ * open `briefMs` with no response, as an analytics or ad service a page
+ * reports to can hold its answer for good, until a response to it comes.
+ * Any other request waiting for its
+ * response counts until it has one, however long that takes: an app's data
+ * can come from a chain of requests, each sent once the one before it has
+ * ended, the first taking seconds, and a site's own API can answer a POST
+ * with the page's data late.
  *
  * Its limit: a body whose data comes, or pauses, over `silentMs` after its
  * response or its last data stops counting meanwhile, so the network can
@@ -45,10 +50,12 @@ export const quietMs = 500
 export const silentMs = 1_000
 
 /**
- * How long a beacon or a CORS preflight counts at most. A page sends a
- * beacon to report what it did and draws nothing from its answer, which
- * some sites hold back for good; a preflight's own request, which follows
- * it, is counted in its own right.
+ * How long a beacon or a CORS preflight counts at most, and a POST to
+ * another Site with no response. A page sends a beacon to report what it
+ * did and draws nothing from its answer, which some sites hold back for
+ * good; a preflight's own request, which follows it, is counted in its own
+ * right. A page reports to an analytics or ad service of another Site by
+ * POST as well, and some hold that answer back for good too.
  */
 export const briefMs = 2_000
 
@@ -59,10 +66,57 @@ export const briefMs = 2_000
  */
 const briefTypes: ReadonlySet<string> = new Set(["Ping", "Preflight"])
 
+/** What the count reads of a request as the page's network reports it sent. */
+export interface Sent {
+  /** The Network domain's type of the request, such as `Fetch` or `Ping`. */
+  readonly type: string | undefined
+  readonly method: string
+  readonly url: string
+  /** The URL of the document the request is sent for. */
+  readonly documentUrl: string
+}
+
+/**
+ * How long a request counts with no response:
+ *
+ * - `brief`: a beacon or a CORS preflight, `briefMs` at most, whether
+ *   answered or not, and never as a request that brings the page data;
+ * - `postToOtherSite`: a POST to another Site than its document's, until
+ *   `briefMs` has passed with no response. Once its response has come, within
+ *   that time or after it, it counts as any other request from then on, so
+ *   that data it brings the page is waited for, as it is for a body gone
+ *   silent whose data comes again;
+ * - `awaited`: any other, until its response comes, however long that
+ *   takes. A POST to its document's own Site is one, since a site's own API
+ *   can answer a POST with the page's data late.
+ */
+export type Kind = "brief" | "postToOtherSite" | "awaited"
+
+/** Which `Kind` of request `request` is. */
+export const kindOf = (request: Sent): Kind => {
+  if (request.type !== undefined && briefTypes.has(request.type)) return "brief"
+  if (request.method !== "POST") return "awaited"
+  const site = siteOf(request.url)
+  const documentSite = siteOf(request.documentUrl)
+  return site !== undefined && documentSite !== undefined && site !== documentSite ? "postToOtherSite" : "awaited"
+}
+
+/**
+ * The Site of an http(s) URL: its host's registrable domain under the Public
+ * Suffix List, with the list's private suffixes, or the host itself when it
+ * has none, as an IP address, `localhost` or a public suffix; nothing for
+ * any other URL, as a document at `about:blank` is, whose Site is not known.
+ */
+const siteOf = (url: string): string | undefined => {
+  const parsed = URL.parse(url)
+  if (parsed === null || !/^https?:$/.test(parsed.protocol)) return undefined
+  const host = parsed.hostname.replace(/\.$/, "")
+  return getDomain(host, { allowPrivateDomains: true, extractHostname: false }) ?? host
+}
+
 /** A request the count holds, from its being sent until it ends. */
 interface Counted {
-  /** Whether it is a beacon or a preflight (`briefTypes`), which brings the page no data. */
-  readonly brief: boolean
+  readonly kind: Kind
   readonly sentAt: number
   /** When its response, or its latest data, came. */
   heardAt: number | undefined
@@ -76,10 +130,10 @@ interface Counted {
  */
 export interface RequestCount {
   /**
-   * Counts `requestId` as sent at `at`, of the Network domain's `type`; a
-   * redirect, sent again under the same id, starts it over.
+   * Counts `requestId` as sent at `at`, as `request`; a redirect, sent again
+   * under the same id, starts it over.
    */
-  readonly sent: (requestId: string, type: string | undefined, at: number) => void
+  readonly sent: (requestId: string, request: Sent, at: number) => void
   /** Notes that `requestId`'s response, or data for it, came at `at`. */
   readonly heard: (requestId: string, at: number) => void
   /** Ends `requestId` at `at`, as it finished or failed. */
@@ -107,12 +161,19 @@ export interface RequestCount {
   readonly dataIdle: (now: number) => boolean
 }
 
-/** When `request` stops counting, though it has not ended: never, for one other than a beacon or a preflight with no response yet. */
+/**
+ * When `request` stops counting by its `Kind`: `briefMs` after it was sent
+ * for a beacon or a preflight, whatever comes after, and for a POST to
+ * another Site until its response comes; never for any other.
+ */
+const cappedAt = (request: Counted): number =>
+  request.kind === "brief" || (request.kind === "postToOtherSite" && request.heardAt === undefined)
+    ? request.sentAt + briefMs
+    : Infinity
+
+/** When `request` stops counting, though it has not ended: never, for an `awaited` one with no response yet. */
 const stopsAt = (request: Counted): number =>
-  Math.min(
-    request.heardAt === undefined ? Infinity : request.heardAt + silentMs,
-    request.brief ? request.sentAt + briefMs : Infinity
-  )
+  Math.min(request.heardAt === undefined ? Infinity : request.heardAt + silentMs, cappedAt(request))
 
 /** Makes the count of a document with no request yet. */
 export const make = (): RequestCount => {
@@ -141,15 +202,18 @@ export const make = (): RequestCount => {
     if (loadedAt !== undefined && !quietOnce) quietOnce = at - loadedAt >= quietMs && idle(at)
   }
   return {
-    sent: (requestId, type, at) => {
+    sent: (requestId, request, at) => {
       weigh(at)
-      requests.set(requestId, { brief: type !== undefined && briefTypes.has(type), sentAt: at, heardAt: undefined })
+      requests.set(requestId, { kind: kindOf(request), sentAt: at, heardAt: undefined })
     },
     heard: (requestId, at) => {
       weigh(at)
       const request = requests.get(requestId)
-      // Data for a beacon or a preflight past `briefMs`, which counts no longer whatever comes, changes nothing.
-      if (request !== undefined && !(request.brief && at >= request.sentAt + briefMs)) request.heardAt = at
+      // Data for a beacon or a preflight past `briefMs` changes nothing; a response to a POST to another Site that
+      // comes after it counts that POST again from then on (`cappedAt`).
+      if (request !== undefined && !(request.kind === "brief" && at >= request.sentAt + briefMs)) {
+        request.heardAt = at
+      }
     },
     ended: (requestId, at) => {
       const request = requests.get(requestId)
@@ -158,7 +222,7 @@ export const make = (): RequestCount => {
       // One that had stopped counting before it ended stopped then.
       const stop = Math.min(at, stopsAt(request))
       lastEnded = Math.max(lastEnded, stop)
-      if (!request.brief) lastDataEnded = Math.max(lastDataEnded, stop)
+      if (request.kind !== "brief") lastDataEnded = Math.max(lastDataEnded, stop)
     },
     idle,
     loaded: (at) => {
@@ -168,6 +232,6 @@ export const make = (): RequestCount => {
       weigh(now)
       return quietOnce
     },
-    dataIdle: (now) => quiet(now, (request) => !request.brief, lastDataEnded)
+    dataIdle: (now) => quiet(now, (request) => request.kind !== "brief", lastDataEnded)
   }
 }
