@@ -868,6 +868,45 @@ ${main}<h1>Caring for linen</h1><p>Wash linen cool and dry it flat, and it softe
 <p>Iron it damp, on the reverse, or hang it to let the creases fall out on their own.</p>${mainEnd}${close}
 </body></html>`
 
+/**
+ * The profile with no dialog (`profileBehindSignUp`), whose menu also holds
+ * a button, whose label Readability leaves out of every pick.
+ */
+export const profileWithMenuButton = profileBehindSignUp(false).replace(
+  "</nav>",
+  " <button>Open departments</button></nav>"
+)
+
+/**
+ * The profile with no dialog (`profileBehindSignUp`), its name shown in an
+ * `<h2>` under the menu, which Readability takes out of its pick for
+ * repeating the title, and Markdown and text put back above it.
+ */
+export const profileUnderItsName = profileBehindSignUp(false).replace("</nav>", "</nav>\n<h2>Mara Quill</h2>")
+
+/**
+ * A store's returns policy in `open` and `close`, a footer that shows most
+ * of the page's text, beside a short link to the store's holiday hours.
+ */
+export const returnsPolicyInFooter = (open: string, close: string) =>
+  `<!DOCTYPE html><html><head><title>Returns</title></head><body>
+<div><a href="/hours">Holiday hours</a></div>
+${open}<p>Returns are free within 30 days of delivery. Pack the item in its box, print the label from your order ` +
+  `page, and drop it at any post office. Refunds reach your card within five working days of our receiving it.</p>` +
+  `${close}
+</body></html>`
+
+/**
+ * A short notice in the page's `<header>` that asks its visitor to click
+ * the button below it to continue, with a countdown beside the button,
+ * which Readability leaves out of its pick of the notice.
+ */
+export const continueNoticeInHeader = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<header><h4>Please click the button below to continue.</h4></header>
+<div class="countdown"><span>11</span>:<span>49</span>:<span>39</span></div>
+<form action="/continue" method="post"><button>Continue</button></form>
+</body></html>`
+
 // A shop's frame around every page: its skip link, its search box with a long list of departments, its account
 // links, its menu of categories, and a footer of many links.
 const shopHeader = `<header id="masthead">

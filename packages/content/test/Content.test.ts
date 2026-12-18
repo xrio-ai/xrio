@@ -970,6 +970,33 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps a menu as the main content of a page that hides the rest, beside a button's label or a heading that repeats the title", () =>
+    Effect.gen(function*() {
+      for (const [page, about] of [[Pages.profileWithMenuButton, "button"], [Pages.profileUnderItsName, "heading"]]) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(render(page, ["markdown", "text"], { mode }))
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${about} ${mode}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.notInclude(rendered.value[format], "rings stayed sharp", `${about} ${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a footer that shows most of the page as the main content, beside a short link", () =>
+    Effect.gen(function*() {
+      for (const [open, close] of [["<footer>", "</footer>"], [`<div role="contentinfo">`, "</div>"]] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.returnsPolicyInFooter(open, close), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${open} ${mode}`)
+          assert.include(rendered.value.text, "Returns are free within 30 days", `${open} ${mode}`)
+          assert.notInclude(rendered.value.text, "Holiday hours", `${open} ${mode}`)
+        }
+      }
+    }))
+
   it.effect("keeps a guide in the main region the page marks, fixed in place or named after a footer", () =>
     Effect.gen(function*() {
       const regions = [
