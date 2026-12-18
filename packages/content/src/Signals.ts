@@ -575,8 +575,8 @@ export const captchaSelector = `:is(${namedForACaptcha}, :is([id], [class], [nam
  * The elements named for a CAPTCHA whose drawn sizes a page's Verdict reads,
  * as a CSS selector: those `captchaSelector` matches outside the page's forms,
  * but for an element it matches by its address alone, which counts only as a
- * frame, or as a picture beside a text field in the same parent, as a
- * picture of letters to type is shown.
+ * frame, or as a picture whose parent also holds a text field, directly or
+ * in a label, as a picture of letters to type is shown.
  *
  * A CAPTCHA in a form is the form's own, a checkbox or a picture to read, and
  * the element named for it is often a wrapper as wide as the form, so its
@@ -589,14 +589,14 @@ export const captchaSelector = `:is(${namedForACaptcha}, :is([id], [class], [nam
  * a post's picture after its title, as a slug, so that the picture of a post
  * about a CAPTCHA is drawn large in an ordinary page. A picture of letters to
  * type comes with the field to type them in, which such a post's picture
- * does not; one whose field is anywhere but beside it, in the same parent, is
- * not read here.
+ * does not; one whose field is outside the picture's parent is not read
+ * here.
  *
  * Here, beside `captchaSelector`, so that the Verdict and a script that waits
  * on a page read the one selector.
  */
 export const drawnCaptchaSelector = `:is(${namedForACaptcha}, ` +
-  ":has(> input:is(:not([type]), [type=text i])) > img:is([id], [class], [name])[src*=captcha i])" +
+  ":has(input:is(:not([type]), [type=text i])) > img:is([id], [class], [name])[src*=captcha i])" +
   `${notAHiddenField}:not(form, form *)`
 
 /**

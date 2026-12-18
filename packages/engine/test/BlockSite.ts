@@ -1038,7 +1038,7 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   {
     path: "/picture-captcha-over-the-page",
     about:
-      "the site's own page with a picture of letters to type laid over it by a script, outside any form, named by its address alone, with its field beside it",
+      "the site's own page with a picture of letters to type laid over it by a script, outside any form, named by its address alone, with its field in a label beside it; the address answers 404, so the picture's element and size are what is read",
     expected: { _tag: "Blocked", verdict: "captcha" },
     answer: (response) =>
       send(
@@ -1046,14 +1046,15 @@ export const blockPages: ReadonlyArray<BlockPage> = [
         200,
         sitesOwnPage(
           laidOver(
-            "<div style=\"background: white\"><img class=\"letters\" src=\"/captcha-image\" alt=\"Letters\" style=\"display: block; width: 300px; height: 100px\"><input aria-label=\"The letters\"></div>"
+            "<div style=\"background: white\"><img class=\"letters\" src=\"/captcha-image\" alt=\"Letters\" style=\"display: block; width: 300px; height: 100px\"><label>Type the letters <input></label></div>"
           )
         )
       )
   },
   {
     path: "/picture-captcha-refusal",
-    about: "a refusal that asks its visitor to type the letters of a picture, named by its address alone, in a form",
+    about:
+      "a refusal that asks its visitor to type the letters of a picture, named by its address alone, in a form; the address answers 404, so the picture's element and size are what is read",
     expected: { _tag: "Blocked", verdict: "captcha" },
     answer: (response) =>
       send(
