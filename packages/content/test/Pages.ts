@@ -1078,31 +1078,48 @@ const listedText = (title: string, index: number) =>
     ].join("")
     : paragraph(`A short note on ${title.toLowerCase()}.`)
 
+/** How a listing's items are drawn, beside the listing's shape. */
+export interface ListingOptions {
+  /** Each item one link around its whole card, with its title in a heading or a styled `<div>`. */
+  readonly cardLink?: "heading" | "div"
+  /** The items as the body's own children, with no element around them. */
+  readonly bare?: boolean
+  /** The items in two adjacent groups of three, as a feed that loads its later posts into an element of their own. */
+  readonly split?: boolean
+  /** Two more items of the same template in a box of their own beside the listing, in an `<aside>` or a `<section>`. */
+  readonly recommended?: "aside" | "section"
+}
+
 /**
- * What an item shows: its title as a link, a byline, its picture, which the
- * fourth item loads lazily with the real one in `<noscript>`, its text in
- * blocks of its own, nested as a feed's post body is, and on the last, a closed
- * `<details>` of shipping notes. With `cardLink`, one link wraps the title,
- * byline and text, as a clickable card does.
+ * What an item shows: its title as a link, a byline, its picture, its text
+ * in blocks of its own, nested as a feed's post body is, and on the last, a
+ * closed `<details>` of shipping notes written straight after its summary.
+ * The second item's picture is loaded lazily from its `data-src`, and the
+ * fourth's has its real picture in `<noscript>`. With `cardLink`, one link
+ * wraps the title, byline and text, as a clickable card does.
  */
-const listedCard = (title: string, index: number, cardLink: boolean) => {
-  const picture = index === 3
-    ? `<img src="/images/blank.gif" data-src="/images/kelp.jpg" class="lazy" alt=""><noscript><img src="/images/kelp.jpg" alt="Kelp at low tide"></noscript>`
+const listedCard = (title: string, index: number, cardLink: ListingOptions["cardLink"]) => {
+  const picture = index === 1
+    ? `<img src="/images/blank.gif" data-src="/images/tides.jpg" class="lazy" alt="Tides at dawn">`
+    : index === 3
+    ? `<img src="/images/blank.gif" class="lazy" alt=""><noscript><img src="/images/kelp.jpg" alt="Kelp at low tide"></noscript>`
     : ""
   const details = index === listedTitles.length - 1
-    ? "<details><summary>Shipping</summary><p>Folded shipping notes for the sounding line.</p></details>"
+    ? "<details><summary>Shipping</summary>Folded shipping notes for the sounding line.</details>"
     : ""
   const byline = `<span>by harbor_${index}, ${index + 2} hours ago</span>`
   // As deep as a feed's post body sits, past the ancestors Readability credits a paragraph's score to.
   const text = `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
     listedText(title, index)
   }</div></div></div></div>`
-  return cardLink
-    ? `<a href="/items/${index}"><h3>${title}</h3>${byline}${text}</a>${picture}${details}`
-    : `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+  if (cardLink === undefined) {
+    return `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+  }
+  const heading = cardLink === "heading" ? `<h3>${title}</h3>` : `<div class="title">${title}</div>`
+  return `<a href="/items/${index}">${heading}${byline}${text}</a>${picture}${details}`
 }
 
-const listedItem = (shape: ListingShape, title: string, index: number, cardLink: boolean) => {
+const listedItem = (shape: ListingShape, title: string, index: number, cardLink: ListingOptions["cardLink"]) => {
   const card = listedCard(title, index, cardLink)
   const cell = shape.item === "tr" ? `<td>${card}</td><td>${index * 3} replies</td>` : card
   return `<${shape.item} class="${shape.itemClass}${index === 0 ? " pinned" : ""}">${cell}</${shape.item}>`
@@ -1120,29 +1137,38 @@ const listingExtras = (shape: ListingShape) =>
       advert: `<div class="advert">Sponsored: <a href="https://ads.example/boats">Buy a boat today</a></div>`
     }
 
+/** The titles of the items a box beside the listing recommends (`ListingOptions.recommended`). */
+export const recommendedTitles = ["Recommended: rock pools of the north shore", "Recommended: a guide to limpets"]
+
 /**
  * A listing page of `shape`, as a subreddit, a forum board, a search or a
  * store shows one: a header with the page's heading, then the listing, a
  * sort menu above its items and an advertisement among them, whose first
  * item shows several paragraphs of its text and the others one, which
- * Readability takes for the page's main content, and a footer. With
- * `cardLink`, each item is one link (`listedCard`); with `bare`, the items
- * are the body's own children, with no element around them.
+ * Readability takes for the page's main content, and a footer. `options`
+ * say how its items are drawn (`ListingOptions`).
  */
-export const listingWithLongItem = (
-  shape: ListingShape,
-  options: { readonly cardLink?: boolean; readonly bare?: boolean } = {}
-) => {
+export const listingWithLongItem = (shape: ListingShape, options: ListingOptions = {}) => {
   const extras = listingExtras(shape)
-  const items = listedTitles.map((title, index) =>
-    `${index === 2 ? extras.advert : ""}${listedItem(shape, title, index, options.cardLink ?? false)}`
-  ).join(shape.between)
+  const drawn = listedTitles.map((title, index) =>
+    `${index === 2 ? extras.advert : ""}${listedItem(shape, title, index, options.cardLink)}`
+  )
+  const items = options.split === true
+    ? `<div class="batch">${drawn.slice(0, 3).join(shape.between)}</div><div class="batch">${
+      drawn.slice(3).join(shape.between)
+    }</div>`
+    : drawn.join(shape.between)
   const listing = options.bare === true
     ? items
     : `<div class="page">${shape.open}${extras.above}\n${items}\n${shape.close}</div>`
+  const recommended = options.recommended === undefined ?
+    "" :
+    `<${options.recommended}><h2>Recommended</h2>${
+      recommendedTitles.map((title, index) => listedItem(shape, title, 10 + index, options.cardLink)).join("")
+    }</${options.recommended}>`
   return `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
-${listing}
+${options.bare === true ? listing : `<main>${listing}${recommended}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
 </body></html>`
 }
@@ -1183,9 +1209,11 @@ ${paragraph("Compare your readings with the published tables at the end of each 
  * An article laid out beside the page's other parts in alike blocks, as some
  * sites build every page, each other block a list of stories elsewhere on the
  * site. With `headingInBlock`, the article's block holds the page's heading;
- * otherwise the heading is in the page's header, above the blocks.
+ * otherwise the heading is in the page's header, above the blocks. With
+ * `previews`, each story shows a sentence of its text, so that the stories
+ * together show more than the article.
  */
-export const articleAmongAlikeBlocks = (headingInBlock: boolean) =>
+export const articleAmongAlikeBlocks = (headingInBlock: boolean, previews = false) =>
   `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
 ${headingInBlock ? "" : "<header><h1>How tides work</h1></header>"}
 <main><div class="layout">
@@ -1197,8 +1225,12 @@ ${headingInBlock ? "" : "<header><h1>How tides work</h1></header>"}
 ${
     ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
       `<div class="block"><h2>${name}</h2><ul>${
-        [1, 2, 3].map((index) =>
-          `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a></li>`
+        [1, 2, 3, 4, 5].map((index) =>
+          `<li><a href="/stories/${block}-${index}">A story about the coast, number ${index}</a>${
+            previews
+              ? ` <span>What the harbor master saw at dawn on the north jetty, and what the gulls did next.</span>`
+              : ""
+          }</li>`
         ).join("")
       }</ul></div>`
     ).join("\n")

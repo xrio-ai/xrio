@@ -934,6 +934,26 @@ const recoverNoscriptImages = (root: Element): void => {
   }
 }
 
+/**
+ * Gives each image under `root` that a page loads lazily, from the address
+ * in its `data-src` or `data-srcset`, that address as its own, as
+ * Readability does for its pick: the page shows a placeholder in its `src`
+ * until a script swaps it. The placeholder's address is kept as
+ * `data-placeholder-src`.
+ */
+const loadLazyImages = (root: Element): void => {
+  for (const image of root.querySelectorAll("img[data-src], img[data-srcset]")) {
+    const lazy = image.getAttribute("data-src")
+    if (lazy !== null && lazy.trim() !== "" && lazy !== image.getAttribute("src")) {
+      const placeholder = image.getAttribute("src")
+      if (placeholder !== null && placeholder !== "") image.setAttribute("data-placeholder-src", placeholder)
+      image.setAttribute("src", lazy)
+    }
+    const lazySet = image.getAttribute("data-srcset")
+    if (lazySet !== null && lazySet.trim() !== "") image.setAttribute("srcset", lazySet)
+  }
+}
+
 /** Whether shares say a main content is not the page's: mostly a dialog's, its footer's, its frame's or outside its main regions. */
 const isMostlyAside = (shares: Shares): boolean =>
   shares.mostlyDialog || shares.mostlyFooter || shares.mostlyFrame || shares.mostlyOutsideMain
@@ -955,8 +975,10 @@ const isMostlyAside = (shares: Shares): boolean =>
  * a `<noscript>` holds recovered (`recoverNoscriptImages`), and what is left
  * of `<noscript>` removed where scripts ran and unwrapped where they did not;
  * without what a reader does not see (`isUnseen`) or what a closed
- * `<details>` folds (`isFolded`); and with each link that wraps a whole card
- * made a title link above the card's text (`unwrapCardLinks`).
+ * `<details>` folds (`isFolded`), its text included; with the images a page
+ * loads lazily given their real address (`loadLazyImages`); and with each
+ * link that wraps a whole card made a title link above the card's text
+ * (`unwrapCardLinks`).
  */
 const listedOrPicked = (
   picked: Element,
@@ -981,8 +1003,12 @@ const listedOrPicked = (
     else replaceWithAll(noscript, childrenOf(noscript))
   }
   for (const part of listed.querySelectorAll("*")) {
-    if (isUnseen(part) || isFolded(part)) part.remove()
+    if (isUnseen(part)) part.remove()
   }
+  for (const node of descendantsOf(listed)) {
+    if (isFolded(node)) node.parentNode?.removeChild(node)
+  }
+  loadLazyImages(listed)
   unwrapCardLinks(listed)
   const listedShares = sharesOf(listed)
   return isMostlyAside(listedShares)

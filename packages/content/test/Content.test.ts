@@ -862,7 +862,8 @@ const assertListed = (rendered: { readonly markdown?: string; readonly text?: st
   for (const shown of ["A short note on selling a used sounding line.", "I logged the north jetty's gauge"]) {
     assert.include(text, shown, label)
   }
-  // The real picture the fourth item loads lazily, not its placeholder.
+  // The real pictures the second and fourth items load lazily, not their placeholders.
+  assert.include(markdown, "![Tides at dawn](https://example.com/images/tides.jpg)", label)
   assert.include(markdown, "![Kelp at low tide](https://example.com/images/kelp.jpg)", label)
   assert.notInclude(markdown, "blank.gif", label)
   // Neither the page's frame, nor what the listing holds beside its items, nor what a closed <details> folds.
@@ -891,12 +892,14 @@ describe("Content.render, a listing's page", () => {
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
           const label = `${shape.name} in ${mode}`
-          const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink: true }), ["markdown", "text"], {
-            mode
-          })
-          assertListed(rendered, label)
-          // No link's text runs on past its title into the card's byline and text.
-          assert.notMatch(rendered.markdown ?? "", /\[[^\]]{100,}\]\(/, label)
+          for (const cardLink of ["heading", "div"] as const) {
+            const rendered = yield* render(Pages.listingWithLongItem(shape, { cardLink }), ["markdown", "text"], {
+              mode
+            })
+            assertListed(rendered, `${label}, title in a ${cardLink}`)
+            // No link's text runs on past its title into the card's byline and text.
+            assert.notMatch(rendered.markdown ?? "", /\[[^\]]{100,}\]\(/, `${label}, title in a ${cardLink}`)
+          }
         }
       }
     }))
@@ -909,6 +912,32 @@ describe("Content.render, a listing's page", () => {
         Pages.listedTitles.forEach((title, index) =>
           assert.include(markdown, `[${title}](https://example.com/items/${index})`, mode)
         )
+      }
+    }))
+
+  it.effect("gives a feed that draws its posts in two groups of three", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, { split: true }), [
+          "markdown",
+          "text"
+        ], { mode })
+        assertListed(rendered, mode)
+      }
+    }))
+
+  it.effect("leaves out items of the listing's template in a box of their own beside it", () =>
+    Effect.gen(function*() {
+      for (const box of ["aside", "section"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${box} in ${mode}`
+          const rendered = yield* render(Pages.listingWithLongItem(Pages.listingShapes[0]!, { recommended: box }), [
+            "markdown",
+            "text"
+          ], { mode })
+          assertListed(rendered, label)
+          for (const title of Pages.recommendedTitles) assert.notInclude(rendered.text ?? "", title, label)
+        }
       }
     }))
 
@@ -934,11 +963,13 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("keeps an article laid out in one of the alike blocks of a page, the others lists of stories", () =>
     Effect.gen(function*() {
-      for (const headingInBlock of [true, false]) {
+      for (const [headingInBlock, previews] of [[true, false], [false, false], [false, true]] as const) {
         for (const mode of ["http", "headless"] as const) {
-          const label = `${headingInBlock ? "heading in its block" : "heading above"} in ${mode}`
+          const label = `${headingInBlock ? "heading in its block" : "heading above"}${
+            previews ? ", stories with previews," : ""
+          } in ${mode}`
           const rendered = yield* mainContentOutcomes(
-            render(Pages.articleAmongAlikeBlocks(headingInBlock), ["text"], { mode })
+            render(Pages.articleAmongAlikeBlocks(headingInBlock, previews), ["text"], { mode })
           )
           assert.deepStrictEqual(rendered.outcomes, ["found"], label)
           const { text = "" } = rendered.value

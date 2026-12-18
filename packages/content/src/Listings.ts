@@ -21,7 +21,8 @@ export interface Listing {
 }
 
 // A listing has at least this many items. Fewer alike blocks, each with a
-// link, are as often a page's own parts, as an article's sections, as a list.
+// title's link, are as often a page's own parts, as an article's sections, as
+// a list.
 const leastListingItems = 4
 
 /** The classes an element names, as a list of words. */
@@ -59,24 +60,33 @@ const kindOf = (group: ReadonlyArray<Element>, tag: string): Kind => {
 const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
-/** Whether an element is, or holds, a link that shows text (`lengthOf`), as a listed item's title is. */
-const holdsShownLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
+/**
+ * Whether an element is, or holds, a title's link: a link that shows text, by
+ * `lengthOf`, outside any paragraph. A listed item's title links to the item;
+ * a link in a paragraph's text is the prose's own, as an article's is.
+ */
+const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
   [element, ...element.querySelectorAll("a[href]")].some((link) =>
-    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0
+    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
   )
 
-/** A listing found among an element's children, with the kind of its items. */
+/** A group of alike items found among an element's children, with their kind. */
 interface Found extends Listing {
   readonly kind: Kind
 }
 
+// A group of alike children found in one element has at least this many
+// items: a feed can draw its first posts in one element and the rest in
+// another, a few in each, and widening (`widenedTo`) joins them.
+const leastGroupItems = 2
+
 /**
- * The listing among the children of `container` that show text, by
- * `lengthOf`: of the tag most of them share, at least `leastListingItems` of
- * one kind (`kindOf`) and holding a link that shows text, and at least half
- * of that tag's children so. Those children are its items; the rest, such as
- * the rules a feed draws between its posts, or an advertisement among them,
- * are not.
+ * The group of alike items among the children of `container` that show text,
+ * by `lengthOf`: of the tag most of them share, at least `leastGroupItems` of
+ * one kind (`kindOf`) and holding a title's link (`holdsTitleLink`), and at
+ * least half of that tag's children so. Those children are its items; the
+ * rest, such as the rules a feed draws between its posts, or an
+ * advertisement among them, are not.
  */
 const foundIn = (container: Element, lengthOf: (element: Element) => number): Found | undefined => {
   const groups = new Map<string, Array<Element>>()
@@ -89,10 +99,10 @@ const foundIn = (container: Element, lengthOf: (element: Element) => number): Fo
   let largest: ReadonlyArray<Element> = []
   for (const group of groups.values()) if (group.length > largest.length) largest = group
   const tag = largest[0]?.localName
-  if (tag === undefined || largest.length < leastListingItems) return undefined
+  if (tag === undefined || largest.length < leastGroupItems) return undefined
   const kind = kindOf(largest, tag)
-  const items = largest.filter((item) => isOfKind(item, kind) && holdsShownLink(item, lengthOf))
-  return items.length >= leastListingItems && items.length * 2 >= largest.length
+  const items = largest.filter((item) => isOfKind(item, kind) && holdsTitleLink(item, lengthOf))
+  return items.length >= leastGroupItems && items.length * 2 >= largest.length
     ? { container, items, kind }
     : undefined
 }
@@ -106,58 +116,98 @@ const holderOf = (elements: ReadonlyArray<Element>): Element | undefined => {
   return holder ?? undefined
 }
 
+// The elements that make a part of the page a section of its own, as a
+// "Recommended" box beside a feed is: widening stays inside one.
+const sectioningNames: ReadonlySet<string> = new Set(["aside", "main", "nav", "section"])
+
+/** The innermost sectioning element (`sectioningNames`) that holds `element`, or the page's root. */
+const sectionAround = (element: Element): Element => {
+  let node: Element = element
+  for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+    node = parent
+    if (sectioningNames.has(parent.localName)) return parent
+  }
+  return node
+}
+
+/** The section a group found in `container` lists in: `container` itself when it is one, or the one around it. */
+const sectionOfGroup = (container: Element): Element =>
+  sectioningNames.has(container.localName) ? container : sectionAround(container)
+
 /**
- * The listing of every item of `kind` among `elements` (`isOfKind`), those
- * inside another left out, with the element that holds them all as its
- * container, when that element shows mostly their text, by `lengthOf`: a
- * feed that draws its first posts in one element and loads the rest into
- * another beside them lists them all. Undefined otherwise, as when items of
- * the kind are also a menu's elsewhere on the page.
+ * The listing of every item of `kind` among `elements` (`isOfKind`) in the
+ * section `section` (`sectionAround`), those inside another left out, with
+ * the element that holds them all as its container, when that element shows
+ * mostly their text, by `lengthOf`: a feed that draws its first posts in one
+ * element and loads the rest into another beside them lists them all, while
+ * items of the same template in a box of their own beside it are not its.
+ * Undefined otherwise, as when items of the kind are also a menu's elsewhere
+ * in the section.
  */
 const widenedTo = (
-  kind: Kind,
-  elements: ReadonlyArray<Element>,
+  ofKind: ReadonlyArray<Element>,
+  section: Element,
   lengthOf: (element: Element) => number
 ): Listing | undefined => {
+  const inSection = ofKind.filter((element) => sectionAround(element) === section)
+  const holder = holderOf(inSection)
+  if (holder === undefined) return undefined
+  const shown = inSection.reduce((sum, element) => sum + lengthOf(element), 0)
+  if (shown * 2 <= lengthOf(holder)) return undefined
+  return { container: holder, items: inSection.filter((item) => holdsTitleLink(item, lengthOf)) }
+}
+
+/** The elements of `kind` among `elements` (`isOfKind`), but those inside another of them. */
+const outermostOfKind = (elements: ReadonlyArray<Element>, kind: Kind): ReadonlyArray<Element> => {
   const ofKind = elements.filter((element) => isOfKind(element, kind))
   const kindSet: ReadonlySet<Element> = new Set(ofKind)
-  const outermost = ofKind.filter((element) => {
+  return ofKind.filter((element) => {
     for (let node = element.parentElement; node !== null; node = node.parentElement) {
       if (kindSet.has(node)) return false
     }
     return true
   })
-  const holder = holderOf(outermost)
-  if (holder === undefined) return undefined
-  const shown = outermost.reduce((sum, element) => sum + lengthOf(element), 0)
-  if (shown * 2 <= lengthOf(holder)) return undefined
-  return { container: holder, items: outermost.filter((item) => holdsShownLink(item, lengthOf)) }
 }
 
 /**
- * The listings among `elements`, each an element whose children are a
- * listing's items (`foundIn`), widened to the other items of their kind that
- * the page shows beside them (`widenedTo`) when there are more of those, each
- * container once. `lengthOf` is how much text an element shows, 0 for what a
- * reader does not see. The widened listing is read once for each kind, which
- * many groups of a page can share, as a directory's sections do.
+ * The listings among `elements`: each group of alike items found in an
+ * element (`foundIn`), widened to the other items of its kind in its section
+ * (`widenedTo`) when there are more of those, with at least
+ * `leastListingItems` items, each container once. `lengthOf` is how much text
+ * an element shows, 0 for what a reader does not see. The items of a kind
+ * are read once, and each section's widened listing once, which many groups
+ * of a page can share, as a directory's do.
  */
 export const listingsOf = (
   elements: ReadonlyArray<Element>,
   lengthOf: (element: Element) => number
 ): ReadonlyArray<Listing> => {
   const listings = new Map<Element, Listing>()
-  const widenedByKind = new Map<string, Listing | undefined>()
+  const byKind = new Map<string, ReadonlyArray<Element>>()
+  const widened = new Map<string, Map<Element, Listing | undefined>>()
   for (const container of elements) {
     const found = foundIn(container, lengthOf)
     if (found === undefined) continue
     const key = `${found.kind.tag} ${found.kind.className ?? ""}`
-    if (!widenedByKind.has(key)) widenedByKind.set(key, widenedTo(found.kind, elements, lengthOf))
-    const wide = widenedByKind.get(key)
+    let ofKind = byKind.get(key)
+    if (ofKind === undefined) {
+      ofKind = outermostOfKind(elements, found.kind)
+      byKind.set(key, ofKind)
+    }
+    let bySection = widened.get(key)
+    if (bySection === undefined) {
+      bySection = new Map()
+      widened.set(key, bySection)
+    }
+    const section = sectionOfGroup(container)
+    if (!bySection.has(section)) bySection.set(section, widenedTo(ofKind, section, lengthOf))
+    const wide = bySection.get(section)
     const listing = wide !== undefined && wide.items.length > found.items.length && wide.container.contains(container)
       ? wide
       : { container: found.container, items: found.items }
-    if (!listings.has(listing.container)) listings.set(listing.container, listing)
+    if (listing.items.length >= leastListingItems && !listings.has(listing.container)) {
+      listings.set(listing.container, listing)
+    }
   }
   return [...listings.values()]
 }
@@ -231,17 +281,38 @@ export const listingPickedFrom = (
 }
 
 /**
- * The path from `ancestor` down to `element`, inside it, as the index of
- * each element among its parent's element children.
+ * The index of each element among its parent's element children, read once
+ * for each parent as it is asked for: a flat directory's thousands of items
+ * share one parent, whose children are listed once rather than for each.
  */
-const pathTo = (ancestor: Element, element: Element): ReadonlyArray<number> => {
+const childIndexes = () => {
+  const indexes = new Map<Element, ReadonlyMap<Element, number>>()
+  return (parent: Element, child: Element): number => {
+    let ofParent = indexes.get(parent)
+    if (ofParent === undefined) {
+      ofParent = new Map([...parent.children].map((each, index) => [each, index]))
+      indexes.set(parent, ofParent)
+    }
+    return ofParent.get(child) ?? -1
+  }
+}
+
+/**
+ * The path from `ancestor` down to `element`, inside it, as the index of
+ * each element among its parent's element children (`indexOf`).
+ */
+const pathTo = (
+  ancestor: Element,
+  element: Element,
+  indexOf: (parent: Element, child: Element) => number
+): ReadonlyArray<number> => {
   const path: Array<number> = []
   for (let node = element; node !== ancestor; node = node.parentElement ?? ancestor) {
     const parent = node.parentElement
     if (parent === null) break
-    path.unshift([...parent.children].indexOf(node))
+    path.push(indexOf(parent, node))
   }
-  return path
+  return path.toReversed()
 }
 
 /** The element at `path` (`pathTo`) under `root`, or undefined when there is none. */
@@ -272,6 +343,7 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
     }
     return outermost
   }
+  const indexOf = childIndexes()
   const copies = new Map<Element, Element>()
   const result = new Map<Listing, ListingCopy>()
   for (const listing of listings) {
@@ -283,8 +355,8 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
       copy = cloned
       copies.set(outermost, copy)
     }
-    const container = elementAt(copy, pathTo(outermost, listing.container))
-    const items = listing.items.flatMap((item) => elementAt(copy, pathTo(outermost, item)) ?? [])
+    const container = elementAt(copy, pathTo(outermost, listing.container, indexOf))
+    const items = listing.items.flatMap((item) => elementAt(copy, pathTo(outermost, item, indexOf)) ?? [])
     if (container !== undefined) result.set(listing, { container, items: new Set(items) })
   }
   return result
@@ -292,11 +364,22 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
 
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
 
+// What a part of a listing outside its items holds when it is content: a
+// heading, as a section's, or prose, code or a table, as the text a long
+// document keeps between its sections. A sort menu or an advertisement holds
+// links and short labels, none of these.
+const contentNames: ReadonlySet<string> = new Set([...headingNames, "blockquote", "p", "pre", "table"])
+
+/** Whether an element is, or holds, content (`contentNames`). */
+const holdsContentBlock = (element: Element): boolean =>
+  contentNames.has(element.localName) || element.querySelector([...contentNames].join(", ")) !== null
+
 /**
- * Leaves in `copy`'s container only its items and what holds them, with the
- * headings outside them, as a section's: what else the container holds, as
- * an advertisement among a feed's posts, a sort menu above them or a note
- * below, is no item of the listing.
+ * Leaves in `copy`'s container its items, what holds them, and what outside
+ * them is content (`holdsContentBlock`), as a section's heading or the
+ * paragraphs and code a long document keeps between its sections: what else
+ * the container holds, as an advertisement among a feed's posts or a sort
+ * menu above them, is no item of the listing.
  */
 export const pruneToItems = (copy: ListingCopy): void => {
   const holding = new Set<Element>()
@@ -310,9 +393,9 @@ export const pruneToItems = (copy: ListingCopy): void => {
   for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
     for (const child of childrenOf(element)) {
       if (isElement(child)) {
-        if (copy.items.has(child) || headingNames.has(child.localName)) continue
+        if (copy.items.has(child)) continue
         if (holding.has(child)) pending.push(child)
-        else child.remove()
+        else if (!holdsContentBlock(child)) child.remove()
       } else if (!isText(child) || child.data.trim() !== "") {
         element.removeChild(child)
       }
@@ -329,12 +412,7 @@ const blockNames: ReadonlySet<string> = new Set([
   "div",
   "dl",
   "figure",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
+  ...headingNames,
   "ol",
   "p",
   "pre",
@@ -344,21 +422,36 @@ const blockNames: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The part of a card's link that is its title: its first heading, or else
+ * its first part that shows text, holds no block and is no paragraph, list
+ * or other block of prose, as a title a page styles in a `<span>` or a
+ * `<div>`. Undefined when it has none.
+ */
+const titleOf = (link: Element): Element | undefined => {
+  const parts = [...link.querySelectorAll("*")]
+  return parts.find((part) => headingNames.has(part.localName)) ??
+    parts.find((part) =>
+      (part.textContent ?? "").trim() !== "" && (part.localName === "div" || !blockNames.has(part.localName)) &&
+      ![...part.querySelectorAll("*")].some((inner) => blockNames.has(inner.localName))
+    )
+}
+
+/**
  * Turns each link under `root` that holds blocks, as one that wraps a whole
  * card, its title, byline and preview, into what it holds, with the link
- * kept on the text of the first heading inside it: a reader gets the item's
- * title as its link and its preview as text, rather than the whole card as
- * one link's text.
+ * kept on the text of its title (`titleOf`): a reader gets the item's title
+ * as its link and its preview as text, rather than the whole card as one
+ * link's text.
  */
 export const unwrapCardLinks = (root: Element): void => {
   for (const link of root.querySelectorAll("a[href]")) {
     if (![...link.querySelectorAll("*")].some((part) => blockNames.has(part.localName))) continue
-    const heading = [...link.querySelectorAll("*")].find((part) => headingNames.has(part.localName))
-    if (heading !== undefined) {
-      const title = link.ownerDocument.createElement("a")
-      for (const attribute of link.attributes) title.setAttribute(attribute.name, attribute.value)
-      appendAll(title, childrenOf(heading))
-      heading.append(title)
+    const title = titleOf(link)
+    if (title !== undefined) {
+      const titleLink = link.ownerDocument.createElement("a")
+      for (const attribute of link.attributes) titleLink.setAttribute(attribute.name, attribute.value)
+      appendAll(titleLink, childrenOf(title))
+      title.append(titleLink)
     }
     replaceWithAll(link, childrenOf(link))
   }
