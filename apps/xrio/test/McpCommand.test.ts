@@ -61,17 +61,18 @@ describe("xrio mcp's writing of standard output", () => {
 
 /**
  * How long `ran` gives a process to end, its pipes closed, before it says it
- * is still running: 30 s on Windows, 10 s elsewhere. A refusal of these
- * cases whose standard error is not read waits by design for 4 s at most,
- * then the process ends itself: its line up to 2 s for the reader
- * (`WorkerOutput.diagnosticOutput`), then its end up to 2 s for its output
+ * is still running: 30 s on Windows, 10 s elsewhere. The process ends itself
+ * after waits it is configured with, which a slow runner can stretch: a
+ * refusal whose standard error is not read waits up to 2 s for its line
+ * (`WorkerOutput.diagnosticOutput`), then up to 2 s at its end for its output
  * (`McpCommand.settleOutput`); a process whose output is held waits for its
- * end's 2 s alone. The rest is its start, which ran long on hosted Windows
- * runners: a case whose process has no wait of its own took up to 7.4 s
- * there, and the two cases that ran past a 10 s limit there had left their
- * start 6 s and 8 s. 30 s leaves the start 26 s, over three times the
- * longest seen. `ran` gives each process's stages, so that a run past the
- * limit names the stage it was in.
+ * end's 2 s alone. On a hosted Windows runner of ordinary speed, its start
+ * took 1.5 to 2.2 s, and each later stage its configured wait and under
+ * 0.5 s more. On slow ones, a case with no such wait took up to 7.4 s from
+ * spawn to close, and the two cases that ran past a 10 s limit there had left
+ * their start 6 s and 8 s, if their waits ran on time. 30 s leaves the start
+ * 26 s, over three times the longest seen. `ran` gives each process's stages,
+ * so that a run past the limit names the stage it was in.
  */
 const endLimitMs = process.platform === "win32" ? 30_000 : 10_000
 
@@ -92,12 +93,13 @@ interface Ran {
 /**
  * The stages of a process `ran` ran, in milliseconds after its spawn was
  * called, `begun`, in the order they came: what the test saw, `spawn`,
- * `exit` and `close`, its pipes' close, among the lines `ProcessStages.ts`
- * wrote from within, `marked`, `began`, `loaded` and each `worker`; then
- * those the test did not see. On Windows, the last `worker` is `xrio mcp`'s
- * standard streams made, once its modules have loaded and before its command
- * line is read: before it, the process's start; from it to `exit`, its
- * command and its end's waits; from `exit` to `close`, its pipes' close.
+ * `exit`, `close`, its pipes' close, and `limit`, where the limit ran out,
+ * among the lines `ProcessStages.ts` wrote from within, `marked`, `began`,
+ * `loaded` and each `worker`; then those of `spawn`, `exit` and `close` the
+ * test did not see. On Windows, the last `worker` is `xrio mcp`'s standard
+ * streams made, once its modules have loaded and before its command line is
+ * read: before it, the process's start; from it to `exit`, its command and
+ * its end's waits; from `exit` to `close`, its pipes' close.
  */
 const stagesOf = (begun: number, seen: ReadonlyArray<readonly [string, number]>, marked: string) => {
   const within = marked.split("\n").flatMap((line) => {
@@ -108,6 +110,16 @@ const stagesOf = (begun: number, seen: ReadonlyArray<readonly [string, number]>,
   const times = [...seen, ...within].toSorted(([, one], [, other]) => one - other)
     .map(([stage, at]) => `${stage} ${Math.round(at - begun)}`)
   return [times.join(", "), ...unseen.map((stage) => `no ${stage}`)].join("; ")
+}
+
+/** Whether the system runs a process of `pid`, by a signal 0 that only asks. */
+const stillRunning = (pid: number | undefined) => {
+  if (pid === undefined) return false
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
 }
 
 /** The text of the file at `path`, or nothing where the process wrote none. */
@@ -154,7 +166,14 @@ const ran = Effect.fn("McpCommandTest.ran")(function*(
     return Promise.race([
       new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code))),
       new Promise<"still running">((resolve) => {
-        limit = setTimeout(() => resolve("still running"), endLimitMs)
+        limit = setTimeout(() => {
+          // On Windows, whether the system still runs the process as the limit is judged, which the test's own thread
+          // may not have heard yet, if it was held. Elsewhere a process that ended meanwhile is not yet reaped, and
+          // would count as running, so nothing is said.
+          if (process.platform === "win32") see(stillRunning(child.pid) ? "limit (running)" : "limit (ended)")()
+          else see("limit")()
+          resolve("still running")
+        }, endLimitMs)
       })
     ]).then((code) => {
       clearTimeout(limit)
