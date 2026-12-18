@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
 import { constants } from "node:http2"
+import { createServer, type Socket } from "node:net"
 import { createGzip, gzipSync } from "node:zlib"
 import { HttpUrl } from "xrio-contract"
 import * as Guard from "../src/Guard.ts"
@@ -11,7 +12,7 @@ import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
 import * as Relay from "../src/Relay.ts"
 import * as Site from "../src/Site.ts"
-import { makeFakeProxy, makeHttp2Site } from "./Servers.ts"
+import { listen, makeFakeProxy, makeHttp2Site } from "./Servers.ts"
 
 // The Engine's own HTTP/2 client, against a site over HTTP/2 at 127.0.0.1
 // with a certificate made for the run.
@@ -385,4 +386,44 @@ describe("PageClient through a Proxy Source", () => {
       assert.strictEqual(proxy.accepted(), 1)
       for (const part of ["standin", "secret", String(proxy.port)]) assert.notInclude(error.reason, part)
     })))
+
+  it.live("gives up on a page by its own time when the Proxy Source never answers its tunnel, and closes what it opened", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const proxy = yield* makeFakeProxy("silent")
+      const { client } = yield* clientOf("")
+      const started = performance.now()
+      const error = yield* Effect.flip(
+        client.read(urlAt(`https://${host}`), { ...(yield* askWithin(500)), route: routeThrough(proxy.port) })
+      )
+      // Its own half second, not the Relay's half minute to open a tunnel.
+      assert.isBelow(performance.now() - started, 2_000)
+      assert.strictEqual(error.reason, "it ran out of time")
+      assert.isFalse(error.dispatched)
+      yield* closedWithin(() => proxy.open(), 1_000)
+    })))
+
+  it.live("gives up on a page by its own time when its tunnel never carries the site's half of the handshake, and closes what it opened", () =>
+    Effect.scoped(Effect.gen(function*() {
+      // A site that takes the connection and reads it, so that it sees it close, but never says a word.
+      const silent = new Set<Socket>()
+      const port = yield* listen(createServer((socket) => socket.resume()), silent)
+      const proxy = yield* makeFakeProxy({ tunnels: { [`${host}:443`]: port } })
+      const { client } = yield* clientOf("")
+      const started = performance.now()
+      const error = yield* Effect.flip(
+        client.read(urlAt(`https://${host}`), { ...(yield* askWithin(500)), route: routeThrough(proxy.port) })
+      )
+      assert.isBelow(performance.now() - started, 2_000)
+      assert.strictEqual(error.reason, "it ran out of time")
+      assert.strictEqual(proxy.accepted(), 1)
+      yield* closedWithin(() => proxy.open() + silent.size, 1_000)
+    })))
 })
+
+/** Waits up to `ms` for `open` to count no connection, failing the test if it still counts one then. */
+const closedWithin = (open: () => number, ms: number) =>
+  Effect.gen(function*() {
+    const until = performance.now() + ms
+    while (open() > 0 && performance.now() < until) yield* Effect.sleep("20 millis")
+    assert.strictEqual(open(), 0)
+  })

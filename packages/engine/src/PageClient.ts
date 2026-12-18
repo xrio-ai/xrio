@@ -346,15 +346,18 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
         sent.bytes = bytes
       })
     )
+    // Each wait may be cut short by the page's time, which a Proxy Source
+    // that never answers, or a tunnel that never carries the handshake,
+    // would otherwise outlast: one cut short closes what it opened itself.
     const tunnel = yield* Effect.acquireRelease(
-      tunnelThrough(port.port, `${url.hostname}:${url.port === "" ? 443 : url.port}`),
+      Effect.interruptible(tunnelThrough(port.port, `${url.hostname}:${url.port === "" ? 443 : url.port}`)),
       (socket) => Effect.sync(() => socket.destroy())
     )
     return yield* Effect.acquireRelease(
-      connectTo(url, {
+      Effect.interruptible(connectTo(url, {
         createConnection: () =>
           connectTls({ socket: tunnel, servername: url.hostname, ALPNProtocols: ["h2"], ...trusted })
-      }, false),
+      }, false)),
       (connection) => Effect.sync(() => connection.session.destroy())
     )
   })
