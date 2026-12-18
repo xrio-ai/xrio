@@ -3,9 +3,9 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/xrio-ai"><img alt="xrio-ai on npm" src="https://img.shields.io/npm/v/xrio-ai?logo=npm&amp;label=npm&amp;color=cfea6a"></a>
   <a href="https://pypi.org/project/xrio/"><img alt="xrio on PyPI" src="https://img.shields.io/pypi/v/xrio?logo=pypi&amp;logoColor=white&amp;label=PyPI&amp;color=cfea6a"></a>
-  <a href="https://github.com/xrio-ai/xrio/pkgs/container/xrio"><img alt="GHCR image publishing" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/image.yml?event=release&amp;label=GHCR&amp;logo=docker&amp;logoColor=white"></a>
-  <a href="https://github.com/xrio-ai/xrio/actions/workflows/ci.yml"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white"></a>
-  <a href="https://xrio.com/docs/install#requirements"><img alt="Node versions for xrio-ai" src="https://img.shields.io/node/v/xrio-ai?logo=nodedotjs&amp;logoColor=white&amp;label=Node&amp;color=cfea6a"></a>
+  <a href="https://github.com/xrio-ai/xrio/pkgs/container/xrio"><img alt="GHCR image publishing" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/image.yml?event=release&amp;label=GHCR"></a>
+  <a href="https://github.com/xrio-ai/xrio/actions/workflows/ci.yml"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/ci.yml?branch=main&amp;label=CI"></a>
+  <a href="https://xrio.com/docs/install#requirements"><img alt="Node versions for xrio-ai" src="https://img.shields.io/node/v/xrio-ai?label=Node&amp;color=cfea6a"></a>
   <a href="LICENSE"><img alt="xrio-ai license" src="https://img.shields.io/npm/l/xrio-ai?color=cfea6a"></a>
 </p>
 
@@ -20,7 +20,7 @@
 
 **Xrio gets the real page where other tools get blocked.** It runs on your machine and gives AI agents fast web search and clean Markdown, even on pages that load their content with JavaScript.
 
-Xrio Browser is a custom build of Chromium. It keeps details like the browser version, language and time zone consistent. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
+Xrio Browser tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
 
 ## Try it
 
