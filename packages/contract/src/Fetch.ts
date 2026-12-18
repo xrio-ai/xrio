@@ -552,8 +552,12 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * When the page is ready to read (see `WaitCondition`). Without one, it is
    * read after the default wait: its `load` event and then its network going
    * quiet as Chrome measures it, at most two connections open for half a
-   * second. With one, it is read once the condition holds, checked from the
-   * end of the default wait on.
+   * second. With no actions either, a page quiet so but with a connection
+   * still open is then waited on until none has been open for half a
+   * second, for at most 5 seconds, or a quarter of the page's time left if
+   * less, and read again, so that a page an app draws from data it asks for
+   * after its load is read once that data has come. With one, it is read
+   * once the condition holds, checked from the end of the default wait on.
    *
    * The condition is waited for once the page's Verdict is not a block, so a
    * block is judged, and the Retry Rules act on it, as without one; the page
