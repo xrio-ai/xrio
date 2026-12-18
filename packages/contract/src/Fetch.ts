@@ -556,10 +556,16 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * page judged `ok` and quiet so, but with one of them still in flight or a
    * navigation it started under way, is then waited on until none has been
    * in flight for half a second and no navigation it started is under way,
-   * for at most 5 seconds, or a quarter of the page's time left if less, and
-   * read again once its network is idle or that wait ends, so that a page
-   * an app draws from data it asks for after its load is read once that
-   * data has come; a page it goes on to
+   * for at most 5 seconds, and read again once its network is idle or that
+   * wait ends, so that a page an app draws from data it asks for after its
+   * load is read once that data has come. For this wait, a request whose
+   * response has come and then no data for a second, or a request other
+   * than a GET or a HEAD open two seconds, is no longer in flight, so that a
+   * body the page never reads, or a report the site never answers, does not
+   * hold it; a GET waiting for its answer is, however long it takes. The
+   * wait also ends once a quarter of the page's time left has passed while
+   * none of its GET or HEAD requests is in flight, and once half of it has
+   * passed in any case. A page it goes on to
    * meanwhile is given until the end of the same wait to load, is then read
    * by a deadline of its own, which leaves the Retry Rules time for their
    * actions, and is waited on so in turn when judged `ok`. A page judged

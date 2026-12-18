@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+A page fetched in a browser Mode with no wait condition and no actions is read sooner when it keeps requests open that it draws nothing from. Such a page used to be waited on for the full 5 seconds before it was read: a `fetch()` whose body the page never reads, or a report the site never answers, never ends, so the page's network never went idle. Now a request whose response has come and then no data for a second, or a request other than a GET or a HEAD open two seconds, no longer holds the wait, and the page is read about a second or two after it goes silent. A GET still waiting for its answer holds it as before, however slow, so an app's data that comes from a chain of requests behind a slow first one is still waited for. And on a slow page with little of its time left, the wait no longer ends at a quarter of that time while a GET for the page's data is still on its way: it goes on until half of that time, within the same 5 seconds, so a feed that lands late is read rather than cut off.
