@@ -928,6 +928,36 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("keeps a guide written straight inside its main region, though Readability drops that element", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.bareGuideInMainRole, ["text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.include(rendered.value.text, "Each row of a tide table", mode)
+        assert.notInclude(rendered.value.text, "Archive entry number", mode)
+      }
+    }))
+
+  it.effect("keeps a guide whose heading is not an h1 in a wrapper named after the footer it keeps in view", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.guideUnderMastheadInStickyFooterWrapper, ["text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assert.notInclude(rendered.value.text, "Archive entry number", mode)
+      }
+    }))
+
+  it.effect("reads no main region inside a noscript, after the page's scripts ran", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(
+        render(Pages.articleBesideMainInNoscript, ["text"], { mode: "headless" })
+      )
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      assert.notInclude(rendered.value.text, "The archive")
+    }))
+
   it.effect("keeps an article whose own footer, with the contentinfo role, is longer than the article", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

@@ -667,9 +667,10 @@ export const tilesUnderNotice = (hiddenGrids: boolean) => {
       names.map((name, index) => productTile(name, index + from)).join("\n")
     }</ul>`
   return `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<div class="app">
 <header><nav><a href="/">Home</a> <a href="/new">New arrivals</a></nav></header>
 <main><h2>Picked for you</h2>${grid(products, 0)}
-${grid(products.toReversed(), 20)}</main>
+${grid(products.toReversed(), 20)}</main></div>
 <div class="consent" style="display: block; position: fixed; bottom: 0; z-index: 1000">
 ${privacyNotice.map((sentence) => `<p>${sentence}</p>`).join("\n")}<button>Accept all</button></div>
 </body></html>`
@@ -722,3 +723,38 @@ ${paragraph("At night it turned again, and the flats came back.")}
 </div>
 <noscript>${archive}${archive}</noscript>
 </body></html>`
+
+/**
+ * A guide written as text straight inside an element with the `main` role,
+ * with no paragraph of its own, beside a sidebar of archive links.
+ */
+export const bareGuideInMainRole = `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+<div role="main">Each row of a tide table gives one high or low water, and the heights are measured from chart datum, which is the lowest tide expected in a normal year, so a negative height means the water falls below it. Times are local, and summer time is not always applied, so check the table's note before you plan a crossing of the flats at low water.</div>
+<aside class="sidebar">${archive}</aside>
+</body></html>`
+
+/**
+ * A guide whose `<h1>` is in the page's masthead, and whose `<h2>` and
+ * paragraphs are in a wrapper whose class names the footer it keeps in view,
+ * beside an archive of links with more text than the guide.
+ */
+export const guideUnderMastheadInStickyFooterWrapper =
+  `<!DOCTYPE html><html><head><title>Tide guide</title></head><body>
+<header><h1>Coastal Notes</h1></header>
+${archive}
+<div class="main-content has-sticky-footer"><h2>Reading a tide table</h2>
+${paragraph("Each row of a tide table gives one high or low water.")}
+${paragraph("The heights are measured from chart datum.")}
+${paragraph("Times are local, and summer time is not always applied.")}</div>
+</body></html>`
+
+/**
+ * An article beside a link to the archive, and a `<main>` inside a
+ * `<noscript>`, for browsers that run no script, which one that ran the page's
+ * scripts does not show.
+ */
+export const articleBesideMainInNoscript = articleWith("Field notes", "").replace(
+  "</body>",
+  `<a href="/archive">The archive</a>
+<noscript><main><p>Continue to the basic site if JavaScript is turned off.</p></main></noscript></body>`
+)
