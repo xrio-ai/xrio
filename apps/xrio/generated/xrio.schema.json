@@ -64,7 +64,7 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991,
-      "description": "How long, in milliseconds, a Session without a Proxy Source reuses the Exit IP the last such Session's check learned, instead of asking the IP echo endpoint again: 3600000, an hour, by default, and 0 to check every Session. A change of this machine's network, as a VPN turned on, is not noticed: Sessions keep the Exit IP, and the timezone and languages that follow from it, until it is this old. Sessions through a Proxy Source each check their own exit. It loosens a bound, so a file found in the working directory may not set it: set it with the flag, the variable, the user's own file, or a file --config or XRIO_CONFIG names"
+      "description": "How long, in milliseconds, a Session without a Proxy Source reuses the Exit IP the last such Session's check learned, instead of asking the IP echo endpoint again: 3600000, an hour, by default, and 0 to check every Session. A change of this machine's network, as a VPN turned on, is not noticed: until it is this old, Sessions keep the Exit IP and the timezone that follows from it, and a Session that presents a Persona the languages too, while one that presents the machine keeps the browser's own. Sessions through a Proxy Source each check their own exit. It loosens a bound, so a file found in the working directory may not set it: set it with the flag, the variable, the user's own file, or a file --config or XRIO_CONFIG names"
     },
     "nameResolver": {
       "type": "string",

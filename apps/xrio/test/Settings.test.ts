@@ -502,6 +502,18 @@ describe("the JSON Schema of xrio.yaml", () => {
     )
   })
 
+  it("says of directExitIpMaxAgeMs that a reused Exit IP brings languages only to a Session that presents a Persona", () => {
+    // A Session that presents the machine is given the Exit IP's timezone alone and keeps the browser's own
+    // languages, so the description must not say that every Session keeps the languages of a stale Exit IP.
+    const description = properties["directExitIpMaxAgeMs"]?.description ?? ""
+    assert.include(
+      description,
+      "Sessions keep the Exit IP and the timezone that follows from it, and a Session that presents a Persona the "
+        + "languages too, while one that presents the machine keeps the browser's own."
+    )
+    assert.notInclude(description, "timezone and languages")
+  })
+
   it("takes the files xrio reads, and refuses an unknown key and a secret written in the file", () => {
     const validate = new Ajv2020({ strict: true }).compile(schema)
     const valid = parse(`

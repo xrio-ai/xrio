@@ -417,7 +417,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--config`: The config file to read, which is then the only one read. By default the user's own, on Linux `xrio/xrio.yaml` in `$XDG_CONFIG_HOME` when that is an absolute path, or else in `~/.config`, with `./xrio.yaml` over it for the keys such a file may set.
 - `--browser`: The browser to run; by default the build `xrio browser install` or `xrio browser update` made the default. Variable `XRIO_BROWSER_PATH`.
 - `--browser-directory`: Where `xrio browser install` and `xrio browser update` install builds.
-- `--location-database`: The location database, a MaxMind DB file, from which each Session takes its time zone and languages.
+- `--location-database`: The location database, a MaxMind DB file, from which each Session takes its time zone, and a Session that presents a Persona its languages too.
 - `--state-directory`: Where the Engine keeps its state: what it learned of each Site, cached pages, jobs, its key file, and the release lists it, `xrio browser install` and `xrio browser update` read.
 - `--max-age`: How many seconds old a cached result may be to be returned instead of a live fetch; 0, the default, caches nothing.
 - `--keep-cached-for-ms`: How long a cached result is kept.
