@@ -1013,6 +1013,46 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("reads the page behind a modal dialog, though the page marks it aria-hidden, as a reader sees it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.profileBehindSignUp(true), ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Mara Quill", "rings stayed sharp", "dark dot gone in less than a second"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+          // The dialog is not the content, and an icon's label the page hides with or without it stays out.
+          assert.notInclude(rendered.value[format], "Say more on Starboard", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "Reply icon", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("counts what a page marks aria-hidden behind a modal dialog in what it shows, reading a sliver whole", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.storeFrontBehindSignUp, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("leaves out what a page marks aria-hidden when no modal dialog is shown over it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.profileBehindSignUp(false), ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered.value[format], "rings stayed sharp", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is a dialog over it, as dialog", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

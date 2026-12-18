@@ -293,6 +293,71 @@ export const storeFrontUnderBareDialogShownByLaterStyle = storeFrontUnderBareDia
   `<div style="display:none;display:flex" role=" Dialog "`
 )
 
+const profileMenu = [
+  "Home",
+  "Search",
+  "Activity",
+  "Saved",
+  "Lists",
+  "Messages",
+  "Events",
+  "Groups",
+  "Settings",
+  "Help",
+  "Profile",
+  "More"
+]
+
+const profilePosts = [
+  "Set up the small refractor on the ridge tonight, and the rings stayed sharp until the clouds came in at two.",
+  "The club's spring star party moves to the lake field this year, with parking by the old boathouse gate.",
+  "Three hours on one faint galaxy, and the stacked frames finally show its dust lanes. Worth every cold minute.",
+  "New eyepiece case finished: walnut sides, foam cut by hand, and room left over for the red flashlight.",
+  "Reminder that the library lends two telescopes to card holders, each with a printed guide to the season.",
+  "Caught the space station crossing the full disc of the moon, a dark dot gone in less than a second."
+]
+
+/**
+ * A profile page: a menu longer than the dialog below, then the profile and its posts, each post's reply
+ * button labeled by an icon's text the page marks `aria-hidden="true"`.
+ * With `signUp`, a modal sign-up dialog, `aria-modal="true"`, is shown over
+ * it, and the page marks everything behind the dialog `aria-hidden="true"`,
+ * as a page hides its background from screen readers while a modal is open,
+ * though a reader still sees it behind the dialog. Without, the same profile
+ * stays `aria-hidden="true"`, as text a page keeps from being read.
+ */
+export const profileBehindSignUp = (signUp: boolean) =>
+  `<!DOCTYPE html><html><head><title>Mara Quill</title></head><body>
+<nav>${profileMenu.map((item) => `<a href="/${item.toLowerCase()}">${item}</a>`).join(" ")}</nav>
+<div aria-hidden="true"><main><h1>Mara Quill</h1><p>Amateur astronomer, eyepiece maker, club secretary.</p>
+${
+    profilePosts.map((post) =>
+      `<article><p>${post}</p><button><span aria-hidden="true">Reply icon</span> Reply</button></article>`
+    ).join("\n")
+  }
+</main></div>
+${
+    signUp
+      ? `<div role="dialog" aria-modal="true"><h2>Say more on Starboard</h2>
+<p>Join to share what you see, follow the people you know and more.</p><button>Sign up</button></div>`
+      : ""
+  }
+</body></html>`
+
+/**
+ * The store's front page with its product grids and footer marked
+ * `aria-hidden="true"` behind a modal sign-up dialog, `aria-modal="true"`,
+ * as the profile above is. Readability still takes the promotion, a sliver
+ * of what a reader sees.
+ */
+export const storeFrontBehindSignUp = storeFront
+  .replace("<section>", `<div aria-hidden="true"><section>`)
+  .replace(
+    "</body>",
+    `</div><div role="dialog" aria-modal="true"><h2>Join Harbor Goods</h2>
+<p>Sign up for early sales.</p><button>Sign up</button></div></body>`
+  )
+
 /**
  * A short article holding a small dialog whose text is a third of the
  * article's, its parts in headings and a `<span>` straight inside it.

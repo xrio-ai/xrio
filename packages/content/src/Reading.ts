@@ -6,7 +6,7 @@ import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
-import { type MainContent, mainContentOf, removedHeadingOf, shownTextLengthOf } from "./MainContent.ts"
+import { behindModalOf, type MainContent, mainContentOf, removedHeadingOf, shownTextLengthOf } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -122,8 +122,10 @@ const deepestPageForMainContent = 128
 // page of hundreds of products or posts. A pick shorter than this, in
 // characters of the text it shows, that is also less than this share of the
 // text the whole page shows (`shownTextLengthOf`, so that a menu the page
-// keeps hidden does not count) gives the whole page instead, as a reader who
-// asked for the page would rather have all of it than a sliver. Measured on
+// keeps hidden does not count, while what it hides from screen readers
+// behind a modal dialog, `behindModalOf`, does) gives the whole page
+// instead, as a reader who asked for the page would rather have all of it
+// than a sliver. Measured on
 // real pages of every kind, articles, documentation, forums, products and
 // listings: no article, documentation page or forum thread measured had a
 // pick so small, while the listings and store pages that did had most of
@@ -255,7 +257,10 @@ const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   if (main.fromDialog) return wholePage("dialog")
   const length = shownTextLengthOf(main.element)
-  if (length < leastMainContentCharacters && length < leastMainContentShare * shownTextLengthOf(bodyOf(page))) {
+  if (
+    length < leastMainContentCharacters &&
+    length < leastMainContentShare * shownTextLengthOf(bodyOf(page), behindModalOf(page))
+  ) {
     return wholePage("tooLittle")
   }
   return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
