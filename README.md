@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/xrio-ai"><img alt="xrio-ai on npm" src="https://img.shields.io/npm/v/xrio-ai?logo=npm&amp;label=npm&amp;color=cfea6a"></a>
   <a href="https://pypi.org/project/xrio/"><img alt="xrio on PyPI" src="https://img.shields.io/pypi/v/xrio?logo=pypi&amp;logoColor=white&amp;label=PyPI&amp;color=cfea6a"></a>
-  <a href="https://github.com/xrio-ai/xrio/pkgs/container/xrio"><img alt="GHCR image publishing" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/image.yml?event=release&amp;label=GHCR"></a>
+  <a href="https://github.com/xrio-ai/xrio/pkgs/container/xrio"><img alt="Published GHCR image tag" src="https://ghcr-badge.egpl.dev/xrio-ai/xrio/latest_tag?label=GHCR&amp;color=%23537a16"></a>
   <a href="https://github.com/xrio-ai/xrio/actions/workflows/ci.yml"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/xrio-ai/xrio/ci.yml?branch=main&amp;label=CI"></a>
   <a href="https://xrio.com/docs/install#requirements"><img alt="Node versions for xrio-ai" src="https://img.shields.io/node/v/xrio-ai?label=Node&amp;color=cfea6a"></a>
   <a href="LICENSE"><img alt="xrio-ai license" src="https://img.shields.io/npm/l/xrio-ai?color=cfea6a"></a>
@@ -62,7 +62,7 @@ xrio search "Python pathlib documentation"
 xrio fetch https://docs.python.org/3/library/pathlib.html
 ```
 
-Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. When Xrio detects a block, it returns a `blocked` error so your agent won't mistake a challenge for an answer.
+Xrio Browser runs locally, tracks Chromium releases and keeps the browser version, language and time zone consistent across each page and its scripts. If a Fetch still ends in a block after any retries, Xrio returns a `blocked` error so your agent won't mistake a challenge for an answer.
 
 - **Map** lists URLs from a site's links and sitemaps.
 - **Batch** fetches a list of URLs you already have.

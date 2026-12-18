@@ -8,7 +8,7 @@ Use `--release-check false` to turn off this check. See [Configuration](https://
 
 ## IP address lookup
 
-To learn the IP address websites see (the Exit IP), a Session asks [ip.xrio.com](https://ip.xrio.com) over the same connection route it uses for pages. Use `--echo-endpoint` to choose another endpoint.
+To learn the IP address websites see (the Exit IP), a Session asks [ip.xrio.com](https://ip.xrio.com) over the same connection route it uses for pages. The endpoint sees that IP address and details the browser presents, including its user agent and languages. Use `--echo-endpoint` to choose another endpoint.
 
 - **With a proxy**, each Session checks through its own proxy.
 - **Without a proxy**, a Session reuses an Exit IP learned without a proxy in the last hour. It checks when no recent address is available, including on the first Session or after an unsuccessful lookup. Use `--direct-exit-ip-max-age-ms` to change that interval in milliseconds. Set it to `0` to check every time.
