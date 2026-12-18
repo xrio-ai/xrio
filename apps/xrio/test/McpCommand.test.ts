@@ -63,16 +63,17 @@ describe("xrio mcp's writing of standard output", () => {
  * How long `ran` gives a process to end, its pipes closed, before it says it
  * is still running: 30 s on Windows, 10 s elsewhere. The process ends itself
  * after waits it is configured with, which a slow runner can stretch: a
- * refusal whose standard error is not read waits up to 2 s for its line
- * (`WorkerOutput.diagnosticOutput`), then up to 2 s at its end for its output
- * (`McpCommand.settleOutput`); a process whose output is held waits for its
- * end's 2 s alone. On a hosted Windows runner of ordinary speed, its start
- * took 1.5 to 2.2 s, and each later stage its configured wait and under
- * 0.5 s more. On slow ones, a case with no such wait took up to 7.4 s from
- * spawn to close, and the two cases that ran past a 10 s limit there had left
- * their start 6 s and 8 s, if their waits ran on time. 30 s leaves the start
- * 26 s, over three times the longest seen. `ran` gives each process's stages,
- * so that a run past the limit names the stage it was in.
+ * config file's refusal whose standard error is not read waits up to 2 s for
+ * its line (`WorkerOutput.diagnosticOutput`), then up to 2 s at its end for
+ * its output (`McpCommand.settleOutput`); the command line's refusal, which
+ * goes through Node's console, and a process whose output is held wait for
+ * the end's 2 s alone. On a hosted Windows runner of ordinary speed, its
+ * start took 1.5 to 2.2 s, and each later stage its configured wait and
+ * under 0.5 s more. On slow ones, a case with no such wait took up to 7.4 s
+ * from spawn to close. 30 s leaves 26 s past the longest configured wait,
+ * over three times that, for the start, the refusal, any stretch of the
+ * waits and the test hearing of the end, together. `ran` gives each
+ * process's stages, so that a run past the limit names the stage it was in.
  */
 const endLimitMs = process.platform === "win32" ? 30_000 : 10_000
 
