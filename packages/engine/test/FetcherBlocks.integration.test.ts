@@ -1568,44 +1568,53 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.strictEqual(diagnosed.skipped[0]?.["skippedMs"], 0)
         }))
 
-      it.effect(
-        "reads a diagnosis's drawn CAPTCHA once at its wait's end, leaving a new Session the time a second read would take",
-        () =>
-          Effect.gen(function*() {
-            const fileSystem = yield* FileSystem.FileSystem
-            const { origin } = yield* LocalSite
-            const directory = yield* fileSystem.makeTempDirectoryScoped()
-            // The first visit draws a CAPTCHA over the viewport, which never goes; the second gets the site's own page.
-            const { origin: siteOrigin, visits } = yield* blockedFirst(drawnCaptchaPage)
-            // Each of the browser's answers that holds the CAPTCHA page's HTML is passed on only after `readMs`, as a
-            // busy renderer takes to give it; the Exit IP check's page and the site's own page are read at once.
-            const readMs = 6_000 * timeScale
-            const wrapper = yield* browserReadingThrough(
-              directory,
-              ["while (my $message = <STDIN>) {", "  print $message;", "}"],
-              `${directory}/unused`,
-              executablePath,
-              [
-                "while (my $message = <STDIN>) {",
-                String.raw`  select(undef, undef, undef, ${
-                  readMs / 1_000
-                }) if $message =~ /"outerHTML":.*slider-captcha/s;`,
-                "  print $message;",
-                "}"
-              ]
-            )
-            const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
-            // The page's time ends 18 s in. The first attempt reads its page, waits 2 s on the CAPTCHA, and reads it
-            // again as the wait ends, 14 s and the Session's preparation and the page's load after it began: a third
-            // read, 6 s more, would take it past the page's time, and leave the new Session none.
-            const result = yield* fetcherDiagnose(`${siteOrigin}/`, {}, {
-              timeoutMs: 20_000 * timeScale,
-              retryRules: { maxAttempts: 2, waitMs: 20_000, drawnCaptchaWaitMs: 2_000 * timeScale }
-            }).pipe(Effect.provideService(Fetcher.Fetcher, Context.get(engine, Fetcher.Fetcher)))
-            assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 2])
-          }),
-        { timeout: 60_000 * timeScale }
-      )
+      // With no assertion, and with one the rules give no time once the wait has left the page a block.
+      for (
+        const [named, fields] of [
+          ["", {}],
+          [", though its assertion gets no time", { selector: "h1", assertionTimeoutMs: 30_000 }]
+        ] as const
+      ) {
+        it.effect(
+          `reads a diagnosis's drawn CAPTCHA once at its wait's end, leaving a new Session the time a second read would take${named}`,
+          () =>
+            Effect.gen(function*() {
+              const fileSystem = yield* FileSystem.FileSystem
+              const { origin } = yield* LocalSite
+              const directory = yield* fileSystem.makeTempDirectoryScoped()
+              // The first visit draws a CAPTCHA over the viewport, which never goes; the second gets the site's own
+              // page.
+              const { origin: siteOrigin, visits } = yield* blockedFirst(drawnCaptchaPage)
+              // Each of the browser's answers that holds the CAPTCHA page's HTML is passed on only after `readMs`, as
+              // a busy renderer takes to give it; the Exit IP check's page and the site's own page are read at once.
+              const readMs = 6_000 * timeScale
+              const wrapper = yield* browserReadingThrough(
+                directory,
+                ["while (my $message = <STDIN>) {", "  print $message;", "}"],
+                `${directory}/unused`,
+                executablePath,
+                [
+                  "while (my $message = <STDIN>) {",
+                  String.raw`  select(undef, undef, undef, ${
+                    readMs / 1_000
+                  }) if $message =~ /"outerHTML":.*slider-captcha/s;`,
+                  "  print $message;",
+                  "}"
+                ]
+              )
+              const engine = yield* Layer.build(engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace` }))
+              // The page's time ends 18 s in. The first attempt reads its page, waits 2 s on the CAPTCHA, and reads
+              // it again as the wait ends, 14 s and the Session's preparation and the page's load after it began: a
+              // third read, 6 s more, would take it past the page's time, and leave the new Session none.
+              const result = yield* fetcherDiagnose(`${siteOrigin}/`, fields, {
+                timeoutMs: 20_000 * timeScale,
+                retryRules: { maxAttempts: 2, waitMs: 20_000, drawnCaptchaWaitMs: 2_000 * timeScale }
+              }).pipe(Effect.provideService(Fetcher.Fetcher, Context.get(engine, Fetcher.Fetcher)))
+              assert.deepStrictEqual([result.status, result.verdict, visits()], [200, "ok", 2])
+            }),
+          { timeout: 60_000 * timeScale }
+        )
+      }
 
       it.effect("waits `waitMs` on a block that draws no CAPTCHA, not `drawnCaptchaWaitMs`", () =>
         Effect.gen(function*() {
