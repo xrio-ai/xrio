@@ -32,9 +32,8 @@ import {
   countingStatements,
   findNewer,
   migrateAsNewer,
-  readAsNewer,
-  settledCount,
-  settledCountAbove
+  passesOf,
+  readAsNewer
 } from "./NewerEngine.ts"
 import { newStateDirectory } from "./Paths.ts"
 import { messageOf, openPlaybooks } from "./Playbooks.ts"
@@ -383,15 +382,28 @@ describe("Playbooks", () => {
       const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
-      yield* openPlaybooks(counted.storage)
-      // Its first look for Sites to forget, as it opens, and then its next a minute on.
+      const passes = passesOf("Playbooks.forget")
+      const forgetting = yield* Scope.make()
+      yield* Playbook.layer().pipe(
+        Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
+        Layer.buildWithScope(forgetting),
+        Effect.provide(passes.layer)
+      )
+      // Its first look for Sites to forget, as it opens, and then its next a minute on, each counted once it has ended.
       yield* later("1 second")
-      const first = yield* settledCountAbove(counted.statements, 0)
+      yield* passes.ended(1)
+      const first = yield* counted.statements
+      assert.isAbove(first, 0)
       yield* later("1 minute")
-      const second = yield* settledCountAbove(counted.statements, first)
+      yield* passes.ended(2)
+      const second = yield* counted.statements
+      assert.isAbove(second, first)
       yield* findNewer(directory, storage)
       yield* later("10 minutes")
-      assert.strictEqual(yield* settledCount(counted.statements), second)
+      // Closed, so that any look it had begun has ended before the count is read.
+      yield* Scope.close(forgetting, Exit.void)
+      assert.strictEqual(yield* counted.statements, second)
+      assert.strictEqual(passes.count(), 2)
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.effect("records, resets and reads nothing once a newer Engine has migrated the database", () =>

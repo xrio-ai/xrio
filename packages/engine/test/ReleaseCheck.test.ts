@@ -1825,7 +1825,8 @@ describe("ReleaseCheck", () => {
       const other = makeTestKey()
       const directory = yield* newStateDirectory
       // Each release's Engines on a connection of their own, as Engines of two releases on one state directory, whose
-      // statements can meet each other's lock: so each wait moves the test clock on (`eventuallyAsTimePasses`).
+      // statements can meet each other's lock: so each wait moves the test clock on (`eventuallyAsTimePasses`). A
+      // slow setup can draw the test clock's own warning first, which is not the check's.
       const [ours, theirs] = [yield* opened(Storage.layer(directory)), yield* opened(Storage.layer(directory))]
       // The first day's list names .95, signed by both keys; the next day's, issued later, names .99, signed by the
       // other key alone.
@@ -1839,21 +1840,21 @@ describe("ReleaseCheck", () => {
       yield* Effect.scoped(Effect.gen(function*() {
         // A release that trusts the test key alone reads the first day's list.
         yield* checking(ours, url)
-        yield* eventuallyAsTimePasses(() => logged.length === 1)
+        yield* eventuallyAsTimePasses(() => withoutTestClockWarning(logged).length === 1)
         // A release that trusts the other key alone, the same day, sends no request: it goes by that list, which
         // its key signed too.
         yield* checking(theirs, url, running, "linux-x64", undefined, [other])
-        yield* eventuallyAsTimePasses(() => logged.length === 2)
+        yield* eventuallyAsTimePasses(() => withoutTestClockWarning(logged).length === 2)
       }))
-      assert.deepStrictEqual(logged, [newer, newer])
+      assert.deepStrictEqual(withoutTestClockWarning(logged), [newer, newer])
       // The next day, the other release reads the list its key alone signed, and goes by it.
       yield* TestClock.adjust(claimApart)
       yield* checking(theirs, url, running, "linux-x64", undefined, [other])
-      yield* eventuallyAsTimePasses(() => logged.length === 3)
+      yield* eventuallyAsTimePasses(() => withoutTestClockWarning(logged).length === 3)
       // The first release does not read that list, and goes by the one its own key signed.
       yield* checking(ours, url)
-      yield* eventuallyAsTimePasses(() => logged.length === 4)
-      assert.deepStrictEqual(logged, [newer, newer, theirNewer, newer])
+      yield* eventuallyAsTimePasses(() => withoutTestClockWarning(logged).length === 4)
+      assert.deepStrictEqual(withoutTestClockWarning(logged), [newer, newer, theirNewer, newer])
       assert.lengthOf(server.received, 2)
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layer, NodeServices.layer)))
   })

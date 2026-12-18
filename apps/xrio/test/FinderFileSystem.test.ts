@@ -211,7 +211,7 @@ describe("the finder, on a file system whose entries change or answer slowly", (
           "the wait ended before it could tell whether an Engine holds it"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    30_000
+    10_000
   )
 
   // Found by timing under load, as a test suite's start gives it; shown here by a lock's check made slower than the wait

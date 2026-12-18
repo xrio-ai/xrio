@@ -32,14 +32,7 @@ import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Storage from "../src/Storage.ts"
 import { named, request } from "./CacheKeys.ts"
 import { removals } from "./CacheLog.ts"
-import {
-  countingStatements,
-  findNewer,
-  migrateAsNewer,
-  readAsNewer,
-  settledCount,
-  settledCountAbove
-} from "./NewerEngine.ts"
+import { countingStatements, findNewer, migrateAsNewer, passesOf, readAsNewer } from "./NewerEngine.ts"
 import { newStateDirectory, openedStateDirectory } from "./Paths.ts"
 import { floorFor } from "./SmallDisk.ts"
 import { hour, stepWallClockBack, withWallTime } from "./WallClock.ts"
@@ -267,18 +260,28 @@ describe("Cache", () => {
       const directory = yield* newStateDirectory
       const storage = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
       const counted = countingStatements(storage)
+      const passes = passesOf("Cache.removeStale")
+      const cache = yield* Scope.make()
       yield* Cache.layer(directory, { keepCachedForMs: hour }).pipe(
         Layer.provide(Layer.succeed(Storage.Storage, counted.storage)),
-        Layer.build
+        Layer.buildWithScope(cache),
+        Effect.provide(passes.layer)
       )
       // Its first removal, as it opens, and then its next an hour on, each counted once it has ended.
       yield* TestClock.adjust(minute)
-      const first = yield* settledCountAbove(counted.statements, 0)
+      yield* passes.ended(1)
+      const first = yield* counted.statements
+      assert.isAbove(first, 0)
       yield* TestClock.adjust(hour)
-      const second = yield* settledCountAbove(counted.statements, first)
+      yield* passes.ended(2)
+      const second = yield* counted.statements
+      assert.isAbove(second, first)
       yield* findNewer(directory, storage)
       yield* TestClock.adjust(3 * hour)
-      assert.strictEqual(yield* settledCount(counted.statements), second)
+      // Closed, so that any removal it had begun has ended before the count is read.
+      yield* Scope.close(cache, Exit.void)
+      assert.strictEqual(yield* counted.statements, second)
+      assert.strictEqual(passes.count(), 2)
     })))
 
   it.effect("takes a result as old as each request allows, so a shorter maximum age loads live", () =>
@@ -1096,8 +1099,8 @@ describe("Cache", () => {
         const recent = Array.from({ length: 1_200 }, (_, index) => named({ url: `https://example.com/${index}` }).key)
         yield* Effect.scoped(Effect.gen(function*() {
           const { sql } = yield* Storage.layer(directory).pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
-          // In one statement, so one commit, as the other cases' setups do: as 1,201 commits, each synced to disk,
-          // the rows were most of what this case's setup asked of a hosted Windows runner's disk.
+          // In one statement, so one commit synced to disk rather than 1,201, as the other cases' setups do: on a
+          // hosted Windows runner, 501 commits took another case's setup over 2 s.
           yield* sql`INSERT INTO cache_entries ${
             sql.insert(
               Arr.append(
