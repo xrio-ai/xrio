@@ -166,13 +166,18 @@ const titleEvidenceOf = (document: Document, markdown: string, leftOut: Readonly
   return [drawn ? markdown : body, ...leftOut].map(linksAsText).join("\n")
 }
 
-/** Whether at least half of the title's words are in `text`; a title with none passes. */
-const showsTitle = (title: string, text: string): boolean => {
+/**
+ * Whether at least half of the title's words are in `text` and in `shown`,
+ * the text a reader is shown, so that a word only a hidden part or a
+ * `<noscript>` holds is no evidence; a title with none passes.
+ */
+const showsTitle = (title: string, text: string, shown: string): boolean => {
   const words = wordsOf(title)
   if (words.size === 0) return true
-  const shown = wordsOf(text)
+  const inText = wordsOf(text)
+  const inShown = wordsOf(shown)
   let found = 0
-  for (const word of words) if (shown.has(word)) found++
+  for (const word of words) if (inText.has(word) && inShown.has(word)) found++
   return found >= words.size / 2
 }
 
@@ -345,15 +350,30 @@ class WordIndex {
   }
 }
 
+// A line that opens or closes a fenced code block.
+const fence = /^\s*(?:```|~~~)/
+
 /**
- * Markdown indexed by its blocks, apart from one another (`WordIndex`), as
+ * Markdown indexed by its lines, apart from one another (`WordIndex`), as
  * `comparable` reads them, with its links read as their text: a text node's
- * text sits in one block, and a paragraph's last words and the next
- * heading's first are no one text.
+ * text sits on one line, but in a fenced code block, which is indexed
+ * whole, and a paragraph's or a list item's last words and the next line's
+ * first are no one text.
  */
 const markdownIndexOf = (markdown: string): WordIndex => {
   const index = new WordIndex()
-  for (const block of linksAsText(markdown).split(/\n\s*\n/)) index.add(comparable(block))
+  let code: Array<string> | undefined
+  for (const line of linksAsText(markdown).split("\n")) {
+    if (code !== undefined) {
+      code.push(line)
+      if (fence.test(line)) {
+        index.add(comparable(code.join(" ")))
+        code = undefined
+      }
+    } else if (fence.test(line)) code = [line]
+    else index.add(comparable(line))
+  }
+  if (code !== undefined) index.add(comparable(code.join(" ")))
   return index
 }
 
@@ -398,21 +418,20 @@ const leftOutOf = (texts: ReadonlyArray<DrawnText>, inMarkdown: WordIndex): Arra
 /**
  * How much of the Markdown, `inMarkdown`, comes from text a reader running
  * the page's scripts is not shown, of `texts`, the page's: each such text,
- * once, that the Markdown holds and that no text shown holds too. In `http`
+ * as often as the page holds it, that the Markdown holds and that no text
+ * shown holds too, as a fallback's links that repeat one label. In `http`
  * Mode the Markdown holds what the page hides and what its `<noscript>`
  * holds, which can be all a shell sends.
  */
 const unshownLengthIn = (texts: ReadonlyArray<PageText>, inMarkdown: WordIndex): number => {
   const shown = new WordIndex()
   for (const { text, shown: isShownText } of texts) if (isShownText) shown.add(comparable(text.data))
-  const counted = new Set<string>()
   let length = 0
   for (const { text, shown: isShownText } of texts) {
     if (isShownText) continue
     const collapsed = collapseWhiteSpace(text.data)
     const key = comparable(collapsed)
-    if (key === "" || counted.has(key) || !inMarkdown.holds(key) || shown.holds(key)) continue
-    counted.add(key)
+    if (key === "" || !inMarkdown.holds(key) || shown.holds(key)) continue
     length += codePointsOf(collapsed)
   }
   return length
@@ -477,8 +496,10 @@ const isDialog = (element: Element): boolean =>
 
 /**
  * What an element holds, as a listing's end is read: its drawn text's
- * length, each text node's white space collapsed, and how much of it is in
- * elements that load more by `hx-get`, as a "Load more" button's label is;
+ * length, outside dialogs, each text node's white space collapsed, and how
+ * much of it is in elements that load more, as a "Load more" button's label
+ * is: by `hx-get`, or as custom elements under it; whether it is a custom
+ * element that loads more;
  * whether it or an element under it, outside a dialog,
  * loads more by `hx-get`, or is a custom element that does, and which
  * custom elements those are; and whether it or an element under it, outside
@@ -487,6 +508,7 @@ const isDialog = (element: Element): boolean =>
 interface Held {
   length: number
   loaderLength: number
+  customLoader: boolean
   loadsByHxGet: boolean
   loadingCustomElements: Set<string> | undefined
   placeholder: boolean
@@ -495,6 +517,7 @@ interface Held {
 const nothingHeld: Held = {
   length: 0,
   loaderLength: 0,
+  customLoader: false,
   loadsByHxGet: false,
   loadingCustomElements: undefined,
   placeholder: false
@@ -526,13 +549,17 @@ const heldOf = (document: Document, page: URL, base: URL): ReadonlyMap<Element, 
       if (node.hasAttribute("hx-get")) {
         own.loaderLength = own.length
         own.loadsByHxGet = true
-      } else own.loadingCustomElements = new Set([...own.loadingCustomElements ?? [], node.localName])
+      } else {
+        own.customLoader = true
+        own.loadingCustomElements = new Set([...own.loadingCustomElements ?? [], node.localName])
+      }
     }
-    if (parent === null) continue
+    if (parent === null || isDialog(node)) continue
     const into = of(parent)
     into.length += own.length
-    if (isDialog(node)) continue
-    into.loaderLength += own.loaderLength
+    // A custom element's own text is a loader's in what holds it, not in
+    // itself: a listing of custom elements names each item's page.
+    into.loaderLength += own.customLoader ? own.length : own.loaderLength
     into.placeholder ||= own.placeholder
     into.loadsByHxGet ||= own.loadsByHxGet
     if (own.loadingCustomElements !== undefined) {
@@ -550,8 +577,8 @@ const heldOf = (document: Document, page: URL, base: URL): ReadonlyMap<Element, 
  * items; or else `leastPlaceholders` empty items of the listing's tag that
  * name a placeholder's class. A listing is a parent's children of one tag,
  * at least `leastListingItems` of them holding text, outside any dialog
- * and but for dialogs; text in an element that loads more by `hx-get`, as a
- * "Load more" button shows, is no item's.
+ * and but for dialogs; text in an element that loads more, as a "Load more"
+ * button shows, is no item's.
  *
  * Only what follows the last item counts, outside dialogs: a page's menus
  * and dialogs, made of the same elements, sit before its listings, outside
@@ -646,7 +673,8 @@ export const completenessOf = Effect.fn("Content.completenessOf")(function*(
         kept,
         (text) => `- ${escapeMarkdown(text)}`
       )
-      if (!showsTitle(rendered.metadata.title ?? "", titleEvidenceOf(document, rendered.markdown, kept))) {
+      const shownText = pageTexts.filter(({ shown }) => shown).map(({ text }) => text.data).join(" ")
+      if (!showsTitle(rendered.metadata.title ?? "", titleEvidenceOf(document, rendered.markdown, kept), shownText)) {
         return incomplete("titleMissing")
       }
       // The Markdown counts only what a reader running the page's scripts is shown.

@@ -297,6 +297,13 @@ describe("Content.checkCompleteness", () => {
         `<h1><span hidden>${headline}</span></h1><main><article>${paragraphs(30)}</article></main>`
       )
       assert.strictEqual(yield* verdictOf(inside), "titleMissing")
+      // The title's words only in a fallback for readers without scripts, which the Markdown holds in `http` Mode.
+      const fallback = pageOf(
+        headline,
+        `<main><article>${paragraphs(30)}<noscript><p>${headline}</p></noscript></article></main>`
+      )
+      assert.include((yield* render(fallback).pipe(Effect.provide(Content.layer))).markdown, headline)
+      assert.strictEqual(yield* verdictOf(fallback), "titleMissing")
     }))
 
   it.effect("keeps a shown left-out text that a longer hidden one holds", () =>
@@ -383,13 +390,23 @@ describe("Content.checkCompleteness", () => {
         pageOf("Harbor tides", `${story}<aside class="related"><p>${notice}</p>${paragraphs(3, 100)}</aside>`)
       )
       assert.include(complete.markdown, `\n- ${notice}`)
+      // And of one list item and the next.
+      const listed = article("Harbor tides", 30).replace(
+        "<p>",
+        "<ul><li>Ferry service</li><li>Resumes Monday after maintenance of the airport shuttle.</li></ul><p>"
+      )
+      const { complete: fromList } = yield* completeRead(
+        pageOf("Harbor tides", `${listed}<aside class="related"><p>${notice}</p>${paragraphs(3, 100)}</aside>`)
+      )
+      assert.include(fromList.markdown, `\n- ${notice}`)
     }))
 
   it.effect("finds a page whose body itself is hidden too short", () =>
     Effect.gen(function*() {
       for (const body of [`<body hidden>`, `<body style="display: none">`]) {
-        const html = `<!DOCTYPE html><html><head><title>Harbor tides</title></head>${body}${
-          article("Harbor tides", 30)
+        // A title of no long word, which passes whatever the page shows.
+        const html = `<!DOCTYPE html><html><head><title>A to Z</title></head>${body}${
+          article("A to Z", 30)
         }</body></html>`
         assert.strictEqual(yield* verdictOf(html), "tooShort", body)
       }
@@ -416,6 +433,18 @@ describe("Content.checkCompleteness", () => {
           `<aside class="related"><table>${readings.join("")}</table></aside>`
       )
       assert.strictEqual(yield* verdictOf(catalog), "tooShort")
+      // A fallback whose entries repeat one label.
+      const routes = Array.from(
+        { length: 48 },
+        (_, index) =>
+          `<li><a href="/route/${index}">Route ${index}</a> ` +
+          `<a href="/route/${index}/times">View current departure times and passenger booking information</a></li>`
+      )
+      const directory = pageOf(
+        "Harbor routes",
+        `<main><h1>Harbor routes</h1><div id="app"></div><noscript><ul>${routes.join("")}</ul></noscript></main>`
+      )
+      assert.strictEqual(yield* verdictOf(directory), "tooShort")
     }))
 
   it.effect("finds a listing that names its next page to load after its last item incomplete", () =>
@@ -462,8 +491,17 @@ describe("Content.checkCompleteness", () => {
       )
       const loader = `<div hx-get="/board/page/2" hx-trigger="revealed"></div>`
       const signIn = `<div role="dialog" hidden><p>Sign in to follow the harbor board and all of its notices.</p></div>`
+      for (const after of [signIn, `<div class="modal-root">${signIn}</div>`]) {
+        assert.strictEqual(
+          yield* verdictOf(pageOf("Harbor board", `<main><section>${cards}${loader}${after}</section></main>`)),
+          "continuationDeclared",
+          after
+        )
+      }
+      // A custom element that loads more, with a label as long as an item's, in an item of the listing's tag.
+      const more = `<div><feed-more data-next="/board/more">Load more harbor notices</feed-more></div>`
       assert.strictEqual(
-        yield* verdictOf(pageOf("Harbor board", `<main><section>${cards}${loader}${signIn}</section></main>`)),
+        yield* verdictOf(pageOf("Harbor board", `<main><section>${cards}${more}</section></main>`)),
         "continuationDeclared"
       )
     }))
