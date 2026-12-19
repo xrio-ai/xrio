@@ -1089,7 +1089,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(machineBrowser === undefined)(
-    "keeps what a Session that presents the machine showed of its exit: its country, learned again by a later Session",
+    "keeps what a Session that presents the machine showed of its exit: its country, and a later Session's in its place",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
