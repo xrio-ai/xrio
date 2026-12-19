@@ -1028,14 +1028,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: nowhere })))
           assert.deepStrictEqual(
             [error._tag, error._tag === "NavigationFailed" ? error.reason : "", proxy.exits().length],
-            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 4]
+            ["NavigationFailed", "ERR_TUNNEL_CONNECTION_FAILED", 6]
           )
-          // Each attempt began, so the error says how many there were and what the four Sessions used.
+          // Each attempt began, so the error says how many there were and what the six Sessions used.
           const meta = error._tag === "NavigationFailed" ? error.meta : undefined
           const last = proxy.exits().at(-1)
           assert.deepStrictEqual(
             [meta?.attempts, last],
-            [4, meta === undefined ? "no meta" : credentials(`user-session-${meta.session?.id ?? ""}`)]
+            [6, meta === undefined ? "no meta" : credentials(`user-session-${meta.session?.id ?? ""}`)]
           )
           yield* eventually(() => proxy.open() === 0)
           assert.isAbove(meta?.cost.bytes ?? 0, proxy.exchanged(last))
@@ -1043,7 +1043,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const once = yield* Effect.flip(
             fetcher.fetch(yield* request({ url: nowhere, retryRules: { maxAttempts: 2 } }))
           )
-          assert.deepStrictEqual([once._tag, proxy.exits().length], ["NavigationFailed", 6])
+          assert.deepStrictEqual([once._tag, proxy.exits().length], ["NavigationFailed", 8])
         })
     )
 
@@ -1073,11 +1073,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             proxy.exits().length
           ]
           const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${refusingSite.origin}/` })))
-          assert.deepStrictEqual(outcome(error), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 4, 4])
+          assert.deepStrictEqual(outcome(error), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 6, 6])
           const once = yield* Effect.flip(
             fetcher.fetch(yield* request({ url: `${refusingSite.origin}/`, retryRules: { error: [] } }))
           )
-          assert.deepStrictEqual(outcome(once), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 5, 5])
+          assert.deepStrictEqual(outcome(once), ["NavigationFailed", "ERR_SSL_PROTOCOL_ERROR", 7, 7])
         })
     )
 

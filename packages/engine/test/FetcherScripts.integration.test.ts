@@ -416,7 +416,8 @@ return { title: document.title, heading: document.querySelector("h1").textConten
           // Blocked; a rule without a wait or a new Session ends it at the
           // first refusal.
           const cases = [
-            [{ waitMs: 500 }, 4],
+            // The default limit, six attempts.
+            [{ waitMs: 500 }, 6],
             [{ waitMs: 500, maxAttempts: 2 }, 2],
             [{ blocked: [] }, 1]
           ] as const

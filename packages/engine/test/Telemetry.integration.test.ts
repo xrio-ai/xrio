@@ -109,10 +109,10 @@ describe.skipIf(executablePath === undefined)("Telemetry of the Engine", () => {
       const refused = yield* Effect.flip(fetcher.fetch(yield* request(`${site.origin}/refused`, { mode: "http" })))
       assert.strictEqual(refused._tag, "Blocked")
 
-      // Each attempt the Retry Rules make is counted: the refusal's four, each in a new Session.
+      // Each attempt the Retry Rules make is counted: the refusal's six, the default limit, each in a new Session.
       assert.deepStrictEqual(
         [yield* attempts("headless", "ok"), yield* attempts("http", "ok"), yield* attempts("http", "blocked")],
-        [1, 1, 4]
+        [1, 1, 6]
       )
       assert.deepStrictEqual([yield* timed("fetched"), yield* timed("Blocked")], [2, 1])
       assert.strictEqual(yield* Telemetry.browsersRunning, 1)
