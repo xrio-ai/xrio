@@ -368,8 +368,9 @@ export interface EngineOptions {
    * and passes Content's completeness check of the served document: enough
    * of the title's words and of text, no text left for scripts to fill, a
    * main content that is no sliver of what the page draws, and no listing
-   * that says it has more to load. Its Formats then hold the drawn text its
-   * main content left out, under a heading of their own, and its
+   * that says it has more to load. Its Markdown and text, when asked for,
+   * then end with the drawn text its main content left out, under a heading
+   * of their own, its other Formats are as `http` Mode makes them, and its
    * `meta.mode` is `http`. The check reads only the served markup, so a page
    * that passes it can still differ from what its scripts would show. Any
    * other page is read by the browser in the same navigation, as without

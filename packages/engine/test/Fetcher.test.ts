@@ -63,6 +63,7 @@ import {
   closeInOrder,
   closeKeptAttempt,
   closeOnce,
+  decidedUnlessAbandoned,
   type DiagnosisFailure,
   diagnosticError,
   diagnosticRetryVerdictOf,
@@ -78,6 +79,7 @@ import {
   judgingTime,
   keptForAnswerMs,
   lateRecordingMs,
+  learnedOnce,
   madeBy,
   make,
   makeRecordings,
@@ -3532,5 +3534,93 @@ describe("stillShown", () => {
       const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1"))
       yield* TestClock.adjust("1 second")
       assert.isFalse(yield* Fiber.join(checked))
+    }))
+})
+
+describe("decidedUnlessAbandoned", () => {
+  it.effect("lets a decision under way end once what it waits for has come, abandoned or not", () =>
+    Effect.gen(function*() {
+      const arrival = yield* Deferred.make<string>()
+      const abandoned = yield* Deferred.make<void>()
+      const stepEnds = yield* Deferred.make<void>()
+      let cutShort = false
+      const decision = yield* Effect.forkChild(decidedUnlessAbandoned(
+        Deferred.await(arrival),
+        Deferred.await(abandoned),
+        (arrived) =>
+          Deferred.await(stepEnds).pipe(
+            Effect.as(`${arrived}, decided`),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                cutShort = true
+              })
+            )
+          )
+      ))
+      yield* Deferred.succeed(arrival, "body")
+      yield* Effect.yieldNow
+      // Abandoned while its step runs, as a Content call would.
+      yield* Deferred.succeed(abandoned, undefined)
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(stepEnds, undefined)
+      assert.strictEqual(yield* Fiber.join(decision), "body, decided")
+      assert.isFalse(cutShort)
+    }))
+
+  it.effect("gives none, and stops waiting, when abandoned before what it waits for has come", () =>
+    Effect.gen(function*() {
+      const abandoned = yield* Deferred.make<void>()
+      let decided = false
+      const decision = yield* Effect.forkChild(
+        decidedUnlessAbandoned(Effect.never, Deferred.await(abandoned), () =>
+          Effect.sync(() => {
+            decided = true
+            return "decided"
+          }))
+      )
+      yield* Deferred.succeed(abandoned, undefined)
+      assert.isUndefined(yield* Fiber.join(decision))
+      assert.isFalse(decided)
+    }))
+})
+
+describe("learnedOnce", () => {
+  /** `learnedOnce` with a `learn` that keeps each end it learns. */
+  const learning = () => {
+    const learned: Array<Exit.Exit<string, never>> = []
+    return {
+      learned,
+      once: learnedOnce((exit: Exit.Exit<string, never>) =>
+        Effect.sync(() => {
+          learned.push(exit)
+        })
+      )
+    }
+  }
+
+  it.effect("learns the first end given, once, an end that is interruption alone telling nothing", () =>
+    Effect.gen(function*() {
+      const { learned, once } = learning()
+      yield* once.learn(Exit.interrupt(1))
+      yield* once.learn(Exit.succeed("browser"))
+      yield* once.learn(Exit.succeed("again"))
+      assert.deepStrictEqual(learned, [Exit.succeed("browser")])
+    }))
+
+  it.effect("keeps an end given while the reads race, and learns the read the race picked", () =>
+    Effect.gen(function*() {
+      // The browser's read ends while the race is open, and the race then gives the complete read.
+      const served = learning()
+      yield* served.once.racing
+      yield* served.once.learn(Exit.succeed("browser"))
+      assert.deepStrictEqual(served.learned, [])
+      yield* served.once.picked(Exit.succeed("complete"))
+      assert.deepStrictEqual(served.learned, [Exit.succeed("complete")])
+      // The race gives the browser's read, whose end was kept.
+      const browser = learning()
+      yield* browser.once.racing
+      yield* browser.once.learn(Exit.succeed("browser"))
+      yield* browser.once.picked()
+      assert.deepStrictEqual(browser.learned, [Exit.succeed("browser")])
     }))
 })

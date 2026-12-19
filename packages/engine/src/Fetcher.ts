@@ -2742,7 +2742,8 @@ interface Fetched {
  * A complete read of a page's main document at its body's end
  * (`FetcherOptions.completeReadsInAuto`), to return as its attempt's page:
  * read as `http` Mode reads a body, judged `ok`, and in the request's
- * Formats, with the drawn text its main content left out. `kept` makes its
+ * Formats, its Markdown and text with the drawn text its main content left
+ * out. `kept` makes its
  * parse the Fetch's latest read, as the attempt returns it; it is let go
  * otherwise. `startedAt` is when its document began to be read, before the
  * page was asked for.
@@ -2779,13 +2780,17 @@ const passed = <A>(decided: Effect.Effect<A | undefined>) =>
  * is abandoned, as `CompleteReadWait` says, the browser's read given as it
  * ended, failed or not.
  */
-export const firstRead = <A, E, R, B>(browserRead: Effect.Effect<A, E, R>, completeRead: CompleteReadWait<B>) =>
-  Effect.raceFirst(
+export const firstRead = Effect.fn("Fetcher.firstRead")(function*<A, E, R, B>(
+  browserRead: Effect.Effect<A, E, R>,
+  completeRead: CompleteReadWait<B>
+) {
+  return yield* Effect.raceFirst(
     Effect.map(browserRead, (read) => ({ _tag: "Browser" as const, read })),
     Effect.map(passed(completeRead.decided), (read) => ({ _tag: "Complete" as const, read }))
   ).pipe(
     Effect.onExit((exit) => Exit.isSuccess(exit) && exit.value._tag === "Complete" ? Effect.void : completeRead.abandon)
   )
+})
 
 /**
  * Asks the browser to stop `page` loading, without waiting for its answer,
@@ -2793,6 +2798,22 @@ export const firstRead = <A, E, R, B>(browserRead: Effect.Effect<A, E, R>, compl
  */
 const stopLoadingNow = (page: Page.Page) =>
   Effect.asVoid(Effect.forkDetach(Page.stopLoading(page), { startImmediately: true }))
+
+/**
+ * What `decide` makes of what `arrival` gives, unless `abandoned` comes
+ * first, which gives none and stops the wait for `arrival`. Once `arrival`
+ * has given its value, `decide` runs to its end, abandoned or not, since a
+ * Content worker cut short in the middle of a read is ended: it is `decide`
+ * that looks, between its steps, whether it is still wanted.
+ */
+export const decidedUnlessAbandoned = Effect.fn("Fetcher.decidedUnlessAbandoned")(function*<D, E, A, E2, R2>(
+  arrival: Effect.Effect<D, E>,
+  abandoned: Effect.Effect<void>,
+  decide: (arrived: D) => Effect.Effect<A | undefined, E2, R2>
+) {
+  const arrived = yield* Effect.raceFirst(Effect.map(arrival, Option.some), Effect.as(abandoned, Option.none()))
+  return Option.isNone(arrived) ? undefined : yield* decide(arrived.value)
+})
 
 /** What a complete read's check reads of the page's current document (`stillShown`). */
 interface ShownDocument {
@@ -2811,12 +2832,54 @@ const shownCheckMs = 1_000
  * page has gone on, or is going, to another document, as a script that
  * replaces the page does, nor when the read fails.
  */
-export const stillShown = (snapshot: () => Effect.Effect<ShownDocument, unknown>, requestId: string) =>
-  snapshot().pipe(
+export const stillShown = Effect.fn("Fetcher.stillShown")(function*(
+  snapshot: () => Effect.Effect<ShownDocument, unknown>,
+  requestId: string
+) {
+  return yield* snapshot().pipe(
     Effect.timeoutOption(Duration.millis(shownCheckMs)),
     Effect.map((shown) => Option.isSome(shown) && !shown.value.navigating && shown.value.loaderId === requestId),
     Effect.orElseSucceed(() => false)
   )
+})
+
+/**
+ * Learns how an attempt ended, once, with `learn`: from the first end given,
+ * an end that is interruption alone telling nothing, as of an attempt
+ * stopped before it ended. While its two reads race (`racing`), an end
+ * given, as the browser's read gives one as it ends, is kept instead of
+ * learned, since the race may yet return the other read; `picked` ends the
+ * race and learns the end of the read it returned, given, or else the end
+ * kept.
+ */
+export const learnedOnce = <A, E>(learn: (exit: Exit.Exit<A, E>) => Effect.Effect<void>) => {
+  let learned = false
+  let racing = false
+  let kept: Exit.Exit<A, E> | undefined
+  const once = (exit: Exit.Exit<A, E>): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (learned || (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))) return Effect.void
+      if (racing) {
+        kept ??= exit
+        return Effect.void
+      }
+      learned = true
+      return learn(exit)
+    })
+  return {
+    learn: once,
+    racing: Effect.sync(() => {
+      racing = true
+    }),
+    picked: (exit?: Exit.Exit<A, E>) =>
+      Effect.suspend(() => {
+        racing = false
+        const end = exit ?? kept
+        kept = undefined
+        return end === undefined ? Effect.void : once(end)
+      })
+  }
+}
 
 /** A read at a body's end that is not returned, and why (`completeReadFrom`). */
 const incompleteRead = (why: string) => ({ _tag: "Incomplete" as const, why })
@@ -4186,7 +4249,8 @@ export interface FetcherOptions {
    * page's main document has arrived, in its `headless` attempt, read as
    * `http` Mode reads a body: when that read is judged `ok` and passes
    * `Content.checkCompleteness`, which reads the served markup alone, its
-   * Formats then holding the drawn text its main content left out. The
+   * Markdown and text then ending with the drawn text its main content left
+   * out. The
    * browser's navigation is the same one, which goes on to the browser's
    * read of the page when the read does not pass, or when the browser's read
    * ends first (`readsCompleteAtBodyEnd` says which requests may take it).
@@ -5615,41 +5679,39 @@ export const make = Effect.fn("Fetcher.make")(function*(
       return Effect.andThen(Deferred.succeed(abandoned, undefined), release)
     })
     yield* Effect.addFinalizer(() => abandon)
-    const decide = Effect.gen(function*() {
-      const document = yield* streamed
-      const outcome = yield* completeReadFrom(document, request, keep, wanted)
-      // Taken as the read is accepted, so that a page that has gone on to another document since is not stopped.
-      const shown = outcome._tag === "Complete" ? yield* stillShown(snapshot, document.requestId) : true
-      yield* logRecord("The page's main document was read at its body's end", {
-        complete: outcome._tag === "Complete" && shown,
-        ...(outcome._tag !== "Complete" ? { why: outcome.why } : shown ? {} : { why: "replaced" }),
-        bodyEndedAfterMs: Math.round(document.endedAt - startedAt),
-        decidedAfterMs: Math.round((yield* Monotonic.now) - startedAt)
-      })
-      if (outcome._tag !== "Complete") return undefined
-      const { kept, released, value } = outcome.read
-      if (!shown || !wanted()) {
-        yield* released
-        return undefined
-      }
-      held = released
-      return {
-        ...value,
-        startedAt,
-        kept: Effect.andThen(
-          Effect.sync(() => {
-            held = Effect.void
-          }),
-          kept
-        )
-      }
-    }).pipe(
-      // Abandoned while it waits for the body, which holds no Content work.
-      Effect.raceFirst(Effect.as(Deferred.await(abandoned), undefined)),
-      // The page has gone, as the browser's read of it then finds.
-      Effect.catch(() => Effect.succeed(undefined)),
-      Effect.flatMap((read) => Deferred.succeed(decided, read))
-    )
+    const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
+      Effect.gen(function*() {
+        const outcome = yield* completeReadFrom(document, request, keep, wanted)
+        // Taken as the read is accepted, so that a page that has gone on to another document since is not stopped.
+        const shown = outcome._tag === "Complete" ? yield* stillShown(snapshot, document.requestId) : true
+        yield* logRecord("The page's main document was read at its body's end", {
+          complete: outcome._tag === "Complete" && shown,
+          ...(outcome._tag !== "Complete" ? { why: outcome.why } : shown ? {} : { why: "replaced" }),
+          bodyEndedAfterMs: Math.round(document.endedAt - startedAt),
+          decidedAfterMs: Math.round((yield* Monotonic.now) - startedAt)
+        })
+        if (outcome._tag !== "Complete") return undefined
+        const { kept, released, value } = outcome.read
+        if (!shown || !wanted()) {
+          yield* released
+          return undefined
+        }
+        held = released
+        return {
+          ...value,
+          startedAt,
+          kept: Effect.andThen(
+            Effect.sync(() => {
+              held = Effect.void
+            }),
+            kept
+          )
+        }
+      })).pipe(
+        // The page has gone, as the browser's read of it then finds.
+        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.flatMap((read) => Deferred.succeed(decided, read))
+      )
     yield* Effect.forkIn(decide, stoppedLoads)
     return { decided: Deferred.await(decided), abandon }
   })
@@ -6634,33 +6696,24 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       let beforeInput: Learned | undefined
-      let learned = false
-      // How the attempt ended, learned once: an attempt stopped before it ended, as when its complete read was
-      // returned first, tells nothing, and leaves that read to be learned.
+      // How the attempt ended, learned once (`learnedOnce`), and while its two reads race, of the read returned.
+      const learning = learnedOnce((exit: Exit.Exit<Learned, { readonly _tag: string }>) =>
+        learn(request, deadline, mode, session, beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput))
+      )
       const learnOnce = <A extends Learned, E extends { readonly _tag: string }>(exit: Exit.Exit<A, E>) =>
-        Effect.suspend(() => {
-          if (learned || (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))) return Effect.void
-          learned = true
-          return learn(
-            request,
-            deadline,
-            mode,
-            session,
-            beforeInput === undefined ? exit : Exit.succeed<Learned>(beforeInput)
-          )
-        })
+        learning.learn(exit)
       /**
        * A complete read of the page's main document at its body's end,
        * returned as the attempt's page, read as `http` Mode reads a body: its
        * parse made the Fetch's latest read, and the Site's Playbook taught,
-       * unless it has learned how the attempt ended already, that the
-       * attempt's Mode got a page judged `ok`, without how much it shows,
-       * since no browser drew what was read. Its log line says when it was
+       * as the read the attempt returns, that the attempt's Mode got a page
+       * judged `ok`, without how much it shows, since no browser drew what
+       * was read. Its log line says when it was
        * returned, from when its document began to be read.
        */
       const servedComplete = Effect.fn("Fetcher.servedComplete")(function*(read: CompleteRead) {
         yield* read.kept
-        yield* learnOnce(Exit.succeed<Learned>({ verdict: "ok", pdf: false }))
+        yield* learning.picked(Exit.succeed<Learned>({ verdict: "ok", pdf: false }))
         yield* Effect.annotateCurrentSpan({ "fetch.status": read.status, "fetch.verdict": "ok" })
         yield* logRecord("The attempt returns the complete read of the page's main document", {
           returnedAfterMs: Math.round((yield* Monotonic.now) - read.startedAt)
@@ -6804,13 +6857,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
         notGot
       )
       // A complete read decided after the navigation's answer races the
-      // browser's whole read of the page (`firstRead`). A browser read it stops
-      // learns nothing.
+      // browser's whole read of the page (`firstRead`). The Playbook learns the
+      // read returned: the browser's end, kept as it came, once the race has
+      // given the browser's read, as it ended, failed or not.
       const raced = loaded.completeRead === undefined
         ? yield* attempted
-        : yield* Effect.map(
-          firstRead(attempted, loaded.completeRead),
-          (first) => first._tag === "Browser" ? first.read : first
+        : yield* learning.racing.pipe(
+          Effect.andThen(firstRead(attempted, loaded.completeRead)),
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) && exit.value._tag === "Complete" ? Effect.void : learning.picked()
+          ),
+          Effect.map((first) => first._tag === "Browser" ? first.read : first)
         )
       if (raced._tag === "Complete") {
         yield* stopLoadingNow(loaded.page)
