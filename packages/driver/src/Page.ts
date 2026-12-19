@@ -3208,9 +3208,6 @@ const streamBuffers = { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 
 // it ends, so that the browser keeps no body for a page no one reads.
 const noBuffers = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
 
-// The clock's monotonic time, in milliseconds, which `StreamedDocument`'s `endedAt` gives.
-const monotonicNowMs = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
-
 const streamEvents = [
   "Network.requestWillBeSent",
   "Network.responseReceived",
@@ -3353,17 +3350,30 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
   yield* Scope.addFinalizer(reading, Effect.sync(() => loading.clear()))
   // The URL of the document the page last asked for, for a crash.
   let lastUrl = "about:blank"
+  // When each request's load ended, as the connection read the event, by
+  // its id, not when the documents' reader got to it, which may be waiting
+  // on the browser's answer to a stream it asked for.
+  const clock = yield* Clock.Clock
+  const endedAt = new Map<Network.RequestId, number>()
+  yield* Scope.addFinalizer(reading, Effect.sync(() => endedAt.clear()))
   // As the connection reads them, apart from the documents' reader, which
   // can wait on a command that a crashed renderer never answers, from
   // before the buffers are set, which it may not answer either.
   yield* Scope.provide(
-    page.observe(["Network.requestWillBeSent", "Inspector.targetCrashed"], (event) => {
-      if (event.method === "Inspector.targetCrashed") {
-        Deferred.doneUnsafe(first, Exit.fail(new PageCrashed({ url: lastUrl })))
-      } else if (event.params.type === "Document" && event.params.frameId === page.targetId) {
-        lastUrl = event.params.request.url
+    page.observe(
+      ["Network.requestWillBeSent", "Network.loadingFinished", "Network.loadingFailed", "Inspector.targetCrashed"],
+      (event) => {
+        if (event.method === "Inspector.targetCrashed") {
+          Deferred.doneUnsafe(first, Exit.fail(new PageCrashed({ url: lastUrl })))
+        } else if (event.method === "Network.requestWillBeSent") {
+          if (event.params.type === "Document" && event.params.frameId === page.targetId) {
+            lastUrl = event.params.request.url
+          }
+        } else {
+          endedAt.set(event.params.requestId, Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
+        }
       }
-    }),
+    ),
     reading
   )
   const set = yield* page.send("Network.enable", streamBuffers).pipe(
@@ -3429,7 +3439,7 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
         if (pastBound(document)) document.chunks = []
         else if (document.streams && data !== undefined) keep(document, Buffer.from(data, "base64"))
       } else if (event.method === "Network.loadingFailed") {
-        const ended = yield* monotonicNowMs
+        const ended = endedAt.get(requestId) ?? Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n)
         yield* Deferred.succeed(first, {
           _tag: "Failed",
           requestId,
@@ -3439,7 +3449,7 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
           reason: event.params.errorText
         })
       } else {
-        const ended = yield* monotonicNowMs
+        const ended = endedAt.get(requestId) ?? Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n)
         const body = pastBound(document)
           ? Result.fail(new BodyTooLarge({ url, maxBodyBytes }))
           : !document.streams || document.kept === 0

@@ -4711,6 +4711,30 @@ describe("Page.streamDocument", () => {
       })
   )
 
+  it.effect("times a load's end as the browser reported it, while the stream's ask was still unanswered", () =>
+    Effect.gen(function*() {
+      const { browser, finish, page, respond } = yield* openStreamingPage({ stream: () => undefined })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      const ask = yield* browser.waitFor("Network.streamResourceContent")
+      yield* TestClock.adjust("1 second")
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      yield* drain
+      // Answered 2 s after the load ended, with all of the body, which the browser held.
+      yield* TestClock.adjust("2 seconds")
+      yield* browser.reply({ id: ask.id, result: { bufferedData: base64Of("<p>All</p>") }, sessionId: "S1" })
+      const document = yield* Fiber.join(first)
+      assert.deepStrictEqual([...streamedOf(document), document.endedAt], [
+        "Loaded",
+        "https://a.test/",
+        200,
+        "Served",
+        "<p>All</p>",
+        1_000
+      ])
+    }))
+
   it.effect(
     "gives the document's request id, its loader's, and when its load ended, before the body read at the end",
     () =>
