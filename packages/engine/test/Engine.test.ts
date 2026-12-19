@@ -377,6 +377,12 @@ describe("cachePartition", () => {
     assert.strictEqual(pinned({ "example.com": "headless", "example.net": "headed" }), base)
   })
 
+  it("parts the results of auto taking complete reads at a body's end, and keeps the key without it", () => {
+    const base = Engine.cachePartition(options())
+    assert.notStrictEqual(Engine.cachePartition(options({ completeReadsInAuto: true })), base)
+    assert.strictEqual(Engine.cachePartition(options({ completeReadsInAuto: false })), base)
+  })
+
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {
     const base = Engine.cachePartition(options())
     assert.strictEqual(Engine.cachePartition(options({ allow: ["wiki.internal", "10.0.0.0/8"] })), base)

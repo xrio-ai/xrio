@@ -63,6 +63,7 @@ import {
   closeInOrder,
   closeKeptAttempt,
   closeOnce,
+  decidedUnlessAbandoned,
   type DiagnosisFailure,
   diagnosticError,
   diagnosticRetryVerdictOf,
@@ -70,6 +71,7 @@ import {
   failedOnItsExit,
   failedOrRefused,
   FileToDownload,
+  firstRead,
   heldOrLost,
   heldOrNoTurn,
   InvalidMaxBodyBytes,
@@ -77,8 +79,10 @@ import {
   judgingTime,
   keptForAnswerMs,
   lateRecordingMs,
+  learnedOnce,
   madeBy,
   make,
+  makeContentTurn,
   makeRecordings,
   mebibyte,
   NoAnswer,
@@ -100,6 +104,7 @@ import {
   screenshotRefused,
   screenshotTooLong,
   settlesFirst,
+  stillShown,
   TextTooLong,
   unreadRefusal,
   verdictOf,
@@ -3440,4 +3445,327 @@ describe("pauseCreditedTo", () => {
       ["L1", undefined, undefined, undefined]
     )
   })
+})
+
+/** A complete read's wait, given by `decided`, and whether it was abandoned. */
+const waitOf = <A>(decided: Effect.Effect<A | undefined>) => {
+  let abandoned = false
+  return {
+    wait: {
+      decided,
+      abandon: Effect.sync(() => {
+        abandoned = true
+      })
+    },
+    abandoned: () => abandoned
+  }
+}
+
+describe("firstRead", () => {
+  it.effect("gives the browser's read when it ends first, and abandons the complete read still being decided", () =>
+    Effect.gen(function*() {
+      const browserEnds = yield* Deferred.make<string>()
+      const decision = yield* Deferred.make<string | undefined>()
+      const { abandoned, wait } = waitOf(Deferred.await(decision))
+      const first = yield* Effect.forkChild(firstRead(Deferred.await(browserEnds), wait))
+      yield* Deferred.succeed(browserEnds, "browser")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Browser", read: "browser" })
+      assert.isTrue(abandoned())
+      // The decision is left to end by itself, its wait alone stopped.
+      assert.isFalse(yield* Deferred.isDone(decision))
+    }))
+
+  it.effect("gives a complete read decided first, and stops the browser's read", () =>
+    Effect.gen(function*() {
+      let stopped = false
+      const browserRead = Effect.never.pipe(Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          stopped = true
+        })
+      ))
+      const decision = yield* Deferred.make<string | undefined>()
+      const { abandoned, wait } = waitOf(Deferred.await(decision))
+      const first = yield* Effect.forkChild(firstRead(browserRead, wait))
+      yield* Deferred.succeed(decision, "complete")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Complete", read: "complete" })
+      assert.deepStrictEqual([stopped, abandoned()], [true, false])
+    }))
+
+  it.effect("waits for the browser's read when the decision gives no complete read, and when the browser fails", () =>
+    Effect.gen(function*() {
+      const browserEnds = yield* Deferred.make<string, CdpTargetGone>()
+      const none = waitOf(Effect.succeed(undefined))
+      const first = yield* Effect.forkChild(firstRead(Deferred.await(browserEnds), none.wait))
+      yield* Deferred.succeed(browserEnds, "browser")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Browser", read: "browser" })
+      assert.isTrue(none.abandoned())
+      const failing = waitOf(Effect.never)
+      const failed = yield* Effect.exit(
+        firstRead(Effect.fail(new CdpTargetGone({ method: "Page.navigate" })), failing.wait)
+      )
+      assert.isTrue(Exit.isFailure(failed))
+      assert.isTrue(failing.abandoned())
+    }))
+})
+
+/** Whether the page still shows the document `L1` when its snapshot reads `seen` (`stillShown`). */
+const shownAsL1 = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
+  stillShown(() => Effect.succeed(seen), "L1")
+
+describe("stillShown", () => {
+  it.effect("says the page still shows a document only at its loader, with no navigation under way", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual(
+        [
+          yield* shownAsL1({ loaderId: "L1", navigating: false }),
+          // On its way to another document, as a script that replaces the page takes it.
+          yield* shownAsL1({ loaderId: "L1", navigating: true }),
+          // Gone on to another.
+          yield* shownAsL1({ loaderId: "L2", navigating: false }),
+          yield* shownAsL1({ navigating: false })
+        ],
+        [true, false, false, false]
+      )
+      // A read that fails, as of a page that has gone.
+      assert.isFalse(yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1"))
+    }))
+
+  it.effect("says it does not when the browser holds the read, as a navigation to another document does", () =>
+    Effect.gen(function*() {
+      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1"))
+      yield* TestClock.adjust("1 second")
+      assert.isFalse(yield* Fiber.join(checked))
+    }))
+})
+
+describe("decidedUnlessAbandoned", () => {
+  it.effect("lets a decision under way end once what it waits for has come, abandoned or not", () =>
+    Effect.gen(function*() {
+      const arrival = yield* Deferred.make<string>()
+      const abandoned = yield* Deferred.make<void>()
+      const stepEnds = yield* Deferred.make<void>()
+      let cutShort = false
+      const decision = yield* Effect.forkChild(decidedUnlessAbandoned(
+        Deferred.await(arrival),
+        Deferred.await(abandoned),
+        (arrived) =>
+          Deferred.await(stepEnds).pipe(
+            Effect.as(`${arrived}, decided`),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                cutShort = true
+              })
+            )
+          )
+      ))
+      yield* Deferred.succeed(arrival, "body")
+      yield* Effect.yieldNow
+      // Abandoned while its step runs, as a Content call would.
+      yield* Deferred.succeed(abandoned, undefined)
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(stepEnds, undefined)
+      assert.strictEqual(yield* Fiber.join(decision), "body, decided")
+      assert.isFalse(cutShort)
+    }))
+
+  it.effect("gives none, and stops waiting, when abandoned before what it waits for has come", () =>
+    Effect.gen(function*() {
+      const abandoned = yield* Deferred.make<void>()
+      let decided = false
+      const decision = yield* Effect.forkChild(
+        decidedUnlessAbandoned(Effect.never, Deferred.await(abandoned), () =>
+          Effect.sync(() => {
+            decided = true
+            return "decided"
+          }))
+      )
+      yield* Deferred.succeed(abandoned, undefined)
+      assert.isUndefined(yield* Fiber.join(decision))
+      assert.isFalse(decided)
+    }))
+})
+
+/** `learnedOnce` with a `learn` that keeps each end it learns. */
+const learning = () => {
+  const learned: Array<Exit.Exit<string>> = []
+  return {
+    learned,
+    once: learnedOnce((exit: Exit.Exit<string>) =>
+      Effect.sync(() => {
+        learned.push(exit)
+      })
+    )
+  }
+}
+
+describe("learnedOnce", () => {
+  it.effect("learns the first end given, once, an end that is interruption alone telling nothing", () =>
+    Effect.gen(function*() {
+      const { learned, once } = learning()
+      yield* once.learn(Exit.interrupt(1))
+      yield* once.learn(Exit.succeed("browser"))
+      yield* once.learn(Exit.succeed("again"))
+      assert.deepStrictEqual(learned, [Exit.succeed("browser")])
+    }))
+
+  it.effect("keeps an end given while the reads race, and learns the read the race picked", () =>
+    Effect.gen(function*() {
+      // The browser's read ends while the race is open, and the race then gives the complete read.
+      const served = learning()
+      yield* served.once.racing
+      yield* served.once.learn(Exit.succeed("browser"))
+      assert.deepStrictEqual(served.learned, [])
+      yield* served.once.picked(Exit.succeed("complete"))
+      assert.deepStrictEqual(served.learned, [Exit.succeed("complete")])
+      // The race gives the browser's read, whose end was kept.
+      const browser = learning()
+      yield* browser.once.racing
+      yield* browser.once.learn(Exit.succeed("browser"))
+      yield* browser.once.picked()
+      assert.deepStrictEqual(browser.learned, [Exit.succeed("browser")])
+    }))
+
+  it.effect("learns any end given once the caller's input has begun as the page's end before it, an interruption too", () =>
+    Effect.gen(function*() {
+      const learned: Array<Exit.Exit<string>> = []
+      let beforeInput: string | undefined
+      const once = learnedOnce(
+        (exit: Exit.Exit<string>) =>
+          Effect.sync(() => {
+            learned.push(exit)
+          }),
+        () => beforeInput
+      )
+      beforeInput = "ok before input"
+      // The attempt stopped after its actions began, as a cancelled Fetch is.
+      yield* once.learn(Exit.interrupt(1))
+      assert.deepStrictEqual(learned, [Exit.succeed("ok before input")])
+    }))
+})
+
+/** A page long enough that a Content pool reads it in a worker. */
+const workerPage = {
+  html: `<html><head><title>Rivers</title></head><body><article>${
+    `<p>${"The river ran under old stone bridges. ".repeat(40)}</p>`.repeat(40)
+  }</article></body></html>`,
+  url: "https://example.com/rivers"
+}
+
+/** The message Content logs when a read cut short ends its worker. */
+const workerEnded = "A page's reading was cut short, so its worker is ended and starts again"
+
+/** Runs `test` on a Content pool of one worker, with the messages logged meanwhile. */
+const onOneWorker = <A, E>(
+  test: (logged: ReadonlyArray<unknown>) => Effect.Effect<A, E, Content.Content | Scope.Scope>
+) => {
+  const logged: Array<unknown> = []
+  const logger = Logger.make((options) => {
+    logged.push(options.message)
+  })
+  return test(logged).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.merge(Content.layerWorkers({ size: 1, smallPage: 0 }), Logger.layer([logger])))
+  )
+}
+
+describe("makeContentTurn", () => {
+  it.live(
+    "serves a complete read once the browser's Content call under way has ended, and stops the browser's read outside it",
+    () =>
+      onOneWorker((logged) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const turn = yield* makeContentTurn()
+          const checked = yield* Deferred.make<void>()
+          const browserCalling = yield* Deferred.make<void>()
+          let browserCallEnded = false
+          // The complete read's check, a Content call; then it is served, the page found still shown once the
+          // browser's read is in its next Content call.
+          const decision = Effect.gen(function*() {
+            yield* turn.step(() => true, Effect.scoped(content.inspect(workerPage, { mode: "http" })))
+            yield* Deferred.succeed(checked, undefined)
+            const whether = yield* turn.serve(() => true, Effect.as(Deferred.await(browserCalling), true))
+            return whether === "served" ? "complete" : undefined
+          })
+          // The browser's read, which goes on after its Content call, as a page still settling does.
+          const browserRead = Effect.gen(function*() {
+            yield* Deferred.await(checked)
+            yield* turn.browser(Effect.scoped(Effect.gen(function*() {
+              yield* Deferred.succeed(browserCalling, undefined)
+              yield* content.inspect(workerPage, { mode: "headless" })
+              browserCallEnded = true
+            })))
+            return yield* Effect.never
+          })
+          const first = yield* firstRead(browserRead, { decided: Effect.orDie(decision), abandon: Effect.void })
+          assert.deepStrictEqual(first, { _tag: "Complete", read: "complete" })
+          assert.isTrue(browserCallEnded)
+          // The worker, never cut short, reads on.
+          assert.notInclude(logged, workerEnded)
+          yield* Effect.scoped(content.inspect(workerPage, { mode: "headless" }))
+        })
+      ),
+    60_000
+  )
+
+  it.live("asks whether the page still shows its document outside the turn, the browser's calls going on meanwhile", () =>
+    Effect.gen(function*() {
+      const turn = yield* makeContentTurn()
+      const pageShown = yield* Deferred.make<boolean>()
+      const serving = yield* Effect.forkChild(turn.serve(() => true, Deferred.await(pageShown)), {
+        startImmediately: true
+      })
+      const call = yield* turn.browser(Effect.succeed("read")).pipe(Effect.timeoutOption("1 second"))
+      assert.deepStrictEqual(call, Option.some("read"))
+      yield* Deferred.succeed(pageShown, true)
+      assert.strictEqual(yield* Fiber.join(serving), "served")
+      // Not served when the page has gone on, nor once the read is no longer wanted.
+      const other = yield* makeContentTurn()
+      assert.deepStrictEqual(
+        [yield* other.serve(() => true, Effect.succeed(false)), yield* other.serve(() => false, Effect.succeed(true))],
+        ["replaced", "abandoned"]
+      )
+    }))
+
+  it.live(
+    "takes no step of a complete read abandoned, as the browser's read is returned, while the step waits for its turn",
+    () =>
+      onOneWorker((logged) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const turn = yield* makeContentTurn()
+          const browserCalling = yield* Deferred.make<void>()
+          const browserCallEnds = yield* Deferred.make<void>()
+          let abandoned = false
+          let stepBegan = false
+          // The browser's read is in a Content call as the complete read asks for its next step.
+          const browserCall = yield* Effect.forkChild(turn.browser(Effect.scoped(Effect.gen(function*() {
+            yield* Deferred.succeed(browserCalling, undefined)
+            yield* content.inspect(workerPage, { mode: "headless" })
+            yield* Deferred.await(browserCallEnds)
+          }))))
+          yield* Deferred.await(browserCalling)
+          const step = yield* Effect.forkChild(
+            turn.step(
+              () => !abandoned,
+              Effect.scoped(Effect.andThen(
+                Effect.sync(() => {
+                  stepBegan = true
+                }),
+                content.inspect(workerPage, { mode: "http" })
+              ))
+            ),
+            { startImmediately: true }
+          )
+          // The browser's read is returned, which abandons the complete read, while its step waits for its turn.
+          abandoned = true
+          yield* Deferred.succeed(browserCallEnds, undefined)
+          yield* Fiber.join(browserCall)
+          assert.isTrue(Option.isNone(yield* Fiber.join(step)))
+          assert.isFalse(stepBegan)
+          assert.notInclude(logged, workerEnded)
+        })
+      ),
+    60_000
+  )
 })

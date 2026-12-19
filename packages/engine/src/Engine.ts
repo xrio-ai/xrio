@@ -362,6 +362,23 @@ export interface EngineOptions {
    */
   readonly maxBodyMiB?: number
   /**
+   * Whether a Fetch in `auto` may return its page as soon as the body of the
+   * page's main document has arrived, in its `headless` attempt, read as
+   * `http` Mode reads a body. The read is returned when it is judged `ok`
+   * and passes Content's completeness check of the served document: enough
+   * of the title's words and of text, no text left for scripts to fill, a
+   * main content that is no sliver of what the page draws, and no listing
+   * that says it has more to load. Its Markdown and text, when asked for,
+   * then end with the drawn text its main content left out, under a heading
+   * of their own, its other Formats are as `http` Mode makes them, and its
+   * `meta.mode` is `http`. The check reads only the served markup, so a page
+   * that passes it can still differ from what its scripts would show. Any
+   * other page is read by the browser in the same navigation, as without
+   * this, and so is a request with a wait condition, actions, a Screenshot
+   * or `fullPage`, and an attempt in `headed`. Off unless given.
+   */
+  readonly completeReadsInAuto?: boolean
+  /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
    */
@@ -663,7 +680,11 @@ export const layer = (
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
   const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
-    Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
+    Fetcher.layer({
+      rates,
+      maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
+      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto })
+    }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),

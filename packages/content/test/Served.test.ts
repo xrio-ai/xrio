@@ -76,6 +76,24 @@ describe("readServed", () => {
     }
   })
 
+  it("reads a body a browser decoded as its text, its media type told by that text's bytes", () => {
+    // Japanese for "Rivers of Europe", which Shift_JIS encodes otherwise than UTF-8.
+    const title = "\u30e8\u30fc\u30ed\u30c3\u30d1\u306e\u5ddd"
+    const html =
+      `<html><head><meta charset="shift_jis"><title>${title}</title></head><body><p>${title}</p></body></html>`
+    const decoded = (headers: ReadonlyArray<{ readonly name: string; readonly value: string }>) =>
+      readServed({ body: new TextEncoder().encode(html), headers, text: html })
+    // Whatever charset its headers and its markup declare; and, sent with no type, sniffed as HTML.
+    for (const headers of [[{ name: "Content-Type", value: "text/html; charset=Shift_JIS" }], []]) {
+      const read = decoded(headers)
+      assert.deepStrictEqual(read._tag === "Page" ? [read.mediaType, read.text, read.html] : [read._tag], [
+        "text/html",
+        html,
+        html
+      ])
+    }
+  })
+
   it("makes no document of text whose document would be longer than the HTML Content parses, counted unmade", () => {
     // `&` is five characters in the document: 6,710,876 of them, its tags
     // and two letters come to the bound exactly, and a third letter passes it.
