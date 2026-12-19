@@ -463,10 +463,16 @@ export class Searcher extends Context.Service<Searcher, {
    * when the next's first page is read without a browser, by the Engine's
    * own client, and the first's page for the query holds nothing a page read
    * so lacks: once the first has gone past its own page read so, or after
-   * `nextBackendAfterMs` without its answer. Whichever backend first answers
-   * with results gives the Search's answer, and the other's try is stopped;
-   * the next goes on to a page in a Session or one a browser builds only
-   * once the first has ended as above, and when the first ends otherwise
+   * `nextBackendAfterMs` without its answer; and in full, whatever the
+   * query, once `nextBackendInFullShare` of its time has passed without the
+   * first's answer. Whichever backend first answers with results gives the
+   * Search's answer, and the other's try is stopped; but the next's answer
+   * comes before the first's end only with as many results as the Search
+   * wants, until the next is asked in full, and the first's answer from a
+   * page a browser built, while the next is asked, only when it is about the
+   * query. The next goes on to a page in a Session or one a browser builds
+   * only once the first has ended as above, or once it is asked in full, and
+   * when the first ends otherwise
    * without results, but for an error of the Engine's own, which ends the
    * Search at once, the next's page read without a browser, once asked,
    * still answers the Search if it holds results. Its `meta.backend` names
@@ -482,7 +488,7 @@ export class Searcher extends Context.Service<Searcher, {
    * before the first answered, the first's request for its page read
    * without a browser having gone out to its site, Searches that name none
    * start on the next backend for `firstBackendHeldForMs`, but for a query
-   * whose page on the first holds a part only a browser's page holds, and
+   * whose first page either backend reads only in a browser, and
    * one the next backend ends with any error
    * but the Engine's own, or answers with no results, with time left, is
    * searched once more on the first; when the first then fails, but for an
