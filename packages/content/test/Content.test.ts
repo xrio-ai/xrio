@@ -1188,14 +1188,72 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
-  it.effect("gives the whole page, as tooLittle, when a short article's reviews are far longer, in a panel a button marks collapsed, read without running its page's scripts", () =>
+  it.effect("gives the whole page, as tooLittle, when a short article's reviews are far longer, in a panel a button marks collapsed, inside the main region or under titles, read without running its page's scripts", () =>
+    Effect.gen(function*() {
+      for (const where of ["main", "titles"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleBesideCollapsedReviews(where), ["markdown", "text"], { mode: "http" })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], where)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "Review 30", `${where} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a long hidden menu inside its main region or at its end, whatever the menu's class names", () =>
+    Effect.gen(function*() {
+      const menus = [
+        ["main", `<nav class="footer-nav" hidden>`, "</nav>"],
+        ["article", `<nav class="article-footer-nav" hidden>`, "</nav>"],
+        ["main", `<div role="navigation" class="footer-links" hidden>`, "</div>"],
+        ["article", `<div hidden><nav id="page-footer">`, "</nav></div>"]
+      ] as const
+      for (const [where, open, close] of menus) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleWithHiddenMenuInside(where, open, close), ["markdown", "text"], { mode: "http" })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], `${where} ${open}`)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${where} ${open} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal guide number", `${where} ${open} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a hidden select box of many options", () =>
+    Effect.gen(function*() {
+      const boxes = [
+        [`<form hidden><label>Country <select name="country">`, "</select></label></form>"],
+        [`<select name="country" style="display: none">`, "</select>"],
+        [`<div hidden><select name="country"><optgroup label="Coast">`, "</optgroup></select></div>"],
+        [`<div hidden><input list="regions"><datalist id="regions">`, "</datalist></div>"]
+      ] as const
+      for (const [open, close] of boxes) {
+        const rendered = yield* mainContentOutcomes(
+          render(
+            Pages.articleWith("Field notes", "").replace("<nav>", `${open}${Pages.regionOptions}${close}\n<nav>`),
+            ["markdown", "text"],
+            { mode: "http" }
+          )
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], open)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${open} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal region number", `${open} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a collapsed menu whose every link has a line of description", () =>
     Effect.gen(function*() {
       const rendered = yield* mainContentOutcomes(
-        render(Pages.shortArticleBesideCollapsedReviews, ["markdown", "text"], { mode: "http" })
+        render(Pages.shortArticleBesideCollapsedDescribedMenu, ["markdown", "text"], { mode: "http" })
       )
-      assert.deepStrictEqual(rendered.outcomes, ["tooLittle"])
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
       for (const format of ["markdown", "text"] as const) {
-        assert.include(rendered.value[format], "Review 30", format)
+        assert.include(rendered.value[format], "The tide came in slowly", format)
+        assert.notInclude(rendered.value[format], "Topic 24", format)
       }
     }))
 

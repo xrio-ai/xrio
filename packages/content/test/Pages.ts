@@ -280,25 +280,75 @@ export const shortArticleAboveFooterWithCard = articleWith("Field notes", "").re
 <div hidden>${guide.join(" ")}</div></div></body>`
 )
 
-const reviews = Array.from(
-  { length: 30 },
+/**
+ * A short article whose long menu of links, kept hidden, sits inside its
+ * own sections: after the article inside the page's `<main>`, or at the
+ * article's end, `open` and `close` being the menu's tags.
+ */
+export const shortArticleWithHiddenMenuInside = (where: "main" | "article", open: string, close: string) => {
+  const menu = `${open}${guide.join(" ")}${close}`
+  const page = articleWith("Field notes", "")
+  return where === "article"
+    ? page.replace("</article>", `${menu}</article>`)
+    : page.replace("<article>", "<main><article>").replace("</article>", `</article>${menu}</main>`)
+}
+
+/**
+ * The options of a select box of regions, as a form for an address or a
+ * shipping estimate lists its countries.
+ */
+export const regionOptions = Array.from(
+  { length: 150 },
+  (_, index) => `<option value="region-${index}">Coastal region number ${index + 1}</option>`
+).join("")
+
+const menuEntries = Array.from(
+  { length: 24 },
   (_, index) =>
-    `<p>Review ${
+    `<li><a href="/topics/${index}">Topic ${
       index + 1
-    }: the tote held up through a whole summer of beach trips, and its canvas still looks new.</p>`
+    }</a><p>Guides, maps and tide tables for walkers and sailors on this stretch of coast.</p></li>`
 )
+
+/**
+ * A short article beside a menu a button marks collapsed,
+ * `aria-expanded="false"`, kept hidden until it is opened: each of its links
+ * has a line of description, so that most of its text is no link's.
+ */
+export const shortArticleBesideCollapsedDescribedMenu = articleWith("Field notes", "").replace(
+  "<nav>",
+  `<button aria-controls="site-menu" aria-expanded="false">Menu</button><div id="site-menu" hidden><ul>${
+    menuEntries.join("")
+  }</ul></div>\n<nav>`
+)
+
+const reviews = (titled: boolean) =>
+  Array.from(
+    { length: 30 },
+    (_, index) =>
+      `${titled ? `<h3>Held up all summer</h3>` : ""}<p>Review ${
+        index + 1
+      }: the tote held up through a whole summer of beach trips, and its canvas still looks new.</p>`
+  )
 
 /**
  * A short article followed by its readers' reviews in a panel that a button
  * marks collapsed, `aria-expanded="false"`, kept hidden until it is opened,
- * as an accordion keeps a product's reviews.
+ * as an accordion keeps a product's reviews: inside the page's `<main>`
+ * with the article, `where` "main", or each review under a title of its own,
+ * `where` "titles", as a store's page has one or the other.
  */
-export const shortArticleBesideCollapsedReviews = articleWith("Field notes", "").replace(
-  "</article>",
-  `</article><button aria-controls="reviews" aria-expanded="false">Reviews</button><div id="reviews" hidden>${
-    reviews.join("")
-  }</div>`
-)
+export const shortArticleBesideCollapsedReviews = (where: "main" | "titles") => {
+  const page = articleWith("Field notes", "").replace(
+    "</article>",
+    `</article><button aria-controls="reviews" aria-expanded="false">Reviews</button><div id="reviews" hidden>${
+      reviews(where === "titles").join("")
+    }</div>`
+  )
+  return where === "main"
+    ? page.replace("<article>", "<main><article>").replace("</div></body>", "</div></main></body>")
+    : page
+}
 
 const partners = Array.from(
   { length: 60 },

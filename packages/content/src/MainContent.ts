@@ -265,19 +265,53 @@ const isMostlyLinkText = (element: Element): boolean => {
     collapseWhiteSpace(element.textContent ?? "").length
 }
 
+const headingTags: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
+const headingRoles: ReadonlySet<string> = new Set(["heading"])
+
+/** Whether an element holds a heading, `<h1>` to `<h6>` or one with the `heading` role. */
+const holdsHeading = (element: Element): boolean =>
+  [...element.querySelectorAll("*")].some((part) => headingTags.has(part.localName) || hasRoleIn(part, headingRoles))
+
+/**
+ * Whether an element is a panel a control says is collapsed, its id among
+ * `collapsedIds` (`collapsedIdsOf`), that holds a menu rather than the
+ * page's content: mostly links (`isMostlyLinkText`), as a menu's text is,
+ * whatever else it holds; or, outside the main region (`isMainRegion`),
+ * holding no heading (`holdsHeading`), as a menu whose links each have a
+ * line of description does. A page's content that it keeps collapsed, as a
+ * product's description or its reviews in an accordion, sits in the main
+ * region the page marks, or has headings of its own.
+ */
+const isCollapsedMenu = (element: Element, collapsedIds: ReadonlySet<string>): boolean =>
+  element.id !== "" && collapsedIds.has(element.id) &&
+  (isMostlyLinkText(element) || (!hasAncestor(element, isMainRegion) && !holdsHeading(element)))
+
+// The roles of a page's menus, which a `<nav>` has as well.
+const navigationRoles: ReadonlySet<string> = new Set(["navigation"])
+
+/** Whether an element is a `<nav>`, or one with the `navigation` role. */
+const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
+
+// The form controls whose text is a list of choices or a control's label,
+// as a select box's options and a button's, rather than the page's content.
+const controlTags: ReadonlySet<string> = new Set(["select", "option", "optgroup", "datalist", "button"])
+
 /**
  * Whether an element is one whose hidden parts a page keeps for a reader to
- * open rather than for its scripts to show its content: the page's own
- * footer (`isHeldPageFooter`), or any other part of its frame (`isFrame`); a
- * dialog (`isDialog`); a menu or a list of choices (`menuRoles`); or a menu
- * with neither tag nor role, mostly links (`isMostlyLinkText`), whose id is
- * among `collapsedIds` (`collapsedIdsOf`). A collapsed panel of other text,
- * as a product's description or its reviews in an accordion, is the page's
- * content, which its scripts often open as they run.
+ * open rather than for its scripts to show its content: a menu
+ * (`isNavigation`), whatever its class or id names and wherever it sits,
+ * since a menu at the end of an article, named for the footer it sits in,
+ * is still a menu; the page's own footer (`isHeldPageFooter`), or any other
+ * part of its frame (`isFrame`); a dialog (`isDialog`); a menu or a list of
+ * choices (`menuRoles`); a form control (`controlTags`); or a collapsed menu
+ * with neither tag nor role (`isCollapsedMenu`). A collapsed panel of other
+ * text, as a product's description or its reviews in an accordion, is the
+ * page's content, which its scripts often open as they run.
  */
 const keepsForReader = (element: Element, collapsedIds: ReadonlySet<string>): boolean =>
-  (isFooterByName(element) ? isHeldPageFooter(element) : isFrame(element)) || isDialog(element) ||
-  hasRoleIn(element, menuRoles) || (element.id !== "" && collapsedIds.has(element.id) && isMostlyLinkText(element))
+  isNavigation(element) || (isFooterByName(element) ? isHeldPageFooter(element) : isFrame(element)) ||
+  isDialog(element) || hasRoleIn(element, menuRoles) || controlTags.has(element.localName) ||
+  isCollapsedMenu(element, collapsedIds)
 
 /**
  * How long the text under `root` is that a reader sees, as
