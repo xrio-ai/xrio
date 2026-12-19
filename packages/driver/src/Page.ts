@@ -515,7 +515,8 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
       : options.dialogs.add(sessionId)
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
-    // Response bodies are never read through the Network domain, so the browser keeps none in memory.
+    // Response bodies are read through the Network domain only once `streamDocument` sets its buffers, so until then
+    // the browser keeps none in memory.
     yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
     yield* page.send("Inspector.enable")
     // Added after the close, so that it runs before it.
@@ -3145,7 +3146,8 @@ export type StreamedBody =
  * - `Unread`: its load finished, but the browser would not give its body,
  *   as when it no longer held it, and `error` is its refusal;
  * - `Failed`: its load failed, and `reason` is the browser's network error,
- *   such as `net::ERR_CONNECTION_REFUSED`.
+ *   such as `net::ERR_CONNECTION_REFUSED`, or it finished with no response
+ *   reported.
  */
 export type StreamedDocument =
   | {
