@@ -313,15 +313,22 @@ const sentToSignIn = (attempt: Loaded): boolean => {
 }
 
 /**
- * Whether the page is a notice the site sent its visitor to in place of the
- * page asked for, that asks it to click a button to continue there: the site
- * led the page asked for to it (`ledOnFrom`), to another place (`placeOf`),
- * and its main content is a short notice that asks so
+ * Whether the page is a notice the site served in place of the page asked
+ * for, that asks its visitor to click a button to continue: the site served
+ * it for the address asked for, before any input of the caller's
+ * (`Attempt`'s `askedFor`), and its main content is a short notice that asks
+ * so. Either it asks to click, tap or press a button it names
+ * (`PageSignals.asksToClickAButtonToContinue`), at the address asked for or
+ * any other; or the site led the page asked for to it (`ledOnFrom`), at
+ * another place (`placeOf`), and it asks so in any words
  * (`PageSignals.asksToContinue`).
  */
-const sentToContinue = (attempt: Loaded): boolean => {
+const standsInToContinue = (attempt: Loaded): boolean => {
+  const { askedFor, signals, url } = attempt
+  if (askedFor === undefined) return false
+  if (signals.asksToClickAButtonToContinue) return true
   const from = ledOnFrom(attempt)
-  return from !== undefined && placeOf(attempt.url) !== placeOf(from) && attempt.signals.asksToContinue
+  return from !== undefined && placeOf(url) !== placeOf(from) && signals.asksToContinue
 }
 
 /**
@@ -599,23 +606,42 @@ const blockOf = (attempt: Loaded): Verdict => {
  * page offers a button to press, outside its header, menus and footer and
  * outside any form with a field to type in, as a search box
  * (`PageSignals.asksToContinue`). The page's menus and footer are not read
- * for the request, however many links they hold. A page the site did not
- * lead on to another place stays the site's own, as a short product page
- * that links on with "Continue reading", or such a notice the site only
- * moves to its secure or canonical address or gives a query; so does a step
- * of a checkout the site leads on to whose content runs past 300
- * characters, however it asks to continue, a page that asks its visitor to
- * follow a link rather than press a button, and one that asks to click for
- * another end, as "To download your invoice, click the button below". A
- * challenge that asks its visitor to hold a button down in words the request
- * does not set aside, as "Long-press the button to continue", is read as
- * `blocked` by this rule when no rule above reads it, which is a block of
- * its visitor either way. Its limits: a site's own
- * short page that the site leads on to and that asks so, as an empty basket
- * that offers "Continue shopping", is read as a block too; and a notice that
- * asks in other words or another language, or whose main content shows more
- * than that, is not, nor one whose main content is not found, as on a page
- * too large to search.
+ * for the request, however many links they hold.
+ *
+ * Such a notice the site serves at the address asked for, with no redirect,
+ * or only moved to its secure or canonical address or given a query, is
+ * `blocked` too when its request also asks, in the same sentence, to click,
+ * tap or press a button it names as one, as "Click the button below to
+ * continue shopping", "To continue, press the button" or "Klicken Sie auf
+ * die Schaltfläche, um fortzufahren" (`PageSignals.asksToClickAButtonToContinue`):
+ * a site may stop a visitor so at the page's own address as well, in place of
+ * the page it serves another visitor there. A site's own short page at the
+ * address asked for that asks to continue asks for a click on a link, as an
+ * empty basket that says "Click here to continue shopping", or names where to
+ * go, as "Continue shopping": it stays the site's own, since its request
+ * names no button. A button's own label, as an empty basket's "Continue
+ * shopping", is not read for the request at all.
+ *
+ * A page the site serves at the address asked for that asks to continue in
+ * other words stays the site's own, as a short product page that links on
+ * with "Continue reading", or a notice that only names "Continue shopping";
+ * so does a page led on to after the caller's own input began, whatever it
+ * asks; a step of a checkout whose content runs past 300 characters, however
+ * it asks to continue and wherever the site leads it; a page that asks its
+ * visitor to follow a link rather than press a button; and one that asks to
+ * click for another end, as "To download your invoice, click the button
+ * below". A challenge that asks its visitor to hold a button down in words
+ * the request does not set aside, as "Long-press the button to continue", is
+ * read as `blocked` by these rules when no rule above reads it, which is a
+ * block of its visitor either way. Their limits: a site's own short page
+ * that the site leads on to another place and that asks so, as an empty
+ * basket that offers "Continue shopping", is read as a block too, and so is
+ * one at the address asked for that asks to press a button it names, as a
+ * short step of a form that says "Click the button below to continue"; and a
+ * notice that asks in other words or another language, or whose main content
+ * shows more than that, is not, nor one whose main content is not found, as
+ * on a page too large to search, nor one at the address asked for that asks
+ * without naming a button, as "Click to continue".
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no
@@ -647,7 +673,7 @@ export const judge = (attempt: Attempt): Verdict => {
   const check = botCheckSentTo(attempt)
   if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
-  if (sentToSignIn(attempt) || sentToContinue(attempt)) return "blocked"
+  if (sentToSignIn(attempt) || standsInToContinue(attempt)) return "blocked"
   if (saysOnlyThatItFailed(attempt)) return "error"
   if (attempt.signals.words === 0 && !attempt.signals.playsMedia) return "empty"
   return "ok"

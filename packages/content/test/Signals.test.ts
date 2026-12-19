@@ -50,7 +50,8 @@ describe("Content.inspect", () => {
         statesItIsForbidden: false,
         namesAnError: false,
         onlyAFrame: false,
-        asksToContinue: false
+        asksToContinue: false,
+        asksToClickAButtonToContinue: false
       })
     }))
 
@@ -737,6 +738,71 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads a short notice that asks to click a button it names to continue, and not a basket whose button names continuing or that asks for a click on a link", () =>
+    Effect.gen(function*() {
+      const namesTheButton = Pages.continueNotice(
+        "To continue, please click the \u201cContinue shopping\u201d button below.",
+        "Continue shopping"
+      )
+      for (const mode of ["headless", "http"] as const) {
+        for (const [page, about] of [[Pages.continueNoticeAlone, "alone"], [namesTheButton, "among menus"]] as const) {
+          const signals = yield* inspect(page, mode)
+          assert.isTrue(signals.asksToContinue, `${about}, ${mode}`)
+          assert.isTrue(signals.asksToClickAButtonToContinue, `${about}, ${mode}`)
+        }
+        // A basket whose button says "Continue shopping": a button's label is no text of the main content.
+        const basket = yield* inspect(Pages.emptyBasket, mode)
+        assert.isFalse(basket.asksToContinue, mode)
+        assert.isFalse(basket.asksToClickAButtonToContinue, mode)
+        // One that asks for a click on a link to continue shopping asks so, and names no button.
+        const linkingOn = yield* inspect(Pages.emptyBasketLinkingOn, mode)
+        assert.isTrue(linkingOn.asksToContinue, mode)
+        assert.isFalse(linkingOn.asksToClickAButtonToContinue, mode)
+      }
+    }))
+
+  it.effect.prop(
+    "reads a request to click a button to continue as naming the button only when its sentence names one, in common languages",
+    [
+      Schema.Literals([
+        "To continue, please click the \u201cContinue\u201d button below.",
+        "Click the button below to continue shopping.",
+        "Press the button to continue",
+        "Click the button below to proceed.",
+        "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
+        "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
+        "Cliquez sur le bouton ci-dessous pour continuer.",
+        "Para continuar, haga clic en el bot\u00f3n.",
+        "Clique no bot\u00e3o abaixo para continuar.",
+        "Fai clic sul pulsante per continuare.",
+        "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
+        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002"
+      ]),
+      Schema.Literals([
+        "Continue shopping",
+        "Click to continue.",
+        "Please tap here to continue!",
+        "Click here to continue shopping.",
+        "Klicken Sie auf \u201eWeiter\u201c.",
+        "Weiter einkaufen",
+        "Continuer mes achats",
+        "Seguir comprando",
+        "\u70b9\u51fb\u7ee7\u7eed",
+        "\u7ee7\u7eed\u8d2d\u7269",
+        "Continue shopping. Our button below is new."
+      ]),
+      Schema.Literals(["as written", "upper", "lower"])
+    ],
+    ([namingTheButton, inOtherWords, letterCase]) =>
+      Effect.gen(function*() {
+        const names = yield* inspect(Pages.continueNotice(casedAs(letterCase, namingTheButton), "OK"))
+        assert.isTrue(names.asksToClickAButtonToContinue, namingTheButton)
+        const other = yield* inspect(Pages.continueNotice(casedAs(letterCase, inOtherWords), "OK"))
+        assert.isTrue(other.asksToContinue, inOtherWords)
+        assert.isFalse(other.asksToClickAButtonToContinue, inOtherWords)
+      })
+  )
+
   it.effect("reads a request to continue where Markdown and text read the page: in a <noscript> in http Mode, past what its scripts weigh, around a hidden message, beside a button, and not folded away", () =>
     Effect.gen(function*() {
       const notice = "<h4>Click the button below to continue.</h4><form><button>OK</button></form>"
@@ -939,6 +1005,7 @@ describe("Content.inspect", () => {
         assert.isTrue(asks.asksToContinue, asking)
         const doesNotAsk = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, notAsking)}`, "OK"))
         assert.isFalse(doesNotAsk.asksToContinue, notAsking)
+        assert.isFalse(doesNotAsk.asksToClickAButtonToContinue, notAsking)
       })
   )
 

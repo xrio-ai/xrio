@@ -978,6 +978,43 @@ export const continueNotice = (notice: string, button: string) =>
   )
 
 /**
+ * A shop's notice served in place of a product page, at the product's own
+ * address: no menus, only the shop's logo, one line that asks its visitor to
+ * click the button below to continue shopping, a form of hidden fields with
+ * that button, and the shop's legal links and copyright under them.
+ */
+export const continueNoticeAlone = `<!DOCTYPE html><html><head><title>Harbor Goods</title></head><body>
+<div class="container"><div class="logo"><i class="icon-logo"></i></div>
+<div class="alert"><i class="icon-alert"></i><h4>Click the button below to continue shopping</h4></div>
+<div class="box"><form method="get" action="/continue"><input type="hidden" name="token" value="a1b2">
+<input type="hidden" name="return" value="/item/7"><span class="button"><button type="submit">Continue shopping</button>
+</span></form></div>
+<div class="legal"><a href="/conditions">Conditions of Use</a> <a href="/privacy">Privacy Policy</a></div>
+<div class="copyright">\u00a9 1996-2025, Harbor Goods, Inc. or its affiliates</div></div>
+</body></html>`
+
+/**
+ * A shop's own basket, empty, among its full menus, search box and footer,
+ * whose button says "Continue shopping" and goes to the shop's home page.
+ */
+export const emptyBasket = shopPage(
+  "Your basket - Harbor Goods",
+  `<div class="basket"><h1>Your basket is empty</h1><form action="/" method="get">` +
+    `<button>Continue shopping</button></form></div>`
+)
+
+/**
+ * A shop's own basket, empty, among its full menus, search box and footer,
+ * that asks its visitor to click a link to continue shopping, with a button
+ * to sign in for a saved basket beside it.
+ */
+export const emptyBasketLinkingOn = shopPage(
+  "Your basket - Harbor Goods",
+  `<div class="basket"><h1>Your basket is empty</h1><p>Click <a href="/">here</a> to continue shopping.</p>` +
+    `<form action="/account" method="get"><button>Sign in to see your saved basket</button></form></div>`
+)
+
+/**
  * A store's help page, short, whose answer in a `<details>`, closed unless
  * `open`, asks its visitor to click the button below to continue, with a
  * button to contact the store under it. `answer` is the markup of the

@@ -328,6 +328,42 @@ export const continuePage = shopPage(
 )
 
 /**
+ * A notice a shop serves at a product page's own address in place of the
+ * product: no menus, only its logo, one line that asks its visitor to click
+ * the button below to continue shopping, a form of hidden fields with that
+ * button, and its legal links and copyright. Written for these tests.
+ */
+export const continueNoticeAlonePage = page(
+  `<div class="logo"><i class="icon-logo"></i></div><div class="alert"><h4>Click the button below to continue ` +
+    `shopping</h4></div><form method="get" action="/continue"><input type="hidden" name="token" value="a1b2">` +
+    `<input type="hidden" name="return" value="/item/123"><button type="submit">Continue shopping</button></form>` +
+    `<div class="legal"><a href="/conditions">Conditions of Use</a> <a href="/privacy">Privacy Policy</a></div>` +
+    `<div class="copyright">\u00a9 1996-2025, The Shop, Inc. or its affiliates</div>`,
+  "<title>The Shop</title>"
+)
+
+/**
+ * A shop's own basket, empty, among its menus and footer, whose button says
+ * "Continue shopping" and goes to the shop's home page. Written for these
+ * tests.
+ */
+export const emptyBasketPage = shopPage(
+  "Your basket - The Shop",
+  `<h1>Your basket is empty</h1><form action="/" method="get"><button>Continue shopping</button></form>`
+)
+
+/**
+ * A shop's own basket, empty, among its menus and footer, that asks its
+ * visitor to click a link to continue shopping, with a button to sign in for
+ * a saved basket beside it. Written for these tests.
+ */
+export const basketLinkingOnPage = shopPage(
+  "Your basket - The Shop",
+  `<h1>Your basket is empty</h1><p>Click <a href="/">here</a> to continue shopping.</p>` +
+    `<form action="/account" method="get"><button>Sign in to see your saved basket</button></form>`
+)
+
+/**
  * A shop's order history, with a search box in its header, that asks its
  * visitor to follow a link to go on. Written for these tests.
  */

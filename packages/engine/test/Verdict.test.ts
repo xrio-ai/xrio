@@ -6,10 +6,13 @@ import { Effect, Schema } from "effect"
 import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
+  basketLinkingOnPage,
   botSuspicionPage,
   checkoutStepPage,
+  continueNoticeAlonePage,
   continuePage,
   deviceHelpPage,
+  emptyBasketPage,
   emptyCheckPage,
   failedPage,
   floorPlanPage,
@@ -67,7 +70,8 @@ const sitesOwnPage: Content.PageSignals = {
   statesItIsForbidden: false,
   namesAnError: false,
   onlyAFrame: false,
-  asksToContinue: false
+  asksToContinue: false,
+  asksToClickAButtonToContinue: false
 }
 
 const loaded = (
@@ -153,7 +157,8 @@ const AnySignals = Schema.Struct({
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
   onlyAFrame: Schema.Boolean,
-  asksToContinue: Schema.Boolean
+  asksToContinue: Schema.Boolean,
+  asksToClickAButtonToContinue: Schema.Boolean
 })
 
 // An address's fragment, if it has one.
@@ -701,11 +706,8 @@ describe("judge", () => {
       }
       // On another host too.
       assert.strictEqual(pageAt("https://checkpoint.example.net/", product, 200, notice), "blocked")
-      // Asked for itself, led to by the caller's own input, or moved only to the address asked for with a query: the
-      // site's own page.
-      assert.strictEqual(pageAt("https://shop.example/continue", "https://shop.example/continue", 200, notice), "ok")
+      // Led to by the caller's own input: the site's own page.
       assert.strictEqual(pageAt("https://shop.example/continue", undefined, 200, notice), "ok")
-      assert.strictEqual(pageAt(`${product}?ref=continue`, product, 200, notice), "ok")
       // A short product page that links on to read more, at the address asked for.
       const productPage = yield* signalsOf(shortProductPage)
       assert.isFalse(productPage.asksToContinue)
@@ -723,8 +725,37 @@ describe("judge", () => {
       )
     }).pipe(Effect.provide(Content.layer)))
 
+  it.effect("calls a short notice that asks to click a button it names to continue blocked at the address asked for too, and a basket that asks without naming one the site's own there", () =>
+    Effect.gen(function*() {
+      const notice = yield* signalsOf(continueNoticeAlonePage)
+      assert.isTrue(notice.asksToClickAButtonToContinue)
+      const product = "https://shop.example/item/123"
+      // Served at the product's own address, or only moved to its canonical address or given a query.
+      for (const status of [200, 403]) {
+        assert.strictEqual(pageAt(product, product, status, notice), "blocked", String(status))
+      }
+      assert.strictEqual(pageAt("https://www.shop.example/item/123/", product, 200, notice), "blocked")
+      assert.strictEqual(pageAt(`${product}?ref=continue`, product, 200, notice), "blocked")
+      // The one that names its button among the shop's menus too.
+      assert.strictEqual(pageAt(product, product, 200, yield* signalsOf(continuePage)), "blocked")
+      // Led to by the caller's own input: the site's own page.
+      assert.strictEqual(pageAt(product, undefined, 200, notice), "ok")
+      // A basket whose button says "Continue shopping", whose label is no text of its main content: the site's own.
+      const basket = "https://shop.example/basket"
+      const withButton = yield* signalsOf(emptyBasketPage)
+      assert.isFalse(withButton.asksToContinue)
+      assert.strictEqual(pageAt(basket, basket, 200, withButton), "ok")
+      // One that asks for a click on a link to continue shopping names no button: the site's own page asked for,
+      // and still a block when the site leads the page asked for to it.
+      const linkingOn = yield* signalsOf(basketLinkingOnPage)
+      assert.isTrue(linkingOn.asksToContinue)
+      assert.isFalse(linkingOn.asksToClickAButtonToContinue)
+      assert.strictEqual(pageAt(basket, basket, 200, linkingOn), "ok")
+      assert.strictEqual(pageAt(basket, product, 200, linkingOn), "blocked")
+    }).pipe(Effect.provide(Content.layer)))
+
   it.prop(
-    "never reads a sign-in page, or one that asks to click a button to continue, as one the site sent its visitor to when only the scheme, a default port, `www.`, a trailing slash, the query or the fragment changed",
+    "never reads a sign-in page, or one that asks to continue without naming a button, as one the site sent its visitor to when only the scheme, a default port, `www.`, a trailing slash, the query or the fragment changed",
     [Schema.Literals(["", "a", "company/acme", "accounts/sign-in"]), AnyWriting, AnyWriting],
     ([path, from, to]) => {
       const written = ({ fragment, port, query, scheme, slash, www }: typeof AnyWriting.Type) =>

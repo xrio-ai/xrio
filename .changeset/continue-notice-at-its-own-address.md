@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+A short notice that asks the visitor to click a button it names to continue, such as "Click the button below to continue shopping", is now judged `blocked` when the site serves it at the address asked for too, with no redirect, so that the Retry Rules try a new Session, where it used to be returned as the page asked for. Xrio does not click the button. The notice is read as before: its main content shows fewer than 300 characters and asks to continue, in English or a common translation, the page offers such a button, and here its request also asks, in the same sentence, to click, tap or press a button it names as one, as "To continue, press the button" or "Klicken Sie auf die Schaltfläche, um fortzufahren" do. A site's own short page at the address asked for that asks to continue without naming a button stays the page asked for, such as an empty basket that says "Click here to continue shopping" over a link, or a "Continue shopping" button, as does any page reached once the request's actions began.
