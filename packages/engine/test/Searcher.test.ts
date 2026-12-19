@@ -3122,19 +3122,27 @@ type SiteAnswer = (path: string) => {
   readonly status: number
   readonly body: string
   readonly headers?: Readonly<Record<string, string>>
+  /** How long the site waits before it answers, so that a test can order two requests asked at once. */
+  readonly afterMs?: number
 }
 
 /** A site over HTTP/2 at 127.0.0.1, by the name `name`, that answers each request as `answer` says, gzipped. */
 const answeringSite = (answer: SiteAnswer, name?: string) =>
   makeHttp2Site((stream, asked) => {
-    const { body, headers = {}, status } = answer(asked.path)
-    // A status of 0 stands for no answer: the stream is reset.
-    if (status === 0) {
-      stream.close(constants.NGHTTP2_INTERNAL_ERROR)
-      return
+    const { afterMs, body, headers = {}, status } = answer(asked.path)
+    const reply = () => {
+      // A request the client stopped while the site waited has no stream left to answer.
+      if (stream.closed) return
+      // A status of 0 stands for no answer: the stream is reset.
+      if (status === 0) {
+        stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+        return
+      }
+      stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html", ...headers })
+      stream.end(gzipSync(body))
     }
-    stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html", ...headers })
-    stream.end(gzipSync(body))
+    if (afterMs === undefined) reply()
+    else setTimeout(reply, afterMs)
   }, name)
 
 /**
@@ -4112,15 +4120,15 @@ describe("DuckDuckGo's first page read without a browser", () => {
         { query: "night trains", page: 0 },
         yield* exitIn(undefined)
       )
-      // The next backend's page without a browser, in its markup; the first backend's site refuses every page, its own
-      // read without a browser among them.
+      // The next backend's page without a browser, in its markup, 100 ms in; the first backend's site refuses every
+      // page at once, its own read without a browser among them.
       const pageWithoutBrowser = {
         bing: bingPage({ results: aboutTrains(10) }),
         duckduckgo: formPage(aboutTrains(10)).body
       }
       const site = yield* directSite((path) =>
         path === `${nextPage?.pathname}${nextPage?.search}`
-          ? { status: 200, body: pageWithoutBrowser[next] }
+          ? { status: 200, body: pageWithoutBrowser[next], afterMs: 100 }
           : { status: 403, body: "Forbidden" }
       )
       const refused = new Blocked({
@@ -4365,9 +4373,10 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.live("answers with the other backend's page read without a browser while the first's page still loads, and stops that page", () =>
     Effect.scoped(Effect.gen(function*() {
-      // The first backend's site refuses its client, and its page in a Session never comes; the other's client reads.
+      // The first backend's site refuses its client, and its page in a Session never comes; the other's client reads,
+      // 100 ms in, after that refusal.
       const site = yield* directSite((path) =>
-        path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
+        path === clientPathOf(next) ? { ...clientPageOf(next), afterMs: 100 } : { status: 403, body: "Forbidden" }
       )
       const stopped = yield* Deferred.make<void>()
       const { requests, searcher } = yield* searcherRacing(
@@ -4393,9 +4402,10 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.live("asks the other backend's page read without a browser through a Proxy Source by the Route of the Session that showed the exit", () =>
     Effect.scoped(Effect.gen(function*() {
-      // The first backend's site refuses its client, and its page in a Session never comes; the other's client reads.
+      // The first backend's site refuses its client, and its page in a Session never comes; the other's client reads,
+      // 100 ms in, after that refusal.
       const site = yield* proxiedSite((path) =>
-        path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
+        path === clientPathOf(next) ? { ...clientPageOf(next), afterMs: 100 } : { status: 403, body: "Forbidden" }
       )
       const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, () => Effect.never)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
@@ -4813,8 +4823,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.live("keeps the Engine's order while the first is held for a query its client cannot read", () =>
     Effect.scoped(Effect.gen(function*() {
+      // The first's client is refused at once; the other's reads, 100 ms in.
       const site = yield* directSite((path) =>
-        path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
+        path === clientPathOf(next) ? { ...clientPageOf(next), afterMs: 100 } : { status: 403, body: "Forbidden" }
       )
       // The first's pages in a Session never come, until they answer at the end.
       let answering = false
@@ -4826,8 +4837,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       for (let count = 0; count < Searcher.firstBackendHeldAfter; count++) {
         assert.strictEqual((yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))).meta.backend, next)
       }
-      // Held: a query in English starts on the other backend, and asks the first's client beside it, whose refusal
-      // asks for no page of the first in a Session.
+      // Held: a query in English starts on the other backend, and asks the first's client beside it. Its refusal,
+      // which comes before the other's page, asks for no page of the first in a Session, as it would had the Search
+      // started on the first.
       const before = site.asked.length
       const beforePages = requests.length
       assert.strictEqual((yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))).meta.backend, next)
@@ -4845,8 +4857,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.live("starts Searches on the other backend after two in a row it answered beside the first, but for one that needs the first's browser page", () =>
     Effect.scoped(Effect.gen(function*() {
+      // The first's client is refused at once; the other's reads, 100 ms in.
       const site = yield* directSite((path) =>
-        path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
+        path === clientPathOf(next) ? { ...clientPageOf(next), afterMs: 100 } : { status: 403, body: "Forbidden" }
       )
       // The first's pages in a Session never come, until they answer at the end.
       let answering = false
@@ -4862,8 +4875,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const beforePages = requests.length
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
-      // Started on the other backend, whose client answered: the first's client, asked beside it, was refused, and
-      // no page of the first was asked for in a Session.
+      // Started on the other backend, whose client answered: the first's client, asked beside it, was refused before
+      // that answer, and no page of the first was asked for in a Session, as it would have been had the Search started
+      // on the first.
       assert.sameMembers(site.asked.slice(before).map((asked) => asked.path), [clientPathOf(next), clientPathOf(first)])
       assert.strictEqual(requests.length, beforePages)
       // A query whose page on the first shows a part only a browser's page holds still starts there.
