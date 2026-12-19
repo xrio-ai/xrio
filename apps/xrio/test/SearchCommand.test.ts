@@ -391,7 +391,8 @@ describe("xrio search", () => {
           + "read without a browser, it is also asked for beside the first, but for a query whose results page on "
           + "the first shows a part only a browser's page holds, and in full, whatever the query, once half the "
           + "Search's time has passed without an answer; the first backend to answer with results about the query "
-          + "answers, the other before then only with as many results as the Search wants (choices: bing, duckduckgo)"
+          + "answers, or else one with results about something else; before half that time, the other answers while "
+          + "the first still loads only with as many results as the Search wants (choices: bing, duckduckgo)"
       )
       // Each named in the lists of --backend and --search-backend, and nowhere else.
       assert.deepStrictEqual(namings(help.stdout), [2, 2, 0])
