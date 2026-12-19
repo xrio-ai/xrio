@@ -21,6 +21,10 @@ import { timeScale } from "./TimeScale.ts"
 // of the page, from ending meanwhile.
 const heldMs = 10_000 * timeScale
 
+// How long the site holds the page `/moves` goes on to, so that the page is still on its way there once the read of
+// the document it left has been decided.
+const movedMs = 3_000 * timeScale
+
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
 
@@ -29,8 +33,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `heldMs`; `/shell`, a page whose script fills it with the article;
  * `/short`, a page of one paragraph, too short to be a complete read, which
  * its script then adds the article to; `/plain`, the article alone, which
- * loads at once; `/moves`, the article, whose script then replaces the page
- * with `/plain`; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
+ * loads at once; `/moves`, the article, whose script replaces the page, as
+ * it is read, with `/moved`, the article again, which the site holds for
+ * `movedMs`; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
  * has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -51,8 +56,11 @@ const completeSite = Effect.gen(function*() {
       )
     } else if (pathname === "/moves") {
       answer(
-        page(`${article}<script>location.replace("/plain")</script>`, "<title>Rivers of Europe, moved</title>")
+        page(`<script>location.replace("/moved")</script>${article}`, "<title>Rivers of Europe</title>")
       )
+    } else if (pathname === "/moved") {
+      const timer = setTimeout(() => answer(page(article, "<title>Rivers of Europe</title>")), movedMs)
+      response.on("close", () => clearTimeout(timer))
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
     } else if (pathname === "/short") {
@@ -207,7 +215,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true)
           const { result } = yield* fetchLogged(origin, "/moves").pipe(Effect.provide(engine))
-          assert.deepStrictEqual([result.data.url, result.meta.verdict], [`${origin}/plain`, "ok"])
+          assert.deepStrictEqual([result.data.url, result.meta.verdict], [`${origin}/moved`, "ok"])
           assert.include(result.data.markdown ?? "", "old stone bridges")
         }),
       60_000 * timeScale

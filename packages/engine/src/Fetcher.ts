@@ -2811,7 +2811,7 @@ const shownCheckMs = 1_000
  * page has gone on, or is going, to another document, as a script that
  * replaces the page does, nor when the read fails.
  */
-const stillShown = (snapshot: () => Effect.Effect<ShownDocument, unknown>, requestId: string) =>
+export const stillShown = (snapshot: () => Effect.Effect<ShownDocument, unknown>, requestId: string) =>
   snapshot().pipe(
     Effect.timeoutOption(Duration.millis(shownCheckMs)),
     Effect.map((shown) => Option.isSome(shown) && !shown.value.navigating && shown.value.loaderId === requestId),

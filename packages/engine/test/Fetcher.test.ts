@@ -101,6 +101,7 @@ import {
   screenshotRefused,
   screenshotTooLong,
   settlesFirst,
+  stillShown,
   TextTooLong,
   unreadRefusal,
   verdictOf,
@@ -3501,5 +3502,33 @@ describe("firstRead", () => {
       )
       assert.isTrue(Exit.isFailure(failed))
       assert.isTrue(failing.abandoned())
+    }))
+})
+
+describe("stillShown", () => {
+  it.effect("says the page still shows a document only at its loader, with no navigation under way", () =>
+    Effect.gen(function*() {
+      const shown = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
+        stillShown(() => Effect.succeed(seen), "L1")
+      assert.deepStrictEqual(
+        [
+          yield* shown({ loaderId: "L1", navigating: false }),
+          // On its way to another document, as a script that replaces the page takes it.
+          yield* shown({ loaderId: "L1", navigating: true }),
+          // Gone on to another.
+          yield* shown({ loaderId: "L2", navigating: false }),
+          yield* shown({ navigating: false })
+        ],
+        [true, false, false, false]
+      )
+      // A read that fails, as of a page that has gone.
+      assert.isFalse(yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1"))
+    }))
+
+  it.effect("says it does not when the browser holds the read, as a navigation to another document does", () =>
+    Effect.gen(function*() {
+      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1"))
+      yield* TestClock.adjust("1 second")
+      assert.isFalse(yield* Fiber.join(checked))
     }))
 })
