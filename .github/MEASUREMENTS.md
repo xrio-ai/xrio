@@ -2,11 +2,17 @@
 
 ## Fetch
 
-In December 2026, we tested [Xrio v0.4.0](https://github.com/xrio-ai/xrio/releases/tag/v0.4.0) against three AI tools. Each tool made three attempts per page across the same 52 public pages. The six categories were shopping, travel and real estate, social, news, jobs and reference.
+In December 2026, we tested Xrio against three AI tools. Each tool made three attempts per page across the same 52 public pages. The six categories were shopping, travel and real estate, social, news, jobs and reference.
+
+We measured Xrio built from the `main` branch at [65ef3a6](https://github.com/xrio-ai/xrio/commit/65ef3a69f), one change before [v0.4.0](https://github.com/xrio-ai/xrio/releases/tag/v0.4.0). That change, which v0.4.0 includes, stopped Xrio from refusing a page as a CAPTCHA because a picture in it is named after a post about one.
 
 We used Gemini's URL context tool and Claude's web fetch tool. For the ChatGPT row, we used web search in OpenAI's Responses API. [OpenAI describes API web search](https://openai.com/index/new-tools-for-building-agents/) as powered by the same model used for ChatGPT search.
 
 Each attempt was judged automatically on whether it returned the real page. A block page didn't count as a success.
+
+- **What was judged.** Xrio and Claude's web fetch tool return the text of the page they fetched, and we judged that text. Gemini's URL context tool and OpenAI's web search don't return the page itself. For those two, we asked the model to open the page and quote its title and about 15 short lines from it, and we judged those lines. An attempt counted only when the tool also reported that it had opened the page. Their results measure the tool's fetch and the model's quote together.
+- **Pages Claude declined.** Claude's web fetch tool declined 51 of its 156 attempts by its own policy. We counted those as not returning the real page. On the attempts it didn't decline, Claude returned the real page in 64 of 105, or 61.0%.
+- **Retries.** Each AI tool made one call per attempt, with no retries. Each Xrio attempt was one Fetch, which tries the page again by itself when a try is blocked or fails, up to four tries by default.
 
 | Tool    | Attempts that returned the real page |
 | ------- | -----------------------------------: |
