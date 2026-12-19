@@ -362,14 +362,19 @@ export interface EngineOptions {
    */
   readonly maxBodyMiB?: number
   /**
-   * Whether a Fetch in `auto` returns its page as soon as the body of the
-   * page's main document has arrived, read as `http` Mode reads a body, when
-   * that read is complete: judged `ok`, and as complete as the browser's
-   * read of the page would be, its Formats holding the drawn text its main
-   * content left out under a heading of their own, and its `meta.mode`
-   * `http`. Otherwise the browser reads the page in the same navigation, as
-   * it does without this. A request with a wait condition, actions or a
-   * Screenshot is read in the browser. Off unless given.
+   * Whether a Fetch in `auto` may return its page as soon as the body of the
+   * page's main document has arrived, in its `headless` attempt, read as
+   * `http` Mode reads a body. The read is returned when it is judged `ok`
+   * and passes Content's completeness check of the served document: enough
+   * of the title's words and of text, no text left for scripts to fill, a
+   * main content that is no sliver of what the page draws, and no listing
+   * that says it has more to load. Its Formats then hold the drawn text its
+   * main content left out, under a heading of their own, and its
+   * `meta.mode` is `http`. The check reads only the served markup, so a page
+   * that passes it can still differ from what its scripts would show. Any
+   * other page is read by the browser in the same navigation, as without
+   * this, and so is a request with a wait condition, actions, a Screenshot
+   * or `fullPage`, and an attempt in `headed`. Off unless given.
    */
   readonly completeReadsInAuto?: boolean
   /**

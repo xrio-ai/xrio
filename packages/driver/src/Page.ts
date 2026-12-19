@@ -3150,7 +3150,11 @@ export type UnreadBody = Exclude<CdpError, CdpConnectionClosed | CdpTargetGone> 
 /**
  * The first of a page's main-frame documents whose load ended, as
  * `streamDocument` gives it, with the URL its request last asked for, after
- * every redirect, and the response the page got for it, when one came:
+ * every redirect, and the response the page got for it, when one came; its
+ * request's id, which for a document is its loader's id too, so that a
+ * caller can tell whether the page still shows it; and when its load ended,
+ * finished or failed, by the clock's monotonic time, in milliseconds, before
+ * a body the stream did not carry was read:
  * - `Loaded`: its load finished, and `body` is its whole body;
  * - `Unread`: its load finished, but its body could not be had, and `error`
  *   says why;
@@ -3161,18 +3165,24 @@ export type UnreadBody = Exclude<CdpError, CdpConnectionClosed | CdpTargetGone> 
 export type StreamedDocument =
   | {
     readonly _tag: "Loaded"
+    readonly requestId: Network.RequestId
+    readonly endedAt: number
     readonly url: string
     readonly response: Network.Response
     readonly body: StreamedBody
   }
   | {
     readonly _tag: "Unread"
+    readonly requestId: Network.RequestId
+    readonly endedAt: number
     readonly url: string
     readonly response: Network.Response | undefined
     readonly error: UnreadBody
   }
   | {
     readonly _tag: "Failed"
+    readonly requestId: Network.RequestId
+    readonly endedAt: number
     readonly url: string
     readonly response: Network.Response | undefined
     readonly reason: string
@@ -3197,6 +3207,9 @@ const streamBuffers = { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 
 // The buffers as `open` sets them, which `streamDocument` sets again once
 // it ends, so that the browser keeps no body for a page no one reads.
 const noBuffers = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
+
+// The clock's monotonic time, in milliseconds, which `StreamedDocument`'s `endedAt` gives.
+const monotonicNowMs = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
 
 const streamEvents = [
   "Network.requestWillBeSent",
@@ -3403,7 +3416,8 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
         }
         return
       }
-      const document = loading.get(event.params.requestId)
+      const { requestId } = event.params
+      const document = loading.get(requestId)
       if (document === undefined) return
       const { url, response } = document
       if (event.method === "Network.responseReceived") {
@@ -3415,20 +3429,29 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
         if (pastBound(document)) document.chunks = []
         else if (document.streams && data !== undefined) keep(document, Buffer.from(data, "base64"))
       } else if (event.method === "Network.loadingFailed") {
-        yield* Deferred.succeed(first, { _tag: "Failed", url, response, reason: event.params.errorText })
+        const ended = yield* monotonicNowMs
+        yield* Deferred.succeed(first, {
+          _tag: "Failed",
+          requestId,
+          endedAt: ended,
+          url,
+          response,
+          reason: event.params.errorText
+        })
       } else {
+        const ended = yield* monotonicNowMs
         const body = pastBound(document)
           ? Result.fail(new BodyTooLarge({ url, maxBodyBytes }))
           : !document.streams || document.kept === 0
-          ? yield* readEndedBody(page, event.params.requestId, url, maxBodyBytes)
+          ? yield* readEndedBody(page, requestId, url, maxBodyBytes)
           : Result.succeed<StreamedBody>({ _tag: "Served", bytes: Buffer.concat(document.chunks) })
         yield* Deferred.succeed(
           first,
           Result.isFailure(body)
-            ? { _tag: "Unread", url, response, error: body.failure }
+            ? { _tag: "Unread", requestId, endedAt: ended, url, response, error: body.failure }
             : response === undefined
-            ? { _tag: "Failed", url, response, reason: "No response was reported" }
-            : { _tag: "Loaded", url, response, body: body.success }
+            ? { _tag: "Failed", requestId, endedAt: ended, url, response, reason: "No response was reported" }
+            : { _tag: "Loaded", requestId, endedAt: ended, url, response, body: body.success }
         )
       }
     })

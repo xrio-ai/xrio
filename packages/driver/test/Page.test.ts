@@ -4711,6 +4711,32 @@ describe("Page.streamDocument", () => {
       })
   )
 
+  it.effect(
+    "gives the document's request id, its loader's, and when its load ended, before the body read at the end",
+    () =>
+      Effect.gen(function*() {
+        const { browser, finish, page, receive, respond } = yield* openStreamingPage({
+          stream: () => ({ error: { code: -32602, message: "Request with the provided ID does not exists" } }),
+          body: (before) =>
+            before < 2
+              ? { error: { code: -32000, message: "No resource with given identifier found" } }
+              : { result: { body: "<p>Read</p>", base64Encoded: false } }
+        })
+        const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+        yield* TestClock.adjust("1 second")
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+        yield* respond("L1", "https://a.test/")
+        yield* receive("L1")
+        yield* finish("L1")
+        for (let tries = 0; tries < 4; tries++) {
+          yield* drain
+          yield* TestClock.adjust("25 millis")
+        }
+        const document = yield* Fiber.join(first)
+        assert.deepStrictEqual([document._tag, document.requestId, document.endedAt], ["Loaded", "L1", 1_000])
+      })
+  )
+
   it.effect("gives the bytes the browser read at the load's end as served when it sends them as base64", () =>
     Effect.gen(function*() {
       const bytes = Buffer.from([0x3c, 0x70, 0x3e, 0xe9, 0xff, 0x3c, 0x2f, 0x70, 0x3e])

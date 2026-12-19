@@ -70,6 +70,7 @@ import {
   failedOnItsExit,
   failedOrRefused,
   FileToDownload,
+  firstRead,
   heldOrLost,
   heldOrNoTurn,
   InvalidMaxBodyBytes,
@@ -99,7 +100,6 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
-  servedBytesOf,
   settlesFirst,
   TextTooLong,
   unreadRefusal,
@@ -3443,22 +3443,63 @@ describe("pauseCreditedTo", () => {
   })
 })
 
-describe("servedBytesOf", () => {
-  // Japanese for "Rivers of Europe", which Shift_JIS encodes otherwise than UTF-8.
-  const title = "ヨーロッパの川"
+/** A complete read's wait, given by `decided`, and whether it was abandoned. */
+const waitOf = <A>(decided: Effect.Effect<A | undefined>) => {
+  let abandoned = false
+  return {
+    wait: {
+      decided,
+      abandon: Effect.sync(() => {
+        abandoned = true
+      })
+    },
+    abandoned: () => abandoned
+  }
+}
 
-  it("reads a body the browser decoded as that text, whatever charset its headers and its markup declare", () => {
-    const html =
-      `<html><head><meta charset="shift_jis"><title>${title}</title></head><body><p>${title}</p></body></html>`
-    const served = Content.readServed({
-      body: servedBytesOf({ _tag: "Decoded", text: html }),
-      headers: [{ name: "Content-Type", value: "text/html; charset=Shift_JIS" }]
-    })
-    assert.strictEqual(served._tag === "Page" ? served.text : served._tag, html)
-  })
+describe("firstRead", () => {
+  it.effect("gives the browser's read when it ends first, and abandons the complete read still being decided", () =>
+    Effect.gen(function*() {
+      const browserEnds = yield* Deferred.make<string>()
+      const decision = yield* Deferred.make<string | undefined>()
+      const { abandoned, wait } = waitOf(Deferred.await(decision))
+      const first = yield* Effect.forkChild(firstRead(Deferred.await(browserEnds), wait))
+      yield* Deferred.succeed(browserEnds, "browser")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Browser", read: "browser" })
+      assert.isTrue(abandoned())
+      // The decision is left to end by itself, its wait alone stopped.
+      assert.isFalse(yield* Deferred.isDone(decision))
+    }))
 
-  it("keeps the bytes served as they are, for their own charset to decode", () => {
-    const bytes = new TextEncoder().encode(`<p>${title}</p>`)
-    assert.strictEqual(servedBytesOf({ _tag: "Served", bytes }), bytes)
-  })
+  it.effect("gives a complete read decided first, and stops the browser's read", () =>
+    Effect.gen(function*() {
+      let stopped = false
+      const browserRead = Effect.never.pipe(Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          stopped = true
+        })
+      ))
+      const decision = yield* Deferred.make<string | undefined>()
+      const { abandoned, wait } = waitOf(Deferred.await(decision))
+      const first = yield* Effect.forkChild(firstRead(browserRead, wait))
+      yield* Deferred.succeed(decision, "complete")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Complete", read: "complete" })
+      assert.deepStrictEqual([stopped, abandoned()], [true, false])
+    }))
+
+  it.effect("waits for the browser's read when the decision gives no complete read, and when the browser fails", () =>
+    Effect.gen(function*() {
+      const browserEnds = yield* Deferred.make<string, CdpTargetGone>()
+      const none = waitOf(Effect.succeed(undefined))
+      const first = yield* Effect.forkChild(firstRead(Deferred.await(browserEnds), none.wait))
+      yield* Deferred.succeed(browserEnds, "browser")
+      assert.deepStrictEqual(yield* Fiber.join(first), { _tag: "Browser", read: "browser" })
+      assert.isTrue(none.abandoned())
+      const failing = waitOf(Effect.never)
+      const failed = yield* Effect.exit(
+        firstRead(Effect.fail(new CdpTargetGone({ method: "Page.navigate" })), failing.wait)
+      )
+      assert.isTrue(Exit.isFailure(failed))
+      assert.isTrue(failing.abandoned())
+    }))
 })

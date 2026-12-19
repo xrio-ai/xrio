@@ -6,7 +6,9 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Effect, Layer, Logger, References } from "effect"
 import { createServer } from "node:http"
 import * as Fetcher from "../src/Fetcher.ts"
+import type { PlaybookSettingsInput } from "../src/Playbook.ts"
 import { page } from "./BlockSite.ts"
+import { headedOutOfSight } from "./Browsers.ts"
 import { engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -27,7 +29,8 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `heldMs`; `/shell`, a page whose script fills it with the article;
  * `/short`, a page of one paragraph, too short to be a complete read, which
  * its script then adds the article to; `/plain`, the article alone, which
- * loads at once; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
+ * loads at once; `/moves`, the article, whose script then replaces the page
+ * with `/plain`; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
  * has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -45,6 +48,10 @@ const completeSite = Effect.gen(function*() {
           `<div id="app"></div><script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`,
           "<title>Rivers of Europe</title>"
         )
+      )
+    } else if (pathname === "/moves") {
+      answer(
+        page(`${article}<script>location.replace("/plain")</script>`, "<title>Rivers of Europe, moved</title>")
       )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
@@ -90,14 +97,15 @@ const fetchLogged = (origin: string, path: string, fields: Readonly<Record<strin
     }
   })
 
-/** The Engine, `completeReadsInAuto` as given, beside `completeSite`. */
-const engineBeside = (completeReadsInAuto: boolean | undefined) =>
+/** The Engine, `completeReadsInAuto` as given and with `playbooks`, beside `completeSite`. */
+const engineBeside = (completeReadsInAuto: boolean | undefined, playbooks?: PlaybookSettingsInput) =>
   Effect.gen(function*() {
     const site = yield* completeSite
     const engine = yield* Layer.build(
       engineLayer({
         echoEndpoint: `${site.origin}/trace`,
-        ...(completeReadsInAuto === undefined ? {} : { completeReadsInAuto })
+        ...(completeReadsInAuto === undefined ? {} : { completeReadsInAuto }),
+        ...(playbooks === undefined ? {} : { playbooks })
       })
     )
     return { ...site, engine }
@@ -128,7 +136,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       60_000 * timeScale
     )
 
-    it.effect("renders a complete read once, in the Formats the request asks for alone", () =>
+    it.effect("gives a complete read in the Formats the request asks for alone", () =>
       Effect.gen(function*() {
         const { engine, origin } = yield* engineBeside(true)
         const { result } = yield* fetchLogged(origin, "/complete", { formats: ["html", "links"] }).pipe(
@@ -140,7 +148,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       }), 60_000 * timeScale)
 
     it.effect(
-      "returns a page that loads at once from whichever read ends first, its complete read or the browser's",
+      "returns a complete page that loads at once from either read, its Mode saying which",
       () =>
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true)
@@ -173,7 +181,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "reads the page in the browser for a named Mode and a wait condition, and by default",
+      "reads the page in the browser for a named Mode, a wait condition and the whole page, and by default",
       () =>
         Effect.gen(function*() {
           const on = yield* engineBeside(true)
@@ -181,15 +189,40 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const waited = yield* fetchLogged(on.origin, "/complete", { waitFor: { type: "time", ms: 100 } }).pipe(
             Effect.provide(on.engine)
           )
+          const whole = yield* fetchLogged(on.origin, "/complete", { fullPage: true }).pipe(Effect.provide(on.engine))
           const byDefault = yield* engineBeside(undefined)
           const unset = yield* fetchLogged(byDefault.origin, "/complete").pipe(Effect.provide(byDefault.engine))
-          for (const { read, result } of [named, waited, unset]) {
+          for (const { read, result } of [named, waited, whole, unset]) {
             assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
             assert.include(result.data.markdown ?? "", "old stone bridges")
             assert.isUndefined(read)
           }
         }),
-      90_000 * timeScale
+      120_000 * timeScale
+    )
+
+    it.effect(
+      "reads the page the browser goes on to, not a complete read of a document the page has left",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          const { result } = yield* fetchLogged(origin, "/moves").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.data.url, result.meta.verdict], [`${origin}/plain`, "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "reads the page in the browser for an attempt in headed, as for a Site pinned there",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { pinnedModes: { "127.0.0.1": "headed" } })
+          const { read, result } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headed", "ok"])
+          assert.isUndefined(read)
+        }),
+      60_000 * timeScale
     )
   })
 })

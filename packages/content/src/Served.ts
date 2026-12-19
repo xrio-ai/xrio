@@ -15,6 +15,14 @@ export interface ServedResponse {
   readonly body: Uint8Array
   /** The response's headers, in the order received. */
   readonly headers: ReadonlyArray<Header>
+  /**
+   * The body as text, when it was had only as the text a browser decoded it
+   * to, by the encoding it declares: the text a page of it holds, which is
+   * not decoded again. `body` is then that text's bytes in UTF-8, which tell
+   * its media type as the bytes sent would, since the signatures sniffed are
+   * ASCII.
+   */
+  readonly text?: string
 }
 
 /** The values of every header named `name`, in order. */
@@ -689,7 +697,8 @@ const typeOf = (
  *
  * The text is decoded as `decode` says: in the encoding it declares, as
  * `declaredEncoding` finds it, else by its kind, XML and JSON as UTF-8, HTML
- * and plain text as `undeclared` says.
+ * and plain text as `undeclared` says; or it is the response's `text`, when
+ * it has one.
  */
 export const readServed = (response: ServedResponse): Served => {
   const { body, headers } = response
@@ -714,7 +723,7 @@ export const readServed = (response: ServedResponse): Served => {
     : essence === "application/json" || essence === "text/json" || essence.endsWith("+json")
     ? "json"
     : "text"
-  const text = decode(body, kind, charset)
+  const text = response.text ?? decode(body, kind, charset)
   const isDocument = isMarkup || (kind === "xml" && isRenderedXml(text))
   return {
     _tag: "Page",
