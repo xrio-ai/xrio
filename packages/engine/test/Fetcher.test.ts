@@ -99,6 +99,7 @@ import {
   screenshotRefusal,
   screenshotRefused,
   screenshotTooLong,
+  servedBytesOf,
   settlesFirst,
   TextTooLong,
   unreadRefusal,
@@ -3439,5 +3440,25 @@ describe("pauseCreditedTo", () => {
       ],
       ["L1", undefined, undefined, undefined]
     )
+  })
+})
+
+describe("servedBytesOf", () => {
+  // Japanese for "Rivers of Europe", which Shift_JIS encodes otherwise than UTF-8.
+  const title = "ヨーロッパの川"
+
+  it("reads a body the browser decoded as that text, whatever charset its headers and its markup declare", () => {
+    const html =
+      `<html><head><meta charset="shift_jis"><title>${title}</title></head><body><p>${title}</p></body></html>`
+    const served = Content.readServed({
+      body: servedBytesOf({ _tag: "Decoded", text: html }),
+      headers: [{ name: "Content-Type", value: "text/html; charset=Shift_JIS" }]
+    })
+    assert.strictEqual(served._tag === "Page" ? served.text : served._tag, html)
+  })
+
+  it("keeps the bytes served as they are, for their own charset to decode", () => {
+    const bytes = new TextEncoder().encode(`<p>${title}</p>`)
+    assert.strictEqual(servedBytesOf({ _tag: "Served", bytes }), bytes)
   })
 })

@@ -362,6 +362,17 @@ export interface EngineOptions {
    */
   readonly maxBodyMiB?: number
   /**
+   * Whether a Fetch in `auto` returns its page as soon as the body of the
+   * page's main document has arrived, read as `http` Mode reads a body, when
+   * that read is complete: judged `ok`, and as complete as the browser's
+   * read of the page would be, its Formats holding the drawn text its main
+   * content left out under a heading of their own, and its `meta.mode`
+   * `http`. Otherwise the browser reads the page in the same navigation, as
+   * it does without this. A request with a wait condition, actions or a
+   * Screenshot is read in the browser. Off unless given.
+   */
+  readonly completeReadsInAuto?: boolean
+  /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
    */
@@ -663,7 +674,11 @@ export const layer = (
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
   const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
-    Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte }).pipe(
+    Fetcher.layer({
+      rates,
+      maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
+      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto })
+    }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),

@@ -26,7 +26,8 @@ import {
   Result,
   Schema,
   Scope,
-  Stream
+  Stream,
+  Struct
 } from "effect"
 import { constants } from "node:buffer"
 import { randomUUID } from "node:crypto"
@@ -46,6 +47,7 @@ import {
   type FetchUrlsRequest,
   type FetchUrlsResponse,
   ForbiddenTarget,
+  type Format,
   HttpUrl,
   Internal,
   InvalidRequest,
@@ -2724,10 +2726,58 @@ interface Fetched {
   /**
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
-   * to the browser (`Page.maxHandBackBytes`), so that none of it ran.
+   * to the browser (`Page.maxHandBackBytes`), so that none of it ran, or a
+   * complete read of its main document returned at its body's end
+   * (`FetcherOptions.completeReadsInAuto`).
    */
   readonly readAs?: "http"
+  /**
+   * The page in the request's Formats, when they were rendered as it was
+   * judged, as for a complete read, so that they are not rendered again.
+   */
+  readonly rendered?: Content.Rendered
 }
+
+/**
+ * A complete read of a page's main document at its body's end
+ * (`FetcherOptions.completeReadsInAuto`), to return as its attempt's page:
+ * read as `http` Mode reads a body, judged `ok`, and in the request's
+ * Formats, with the drawn text its main content left out. `kept` makes its
+ * parse the Fetch's latest read, as the attempt returns it; it is let go
+ * otherwise. `startedAt` is when its document began to be read, before the
+ * page was asked for.
+ */
+interface CompleteRead {
+  readonly url: string
+  readonly status: number
+  readonly inspected: Content.Inspected
+  readonly rendered: Content.Rendered
+  readonly shownAsText?: true
+  readonly startedAt: Monotonic.Moment
+  readonly kept: Effect.Effect<void>
+}
+
+/** The complete read `completeRead` gives, once it gives one: never, should it give none. */
+const passed = (completeRead: Effect.Effect<CompleteRead | undefined>) =>
+  Effect.flatMap(completeRead, (read) => read === undefined ? Effect.never : Effect.succeed(read))
+
+/** A read at a body's end that is not returned, and why (`completeReadFrom`). */
+const incompleteRead = (why: string) => ({ _tag: "Incomplete" as const, why })
+
+/** The Formats a read's completeness is checked on, whatever the request asks for. */
+const checkedFormats: ReadonlyArray<Format> = ["markdown", "metadata"]
+
+// A UTF-8 byte order mark.
+const utf8ByteOrderMark = Buffer.from([0xef, 0xbb, 0xbf])
+
+/**
+ * A streamed body as `Content.readServed` reads one: the bytes served, or
+ * the text the browser decoded them to, as UTF-8 after a byte order mark,
+ * which every decoding of a body reads before the charset its headers or
+ * its markup declare, so that the text is not decoded again by those.
+ */
+export const servedBytesOf = (body: Page.StreamedBody): Uint8Array =>
+  body._tag === "Served" ? body.bytes : Buffer.concat([utf8ByteOrderMark, Buffer.from(body.text, "utf8")])
 
 /**
  * A judged page's content in the request's Formats, as a result's `data` and
@@ -2736,7 +2786,8 @@ interface Fetched {
  */
 const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched) {
   // A PDF has no menus or other parts around its content to leave out.
-  const rendered = yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf })
+  const rendered = page.rendered ??
+    (yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf }))
   // `rawHtml` is Content's: in `http` Mode what the server sent, even text
   // the page shows in a `<pre>`; for a PDF, the HTML made of its text.
   const data: FetchData = {
@@ -4085,6 +4136,30 @@ export interface FetcherOptions {
    * take.
    */
   readonly maxBodyBytes?: number
+  /**
+   * Whether a Fetch in `auto` returns its page as soon as the body of the
+   * page's main document has arrived, read as `http` Mode reads a body,
+   * when that read is complete: judged `ok`, and as complete as the
+   * browser's read of the page would be (`Content.checkCompleteness`), its
+   * Formats then holding the drawn text its main content left out. The
+   * browser's navigation is the same one, which goes on to the browser's
+   * read of the page when the read is not complete, or when the browser's
+   * read ends first. A request with a wait condition, actions or a
+   * Screenshot is read in the browser, as it is without this. Off unless
+   * given.
+   */
+  readonly completeReadsInAuto?: boolean
+}
+
+/**
+ * A read of a Fetch's page made apart from its latest (`KeepRead.apart`):
+ * what it gave, with its parse held in a scope of its own until `kept`
+ * makes it the latest read, as `keep` would have, or `released` lets it go.
+ */
+interface ReadApart<A> {
+  readonly value: A
+  readonly kept: Effect.Effect<void>
+  readonly released: Effect.Effect<void>
 }
 
 /**
@@ -4094,18 +4169,29 @@ export interface FetcherOptions {
  * replaced itself, after its actions ran or after a wait condition held, and
  * the page of an attempt before a retry, which stays the Fetch's result when
  * the retry never begins. The latest read's parse goes with `scope`.
+ *
+ * Its `apart` reads beside the latest read without letting it go, as a read
+ * of the page's main document at its body's end does while the browser reads
+ * the page, and gives that read's parse to be kept or let go once the attempt
+ * knows which of the two it returns.
  */
 const latestReadIn = (scope: Scope.Scope) => {
   let latest: Scope.Closeable | undefined
-  return <A, E>(read: Effect.Effect<A, E, Scope.Scope>): Effect.Effect<A, E> =>
+  const makeLatest = (own: Scope.Closeable) =>
+    Effect.suspend(() => {
+      const earlier = latest
+      latest = own
+      return earlier === undefined ? Effect.void : Scope.close(earlier, Exit.void)
+    })
+  const apart = <A, E>(read: Effect.Effect<A, E, Scope.Scope>): Effect.Effect<ReadApart<A>, E> =>
     Effect.gen(function*() {
       const own = yield* Scope.fork(scope)
       const value = yield* read.pipe(Scope.provide(own), Effect.onError(() => Scope.close(own, Exit.void)))
-      const earlier = latest
-      latest = own
-      if (earlier !== undefined) yield* Scope.close(earlier, Exit.void)
-      return value
+      return { value, kept: makeLatest(own), released: Scope.close(own, Exit.void) }
     })
+  const keep = <A, E>(read: Effect.Effect<A, E, Scope.Scope>): Effect.Effect<A, E> =>
+    Effect.flatMap(apart(read), ({ kept, value }) => Effect.as(kept, value))
+  return Object.assign(keep, { apart })
 }
 
 /** How an attempt keeps its reads of its page (`latestReadIn`). */
@@ -4120,7 +4206,7 @@ const seenByNone = (): Effect.Effect<void> => Effect.void
  * Fetch.
  */
 export const make = Effect.fn("Fetcher.make")(function*(
-  { maxBodyBytes: given = defaultMaxBodyMiB * mebibyte, rates = {} }: FetcherOptions = {}
+  { completeReadsInAuto = false, maxBodyBytes: given = defaultMaxBodyMiB * mebibyte, rates = {} }: FetcherOptions = {}
 ) {
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
@@ -5430,6 +5516,134 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
+   * Whether a page of the request's, in an attempt of `auto`, may be returned
+   * as a complete read of its main document at its body's end
+   * (`FetcherOptions.completeReadsInAuto`): never for one with a wait
+   * condition, actions or a Screenshot, which need the browser's page.
+   */
+  const readsCompleteAtBodyEnd = (request: FetchRequest) =>
+    completeReadsInAuto && request.mode === "auto" && request.waitFor === undefined &&
+    request.actions === undefined && request.screenshot === undefined
+
+  /**
+   * Reads the body of the main document `page` goes on to as it arrives
+   * (`Page.streamDocument`), from now on, and once it has ended, reads it as
+   * `http` Mode reads a body and says whether that read is complete
+   * (`completeReadFrom`). Gives a wait for that decision, which never fails:
+   * the read to return, or none. The read's parse is held apart from the
+   * attempt's other reads (`KeepRead.apart`) and let go as the calling scope
+   * closes, unless the read's `kept` has made it the Fetch's latest first.
+   * Its log line says what was decided, and when the body ended and the
+   * read was decided, from now.
+   */
+  const completeReadOf = Effect.fn("Fetcher.completeReadOf")(function*(
+    page: Page.Page,
+    request: FetchRequest,
+    keep: KeepRead
+  ) {
+    const startedAt = yield* Monotonic.now
+    const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+    const decided = yield* Deferred.make<CompleteRead | undefined>()
+    // The parse of a complete read until it is kept.
+    let held: Effect.Effect<void> = Effect.void
+    yield* Effect.addFinalizer(() => Effect.suspend(() => held))
+    const decide = Effect.gen(function*() {
+      const document = yield* streamed
+      const bodyEndedAfterMs = Math.round((yield* Monotonic.now) - startedAt)
+      const outcome = yield* completeReadFrom(document, request, keep)
+      const decidedAfterMs = Math.round((yield* Monotonic.now) - startedAt)
+      yield* logRecord("The page's main document was read at its body's end", {
+        complete: outcome._tag === "Complete",
+        ...(outcome._tag === "Complete" ? {} : { why: outcome.why }),
+        bodyEndedAfterMs,
+        decidedAfterMs
+      })
+      if (outcome._tag !== "Complete") return undefined
+      const { kept, released, value } = outcome.read
+      held = released
+      return {
+        ...value,
+        startedAt,
+        kept: Effect.andThen(
+          Effect.sync(() => {
+            held = Effect.void
+          }),
+          kept
+        )
+      }
+    }).pipe(
+      // The page has gone, as the browser's read of it then finds.
+      Effect.catch(() => Effect.succeed(undefined)),
+      Effect.flatMap((read) => Deferred.succeed(decided, read))
+    )
+    yield* Effect.forkScoped(decide)
+    return Deferred.await(decided)
+  })
+
+  /**
+   * A main document `Page.streamDocument` read, as `http` Mode reads a body,
+   * with its Verdict, and, for one judged `ok`, in the request's Formats and
+   * Markdown and metadata, rendered once, so that its completeness is checked
+   * (`Content.checkCompleteness`) and the answer made from the same render.
+   * `Complete` with the read when it is complete, its parse held apart
+   * (`KeepRead.apart`); otherwise `Incomplete`, with why, its parse let go:
+   * the document's load failed or its body could not be read, as one past
+   * `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by that
+   * Verdict; the check found it incomplete, by the check's reason; or
+   * Content could not read it, by its error.
+   */
+  const completeReadFrom = Effect.fn("Fetcher.completeReadFrom")(function*(
+    document: Page.StreamedDocument,
+    request: FetchRequest,
+    keep: KeepRead
+  ) {
+    if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
+    const { body, response, url } = document
+    // As DevTools reports them, the values of a repeated header joined by line breaks.
+    const headers = Object.entries(response.headers).flatMap(([name, value]) =>
+      String(value).split("\n").map((line) => ({ name, value: line }))
+    )
+    const served = Content.readServed({ body: servedBytesOf(body), headers })
+    if (served._tag !== "Page" || served.html === undefined) return incompleteRead("notAPage")
+    const source = served.text !== served.html
+      ? { html: served.html, url, rawHtml: served.text }
+      : { html: served.html, url }
+    const { status } = response
+    const read = yield* keep.apart(Effect.gen(function*() {
+      const { inspected, verdict } = yield* inspect(
+        source,
+        askedForAPage(served.mediaType, request.url),
+        { status, headers: response.headers },
+        "http",
+        []
+      )
+      if (verdict !== "ok") return verdict
+      const rendered = yield* inspected.render({
+        formats: Arr.union(request.formats, checkedFormats),
+        fullPage: request.fullPage
+      })
+      const { markdown, metadata } = rendered
+      if (markdown === undefined || metadata === undefined) return "notRendered" as const
+      const completeness = yield* content.checkCompleteness(source, { ...rendered, markdown, metadata })
+      if (completeness._tag === "Incomplete") return completeness.reason
+      const complete: Omit<CompleteRead, "kept" | "startedAt"> = {
+        url,
+        status,
+        inspected,
+        rendered: Struct.pick(completeness.rendered, request.formats),
+        ...(served.shownAsText ? { shownAsText: true as const } : {})
+      }
+      return complete
+    })).pipe(Effect.catch((error) => Effect.succeed(incompleteRead(error._tag))))
+    if ("_tag" in read) return read
+    if (typeof read.value === "string") {
+      yield* read.released
+      return incompleteRead(read.value)
+    }
+    return { _tag: "Complete" as const, read: { ...read, value: read.value } }
+  })
+
+  /**
    * Opens the Session's page and navigates it to the request's URL, in its
    * turn among its Site's requests, by `deadline`, watching its documents
    * from before the navigation, so that those the page goes on to after it
@@ -5441,6 +5655,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * no answer by the time `plan` gives it. The request's wait condition and
    * actions, if any, are prepared from before the navigation, so that a
    * selector the browser cannot read fails before the page is asked for.
+   *
+   * For a request whose page may be a complete read of its main document at
+   * its body's end (`readsCompleteAtBodyEnd`), that document's body is read
+   * from before the navigation too (`completeReadOf`): a complete read that
+   * comes before the navigation's answer stops the page's load and is given
+   * as `served`, to return; otherwise the wait for it is given beside the
+   * navigation, as `completeRead`, for the attempt to race the browser's
+   * read of the page with.
    */
   const navigateIn = Effect.fn("Fetcher.navigateIn")(
     function*(
@@ -5449,11 +5671,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       turn: Turn,
       deadline: Monotonic.Moment,
       plan: AttemptPlan,
+      keep: KeepRead,
       refused: (refusal: Refused) => void
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
+      const completeRead = readsCompleteAtBodyEnd(request) ? yield* completeReadOf(page, request, keep) : undefined
       // All that follows, raced with the browser's failure of the page.
       return yield* Effect.raceFirst(
         Effect.gen(function*() {
@@ -5536,7 +5760,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 drawn = seen
               }))
             : Effect.never
-          const navigation = yield* answeredBy(page, watched, request.url, answerBy, judging).pipe(
+          const answered = answeredBy(page, watched, request.url, answerBy, judging).pipe(
             Effect.catchTags({
               NavigationError: (error) => Effect.succeed(error),
               PageCrashed: (error) => Effect.succeed(error)
@@ -5556,6 +5780,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
             ),
             Effect.raceFirst(captchaFirst)
           )
+          const raced = completeRead === undefined
+            ? { navigation: yield* answered }
+            : yield* Effect.raceFirst(
+              Effect.map(answered, (navigation) => ({ navigation })),
+              Effect.map(passed(completeRead), (served) => ({ served }))
+            )
+          if ("served" in raced) {
+            yield* Page.stopLoading(page)
+            return raced
+          }
+          const { navigation } = raced
           const frameTarget = (frameId: string) =>
             Effect.map(
               session.targets,
@@ -5580,7 +5815,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             ready,
             actions,
             responded: watched.responded,
-            drawnFirst
+            drawnFirst,
+            completeRead
           }
         }),
         browserLost(session, snapshot)
@@ -6310,7 +6546,36 @@ export const make = Effect.fn("Fetcher.make")(function*(
     refused: (refusal: Refused) => void
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
-      const loaded = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan, refused))
+      /**
+       * A complete read of the page's main document at its body's end,
+       * returned as the attempt's page, read as `http` Mode reads a body: its
+       * parse made the Fetch's latest read, and the Site's Playbook taught
+       * that the attempt's Mode got a page judged `ok`, without how much it
+       * shows, since no browser drew what was read. Its log line says when it
+       * was returned, from when its document began to be read.
+       */
+      const servedComplete = Effect.fnUntraced(function*(read: CompleteRead) {
+        yield* read.kept
+        yield* learn(request, deadline, mode, session, Exit.succeed<Learned>({ verdict: "ok", pdf: false }))
+        yield* Effect.annotateCurrentSpan({ "fetch.status": read.status, "fetch.verdict": "ok" })
+        yield* logRecord("The attempt returns the complete read of the page's main document", {
+          returnedAfterMs: Math.round((yield* Monotonic.now) - read.startedAt)
+        })
+        const fetched: Fetched = {
+          url: read.url,
+          status: read.status,
+          verdict: "ok",
+          inspected: read.inspected,
+          rendered: read.rendered,
+          pdf: false,
+          readAs: "http",
+          ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText })
+        }
+        return fetched
+      })
+      const navigated = yield* whileSetUp(session, navigateIn(request, session, turn, deadline, plan, keep, refused))
+      if ("served" in navigated) return yield* servedComplete(navigated.served)
+      const loaded = navigated
       const { actions, bodies, ready } = loaded
       let beforeInput: Learned | undefined
       let learned = false
@@ -6426,7 +6691,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       // get, its body read. It races the Session's set-up failure, and the
       // browser's failure of the page, itself (`attempt`), so that a refused
       // page whose drawing either ends stays refused.
-      const ended = yield* endAttempt(
+      const attempted = endAttempt(
         bodies,
         loaded.end,
         attempt(
@@ -6445,6 +6710,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
         learnOnce,
         notGot
       )
+      // A complete read decided after the navigation's answer races the
+      // browser's whole read of the page: the first to end is returned, the
+      // other stopped, so that neither waits for the other. The browser's read
+      // that it stops learns nothing.
+      const raced = loaded.completeRead === undefined
+        ? yield* attempted
+        : yield* Effect.raceFirst(
+          attempted,
+          Effect.map(passed(loaded.completeRead), (served) => ({ _tag: "Complete" as const, served }))
+        )
+      if (raced._tag === "Complete") {
+        yield* Page.stopLoading(loaded.page)
+        return yield* servedComplete(raced.served)
+      }
+      const ended = raced
       if (ended._tag === "NotGot") return ended.value
       const { navigation, pdf, response, verdict, inspected, screenshot, scripts } = ended.value
       const fetched: Fetched = {

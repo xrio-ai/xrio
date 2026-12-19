@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, describe, layer } from "@effect/vitest"
+import { Effect, Layer, Logger, References } from "effect"
+import { createServer } from "node:http"
+import * as Fetcher from "../src/Fetcher.ts"
+import { page } from "./BlockSite.ts"
+import { engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
+import { listen } from "./Servers.ts"
+import { timeScale } from "./TimeScale.ts"
+
+// The Fetcher's tests with a browser of a Fetch in `auto` that returns a
+// complete read of its page's main document at its body's end
+// (`completeReadsInAuto`), and of the requests it leaves to the browser.
+
+// How long the site holds the picture its complete page shows, which keeps the page's load, and so the browser's read
+// of the page, from ending meanwhile.
+const heldMs = 10_000 * timeScale
+
+// An article long enough to be a complete read, its title's words in it.
+const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
+
+/**
+ * The local site: `/complete`, the article with a picture the site holds for
+ * `heldMs`; `/shell`, a page whose script fills it with the article;
+ * `/short`, a page of one paragraph, too short to be a complete read, which
+ * its script then adds the article to; `/plain`, the article alone, which
+ * loads at once; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
+ * has ended.
+ */
+const completeSite = Effect.gen(function*() {
+  let pictureEnded = false
+  const server = createServer((incoming, response) => {
+    const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
+    const answer = (body: string) => response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(body)
+    if (pathname === "/trace") {
+      response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
+    } else if (pathname === "/complete") {
+      answer(page(`${article}<img src="/held.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/shell") {
+      answer(
+        page(
+          `<div id="app"></div><script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/plain") {
+      answer(page(article, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/short") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/held.png") {
+      const timer = setTimeout(() => {
+        pictureEnded = true
+        response.writeHead(404).end()
+      }, heldMs)
+      response.on("close", () => clearTimeout(timer))
+    } else response.writeHead(404).end()
+  })
+  const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+  return { origin, pictureEnded: () => pictureEnded }
+})
+
+/** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
+const fetchLogged = (origin: string, path: string, fields: Readonly<Record<string, unknown>> = {}) =>
+  Effect.gen(function*() {
+    const lines: Array<{ readonly message: string; readonly annotations: Readonly<Record<string, unknown>> }> = []
+    const logger = Logger.make((options) => {
+      lines.push({
+        message: String(options.message),
+        annotations: options.fiber.getRef(References.CurrentLogAnnotations)
+      })
+    })
+    const fetcher = yield* Fetcher.Fetcher
+    const result = yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields })).pipe(
+      Effect.provide(Logger.layer([logger]))
+    )
+    const annotationsOf = (message: string) => lines.find((line) => line.message === message)?.annotations
+    return {
+      result,
+      read: annotationsOf("The page's main document was read at its body's end"),
+      returned: annotationsOf("The attempt returns the complete read of the page's main document")
+    }
+  })
+
+/** The Engine, `completeReadsInAuto` as given, beside `completeSite`. */
+const engineBeside = (completeReadsInAuto: boolean | undefined) =>
+  Effect.gen(function*() {
+    const site = yield* completeSite
+    const engine = yield* Layer.build(
+      engineLayer({
+        echoEndpoint: `${site.origin}/trace`,
+        ...(completeReadsInAuto === undefined ? {} : { completeReadsInAuto })
+      })
+    )
+    return { ...site, engine }
+  })
+
+describe.skipIf(executablePath === undefined)("Fetcher with a browser and complete reads", () => {
+  layer(NodeServices.layer, { excludeTestServices: true })("in auto", (it) => {
+    it.effect(
+      "returns a complete read of the page's main document at its body's end, while the browser's read of the page is held",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin, pictureEnded } = yield* engineBeside(true)
+          const { read, result, returned } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.isFalse(pictureEnded())
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["http", "ok", 1])
+          assert.match(result.data.markdown ?? "", /^# Rivers of Europe/)
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.isBelow(result.meta.timingsMs.total, heldMs / 2)
+          // The body ended, then the read was decided, then returned, each timed from before the page was asked for.
+          assert.strictEqual(read?.["complete"], true)
+          const bodyEnded = Number(read?.["bodyEndedAfterMs"])
+          const decided = Number(read?.["decidedAfterMs"])
+          const returnedAfter = Number(returned?.["returnedAfterMs"])
+          assert.isAtMost(bodyEnded, decided)
+          assert.isAtMost(decided, returnedAfter)
+          assert.isBelow(returnedAfter, result.meta.timingsMs.total)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect("renders a complete read once, in the Formats the request asks for alone", () =>
+      Effect.gen(function*() {
+        const { engine, origin } = yield* engineBeside(true)
+        const { result } = yield* fetchLogged(origin, "/complete", { formats: ["html", "links"] }).pipe(
+          Effect.provide(engine)
+        )
+        assert.strictEqual(result.meta.mode, "http")
+        assert.deepStrictEqual(Object.keys(result.data).toSorted(), ["html", "links", "url"])
+        assert.include(result.data.html ?? "", "old stone bridges")
+      }), 60_000 * timeScale)
+
+    it.effect(
+      "returns a page that loads at once from whichever read ends first, its complete read or the browser's",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          const { read, result, returned } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          assert.strictEqual(read?.["complete"], true)
+          // The browser's read of the page, when it ended first, returned at once, as its Mode says.
+          assert.strictEqual(result.meta.mode, returned === undefined ? "headless" : "http")
+          assert.deepStrictEqual([result.meta.verdict, result.meta.attempts], ["ok", 1])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "leaves a page to the browser when the read of its main document is not complete",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          // Judged `empty` as the server sent it, before its script ran; and judged `ok`, but too short.
+          for (const [path, why] of [["/shell", "empty"], ["/short", "tooShort"]] as const) {
+            const { read, result, returned } = yield* fetchLogged(origin, path).pipe(Effect.provide(engine))
+            assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+            // The text the page's script wrote.
+            assert.include(result.data.markdown ?? "", "old stone bridges")
+            assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, why])
+            assert.isUndefined(returned)
+          }
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "reads the page in the browser for a named Mode and a wait condition, and by default",
+      () =>
+        Effect.gen(function*() {
+          const on = yield* engineBeside(true)
+          const named = yield* fetchLogged(on.origin, "/complete", { mode: "headless" }).pipe(Effect.provide(on.engine))
+          const waited = yield* fetchLogged(on.origin, "/complete", { waitFor: { type: "time", ms: 100 } }).pipe(
+            Effect.provide(on.engine)
+          )
+          const byDefault = yield* engineBeside(undefined)
+          const unset = yield* fetchLogged(byDefault.origin, "/complete").pipe(Effect.provide(byDefault.engine))
+          for (const { read, result } of [named, waited, unset]) {
+            assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+            assert.include(result.data.markdown ?? "", "old stone bridges")
+            assert.isUndefined(read)
+          }
+        }),
+      90_000 * timeScale
+    )
+  })
+})

@@ -742,8 +742,9 @@ export const berlinDatabase = temporaryFile(maxMindDb([["93.184.216.0/24", {
  * browser's launch waits `startTimeout` for it to answer, or else the
  * driver's own limit. A Direct Session reuses the last Direct Exit IP for
  * `directExitIpMaxAgeMs`, or else the Engine's default; a test of the check
- * each Session makes gives 0. Its Guard opens loopback, where local sites
- * stand in for the web.
+ * each Session makes gives 0. A Fetch in `auto` returns a complete read of a
+ * page's main document at its body's end only with `completeReadsInAuto`.
+ * Its Guard opens loopback, where local sites stand in for the web.
  */
 export const engineLayer = (options: {
   readonly echoEndpoint: string
@@ -759,6 +760,7 @@ export const engineLayer = (options: {
   readonly browserLimits?: BrowserLimitsSettings
   readonly startTimeout?: Duration.Input
   readonly directExitIpMaxAgeMs?: number
+  readonly completeReadsInAuto?: boolean
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     return Engine.layer({
@@ -780,7 +782,8 @@ export const engineLayer = (options: {
       ...(options.rates === undefined ? {} : { rates: options.rates }),
       ...(options.maxBodyMiB === undefined ? {} : { maxBodyMiB: options.maxBodyMiB }),
       ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits }),
-      ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs })
+      ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs }),
+      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto })
     })
   }))
 
