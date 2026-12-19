@@ -241,6 +241,9 @@ importers:
       pdfjs-dist:
         specifier: 'catalog:'
         version: 6.5.438
+      tldts:
+        specifier: 'catalog:'
+        version: 7.5.4
       whatwg-mimetype:
         specifier: 'catalog:'
         version: 5.0.0

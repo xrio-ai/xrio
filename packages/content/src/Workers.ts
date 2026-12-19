@@ -17,6 +17,7 @@ import { RpcClient, RpcClientError } from "effect/rpc"
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
+import type { CheckedFormats, Completeness } from "./Completeness.ts"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { workerScript } from "./Files.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
@@ -79,6 +80,11 @@ interface Workers {
     source: Source,
     options: RenderOptions
   ) => Effect.Effect<RenderedPage, ReadFailure>
+  /** Whether a page's Formats are complete, as `Completeness.completenessOf` checks them. */
+  readonly checkCompleteness: (
+    source: Source,
+    formats: CheckedFormats
+  ) => Effect.Effect<Completeness, ReadFailure>
   /**
    * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
    * A PDF that runs its worker out of memory, its heap or its budget, is
@@ -709,6 +715,9 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const render = (source: Source, renderOptions: RenderOptions) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.Render({ source, options: renderOptions })))
 
+  const checkCompleteness = (source: Source, formats: CheckedFormats) =>
+    callOn(leastBusy, (worker) => read(worker, worker.client.CheckCompleteness({ source, formats })))
+
   const inspect = (source: Source, mode: ResolvedMode) =>
     callOn(leastBusy, (worker, slot) =>
       Effect.gen(function*() {
@@ -782,6 +791,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const pool: Workers = {
     inspect,
     render,
+    checkCompleteness,
     readPdf,
     wouldWait: () => {
       const slot = leastBusy()

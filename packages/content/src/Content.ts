@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
 import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
+import { type CheckedFormats, type Completeness, completenessOf } from "./Completeness.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -15,6 +16,8 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
+export type { CheckedFormats, Completeness, Incompleteness } from "./Completeness.ts"
+export { leastCompleteCharacters } from "./Completeness.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -82,6 +85,45 @@ export class Content extends Context.Service<Content, {
     source: Source,
     options: { readonly mode: ResolvedMode }
   ) => Effect.Effect<Inspected, ReadFailure, Scope.Scope>
+  /**
+   * Whether a read of a page's served document is complete, as a browser's
+   * read of the page, with its scripts run, would be: `source`, the document
+   * as `http` Mode reads it, and `formats`, its Formats rendered in `http`
+   * Mode, among them its Markdown and its metadata, whose title it reads.
+   * A read is complete when each of these holds, and otherwise incomplete
+   * for the first that does not, as `Incompleteness` names them:
+   * - at least half of the title's words, runs of three or more letters in
+   *   any case, are in its Markdown or the drawn text it left out, the
+   *   title line Content puts on top counted only when the page shows that
+   *   heading itself (a title with no such word passes);
+   * - its Markdown's body, without that title line, its links read as their
+   *   text and its white space collapsed, less what it holds only from text
+   *   the page hides or holds in `<noscript>`, together with the drawn text
+   *   the main content left out that a reader is shown, holds at least
+   *   `leastCompleteCharacters` characters;
+   * - the Markdown it would return holds no text left for scripts to fill;
+   * - its main content is no sliver of the text the page draws, hidden text
+   *   included: under 1,000 characters and under a quarter of it;
+   * - no listing, outside a dialog, declares after its last item that it has
+   *   more to load: an element with `hx-get`, or a custom element of another
+   *   tag than its items, that names a page of the same site to load, or
+   *   empty items that name a placeholder's class.
+   *
+   * The drawn text the main content left out is what a browser running
+   * scripts draws of the page's body, outside scripts, styles, templates,
+   * `<noscript>` and SVG, that reads as prose and that the Markdown does not
+   * hold, word for word. A complete read's Formats are `formats` with the
+   * part of that text a reader is shown after its Markdown and its text,
+   * when it has any, under a heading of their own, each text on a line of
+   * its own; its other Formats are as given.
+   *
+   * Only the document's own markup is read: what its elements, attributes
+   * and classes say, never a site's name. The page is parsed again, as a
+   * render parses it, within the same bounds, and fails as a render does
+   * for a page past them, and with `FormatsTooLong` when the left-out text
+   * would make the Formats longer than one result holds.
+   */
+  readonly checkCompleteness: (source: Source, formats: CheckedFormats) => Effect.Effect<Completeness, ReadFailure>
   /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its
@@ -181,6 +223,8 @@ const heldInThisProcess = (
 const inTheCallingProcess = {
   render: (source: Source, options: RenderOptions) =>
     Effect.andThen(refuseUnparsable(source), renderedBy(renderPage(source, options))),
+  checkCompleteness: (source: Source, formats: CheckedFormats) =>
+    Effect.andThen(refuseUnparsable(source), completenessOf(source, formats)),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
       Effect.map((inspected): Inspected => {
@@ -299,6 +343,11 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
           refuseUnparsable(source),
           hereOrInAWorker(source, renderPage(source, renderOptions), workers.render(source, renderOptions))
         )),
+      checkCompleteness: (source, formats) =>
+        Effect.andThen(
+          refuseUnparsable(source),
+          hereOrInAWorker(source, completenessOf(source, formats), workers.checkCompleteness(source, formats))
+        ),
       inspect: (source, { mode }) =>
         Effect.andThen(
           refuseUnparsable(source),

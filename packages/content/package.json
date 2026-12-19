@@ -20,6 +20,7 @@
     "linkedom": "catalog:",
     "parse5": "catalog:",
     "pdfjs-dist": "catalog:",
+    "tldts": "catalog:",
     "whatwg-mimetype": "catalog:",
     "xrio-contract": "workspace:*"
   },

@@ -163,7 +163,7 @@ const unreadable = (error: unknown) =>
   new UnreadableContent({ reason: error instanceof Error ? error.message : String(error) })
 
 /** Text that Markdown shows as written, not as formatting or links. */
-const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<>]/g, "\\$&")
+export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<>]/g, "\\$&")
 
 /**
  * The heading to put on top of the main content, or undefined when it shows
