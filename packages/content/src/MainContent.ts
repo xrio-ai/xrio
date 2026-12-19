@@ -881,12 +881,13 @@ const inlineNames: ReadonlySet<string> = new Set([
   "var"
 ])
 
-// A sentence: four words or more, the last ending in a letter and a full
-// stop, question mark or exclamation mark before white space or the end; or
-// a full stop or mark of the scripts that write no space between words. A
-// card's lines, as a name, a date or a venue, hold none, and an
-// abbreviation such as "Sat." ends no sentence.
-const sentence = /(?:\S+\s+){3}\S*\p{L}[.!?](?=\s|$)|[。！？]/u
+// A sentence: four words or more, the last ending in a full stop, question
+// mark or exclamation mark before white space or the end, after a closing
+// quote as French puts it ("»."), too; or a full stop or mark of the scripts
+// that write no space between words. A card's lines, as a name, a date or a
+// venue, hold none, and an abbreviation that starts a line, such as "Sat.",
+// ends no sentence.
+const sentence = /(?:\S+\s+){3}\S*[.!?](?=\s|$)|[。！？]/u
 
 /**
  * Whether more than half of the text `content` shows (`shownTextsUnder`) is

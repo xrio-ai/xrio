@@ -1345,7 +1345,7 @@ ${
 </div></main></body></html>`
 
 const ticketMenu = Array.from(
-  { length: 160 },
+  { length: 280 },
   (_, index) => `<li><a href="/browse/${index}">Tickets for shows and games near city number ${index}</a></li>`
 )
 
@@ -1360,11 +1360,12 @@ const performers = [
 const venues = ["Pier Hall", "Dune Arena", "Lighthouse Stage", "Quay Theater"]
 
 /**
- * How a ticket site draws its event cards: each a link around its picture,
- * name, date and venue (`linked`); a link on its name alone, its date, venue
- * and door time in plain text (`titleLinked`); or a link around the whole
- * card, the first of which holds a long description of its event
- * (`described`).
+ * How a ticket site draws the cards of its home page's trending row, each
+ * card of the other rows a link around its picture, name, date and venue:
+ * as those are (`linked`); with a link on its name alone, its date, venue
+ * and door time in plain text (`titleLinked`); or as those are, with a line
+ * describing its event, the first card's description long (`described`),
+ * so that the row reads as prose.
  */
 export type EventCards = "linked" | "titleLinked" | "described"
 
@@ -1375,7 +1376,11 @@ const eventDescription = [
   "The last half hour is requests, written on cards at the door and drawn from a lobster pot on the stage.",
   "Doors open an hour early for the bar, the merchandise stall and a photo exhibition of the harbor's past.",
   "Seats in the balcony see the whole stage, and the front rows of the stalls stand for the encore, as always.",
-  "The show runs about two and a half hours, with an interval, and the last ferry leaves after it ends."
+  "The show runs about two and a half hours, with an interval, and the last ferry leaves after it ends.",
+  "Children under twelve come in free with an adult, and the hall lends ear defenders at the cloakroom.",
+  "The hall has a lift to every level, and four places for wheelchairs in the stalls, booked by phone.",
+  "Parking on the quay fills early on show nights, so the harbor bus runs every ten minutes from six.",
+  "Tickets bought here can be passed on to a friend up to an hour before the doors open, at no charge."
 ]
 
 /** An event's card, drawn as `cards` says (`EventCards`). */
@@ -1384,12 +1389,14 @@ const eventCard = (cards: EventCards, row: number, index: number) => {
   const name = `${performers[(row + index) % performers.length]} live, night ${index + 1}`
   const when = `Dec ${10 + index} · ${venues[(row + index) % venues.length]}`
   const picture = `<img src="/events/${row}-${index}.jpg" alt="">`
-  if (cards === "titleLinked") {
+  if (cards === "titleLinked" && row === 0) {
     return `<li>${picture}<div><a href="${href}">${name}</a></div><div>${when} · Doors at 7 pm</div></li>`
   }
-  const description = cards === "described" && row === 0 && index === 0
+  const description = cards !== "described" || row !== 0
+    ? ""
+    : index === 0
     ? eventDescription.map((sentence) => `<p>${sentence}</p>`).join("")
-    : ""
+    : `<p>An evening of songs from the harbor towns, with guests.</p>`
   return `<li><a href="${href}">${picture}<div>${name}</div><div>${when}</div>${description}</a></li>`
 }
 
@@ -1411,7 +1418,7 @@ export const ticketHome = (cards: EventCards) =>
 <header><nav><ul>${ticketMenu.join("")}</ul></nav></header>
 <div class="page"><div class="hero"><h1>Seats for every show</h1><p>The best seats, at fair prices.</p>
 <section class="trending"><h2>Trending events</h2><ul>${
-    Array.from({ length: 20 }, (_, index) => eventCard(cards, 0, index)).join("")
+    Array.from({ length: 30 }, (_, index) => eventCard(cards, 0, index)).join("")
   }</ul></section></div>
 <div class="rows">${
     eventRows.map((name, row) =>
