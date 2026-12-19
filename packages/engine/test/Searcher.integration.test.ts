@@ -1853,18 +1853,19 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
   layer(NodeServices.layer, { excludeTestServices: true })("and a browser that never finishes launching", (it) => {
     // The wrapper is a shell script, which Windows does not run as a browser.
     it.effect.skipIf(process.platform === "win32")(
-      "ends a Search with the Timeout of its Session not prepared in time, trying no other backend, when the browser never finishes launching",
+      "ends a Search with the Timeout of its Session not prepared in time, asking the other backend only at half its time, when the browser never finishes launching",
       () =>
         Effect.gen(function*() {
-          const [firstBackend] = backendsByDefault
+          const [firstBackend, nextBackend] = backendsByDefault
           const timeoutMs = 20_000 * timeScale
           // A launch waits past the Search's time, so that the page's deadline ends the wait for its Session before
           // the launch's own limit does, at any time scale.
           const { error, asked, tookMs } = yield* searchLaunchingOnce(timeoutMs, Duration.millis(2 * timeoutMs))
           // The first backend's page as the server sends it, then as a browser builds it, whose Session was not
-          // prepared in time: the Search ends with that page's own Timeout, before its deadline, and asks the next
-          // backend for nothing.
-          assert.deepStrictEqual(asked, [firstBackend, firstBackend])
+          // prepared in time; and the next backend's, asked in full once half the Search's time has passed without
+          // an answer, whose Session waits for the same launch. The Search ends with a page's own Timeout, before
+          // its deadline.
+          assert.deepStrictEqual(asked, [firstBackend, firstBackend, nextBackend])
           assert.deepStrictEqual(
             [error._tag, error.message],
             ["Timeout", "The Session to load the results page was not prepared in the page's time"]
