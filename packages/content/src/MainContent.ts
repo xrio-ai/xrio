@@ -216,16 +216,68 @@ const partLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements
  */
 const isKeptForScripts = (element: Element): boolean => element.hasAttribute("hidden") || isHiddenByStyle(element)
 
+// The roles of a list of choices a reader opens, as a dropdown menu or a
+// select box's options, which a page keeps hidden until then.
+const menuRoles: ReadonlySet<string> = new Set(["menu", "menubar", "listbox"])
+
+/**
+ * Whether an element is a footer by its tag or role (`isFooterElement`), or
+ * one whose class or id names a footer (`namesAFooter`).
+ */
+const isFooterByName = (element: Element): boolean =>
+  isFooterElement(element) || namesAFooter(element.getAttribute("class") ?? "") || namesAFooter(element.id)
+
+/**
+ * Whether a footer (`isFooterByName`) is the page's own, for what it keeps
+ * hidden: inside no section (`isSection`), as `isPageFooter` reads one, since
+ * a footer inside a `<main>`, an article or a section is that part's own, as
+ * a product card's or a layout's wrapper named for the footer it keeps in
+ * view; and around no main region, as a wrapper of the whole page named so
+ * is. What else it holds does not matter, unlike for `isPageFooter`: a
+ * site's footer can hold a card of a featured article beside a directory it
+ * keeps hidden, and that card is no reason to count the directory.
+ */
+const isHeldPageFooter = (element: Element): boolean =>
+  !hasAncestor(element, isSection) && ![element, ...element.querySelectorAll("*")].some(isMainRegion)
+
+/**
+ * The ids of the elements that a control in `root`'s document names in
+ * `aria-controls` and says are collapsed, with `aria-expanded="false"`: a
+ * menu or a panel a reader opens with a button, whatever its own tag.
+ */
+const collapsedIdsOf = (root: Node): ReadonlySet<string> =>
+  new Set(
+    [...(root.ownerDocument?.querySelectorAll("[aria-controls][aria-expanded]") ?? [])]
+      .filter((control) => control.getAttribute("aria-expanded")?.trim().toLowerCase() === "false")
+      .flatMap((control) => (control.getAttribute("aria-controls") ?? "").split(/\s+/).filter((id) => id !== ""))
+  )
+
+/**
+ * Whether more than half of the text under an element, hidden or not, is the
+ * text of its links, as a menu's is: `isMostlyLinks` for what a page keeps
+ * hidden.
+ */
+const isMostlyLinkText = (element: Element): boolean => {
+  const links = [...element.querySelectorAll("a")].filter((link) =>
+    !hasAncestor(link, (around) => around.localName === "a")
+  )
+  return links.reduce((sum, link) => sum + collapseWhiteSpace(link.textContent ?? "").length, 0) * 2 >
+    collapseWhiteSpace(element.textContent ?? "").length
+}
+
 /**
  * Whether an element is one whose hidden parts a page keeps for a reader to
- * open rather than for its scripts to show its content: part of the page's
- * frame (`isFrame`), a footer that its class or id names and that holds no
- * content (`namesAFooter`, `holdsContent`), as `isPageFooter` names one, or
- * a dialog (`isDialog`).
+ * open rather than for its scripts to show its content: the page's own
+ * footer (`isHeldPageFooter`), or any other part of its frame (`isFrame`); a
+ * dialog (`isDialog`); a menu or a list of choices (`menuRoles`); or a menu
+ * with neither tag nor role, mostly links (`isMostlyLinkText`), whose id is
+ * among `collapsedIds` (`collapsedIdsOf`). A collapsed panel of other text,
+ * as a product's description or its reviews in an accordion, is the page's
+ * content, which its scripts often open as they run.
  */
-const keepsForReader = (element: Element): boolean =>
-  isFrame(element) || isDialog(element) ||
-  ((namesAFooter(element.getAttribute("class") ?? "") || namesAFooter(element.id)) && !holdsContent(element))
+const keepsForReader = (element: Element, collapsedIds: ReadonlySet<string>): boolean =>
+  (isFooterByName(element) ? isHeldPageFooter(element) : isFrame(element)) || isDialog(element) ||
+  hasRoleIn(element, menuRoles) || (element.id !== "" && collapsedIds.has(element.id) && isMostlyLinkText(element))
 
 /**
  * How long the text under `root` is that a reader sees, as
@@ -237,24 +289,28 @@ const keepsForReader = (element: Element): boolean =>
  *
  * What a reader opens stays out, as it does for a reader of a page whose
  * scripts ran, since it is no part of the page's content: any text that is
- * both inside a hidden element and inside the frame, a footer or a dialog
- * (`keepsForReader`), whichever of the two is inside the other, as a menu
- * kept hidden in a `<div>` around it, or a dialog's hidden settings; a
- * closed `<dialog>`; what a closed `<details>` folds; and what a page marks
- * `aria-hidden="true"`, but for the page behind a modal dialog,
+ * both inside a hidden element and inside an element a page keeps for a
+ * reader to open (`keepsForReader`), whichever of the two is inside the
+ * other, as a menu kept hidden in a `<div>` around it, or a dialog's hidden
+ * settings; a closed `<dialog>`; what a closed `<details>` folds; and what a
+ * page marks `aria-hidden="true"`, but for the page behind a modal dialog,
  * `behindModal` (`behindModalOf`), as `shownTextLengthOf` counts it. A
- * modal dialog a reader sees (`isShownModal`) is left out whole, its hidden
- * parts with it, as its shown text is left out of what the page shows. A
- * `<noscript>` is left out as `partLengthOf` leaves it, though in a page
- * whose scripts did not run every one has been unwrapped by then, its text
- * counted as the page's own, but one holding a single image, as
- * `mainContentOf` keeps it.
+ * dialog a reader sees counts as it shows, but for a modal dialog a reader
+ * sees (`isShownModal`), which is left out whole, its hidden parts with it,
+ * as its shown text is left out of what the page shows. A `<textarea>` is
+ * left out, as `removeTextareas` leaves it out of the copy Readability
+ * reads: what it holds is text a reader copies or types over, as an embed's
+ * markup, not the page's own. A `<noscript>` is left out as `partLengthOf`
+ * leaves it, though in a page whose scripts did not run every one has been
+ * unwrapped by then, its text counted as the page's own, but one holding a
+ * single image, as `mainContentOf` keeps it.
  */
 export const heldTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements): number => {
   let length = 0
-  // Whether each node is inside a hidden element, and inside the frame, a
-  // footer or a dialog, carried down the walk rather than read again from
-  // every node's ancestors.
+  const collapsedIds = collapsedIdsOf(root)
+  // Whether each node is inside a hidden element, and inside one kept for a
+  // reader to open, carried down the walk rather than read again from every
+  // node's ancestors.
   const pending = childrenOf(root).toReversed().map((node) => ({ node, hidden: false, forReader: false }))
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const { node } = next
@@ -266,10 +322,10 @@ export const heldTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> =
     if (!isElement(node)) continue
     if (
       (isAriaHidden(node) && !behindModal.has(node)) || (node.localName === "dialog" && !node.hasAttribute("open")) ||
-      isNoscript(node) || isShownModal(node)
+      isNoscript(node) || node.localName === "textarea" || isShownModal(node)
     ) continue
     const hidden = next.hidden || isKeptForScripts(node)
-    const forReader = next.forReader || keepsForReader(node)
+    const forReader = next.forReader || keepsForReader(node, collapsedIds)
     if (hidden && forReader) continue
     for (const child of childrenOf(node).toReversed()) pending.push({ node: child, hidden, forReader })
   }

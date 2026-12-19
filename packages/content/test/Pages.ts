@@ -201,6 +201,26 @@ export const storeFrontHiddenBehindSignUp = storeFrontHiddenUntilScriptsRun
 <p>Sign up for early sales.</p><button>Sign up</button></div></body>`
   )
 
+/**
+ * The same front page with its grids, still hidden for the scripts, inside
+ * its `<main>`, in a wrapper whose class names the footer its layout keeps
+ * in view.
+ */
+export const storeFrontHiddenInFooterLayout = storeFrontHiddenUntilScriptsRun
+  .replace(`<div class="grids" hidden>`, `<main><div class="footer-sticky"><div class="grids" hidden>`)
+  .replace("</section></div>", "</section></div></div></main>")
+
+/**
+ * The same front page, its grids hidden for the scripts, each product's
+ * price and shipping in a footer of its card, by the tags `open` and
+ * `close`.
+ */
+export const storeFrontWithCardFooters = (open: string, close: string) =>
+  storeFrontHiddenUntilScriptsRun.replaceAll(
+    /(<span>\$\d+\.00<\/span> <span>Ships tomorrow<\/span>)<\/li>/g,
+    `${open}$1${close}</li>`
+  )
+
 const privacyNotice = [
   "We and our partners use cookies, and similar technologies, to measure how you use the site and to improve it.",
   "Analytical cookies tell us which pages are read, how long a visit lasts, and where readers leave the site.",
@@ -248,6 +268,37 @@ export const shortArticleBesideMenu = (hidden: boolean) =>
  */
 export const shortArticleBesideHiddenFrame = (open: string, close: string) =>
   articleWith("Field notes", "").replace("<nav>", `${open}${guide.join(" ")}${close}\n<nav>`)
+
+/**
+ * A short article above a footer, named by its class, that holds a card of
+ * a featured article beside a long directory of links it keeps hidden until
+ * opened.
+ */
+export const shortArticleAboveFooterWithCard = articleWith("Field notes", "").replace(
+  "</body>",
+  `<div class="site-footer"><article><h3>From the shop</h3><p>A cedar tide clock, made by hand on the coast.</p></article>
+<div hidden>${guide.join(" ")}</div></div></body>`
+)
+
+const reviews = Array.from(
+  { length: 30 },
+  (_, index) =>
+    `<p>Review ${
+      index + 1
+    }: the tote held up through a whole summer of beach trips, and its canvas still looks new.</p>`
+)
+
+/**
+ * A short article followed by its readers' reviews in a panel that a button
+ * marks collapsed, `aria-expanded="false"`, kept hidden until it is opened,
+ * as an accordion keeps a product's reviews.
+ */
+export const shortArticleBesideCollapsedReviews = articleWith("Field notes", "").replace(
+  "</article>",
+  `</article><button aria-controls="reviews" aria-expanded="false">Reviews</button><div id="reviews" hidden>${
+    reviews.join("")
+  }</div>`
+)
 
 const partners = Array.from(
   { length: 60 },

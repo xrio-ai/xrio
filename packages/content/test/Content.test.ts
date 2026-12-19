@@ -1082,6 +1082,27 @@ describe("Content.render, a main content that is not what the page shows", () =>
       assert.notInclude(shown.value.text, "Canvas tote bag")
     }))
 
+  it.effect("gives the whole page, as tooLittle, when a store's grids held for its scripts sit in a layout named for its footer inside its main region, or their cards have footers, read without running them", () =>
+    Effect.gen(function*() {
+      const pages = [
+        Pages.storeFrontHiddenInFooterLayout,
+        Pages.storeFrontWithCardFooters(`<div class="card-footer">`, "</div>"),
+        Pages.storeFrontWithCardFooters("<footer>", "</footer>")
+      ]
+      const reads = yield* Effect.forEach(
+        pages,
+        (page) => mainContentOutcomes(render(page, ["markdown", "text"], { mode: "http" }))
+      )
+      assert.deepStrictEqual(reads.map((read) => read.outcomes), pages.map(() => ["tooLittle"]))
+      for (const [index, read] of reads.entries()) {
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Canvas tote bag", "Pewter compass"]) {
+            assert.include(read.value[format], expected, `page ${index} ${format}`)
+          }
+        }
+      }
+    }))
+
   it.effect("gives the whole page, as footer, when Readability's pick is a footer that is most of what a page shows only until its scripts run", () =>
     Effect.gen(function*() {
       const read = yield* mainContentOutcomes(
@@ -1114,9 +1135,77 @@ describe("Content.render, a main content that is not what the page shows", () =>
         ["<div hidden><nav>", "</nav></div>"],
         [`<div hidden><div role="navigation">`, "</div></div>"],
         [`<div class="site-footer" hidden>`, "</div>"],
-        [`<div style="display: none"><div id="SiteFooter"><p>`, "</p></div></div>"]
+        [`<div style="display: none"><div id="SiteFooter"><p>`, "</p></div></div>"],
+        [`<div role="menu" hidden>`, "</div>"],
+        [`<div hidden><ul role="menubar">`, "</ul></div>"],
+        [`<div role="listbox" style="display: none">`, "</div>"]
       ] as const
       for (const [open, close] of hidden) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleBesideHiddenFrame(open, close), ["markdown", "text"], { mode: "http" })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], open)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${open} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal guide number", `${open} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, above a footer named by its class that holds a card of an article and a long hidden directory", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(
+        render(Pages.shortArticleAboveFooterWithCard, ["markdown", "text"], { mode: "http" })
+      )
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered.value[format], "The tide came in slowly", format)
+        assert.notInclude(rendered.value[format], "Coastal guide number", format)
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a long menu kept hidden until a button that says it is collapsed opens it", () =>
+    Effect.gen(function*() {
+      const menus = [
+        [
+          `<button aria-controls="mobile-menu" aria-expanded="false">Menu</button><div id="mobile-menu" hidden>`,
+          "</div>"
+        ],
+        [
+          `<div id="mobile-menu" style="display: none">`,
+          `</div><button aria-controls="search mobile-menu" aria-expanded="false">Menu</button>`
+        ]
+      ] as const
+      for (const [open, close] of menus) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleBesideHiddenFrame(open, close), ["markdown", "text"], { mode: "http" })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], open)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${open} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal guide number", `${open} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the whole page, as tooLittle, when a short article's reviews are far longer, in a panel a button marks collapsed, read without running its page's scripts", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(
+        render(Pages.shortArticleBesideCollapsedReviews, ["markdown", "text"], { mode: "http" })
+      )
+      assert.deepStrictEqual(rendered.outcomes, ["tooLittle"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered.value[format], "Review 30", format)
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a hidden text box holding a long embed to copy", () =>
+    Effect.gen(function*() {
+      const boxes = [[`<div class="share" hidden><textarea readonly>`, "</textarea></div>"], [
+        `<textarea style="display: none">`,
+        "</textarea>"
+      ]] as const
+      for (const [open, close] of boxes) {
         const rendered = yield* mainContentOutcomes(
           render(Pages.shortArticleBesideHiddenFrame(open, close), ["markdown", "text"], { mode: "http" })
         )
