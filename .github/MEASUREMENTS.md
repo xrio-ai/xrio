@@ -21,7 +21,7 @@ We divided Xrio's success rate by each tool's success rate and rounded each rati
 
 In December 2026, we timed Xrio's search against the search tools of three AI models. Each tool searched the same 30 everyday queries three times, 90 searches per tool, all in one 15-minute window. The queries were navigational, news, factual, technical and product searches.
 
-We measured a development build of Xrio from the `main` branch, made after [v0.4.0](https://github.com/xrio-ai/xrio/releases/tag/v0.4.0). Xrio v0.4.0, measured the same way the day before, had a typical time of 0.62 s, which rounds to the same 0.6 s. Xrio ran on a server with its Engine already started, on a connection without a proxy, and searched the queries one at a time, three seconds apart.
+We measured a development build of Xrio from the `main` branch, made after [v0.4.0](https://github.com/xrio-ai/xrio/releases/tag/v0.4.0). Xrio v0.4.0, measured the same way the day before, had a typical time of 0.62 s, which rounds to the same 0.6 s. Xrio ran on a server with its Engine already started, on a connection without a proxy. Each run began with one untimed search, then searched the queries one at a time, three seconds apart.
 
 We used Claude's web search tool and Gemini's grounding with Google Search. For the ChatGPT row, we used web search in OpenAI's Responses API. [OpenAI describes API web search](https://openai.com/index/new-tools-for-building-agents/) as powered by the same model used for ChatGPT search. Each AI tool's search runs on its provider's servers.
 
