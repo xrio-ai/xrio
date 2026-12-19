@@ -3584,20 +3584,20 @@ describe("decidedUnlessAbandoned", () => {
     }))
 })
 
-describe("learnedOnce", () => {
-  /** `learnedOnce` with a `learn` that keeps each end it learns. */
-  const learning = () => {
-    const learned: Array<Exit.Exit<string, never>> = []
-    return {
-      learned,
-      once: learnedOnce((exit: Exit.Exit<string, never>) =>
-        Effect.sync(() => {
-          learned.push(exit)
-        })
-      )
-    }
+/** `learnedOnce` with a `learn` that keeps each end it learns. */
+const learning = () => {
+  const learned: Array<Exit.Exit<string>> = []
+  return {
+    learned,
+    once: learnedOnce((exit: Exit.Exit<string>) =>
+      Effect.sync(() => {
+        learned.push(exit)
+      })
+    )
   }
+}
 
+describe("learnedOnce", () => {
   it.effect("learns the first end given, once, an end that is interruption alone telling nothing", () =>
     Effect.gen(function*() {
       const { learned, once } = learning()
