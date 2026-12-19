@@ -199,7 +199,10 @@ describe("Content.checkCompleteness", () => {
     Effect.gen(function*() {
       const hindi = "बंदरगाह पर ज्वार हर शाम ऊँचा होता है और नावें धीरे धीरे लौटती हैं।"
       const { complete } = yield* completeRead(
-        pageOf("Harbor tides", `${article("Harbor tides", 16)}<aside class="related"><p>${hindi}</p>${paragraphs(9, 100)}</aside>`)
+        pageOf(
+          "Harbor tides",
+          `${article("Harbor tides", 16)}<aside class="related"><p>${hindi}</p>${paragraphs(9, 100)}</aside>`
+        )
       )
       assert.include(complete.markdown, `- ${hindi}`)
       assert.include(complete.text, hindi)
@@ -224,7 +227,9 @@ describe("Content.checkCompleteness", () => {
       // A short notice and a few related links shown, and the page's content kept hidden until a script shows it.
       const html = pageOf(
         "Harbor tides",
-        `${article("Harbor tides", 9)}<aside class="related">${paragraphs(14, 100)}</aside><div hidden>${paragraphs(30, 200)}</div>`
+        `${article("Harbor tides", 9)}<aside class="related">${paragraphs(14, 100)}</aside><div hidden>${
+          paragraphs(30, 200)
+        }</div>`
       )
       assert.strictEqual(yield* verdictOf(html), "mainContentSliver")
     }))

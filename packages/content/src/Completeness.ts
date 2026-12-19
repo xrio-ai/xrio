@@ -111,6 +111,10 @@ const codePointsOf = (text: string): number => {
  */
 const comparable = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
 
+/** The number of code points in `texts` together. */
+const totalCodePointsOf = (texts: ReadonlyArray<string>): number =>
+  texts.reduce((sum, text) => sum + codePointsOf(text), 0)
+
 /**
  * Markdown without its first line when that is a `# ` title, which Content
  * puts on top of a main content, from the page's title or its headline.
@@ -252,14 +256,55 @@ interface LeftOut {
 }
 
 /**
+ * The runs of words a set of texts holds, each as `comparable` reads it,
+ * for whether one of them holds a given text: every run of three words of
+ * that text, or its two words or its one, is in one of them. A text a page
+ * repeats in pieces across the set is taken for one held, which a substring
+ * search of each would not, but in time that grows with the texts' length,
+ * not with its square: a page lists thousands of texts, and its Markdown can
+ * be megabytes long.
+ */
+class WordRuns {
+  private readonly runs = new Set<string>()
+  private readonly joined: Array<string> = []
+
+  /** Adds the runs of `text`'s words, of one, two and three words. */
+  add(text: string): void {
+    const words = text.split(" ")
+    this.joined.push(text)
+    for (let index = 0; index < words.length; index++) {
+      this.runs.add(words.slice(index, index + 1).join(" "))
+      if (index + 2 <= words.length) this.runs.add(words.slice(index, index + 2).join(" "))
+      if (index + 3 <= words.length) this.runs.add(words.slice(index, index + 3).join(" "))
+    }
+  }
+
+  /**
+   * Whether the texts added hold `text`, by its runs of three words, or of
+   * all its words when it has fewer. A text of one run of letters in a
+   * script that sets no spaces between words is looked for whole.
+   */
+  holds(text: string): boolean {
+    const words = text.split(" ")
+    if (words.length === 1) return this.runs.has(text) || this.joined.some((other) => other.includes(text))
+    if (words.length === 2) return this.runs.has(text)
+    for (let index = 0; index + 3 <= words.length; index++) {
+      if (!this.runs.has(words.slice(index, index + 3).join(" "))) return false
+    }
+    return true
+  }
+}
+
+/**
  * The drawn text of `document` that `markdown` leaves out, as prose
  * (`isProse`), in document order: each text node's, once, but for one that
- * the Markdown, or a longer one kept, already holds, as `comparable` reads
- * them. A text the page draws both hidden and shown, as a menu kept twice
- * for two widths, is shown.
+ * the Markdown, or a longer one kept, already holds (`WordRuns`), as
+ * `comparable` reads them. A text the page draws both hidden and shown, as
+ * a menu kept twice for two widths, is shown.
  */
 const leftOutOf = (document: Document, markdown: string): Array<LeftOut> => {
-  const inMarkdown = ` ${comparable(linksAsText(markdown))} `
+  const inMarkdown = new WordRuns()
+  inMarkdown.add(comparable(linksAsText(markdown)))
   const kept = new Map<string, { readonly text: string; shown: boolean }>()
   const seen = new Set<string>()
   for (const { text: node, shown } of drawnTextsOf(document)) {
@@ -268,18 +313,18 @@ const leftOutOf = (document: Document, markdown: string): Array<LeftOut> => {
     const key = comparable(text)
     const already = kept.get(key)
     if (already !== undefined) already.shown ||= shown
-    if (seen.has(key)) continue
+    if (key === "" || seen.has(key)) continue
     seen.add(key)
-    if (!inMarkdown.includes(` ${key} `)) kept.set(key, { text, shown })
+    if (!inMarkdown.holds(key)) kept.set(key, { text, shown })
   }
   // A text another kept one holds whole, as a label repeated in a longer
   // caption, is counted once, in the longer.
   const keys = [...kept.keys()]
-  const longer: Array<string> = []
+  const longer = new WordRuns()
   const held = new Set<string>()
   for (const key of keys.toSorted((a, b) => b.length - a.length)) {
-    if (longer.some((other) => ` ${other} `.includes(` ${key} `))) held.add(key)
-    else longer.push(key)
+    if (longer.holds(key)) held.add(key)
+    else longer.add(key)
   }
   return keys.filter((key) => !held.has(key)).flatMap((key) => {
     const entry = kept.get(key)
@@ -494,10 +539,9 @@ export const completenessOf = Effect.fn("Content.completenessOf")(function*(
         return incomplete("titleMissing")
       }
       const markdownLength = bodyLengthOf(rendered.markdown)
-      const lengthOf = (texts: ReadonlyArray<string>) => texts.reduce((sum, text) => sum + codePointsOf(text), 0)
-      if (markdownLength + lengthOf(kept) < leastCompleteCharacters) return incomplete("tooShort")
+      if (markdownLength + totalCodePointsOf(kept) < leastCompleteCharacters) return incomplete("tooShort")
       if (unfilledTemplate.test(markdown)) return incomplete("unfilledTemplate")
-      if (isSliver(markdownLength, markdownLength + lengthOf(leftOut.map(({ text }) => text)))) {
+      if (isSliver(markdownLength, markdownLength + totalCodePointsOf(leftOut.map(({ text }) => text)))) {
         return incomplete("mainContentSliver")
       }
       const declared = declaredMoreOf(document, page)
