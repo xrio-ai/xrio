@@ -58,11 +58,15 @@ const rule = <S extends typeof RetryAction | typeof ActionWithoutWait>(
   )
 }
 
-// The request's time bounds every attempt, so a higher limit only lets a page
-// a site keeps refusing take more Sessions while its time lasts. On a site
-// that refused most Sessions, refused Fetches ran out of 4 attempts 36 to 49
-// seconds into 60, while later Sessions there got the page about 4 times in
-// 10.
+// The request's time bounds every attempt, so a higher limit gives a page more
+// Sessions only while its time lasts: a refused page, and, through a Proxy
+// Source, a page that failed or did not answer in time, which takes a new
+// exit. An attempt that another can follow waits at most `waitMs` on a block
+// and gets half its time left for the page's first answer, so it is the last
+// attempt the limit allows, now the sixth, whose wait and first answer can
+// take the rest of the time. In benchmark runs of v0.5.0, refused Fetches on a
+// site that refused most Sessions ran out of 4 attempts 36 to 49 seconds into
+// 60, while later Sessions there got the page about 4 times in 10.
 const maxAttemptsByDefault = 6
 // Checks in the browser that pass were seen to replace themselves within
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
@@ -111,14 +115,14 @@ export const errorRuleByDefault: ReadonlyArray<RetryAction> = ["new-exit", "esca
  * stays `blocked` there takes one new Session again before it escalates to
  * `headed` at its fifth attempt, and the default `maxAttempts` of 6 leaves
  * it one more there, in a new Session. A page that starts in `headless`, as
- * one in `auto` does unless its Site starts it in `http`, reaches `headed`
- * at its third attempt, and one whose rule escalates sooner, as
- * `challenge`'s does, at its second, or at its third from `http`. Where
- * `escalate` cannot run, as in `headed`, or in `headless` where `auto`
- * stops there, each new attempt starts each rule from its beginning. When
- * nothing is left to take, the Fetch ends with the last attempt's outcome: a
- * block is the
- * error `Blocked`, which counts the attempts made; an `empty` page, and a
+ * one in `auto` does unless its Site is pinned to another Mode or its
+ * Playbook starts it in `http`, reaches `headed` at its third attempt, and
+ * one whose rule escalates sooner, as `challenge`'s does, at its second, or
+ * at its third from `http`. Where `escalate` cannot run, as in `headed`, or
+ * in `headless` where `auto` stops there, each new attempt starts each rule
+ * from its beginning. When nothing is left to take, the Fetch ends with the
+ * last attempt's outcome: a block is the error `Blocked`, which counts the
+ * attempts made; an `empty` page, and a
  * page that loaded and says only that it failed, are a result, whose Verdict
  * is `empty` or `error`; and a page that could not be loaded is the error
  * `NavigationFailed`.

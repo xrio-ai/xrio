@@ -247,11 +247,10 @@ describe("NextAction.next", () => {
       modesUnderDefaults("challenge", withHeaded),
       ["http", "headless", "headed", "headed", "headed", "headed"]
     )
-    // Where its Site does not start it in http, a page in auto starts in headless.
-    assert.deepStrictEqual(
-      modesUnderDefaults("blocked", ["headless", "headed"]),
-      ["headless", "headless", "headed", "headed", "headed", "headed"]
-    )
+    // Unless its Site is pinned to another Mode or its Playbook starts it in http, a page in auto starts in headless.
+    const fromHeadless = ["headless", "headless", "headed", "headed", "headed", "headed"]
+    assert.deepStrictEqual(modesUnderDefaults("blocked", ["headless", "headed"]), fromHeadless)
+    assert.deepStrictEqual(modesUnderDefaults("captcha", ["headless", "headed"]), fromHeadless)
     assert.deepStrictEqual(
       modesUnderDefaults("challenge", ["headless", "headed"]),
       ["headless", "headed", "headed", "headed", "headed", "headed"]
