@@ -1063,6 +1063,38 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page, as tooLittle, when Readability's pick is a sliver of what a page holds for its scripts to show, read without running them", () =>
+    Effect.gen(function*() {
+      const read = yield* mainContentOutcomes(
+        render(Pages.storeFrontHiddenUntilScriptsRun, ["markdown", "text"], { mode: "http" })
+      )
+      assert.deepStrictEqual(read.outcomes, ["tooLittle"])
+      for (const format of ["markdown", "text"] as const) {
+        for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass", "$29.00"]) {
+          assert.include(read.value[format], expected, format)
+        }
+      }
+      // A browser ran the scripts, so what is still hidden there is hidden from its reader, and the pick stands.
+      const shown = yield* mainContentOutcomes(
+        render(Pages.storeFrontHiddenUntilScriptsRun, ["markdown", "text"], { mode: "headless" })
+      )
+      assert.deepStrictEqual(shown.outcomes, ["found"])
+      assert.notInclude(shown.value.text, "Canvas tote bag")
+    }))
+
+  it.effect("gives the whole page, as footer, when Readability's pick is a footer that is most of what a page shows only until its scripts run", () =>
+    Effect.gen(function*() {
+      const read = yield* mainContentOutcomes(
+        render(Pages.homesHiddenAboveLegalFooter, ["markdown", "text"], { mode: "http" })
+      )
+      assert.deepStrictEqual(read.outcomes, ["footer"])
+      for (const format of ["markdown", "text"] as const) {
+        for (const expected of ["Trending homes in Fernvale", "48 Quarry Road, Fernvale", "$289,900"]) {
+          assert.include(read.value[format], expected, format)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is the page's footer, as footer, however long", () =>
     Effect.gen(function*() {
       const footers = [

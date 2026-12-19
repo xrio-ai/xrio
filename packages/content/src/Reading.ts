@@ -8,12 +8,14 @@ import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
+  heldTextLengthOf,
   leastMainContentCharacters,
   leastMainContentShare,
   type MainContent,
   mainContentOf,
   modalTextLengthOf,
   notContentBecause,
+  pageLengthFor,
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf
@@ -257,20 +259,25 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * mostly a dialog's text or the page's footer's, when it is mostly outside
  * the main region the page marks or the page's frame, its header, menus,
  * side panels and footer, or when it holds too little of the page's,
- * as `leastMainContentCharacters` says. The whole page's text is read only
- * for a pick short enough to be too little.
+ * as `leastMainContentCharacters` says: of what the page shows, or, in a
+ * page whose scripts did not run, `scriptsRan` false, of what it also holds
+ * hidden for them to show, when that is more (`pageLengthFor`). The whole
+ * page's text is read only for a pick short enough to be too little.
  */
-const coverOf = (main: MainContent | undefined, page: Document) => {
+const coverOf = (main: MainContent | undefined, page: Document, scriptsRan: boolean) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
   const length = shownTextLengthOf(main.element)
-  if (
-    length < leastMainContentCharacters &&
-    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
-  ) {
-    return wholePage("tooLittle")
-  }
+  if (length >= leastMainContentCharacters) return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
+  const body = bodyOf(page)
+  const modalLength = modalTextLengthOf(page)
+  const pageLength = pageLengthFor(
+    scriptsRan,
+    shownTextLengthOf(body, behindModalOf(page)) - modalLength,
+    scriptsRan ? 0 : heldTextLengthOf(body) - modalLength
+  )
+  if (length < leastMainContentShare * pageLength) return wholePage("tooLittle")
   return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
 }
 
@@ -287,7 +294,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   scriptsRan: boolean
 ) {
   return yield* Effect.try({
-    try: () => coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page),
+    try: () => coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, scriptsRan),
     catch: unreadable
   })
     .pipe(

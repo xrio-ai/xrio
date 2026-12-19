@@ -209,6 +209,41 @@ const partLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements
     0
   )
 
+/**
+ * Whether an element is kept hidden as a page sent to be finished by its
+ * scripts keeps what they will show: by its `hidden` attribute or by an
+ * inline style (`isHiddenByStyle`).
+ */
+const isKeptForScripts = (element: Element): boolean => element.hasAttribute("hidden") || isHiddenByStyle(element)
+
+/**
+ * How long the text under `root` is that a reader sees, as
+ * `shownTextLengthOf` counts it, together with what the page keeps hidden for
+ * its scripts to show (`isKeptForScripts`) outside its frame (`isFrame`). A
+ * page read without running its scripts holds so the grids, tabs and lists
+ * of a store's or a listing site's front page that wait for them, and its
+ * whole page, as Markdown and text give it, holds their text too. A menu the
+ * frame keeps hidden until it is opened, a closed `<dialog>`, what a closed
+ * `<details>` folds and what a page marks `aria-hidden="true"` stay out, as
+ * they do for a reader of a page whose scripts ran: those are what a reader
+ * opens, or no part of the page's content.
+ */
+export const heldTextLengthOf = (root: Node): number =>
+  descendantsOf(root, (node) =>
+    isElement(node) && (
+        isAriaHidden(node) || (node.localName === "dialog" && !node.hasAttribute("open")) || isNoscript(node) ||
+        (isKeptForScripts(node) && (isFrame(node) || hasAncestor(node, isFrame)))
+      ) || isFolded(node)).reduce((sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum, 0)
+
+/**
+ * The length of a page that a main content's share of it is measured
+ * against: what it shows, `shownLength`; or, in a page whose scripts did not
+ * run, what it holds for them to show as well, `heldLength`
+ * (`heldTextLengthOf`), when that is more.
+ */
+export const pageLengthFor = (scriptsRan: boolean, shownLength: number, heldLength: number): number =>
+  scriptsRan ? shownLength : Math.max(shownLength, heldLength)
+
 const dialogRoles: ReadonlySet<string> = new Set(["dialog", "alertdialog"])
 
 /**
@@ -454,10 +489,12 @@ const holdsContent = (element: Element): boolean =>
  * `contentinfo` role, a `<footer>`, or an element whose class or id names a
  * footer; holding no `<h1>`, article or main region (`holdsContent`), inside
  * no section (`isSection`), whose own footer it would be, and showing less
- * than half of the page's text, `pageLength` (`isSmallPart`). Readability
- * leaves a block named so out, but not one whose class also names the
- * content, such as "SiteFooter main-content", and never a `<footer>` for its
- * tag.
+ * than half of the page's text, `pageLength` (`isSmallPart`), which in a
+ * page whose scripts did not run counts what it holds hidden for them to
+ * show (`pageLengthFor`): a footer can be most of what such a page shows
+ * while its listings wait, hidden, for the scripts. Readability leaves a
+ * block named so out, but not one whose class also names the content, such
+ * as "SiteFooter main-content", and never a `<footer>` for its tag.
  */
 const isPageFooter = (element: Element, pageLength: number): boolean =>
   (hasRoleIn(element, contentInfoRoles) || element.localName === "footer" ||
@@ -614,8 +651,8 @@ interface Parts {
  * `frameMark`, every element outside its main regions (`mainRegionsOf`) and
  * around none of them with `outsideMainMark`, and the text each such `<div>`
  * holds itself with `frameTextMark` or `outsideMainTextMark`
- * (`markElements`), each read as the page is now, which shows `pageLength`
- * characters of text (`partLengthOf`).
+ * (`markElements`), each read as the page is now, whose length is
+ * `pageLength` characters of text, as `pageLengthFor` measures it.
  */
 const markParts = (document: Document, pageLength: number): Parts => {
   const elements = [...document.querySelectorAll("*")]
@@ -809,9 +846,13 @@ const removeTextareas = (document: Document): void => {
 // behind a modal dialog, `behindModalOf`, does, and the modal dialogs shown
 // over it, `modalTextLengthOf`, do not, since the pick leaves them out as
 // well) gives the whole page instead, as a reader who asked for the page
-// would rather have all of it than a sliver. Measured on real pages of
-// every kind, articles, documentation, forums, products and
-// listings: no article, documentation page or forum thread measured had a
+// would rather have all of it than a sliver. In a page whose scripts did not
+// run, the page's text counts what it holds hidden for them as well
+// (`pageLengthFor`): a front page sent to be finished by its scripts keeps
+// its grids hidden until they run, and read without them, a promotion or a
+// notice can be most of what it shows and a sliver of what it holds.
+// Measured on real pages of every kind, articles, documentation, forums,
+// products and listings: no article, documentation page or forum thread measured had a
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
 // shows more than four times as much, such as a news brief under long link
@@ -867,8 +908,8 @@ interface PageListings {
  * posts are its children. An item that holds the page's own content
  * (`holdsPageHeading`) is none of a listing's items. A listing none of whose
  * items shows half the text a pick needs to be taken for the main content,
- * of a page that shows `pageLength` characters (`leastMainContentCharacters`,
- * `leastMainContentShare`), is left out too: a pick mostly from one of its
+ * of a page of `pageLength` characters, as `pageLengthFor` measures it
+ * (`leastMainContentCharacters`, `leastMainContentShare`), is left out too: a pick mostly from one of its
  * items gives the whole page, which holds the listing, and marking and
  * copying the many such lists a page holds, as an article whose every
  * paragraph holds a link, costs memory for nothing.
@@ -1058,7 +1099,10 @@ const listedOrPicked = (
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
- * (`outsideMain`); the marks are gone from the content returned.
+ * (`outsideMain`); the marks are gone from the content returned. The
+ * page's length that its footer and a sliver of it are measured against
+ * (`pageLengthFor`) counts, in a page whose scripts did not run, what an
+ * inline style hides for them too, so it is read before that is removed.
  *
  * Readability turns every `<h1>` into an `<h2>`, expecting its title to be
  * shown apart from the content. The content here is all a reader gets, so the
@@ -1083,11 +1127,18 @@ export const mainContentOf = (
   for (const heading of document.querySelectorAll("h1")) heading.setAttribute(topHeadingMark, "")
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
+  // Read only where it counts, since it walks the whole page once more.
+  const heldForScripts = options.scriptsRan
+    ? 0
+    : heldTextLengthOf(document.querySelector("body") ?? document.documentElement)
   removeUnseenToReadability(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
-  const { hasMain, frameLength } = markParts(document, pageLength)
+  const heldLength = pageLengthFor(options.scriptsRan, pageLength, heldForScripts)
+  const { hasMain, frameLength } = markParts(document, heldLength)
   const headings = headingsOf(document)
-  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0, pageLength }
+  const listings = options.listings
+    ? listingsIn(document, heldLength)
+    : { listings: [], lengthOf: () => 0, pageLength: heldLength }
   markItems(listings.listings)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()

@@ -176,6 +176,17 @@ ${products.toReversed().map((name, index) => productTile(name, index + 20)).join
 <footer><a href="/help">Help</a> <a href="/stores">Find a store</a> Harbor Goods</footer>
 </body></html>`
 
+/**
+ * The same front page as a server sends it to be finished by its scripts:
+ * its grids of products wait in `<div hidden>` for the scripts to show them,
+ * so that, read without running them, the promotion is most of what the page
+ * shows, though a sliver of what it holds.
+ */
+export const storeFrontHiddenUntilScriptsRun = storeFront.replace(
+  /<section>[\s\S]*<\/section>/,
+  (sections) => `<div class="grids" hidden>${sections}</div>`
+)
+
 const privacyNotice = [
   "We and our partners use cookies, and similar technologies, to measure how you use the site and to improve it.",
   "Analytical cookies tell us which pages are read, how long a visit lasts, and where readers leave the site.",
@@ -682,6 +693,18 @@ export const homesAboveLegalFooter = (open: string, close: string) =>
   }</ul></section></div>
 ${open}${legalNotices.map((notice) => `<p>${notice}</p>`).join("\n")}${close}
 </body></html>`
+
+/**
+ * The same home page as a server sends it to be finished by its scripts:
+ * each grid of homes waits in a `<ul hidden>`, a tab's panel, for the
+ * scripts to show it, so that, read without running them, its footer of
+ * legal notices is most of what the page shows, though less than half of
+ * what it holds.
+ */
+export const homesHiddenAboveLegalFooter = homesAboveLegalFooter("<footer>", "</footer>").replaceAll(
+  "<ul>",
+  "<ul hidden>"
+)
 
 /**
  * A store's front page whose `<main>` holds two product grids under a
