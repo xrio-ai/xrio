@@ -398,10 +398,8 @@ describe("Content.checkCompleteness", () => {
   it.effect("counts none of the fallback a shell holds in `<noscript>`, whatever else the page shows", () =>
     Effect.gen(function*() {
       // A short bulletin and a footer of links shown, and a long schedule for readers without scripts.
-      const ports = Array.from(
-        { length: 12 },
-        (_, index) => `<a href="/port/${index}">Port of the north coast ${index}</a>`
-      )
+      // Each link a word and a number, which reads as no prose.
+      const ports = Array.from({ length: 250 }, (_, index) => `<a href="/port/${index}">Port ${index}</a>`)
       const bulletin = pageOf(
         "Harbor bulletin",
         `<main><h1>Harbor bulletin</h1><div id="app"></div>${paragraphs(12)}<noscript>${
@@ -411,7 +409,7 @@ describe("Content.checkCompleteness", () => {
       )
       assert.strictEqual(yield* verdictOf(bulletin), "tooShort")
       // An empty root, a long catalog for readers without scripts, and a sidebar of readings shown.
-      const readings = Array.from({ length: 150 }, (_, index) => `<tr><td>06:${index}</td><td>${index}.2 m</td></tr>`)
+      const readings = Array.from({ length: 300 }, (_, index) => `<tr><td>06:${index}</td><td>${index}.2 m</td></tr>`)
       const catalog = pageOf(
         "Harbor catalog",
         `<main><h1>Harbor catalog</h1><div id="app"></div><noscript>${paragraphs(30, 200)}</noscript></main>` +
