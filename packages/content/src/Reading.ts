@@ -271,11 +271,11 @@ const coverOf = (main: MainContent | undefined, page: Document, scriptsRan: bool
   const length = shownTextLengthOf(main.element)
   if (length >= leastMainContentCharacters) return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
   const body = bodyOf(page)
-  const modalLength = modalTextLengthOf(page)
+  const behindModal = behindModalOf(page)
   const pageLength = pageLengthFor(
     scriptsRan,
-    shownTextLengthOf(body, behindModalOf(page)) - modalLength,
-    scriptsRan ? 0 : heldTextLengthOf(body) - modalLength
+    shownTextLengthOf(body, behindModal) - modalTextLengthOf(page),
+    scriptsRan ? 0 : heldTextLengthOf(body, behindModal)
   )
   if (length < leastMainContentShare * pageLength) return wholePage("tooLittle")
   return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }

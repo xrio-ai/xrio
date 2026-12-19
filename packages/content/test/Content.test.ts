@@ -1095,6 +1095,57 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page, as tooLittle, when a sliver's page behind a modal dialog holds its grids for its scripts, read without running them", () =>
+    Effect.gen(function*() {
+      const read = yield* mainContentOutcomes(
+        render(Pages.storeFrontHiddenBehindSignUp, ["markdown", "text"], { mode: "http" })
+      )
+      assert.deepStrictEqual(read.outcomes, ["tooLittle"])
+      for (const format of ["markdown", "text"] as const) {
+        for (const expected of ["Free shipping on every order", "Canvas tote bag", "Pewter compass"]) {
+          assert.include(read.value[format], expected, format)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, beside a long menu hidden in an element around it", () =>
+    Effect.gen(function*() {
+      const hidden = [
+        ["<div hidden><nav>", "</nav></div>"],
+        [`<div hidden><div role="navigation">`, "</div></div>"],
+        [`<div class="site-footer" hidden>`, "</div>"],
+        [`<div style="display: none"><div id="SiteFooter"><p>`, "</p></div></div>"]
+      ] as const
+      for (const [open, close] of hidden) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.shortArticleBesideHiddenFrame(open, close), ["markdown", "text"], { mode: "http" })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], open)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "The tide came in slowly", `${open} ${format}`)
+          assert.notInclude(rendered.value[format], "Coastal guide number", `${open} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps a short article, read without running its page's scripts, under a cookie dialog whose hidden settings hold far more text", () =>
+    Effect.gen(function*() {
+      const dialogs = [`role="dialog" aria-modal="true"`, `role="dialog" aria-label="Cookie settings"`]
+      const panels = [["<div hidden>", "</div>"], [`<div style="display: none">`, "</div>"]] as const
+      for (const dialog of dialogs) {
+        for (const [open, close] of panels) {
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.shortArticleUnderCookieSettings(dialog, open, close), ["markdown", "text"], { mode: "http" })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], `${dialog} ${open}`)
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered.value[format], "The tide came in slowly", `${dialog} ${open} ${format}`)
+            assert.notInclude(rendered.value[format], "Partner number", `${dialog} ${open} ${format}`)
+          }
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is the page's footer, as footer, however long", () =>
     Effect.gen(function*() {
       const footers = [

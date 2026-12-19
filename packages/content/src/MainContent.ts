@@ -217,23 +217,64 @@ const partLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements
 const isKeptForScripts = (element: Element): boolean => element.hasAttribute("hidden") || isHiddenByStyle(element)
 
 /**
+ * Whether an element is one whose hidden parts a page keeps for a reader to
+ * open rather than for its scripts to show its content: part of the page's
+ * frame (`isFrame`), a footer that its class or id names and that holds no
+ * content (`namesAFooter`, `holdsContent`), as `isPageFooter` names one, or
+ * a dialog (`isDialog`).
+ */
+const keepsForReader = (element: Element): boolean =>
+  isFrame(element) || isDialog(element) ||
+  ((namesAFooter(element.getAttribute("class") ?? "") || namesAFooter(element.id)) && !holdsContent(element))
+
+/**
  * How long the text under `root` is that a reader sees, as
  * `shownTextLengthOf` counts it, together with what the page keeps hidden for
- * its scripts to show (`isKeptForScripts`) outside its frame (`isFrame`). A
- * page read without running its scripts holds so the grids, tabs and lists
- * of a store's or a listing site's front page that wait for them, and its
- * whole page, as Markdown and text give it, holds their text too. A menu the
- * frame keeps hidden until it is opened, a closed `<dialog>`, what a closed
- * `<details>` folds and what a page marks `aria-hidden="true"` stay out, as
- * they do for a reader of a page whose scripts ran: those are what a reader
- * opens, or no part of the page's content.
+ * its scripts to show (`isKeptForScripts`). A page read without running its
+ * scripts holds so the grids, tabs and lists of a store's or a listing
+ * site's front page that wait for them, and its whole page, as Markdown and
+ * text give it, holds their text too.
+ *
+ * What a reader opens stays out, as it does for a reader of a page whose
+ * scripts ran, since it is no part of the page's content: any text that is
+ * both inside a hidden element and inside the frame, a footer or a dialog
+ * (`keepsForReader`), whichever of the two is inside the other, as a menu
+ * kept hidden in a `<div>` around it, or a dialog's hidden settings; a
+ * closed `<dialog>`; what a closed `<details>` folds; and what a page marks
+ * `aria-hidden="true"`, but for the page behind a modal dialog,
+ * `behindModal` (`behindModalOf`), as `shownTextLengthOf` counts it. A
+ * modal dialog a reader sees (`isShownModal`) is left out whole, its hidden
+ * parts with it, as its shown text is left out of what the page shows. A
+ * `<noscript>` is left out as `partLengthOf` leaves it, though in a page
+ * whose scripts did not run every one has been unwrapped by then, its text
+ * counted as the page's own, but one holding a single image, as
+ * `mainContentOf` keeps it.
  */
-export const heldTextLengthOf = (root: Node): number =>
-  descendantsOf(root, (node) =>
-    isElement(node) && (
-        isAriaHidden(node) || (node.localName === "dialog" && !node.hasAttribute("open")) || isNoscript(node) ||
-        (isKeptForScripts(node) && (isFrame(node) || hasAncestor(node, isFrame)))
-      ) || isFolded(node)).reduce((sum, node) => isText(node) ? sum + collapseWhiteSpace(node.data).length : sum, 0)
+export const heldTextLengthOf = (root: Node, behindModal: ReadonlySet<Element> = noElements): number => {
+  let length = 0
+  // Whether each node is inside a hidden element, and inside the frame, a
+  // footer or a dialog, carried down the walk rather than read again from
+  // every node's ancestors.
+  const pending = childrenOf(root).toReversed().map((node) => ({ node, hidden: false, forReader: false }))
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { node } = next
+    if (isFolded(node)) continue
+    if (isText(node)) {
+      if (!(next.hidden && next.forReader)) length += collapseWhiteSpace(node.data).length
+      continue
+    }
+    if (!isElement(node)) continue
+    if (
+      (isAriaHidden(node) && !behindModal.has(node)) || (node.localName === "dialog" && !node.hasAttribute("open")) ||
+      isNoscript(node) || isShownModal(node)
+    ) continue
+    const hidden = next.hidden || isKeptForScripts(node)
+    const forReader = next.forReader || keepsForReader(node)
+    if (hidden && forReader) continue
+    for (const child of childrenOf(node).toReversed()) pending.push({ node: child, hidden, forReader })
+  }
+  return length
+}
 
 /**
  * The length of a page that a main content's share of it is measured

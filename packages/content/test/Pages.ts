@@ -187,6 +187,20 @@ export const storeFrontHiddenUntilScriptsRun = storeFront.replace(
   (sections) => `<div class="grids" hidden>${sections}</div>`
 )
 
+/**
+ * The same front page behind a modal sign-up dialog, `aria-modal="true"`,
+ * all of it but its header marked `aria-hidden="true"` as a page hides what
+ * lies behind such a dialog, its grids still waiting, hidden, for the
+ * scripts.
+ */
+export const storeFrontHiddenBehindSignUp = storeFrontHiddenUntilScriptsRun
+  .replace(`<div class="promo">`, `<div aria-hidden="true"><div class="promo">`)
+  .replace(
+    "</body>",
+    `</div><div role="dialog" aria-modal="true"><h2>Join Harbor Goods</h2>
+<p>Sign up for early sales.</p><button>Sign up</button></div></body>`
+  )
+
 const privacyNotice = [
   "We and our partners use cookies, and similar technologies, to measure how you use the site and to improve it.",
   "Analytical cookies tell us which pages are read, how long a visit lasts, and where readers leave the site.",
@@ -224,6 +238,33 @@ const guide = Array.from({ length: 120 }, (_, index) => `<a href="/guide/${index
  */
 export const shortArticleBesideMenu = (hidden: boolean) =>
   articleWith("Field notes", "").replace("<nav>", `<nav${hidden ? " hidden" : ""}>${guide.join(" ")}</nav>\n<nav>`)
+
+/**
+ * A short article on a page whose long menu of links is kept hidden, as a
+ * page sent to be finished by its scripts keeps its menus, by an element
+ * around it or by the menu itself, `open` and `close` being their tags: the
+ * menu is the page's frame, by its tag or role, or a footer the class or id
+ * of an element names.
+ */
+export const shortArticleBesideHiddenFrame = (open: string, close: string) =>
+  articleWith("Field notes", "").replace("<nav>", `${open}${guide.join(" ")}${close}\n<nav>`)
+
+const partners = Array.from(
+  { length: 60 },
+  (_, index) => `<li>Partner number ${index + 1}, which measures visits and shows offers</li>`
+)
+
+/**
+ * A short article under an open cookie dialog, given `dialog`'s attributes,
+ * whose list of partners is kept hidden until its settings are opened, by an
+ * element whose tags are `open` and `close`.
+ */
+export const shortArticleUnderCookieSettings = (dialog: string, open: string, close: string) =>
+  articleWith("Field notes", "").replace(
+    "</body>",
+    `<div ${dialog}><h2>Your privacy</h2><p>We and our partners use cookies.</p><button>Accept all</button>
+<button>Settings</button>${open}<ul>${partners.join("")}</ul>${close}</div></body>`
+  )
 
 /**
  * A short article on a page whose long menu of links is in a `<dialog>`,
