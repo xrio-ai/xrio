@@ -33,6 +33,17 @@
 
 December 2026 · [How we measured](.github/MEASUREMENTS.md)
 
+**Search: how long each tool takes to return results**
+
+| Tool     | Typical search time | Compared to Xrio |
+| -------- | ------------------: | ---------------: |
+| **Xrio** |           **0.6 s** |                - |
+| Claude   |               1.7 s | Xrio 2.9× faster |
+| Gemini   |               3.3 s | Xrio 5.5× faster |
+| ChatGPT  |               3.5 s | Xrio 6.0× faster |
+
+December 2026 · [How we measured](.github/MEASUREMENTS.md#search)
+
 ## Try it
 
 Give your agent this prompt.
