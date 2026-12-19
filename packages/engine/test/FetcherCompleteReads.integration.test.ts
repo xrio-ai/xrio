@@ -165,9 +165,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true)
           const { read, result, returned } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
-          assert.strictEqual(read?.["complete"], true)
-          // The browser's read of the page, when it ended first, returned at once, as its Mode says.
+          // The browser's read of the page, when it ended first, returned at once, as its Mode says, and may have
+          // left the read of the main document undecided.
           assert.strictEqual(result.meta.mode, returned === undefined ? "headless" : "http")
+          if (returned !== undefined) assert.strictEqual(read?.["complete"], true)
           assert.deepStrictEqual([result.meta.verdict, result.meta.attempts], ["ok", 1])
           assert.include(result.data.markdown ?? "", "old stone bridges")
         }),

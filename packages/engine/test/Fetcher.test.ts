@@ -63,6 +63,7 @@ import {
   closeInOrder,
   closeKeptAttempt,
   closeOnce,
+  contentTurn,
   decidedUnlessAbandoned,
   type DiagnosisFailure,
   diagnosticError,
@@ -3623,4 +3624,135 @@ describe("learnedOnce", () => {
       yield* browser.once.picked()
       assert.deepStrictEqual(browser.learned, [Exit.succeed("browser")])
     }))
+
+  it.effect("learns any end given once the caller's input has begun as the page's end before it, an interruption too", () =>
+    Effect.gen(function*() {
+      const learned: Array<Exit.Exit<string>> = []
+      let beforeInput: string | undefined
+      const once = learnedOnce(
+        (exit: Exit.Exit<string>) =>
+          Effect.sync(() => {
+            learned.push(exit)
+          }),
+        () => beforeInput
+      )
+      beforeInput = "ok before input"
+      // The attempt stopped after its actions began, as a cancelled Fetch is.
+      yield* once.learn(Exit.interrupt(1))
+      assert.deepStrictEqual(learned, [Exit.succeed("ok before input")])
+    }))
+})
+
+/** A page long enough that a Content pool reads it in a worker. */
+const workerPage = {
+  html: `<html><head><title>Rivers</title></head><body><article>${
+    `<p>${"The river ran under old stone bridges. ".repeat(40)}</p>`.repeat(40)
+  }</article></body></html>`,
+  url: "https://example.com/rivers"
+}
+
+/** The message Content logs when a read cut short ends its worker. */
+const workerEnded = "A page's reading was cut short, so its worker is ended and starts again"
+
+/** Runs `test` on a Content pool of one worker, with the messages logged meanwhile. */
+const onOneWorker = <A, E>(
+  test: (logged: ReadonlyArray<unknown>) => Effect.Effect<A, E, Content.Content | Scope.Scope>
+) => {
+  const logged: Array<unknown> = []
+  const logger = Logger.make((options) => {
+    logged.push(options.message)
+  })
+  return test(logged).pipe(
+    Effect.scoped,
+    Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 })),
+    Effect.provide(Logger.layer([logger]))
+  )
+}
+
+describe("contentTurn", () => {
+  it.live(
+    "stops the browser's read for a complete read accepted while the browser's Content call waits, before that call begins",
+    () =>
+      onOneWorker((logged) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const turn = yield* contentTurn
+          const checked = yield* Deferred.make<void>()
+          const browserAsks = yield* Deferred.make<void>()
+          let browserCallBegan = false
+          // The complete read's check, a Content call, then its acceptance, as the page is found still shown once
+          // the browser's read has asked for its next Content call.
+          const decision = turn.step(
+            () => true,
+            Effect.gen(function*() {
+              yield* Effect.scoped(content.inspect(workerPage, { mode: "http" }))
+              yield* Deferred.succeed(checked, undefined)
+              yield* Deferred.await(browserAsks)
+              yield* turn.serving
+              return "complete"
+            })
+          )
+          const browserRead = Effect.gen(function*() {
+            yield* Deferred.await(checked)
+            yield* Deferred.succeed(browserAsks, undefined)
+            yield* turn.browser(Effect.scoped(Effect.andThen(
+              Effect.sync(() => {
+                browserCallBegan = true
+              }),
+              content.inspect(workerPage, { mode: "headless" })
+            )))
+            return "browser"
+          })
+          const first = yield* firstRead(browserRead, {
+            decided: Effect.map(decision, Option.getOrUndefined),
+            abandon: Effect.void
+          })
+          assert.deepStrictEqual(first, { _tag: "Complete", read: "complete" })
+          assert.isFalse(browserCallBegan)
+          // The worker, never cut short, reads on.
+          assert.notInclude(logged, workerEnded)
+          yield* Effect.scoped(content.inspect(workerPage, { mode: "headless" }))
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    "takes no step of a complete read abandoned, as the browser's read is returned, while the step waits for its turn",
+    () =>
+      onOneWorker((logged) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const turn = yield* contentTurn
+          const browserCalling = yield* Deferred.make<void>()
+          const browserCallEnds = yield* Deferred.make<void>()
+          let abandoned = false
+          let stepBegan = false
+          // The browser's read is in a Content call as the complete read asks for its next step.
+          const browserCall = yield* Effect.forkChild(turn.browser(Effect.scoped(Effect.gen(function*() {
+            yield* Deferred.succeed(browserCalling, undefined)
+            yield* content.inspect(workerPage, { mode: "headless" })
+            yield* Deferred.await(browserCallEnds)
+          }))))
+          yield* Deferred.await(browserCalling)
+          const step = yield* Effect.forkChild(turn.step(
+            () => !abandoned,
+            Effect.scoped(Effect.andThen(
+              Effect.sync(() => {
+                stepBegan = true
+              }),
+              content.inspect(workerPage, { mode: "http" })
+            ))
+          ))
+          // The browser's read is returned, which abandons the complete read, while its step waits for its turn.
+          abandoned = true
+          yield* Deferred.succeed(browserCallEnds, undefined)
+          yield* Fiber.join(browserCall)
+          assert.isTrue(Option.isNone(yield* Fiber.join(step)))
+          assert.isFalse(stepBegan)
+          assert.notInclude(logged, workerEnded)
+        })
+      ),
+    60_000
+  )
 })
