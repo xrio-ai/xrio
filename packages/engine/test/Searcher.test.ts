@@ -4371,6 +4371,22 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.deepStrictEqual([data.peopleAlsoAsk, data.relatedSearches, data.answerBox], [[], [], undefined])
     })))
 
+  it.live("asks the other backend's page read without a browser through a Proxy Source by the Route of the Session that showed the exit", () =>
+    Effect.scoped(Effect.gen(function*() {
+      // The first backend's site refuses its client, and its page in a Session never comes; the other's client reads.
+      const site = yield* proxiedSite((path) =>
+        path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
+      )
+      const { requests, searcher } = yield* searcherRacing(site.direct, () => Effect.never)
+      const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
+      assert.strictEqual(meta.backend, next)
+      // Both pages went through the Proxy Source, as the Session's own exit, and no name was resolved on the machine.
+      assert.deepStrictEqual(site.asked.map((asked) => asked.path), [clientPathOf(first), clientPathOf(next)])
+      assert.deepStrictEqual(site.proxy.exits(), [credentialsOf(site.route)])
+      assert.deepStrictEqual(site.resolved, [])
+      assert.deepStrictEqual(requests.map((request) => request.backend), [first])
+    })))
+
   it.live("asks the other backend nothing when the first answers within the wait", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite((path) => path === clientPathOf(first) ? clientPageOf(first) : clientPageOf(next))
