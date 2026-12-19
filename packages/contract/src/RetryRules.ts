@@ -59,17 +59,16 @@ const rule = <S extends typeof RetryAction | typeof ActionWithoutWait>(
 }
 
 // The request's time bounds every attempt, so a higher limit gives a Fetch more
-// attempts only while its time lasts: after a refusal; through a Proxy Source,
-// after a page that failed or did not answer in time, which takes a new exit;
-// and after an attempt the browser failed. On a site that refuses most
-// Sessions, refused Fetches were seen to run out of 4 attempts with time left,
-// while later Sessions there still got the page. Where another action of the
-// rules can follow, a wait on a block lasts at most `waitMs`, or
-// `drawnCaptchaWaitMs` on a drawn CAPTCHA, none at all once such a wait has
-// expired in the Fetch; and, while a `timeout` can be followed by another
-// attempt, the page's first answer gets half the time left. So these now hold
-// on a 4th attempt that another can follow, and the last attempt, when the
-// Fetch reaches it, is the 6th.
+// attempts only while its time lasts, for whichever action the rules take next
+// after any Verdict but `ok`, and after an attempt the browser failed. On a
+// site that refuses most Sessions, refused Fetches were seen to run out of 4
+// attempts with time left, while later Sessions there still got the page. An
+// attempt that another can follow keeps the shorter budgets the Fetcher gives
+// such an attempt, as a wait on a block that begins no new read of the page
+// after `waitMs`, or `drawnCaptchaWaitMs` on a drawn CAPTCHA, and the half of
+// the time left for the page's first answer while a `timeout` can be followed;
+// so a 4th attempt now keeps them, and the last attempt, which has the rest of
+// the time, is the 6th when the Fetch reaches it.
 const maxAttemptsByDefault = 6
 // Checks in the browser that pass were seen to replace themselves within
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
@@ -120,9 +119,9 @@ export const errorRuleByDefault: ReadonlyArray<RetryAction> = ["new-exit", "esca
  * default `maxAttempts` of 6 leaves it one more there, in a new Session, each
  * while the request has time left. A page that starts in `headless`, as
  * one in `auto` does unless its Site is pinned to another Mode or its
- * Playbook starts it in `http`, reaches `headed` at its third attempt, and
- * one whose rule escalates sooner, as `challenge`'s does, at its second, or
- * at its third from `http`. Where `escalate` cannot run, as in `headed`, or
+ * Playbook starts it in `http`, and stays `blocked`, reaches `headed` on the
+ * same terms at its third attempt, and one whose rule escalates sooner, as
+ * `challenge`'s does, at its second, or at its third from `http`. Where `escalate` cannot run, as in `headed`, or
  * in `headless` where `auto` stops there, each new attempt starts each rule
  * from its beginning. When nothing is left to take, the Fetch ends with the
  * last attempt's outcome: a block is the error `Blocked`, which counts the
