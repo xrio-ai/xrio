@@ -94,26 +94,28 @@ export class Content extends Context.Service<Content, {
    * for the first that does not, as `Incompleteness` names them:
    * - at least half of the title's words, runs of three or more letters in
    *   any case, are in its Markdown or the drawn text it left out, the
-   *   title line Content puts on top counted only when the page draws that
+   *   title line Content puts on top counted only when the page shows that
    *   heading itself (a title with no such word passes);
    * - its Markdown's body, without that title line, its links read as their
-   *   text and its white space collapsed, together with the drawn text the
-   *   main content left out that a reader is shown, holds at least
-   *   `leastCompleteCharacters` characters;
+   *   text and its white space collapsed, counted at most as long as the
+   *   rest of what the page shows a reader running its scripts, together
+   *   with the drawn text the main content left out that a reader is shown,
+   *   holds at least `leastCompleteCharacters` characters;
    * - the Markdown it would return holds no text left for scripts to fill;
-   * - its main content is no sliver of what the page draws, hidden text
+   * - its main content is no sliver of the text the page draws, hidden text
    *   included: under 1,000 characters and under a quarter of it;
-   * - no listing declares, after its last item, that it has more to load: a
-   *   custom element, or an element with `hx-get`, that names a page of the
-   *   same site to load, or empty items that name a placeholder's class.
+   * - no listing, outside a dialog, declares after its last item that it has
+   *   more to load: an element with `hx-get`, or a custom element of another
+   *   tag than its items, that names a page of the same site to load, or
+   *   empty items that name a placeholder's class.
    *
    * The drawn text the main content left out is what a browser running
    * scripts draws of the page's body, outside scripts, styles, templates,
    * `<noscript>` and SVG, that reads as prose and that the Markdown does not
-   * hold. A complete read's Formats are `formats` with the part of that text
-   * a reader is shown after its Markdown and its text, when it has any,
-   * under a heading of their own, each text on a line of its own; its other
-   * Formats are as given.
+   * hold, word for word. A complete read's Formats are `formats` with the
+   * part of that text a reader is shown after its Markdown and its text,
+   * when it has any, under a heading of their own, each text on a line of
+   * its own; its other Formats are as given.
    *
    * Only the document's own markup is read: what its elements, attributes
    * and classes say, never a site's name. The page is parsed again, as a
