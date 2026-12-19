@@ -15,6 +15,7 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
+export { type Completeness, completenessOf, type Incompleteness, leastCompleteCharacters } from "./Completeness.ts"
 export {
   FormatsTooLong,
   type PageRefused,
