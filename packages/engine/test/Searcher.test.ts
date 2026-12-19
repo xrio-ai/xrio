@@ -4255,7 +4255,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
 const clientPathOf = (backend: SearchBackendName) => {
   const url = backends[backend].readsWithoutBrowser?.pageUrl(
     { query: "night trains", page: 0 },
-    { languages: exitLanguages(undefined), country: undefined }
+    { country: undefined }
   ) ?? assert.fail(`${backend}'s first page is not read without a browser`)
   return `${url.pathname}${url.search}`
 }
