@@ -364,6 +364,40 @@ export const basketLinkingOnPage = shopPage(
 )
 
 /**
+ * A shop's own basket, empty, among its menus and footer, that asks its
+ * visitor to click the button below it to sign in for a saved basket, or a
+ * link to continue shopping. Written for these tests.
+ */
+export const basketSignInFirstPage = shopPage(
+  "Your basket - The Shop",
+  `<h1>Your basket is empty</h1><p>Click the button below to sign in, or click <a href="/">here</a> to continue ` +
+    `shopping.</p><form action="/account" method="get"><button>Sign in</button></form>`
+)
+
+/**
+ * A survey's own first page, short, among a site's menus and footer, that
+ * asks its visitor to click the button below to go on to its questions.
+ * Written for these tests.
+ */
+export const surveyStartPage = shopPage(
+  "Survey - The Shop",
+  `<h1>Tell us how we did</h1><p>This anonymous survey takes about two minutes. Click the button below to ` +
+    `continue to the questions.</p><form action="/survey/questions" method="get"><button>Start</button></form>`
+)
+
+/**
+ * A short step of a shop's checkout, among its menus and footer, that asks
+ * its visitor to click the button below to go on to payment, in a form of
+ * hidden fields. Written for these tests.
+ */
+export const shortCheckoutStepPage = shopPage(
+  "Checkout - The Shop",
+  `<h1>Review your order</h1><p>Canvas tote \u00d71. Total: $24.00.</p><p>Click the button below to continue to ` +
+    `payment.</p><form action="/checkout/payment" method="post"><input type="hidden" name="order" value="a1b2">` +
+    `<button type="submit">Continue</button></form>`
+)
+
+/**
  * A shop's error page, with no link and no form: it says something went
  * wrong and asks its visitor to click the button below to continue, above a
  * button that goes home. Written for these tests.

@@ -313,23 +313,25 @@ const sentToSignIn = (attempt: Loaded): boolean => {
 }
 
 /**
- * Whether the page is a notice the site served in place of the page asked
- * for, that asks its visitor to click a button to continue: the site served
- * it for the address asked for, before any input of the caller's
- * (`Attempt`'s `askedFor`), and its main content is a short notice that asks
- * so. Either it asks to click, tap or press a button it names
- * (`PageSignals.asksToClickAButtonToContinue`), at the address asked for or
- * any other; or the site led the page asked for to it (`ledOnFrom`), at
- * another place (`placeOf`), and it asks so in any words
+ * Whether the page is a notice the site sent its visitor to in place of the
+ * page asked for, that asks it to click a button to continue there: the site
+ * led the page asked for to it (`ledOnFrom`), to another place (`placeOf`),
+ * and its main content is a short notice that asks so
  * (`PageSignals.asksToContinue`).
  */
-const standsInToContinue = (attempt: Loaded): boolean => {
-  const { askedFor, signals, url } = attempt
-  if (askedFor === undefined) return false
-  if (signals.asksToClickAButtonToContinue) return true
+const sentToContinue = (attempt: Loaded): boolean => {
   const from = ledOnFrom(attempt)
-  return from !== undefined && placeOf(url) !== placeOf(from) && signals.asksToContinue
+  return from !== undefined && placeOf(attempt.url) !== placeOf(from) && attempt.signals.asksToContinue
 }
+
+/**
+ * Whether the page is a notice the site served for the address asked for,
+ * before any input of the caller's (`Attempt`'s `askedFor`), at that address
+ * or any other, that asks its visitor to press a button it names to continue
+ * (`PageSignals.asksToClickAButtonToContinue`).
+ */
+const servedToContinue = ({ askedFor, signals }: Loaded): boolean =>
+  askedFor !== undefined && signals.asksToClickAButtonToContinue
 
 /**
  * The check a site sent its visitor to as a bot, when the page is one: the
@@ -610,21 +612,25 @@ const blockOf = (attempt: Loaded): Verdict => {
  *
  * Such a notice the site serves at the address asked for, with no redirect,
  * or only moved to its secure or canonical address or given a query, is
- * `blocked` too when its request also asks, in the same sentence, to click,
- * tap or press a button it names as one, the word for the button being what
- * the verb asks to press, as "Click the button below to continue shopping",
- * "To continue, press the button" or "Klicken Sie auf die Schaltfläche, um
- * fortzufahren" (`PageSignals.asksToClickAButtonToContinue`):
- * a site may stop a visitor so at the page's own address as well, in place of
- * the page it serves another visitor there. A site's own short page at the
- * address asked for that asks to continue asks for a click on a link, as an
- * empty basket that says "Click here to continue shopping", or names where to
- * go, as "Continue shopping", and a button it names beside that is for
- * something else, as "or use the button below to sign in": it stays the
- * site's own, since its request asks to press no button. The label of a
- * `<button>`, as an empty basket's "Continue shopping", is not read for the
- * request at all. A page that says only that it failed is `error` rather
- * than such a notice, as below, whatever it asks.
+ * `blocked` too when its request asks, in so many words, to press a button
+ * it names as one to continue, and names nowhere it leads: to click, tap or
+ * press a button, then within the same clause what for, as "Click the button
+ * below to continue shopping", or first what for, as "To continue, press the
+ * button" or "Um fortzufahren, klicken Sie auf die Schaltfläche"
+ * (`PageSignals.asksToClickAButtonToContinue`): a site may stop a visitor so
+ * at the page's own address as well, in place of the page it serves another
+ * visitor there. A site's own short page at the address asked for that asks
+ * to continue asks for a click on a link, as an empty basket that says
+ * "Click here to continue shopping"; names where to go, as "Continue
+ * shopping"; names a button for another end beside that, as "Click the
+ * button below to sign in, or click here to continue shopping"; or names
+ * where its button leads, as a survey's "Click the button below to continue
+ * to the questions" or a checkout's "to continue to payment": it stays the
+ * site's own. The label of a `<button>`, as an empty basket's "Continue
+ * shopping", is not read for the request at all. A page at the address asked
+ * for that says only that it failed is `error` rather than such a notice, as
+ * below, whatever it asks; a redirect to a notice is read before that, as
+ * above.
  *
  * A page the site serves at the address asked for that asks to continue in
  * other words stays the site's own, as a short product page that links on
@@ -640,12 +646,15 @@ const blockOf = (attempt: Loaded): Verdict => {
  * block of its visitor either way. Their limits: a site's own short page
  * that the site leads on to another place and that asks so, as an empty
  * basket that offers "Continue shopping", is read as a block too, and so is
- * one at the address asked for that asks to press a button it names, as a
- * short step of a form that says "Click the button below to continue"; and a
- * notice that asks in other words or another language, or whose main content
- * shows more than that, is not, nor one whose main content is not found, as
- * on a page too large to search, nor one at the address asked for that asks
- * without naming a button, as "Click to continue".
+ * one at the address asked for that asks to press a button it names to
+ * continue and names no next step, as a short step of a form that says
+ * "Click the button below to continue"; and a notice that asks in other
+ * words or another language, or whose main content shows more than that, is
+ * not, nor one whose main content is not found, as on a page too large to
+ * search, nor one at the address asked for that asks without naming a
+ * button, as "Click to continue", or names where its button leads, as "Click
+ * the button below to continue to your basket". In Chinese and Japanese,
+ * where a button leads is not told apart.
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no
@@ -677,9 +686,9 @@ export const judge = (attempt: Attempt): Verdict => {
   const check = botCheckSentTo(attempt)
   if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
-  if (sentToSignIn(attempt)) return "blocked"
+  if (sentToSignIn(attempt) || sentToContinue(attempt)) return "blocked"
   if (saysOnlyThatItFailed(attempt)) return "error"
-  if (standsInToContinue(attempt)) return "blocked"
+  if (servedToContinue(attempt)) return "blocked"
   if (attempt.signals.words === 0 && !attempt.signals.playsMedia) return "empty"
   return "ok"
 }

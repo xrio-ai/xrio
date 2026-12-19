@@ -7,6 +7,7 @@ import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
   basketLinkingOnPage,
+  basketSignInFirstPage,
   botSuspicionPage,
   checkoutStepPage,
   continueNoticeAlonePage,
@@ -34,8 +35,10 @@ import {
   reportTitled,
   restrictedRefusalPage,
   robotHelpPage,
+  shortCheckoutStepPage,
   shortProductPage,
   statusReferencePage,
+  surveyStartPage,
   titledRefusalPage,
   titledRefusalWithNewsletterPage,
   trafficReportPage,
@@ -753,10 +756,30 @@ describe("judge", () => {
       assert.isFalse(linkingOn.asksToClickAButtonToContinue)
       assert.strictEqual(pageAt(basket, basket, 200, linkingOn), "ok")
       assert.strictEqual(pageAt(basket, product, 200, linkingOn), "blocked")
-      // A page that says only that it failed is an error, whatever it asks.
+      // The same with the button's own request first, which is to sign in.
+      const signInFirst = yield* signalsOf(basketSignInFirstPage)
+      assert.isTrue(signInFirst.asksToContinue)
+      assert.isFalse(signInFirst.asksToClickAButtonToContinue)
+      assert.strictEqual(pageAt(basket, basket, 200, signInFirst), "ok")
+      // A survey's first page and a short step of a checkout whose button leads on to a step they name: the site's
+      // own pages asked for.
+      for (
+        const [html, at] of [
+          [surveyStartPage, "https://shop.example/survey"],
+          [shortCheckoutStepPage, "https://shop.example/checkout/review"]
+        ] as const
+      ) {
+        const step = yield* signalsOf(html)
+        assert.isTrue(step.asksToContinue, at)
+        assert.isFalse(step.asksToClickAButtonToContinue, at)
+        assert.strictEqual(pageAt(at, at, 200, step), "ok", at)
+      }
+      // A page at the address asked for that says only that it failed is an error, whatever it asks; a redirect to
+      // it is a block, as a redirect to any notice to continue is.
       const failed = yield* signalsOf(failedContinuePage)
       assert.isTrue(failed.asksToClickAButtonToContinue)
       assert.strictEqual(pageAt(product, product, 200, failed), "error")
+      assert.strictEqual(pageAt("https://shop.example/oops", product, 200, failed), "blocked")
     }).pipe(Effect.provide(Content.layer)))
 
   it.prop(

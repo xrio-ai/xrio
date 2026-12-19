@@ -310,27 +310,33 @@ export const PageSignals = Schema.Struct({
    */
   asksToContinue: Schema.Boolean,
   /**
-   * Whether the page is such a notice (`asksToContinue`) whose request also
-   * asks its visitor, in so many words, to click, tap or press a button it
-   * names as one, in the same sentence: the word for a button is what the
-   * verb asks to press, within four words of it with no new clause between
-   * (`pressedButton`), as in "Click the button below to continue shopping",
-   * "To continue, press the button" or "Klicken Sie auf die Schaltfläche, um
-   * fortzufahren". A site's own short page that asks to continue asks for a
-   * click on a link, as an empty basket that says "Click here to continue
-   * shopping", or names where to go, as "Continue shopping" over a link, and
-   * a button it names beside that is for something else, as "Click here to
-   * continue shopping, or use the button below to sign in": none of these
-   * asks so. The label of a `<button>`, as "Continue shopping", is not read
-   * at all, since the main content Markdown and text find holds no
-   * `<button>`; an element with a button's role keeps its text. The limits:
-   * - A site's own short page that asks so, as one that says "Click the
-   *   button below to continue" to go on to the next step of a form, asks it
+   * Whether the page is such a notice (`asksToContinue`) whose request asks
+   * its visitor, in so many words, to press a button it names as one to
+   * continue, and to go nowhere it names (`clickAButtonToContinuePhrases`):
+   * to click, tap or press a button, the word for a button within four words
+   * of the verb, then within the same clause what the press is for, as
+   * "Click the button below to continue shopping", or first what it is for,
+   * as "To continue, press the button" or "Um fortzufahren, klicken Sie auf
+   * die Schaltfläche". A site's own short page that asks to continue asks for
+   * a click on a link, as an empty basket that says "Click here to continue
+   * shopping"; names where to go, as "Continue shopping" over a link; names a
+   * button for another end beside that, as "Click the button below to sign
+   * in, or click here to continue shopping"; or names where its button
+   * leads, as a survey's "Click the button below to continue to the
+   * questions" or a checkout's "to continue to payment": none of these asks
+   * so. The label of a `<button>`, as "Continue shopping", is not read at
+   * all, since the main content Markdown and text find holds no `<button>`;
+   * an element with a button's role keeps its text. The limits:
+   * - A site's own short page that asks so, as a step of a form that says
+   *   "Click the button below to continue" and names no next step, asks it
    *   too.
    * - A notice that asks to click without naming a button, as "Click to
    *   continue" or "Klicken Sie auf Weiter", or that names it in a sentence
-   *   of its own or past four words from the verb, asks nothing, though it is
-   *   `asksToContinue`.
+   *   of its own, past four words from the verb or past two words from what
+   *   the press is for, asks nothing, though it is `asksToContinue`; so does
+   *   one that names where its button leads.
+   * - In Chinese and Japanese, where to is not told apart: a press of a
+   *   button to continue asks so whatever follows it.
    */
   asksToClickAButtonToContinue: Schema.Boolean
 })
@@ -996,22 +1002,88 @@ const sentenceEnds = /[.!?。！？]+/u
 // follows them is not what the verb asks to press.
 const clauseWords = "to|or|and|then|um|oder|und|dann|pour|ou|et|puis|para|per|oppure|poi"
 
-// A request to click, tap or press a button it names, in the languages above:
-// a verb, then within four words, none of them starting another clause
-// (`clauseWords`) and with no comma, colon or semicolon between, a word for a
-// button, as "click the button", "press the “Continue” button" or
-// "klicken Sie auf die Schaltfläche"; in Chinese, a verb then a button
-// within a few characters, and in Japanese, a button then the verb. A notice
-// that stops a visitor asks it to press the button it shows; a site's own page
-// asks for a click on a link, as "Click here to continue shopping", or names
-// where to go, as "Continue shopping", and a button it names beside that is
-// for something else, as "Click here to continue shopping, or use the button
-// below to sign in".
-const pressedButton = new RegExp(
-  `${wordStart}(?:${[englishVerb, germanVerb, frenchVerb, spanishOrPortugueseVerb, italianVerb].join("|")})` +
-    `${wordEnd}(?:\\s+(?!(?:${clauseWords})${wordEnd})[^\\s,;:]+){0,4}?\\s+` +
-    `(?:buttons?|schaltfläche|bouton|botón|botão|pulsante)${wordEnd}` +
-    "|(?:点击|點擊|单击|單擊)[^，,；;]{0,8}(?:按钮|按鈕)|ボタン[をに]?(?:クリック|タップ|押)",
+/**
+ * A request to press a button it names: `verb`, then within four words, none
+ * of them starting another clause (`clauseWords`) and with no comma, colon or
+ * semicolon between, `button`, a word for a button, as "click the button",
+ * "press the “Continue” button" or "klicken Sie auf die Schaltfläche".
+ */
+const pressing = (verb: string, button: string) =>
+  `${verb}${wordEnd}(?:\\s+(?!(?:${clauseWords})${wordEnd})[^\\s,;:]+){0,4}?\\s+${button}${wordEnd}`
+
+// Up to two words between a button and what pressing it is for, as "below" or "ci-dessous".
+const whereTheButtonIs = "(?:\\s+[^\\s,;:]+){0,2}?"
+
+/**
+ * A request to press a button it names (`pressing`) to continue, in the
+ * languages above, where `continuing` is the words for continuing and
+ * `onward` the words that name where to after them: the press, then
+ * `continuing` within the same clause, as "click the button below to
+ * continue", or `continuing` then the press, as "to continue, please click
+ * the button". Continuing that names where to, as "to continue to payment",
+ * is not asked for: such a request is a step of the site's own form.
+ */
+const pressingToContinue = (
+  { button, continuing, onward, please = "", verb }: {
+    readonly verb: string
+    readonly button: string
+    readonly continuing: string
+    readonly onward: string
+    readonly please?: string
+  }
+) => [
+  `${pressing(verb, button)}${whereTheButtonIs}${comma} ${continuing}(?!\\s+(?:${onward})${wordEnd})`,
+  `${continuing}${comma} ${please}${pressing(verb, button)}`
+]
+
+// A request to click, tap or press a button it names, and only that, to
+// continue, as `PageSignals.asksToClickAButtonToContinue` reads it. A notice
+// that stops a visitor asks it to press the button it shows to go on with what
+// it was doing. A site's own page that asks to continue asks for a click on a
+// link, as "Click here to continue shopping", names where to go, as "Continue
+// shopping", names a button for another end beside that, as "Click the button
+// below to sign in, or click here to continue shopping", or names where the
+// button leads, as "Click the button below to continue to the questions".
+const clickAButtonToContinuePhrases = new RegExp(
+  [
+    ...pressingToContinue({
+      verb: englishVerb,
+      button: "buttons?",
+      continuing: "to (?:continue|proceed|go on)",
+      onward: "to|on|onto|with|into|through",
+      please: "(?:please )?"
+    }),
+    ...pressingToContinue({
+      verb: germanVerb,
+      button: "(?:schaltfläche|button)",
+      continuing: "um fortzufahren",
+      onward: "mit"
+    }),
+    ...pressingToContinue({
+      verb: frenchVerb,
+      button: "bouton",
+      continuing: "pour continuer",
+      onward: "vers|à|avec|sur",
+      please: "(?:veuillez )?"
+    }),
+    ...pressingToContinue({
+      verb: spanishOrPortugueseVerb,
+      button: "(?:botón|botão)",
+      continuing: "para continuar",
+      onward: "a|al|con|com|hacia|para|até|à|ao",
+      please: `(?:por favor${comma} )?`
+    }),
+    ...pressingToContinue({
+      verb: italianVerb,
+      button: "pulsante",
+      continuing: "per continuare",
+      onward: "a|al|con|verso"
+    })
+  ].map((phrase) => `${wordStart}(?:${phrase})`).concat([
+    // Chinese and Japanese, which set no space between words.
+    "(?:点击|點擊|单击|單擊)[^，,；;]{0,8}(?:按钮|按鈕)以?(?:继续|繼續)",
+    "続行するには[^。！？]{0,30}ボタン[をに]?(?:クリック|タップ|押)"
+  ]).join("|"),
   "u"
 )
 
@@ -1019,7 +1091,8 @@ const pressedButton = new RegExp(
  * How `text`, read as `statedTextOf` reads a page's, asks its reader to click
  * a button to continue, in a sentence that asks for nothing else
  * (`continuePhrases`, `otherRequest`): `"aButton"` when such a sentence asks
- * to click, tap or press a button it names (`pressedButton`), as
+ * to click, tap or press a button it names to continue
+ * (`clickAButtonToContinuePhrases`), as
  * `PageSignals.asksToClickAButtonToContinue` reads it, `"inOtherWords"` when
  * none does, and none when no sentence asks so.
  */
@@ -1028,7 +1101,7 @@ const requestToContinueIn = (text: string): "aButton" | "inOtherWords" | undefin
     continuePhrases.test(sentence) && !otherRequest.test(sentence)
   )
   if (requests.length === 0) return undefined
-  return requests.some((sentence) => pressedButton.test(sentence))
+  return requests.some((sentence) => clickAButtonToContinuePhrases.test(sentence))
     ? "aButton"
     : "inOtherWords"
 }

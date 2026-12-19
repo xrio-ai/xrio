@@ -793,7 +793,10 @@ describe("Content.inspect", () => {
         "Continue shopping. Our button below is new.",
         "Click here to continue shopping, or use the sign-in button below to see your saved basket.",
         "Click here to continue shopping, or use the button below to sign in and see your saved basket.",
-        "Click here to continue shopping and then the button on the left of each saved item."
+        "Click here to continue shopping and then the button on the left of each saved item.",
+        "Click the button below to sign in, or click here to continue shopping.",
+        "Click the button below to continue to the questions.",
+        "Click the button below to continue to payment."
       ]),
       Schema.Literals(["as written", "upper", "lower"])
     ],
