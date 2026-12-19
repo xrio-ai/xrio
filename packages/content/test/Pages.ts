@@ -1359,62 +1359,118 @@ const performers = [
 ]
 const venues = ["Pier Hall", "Dune Arena", "Lighthouse Stage", "Quay Theater"]
 
-/** An event's card, as a ticket site draws one: a link around its picture, its name, and its date and venue. */
-const eventCard = (row: number, index: number) =>
-  `<li><a href="/events/${row}-${index}"><img src="/events/${row}-${index}.jpg" alt=""><div>${
-    performers[(row + index) % performers.length]
-  } live, night ${index + 1}</div><div>Dec ${10 + index} · ${venues[(row + index) % venues.length]}</div></a></li>`
+/**
+ * How a ticket site draws its event cards: each a link around its picture,
+ * name, date and venue (`linked`); a link on its name alone, its date, venue
+ * and door time in plain text (`titleLinked`); or a link around the whole
+ * card, the first of which holds a long description of its event
+ * (`described`).
+ */
+export type EventCards = "linked" | "titleLinked" | "described"
+
+const eventDescription = [
+  "An evening of songs from the harbor towns, with a guest choir from the north shore and a brass section.",
+  "The band opens with the sea shanties it learned on the quays, then plays the whole of its new record.",
+  "Between the sets, the hall's keeper gives a short talk on the building, its organ and its old stage.",
+  "The last half hour is requests, written on cards at the door and drawn from a lobster pot on the stage.",
+  "Doors open an hour early for the bar, the merchandise stall and a photo exhibition of the harbor's past.",
+  "Seats in the balcony see the whole stage, and the front rows of the stalls stand for the encore, as always.",
+  "The show runs about two and a half hours, with an interval, and the last ferry leaves after it ends."
+]
+
+/** An event's card, drawn as `cards` says (`EventCards`). */
+const eventCard = (cards: EventCards, row: number, index: number) => {
+  const href = `/events/${row}-${index}`
+  const name = `${performers[(row + index) % performers.length]} live, night ${index + 1}`
+  const when = `Dec ${10 + index} · ${venues[(row + index) % venues.length]}`
+  const picture = `<img src="/events/${row}-${index}.jpg" alt="">`
+  if (cards === "titleLinked") {
+    return `<li>${picture}<div><a href="${href}">${name}</a></div><div>${when} · Doors at 7 pm</div></li>`
+  }
+  const description = cards === "described" && row === 0 && index === 0
+    ? eventDescription.map((sentence) => `<p>${sentence}</p>`).join("")
+    : ""
+  return `<li><a href="${href}">${picture}<div>${name}</div><div>${when}</div>${description}</a></li>`
+}
 
 /** The kinds of events a ticket site's home page shows a row of each, under the row it shows first. */
 export const eventRows = ["Concerts", "Sports", "Theater", "Comedy", "Family", "Festivals", "Dance", "Classical"]
 
 /**
- * A ticket site's home page: a header with a long menu of links, a hero with
- * the page's heading, a line under it and a row of trending events, then a
- * row of events for each of `eventRows`, each a section with its heading,
- * and a footer. Every row is a list of event cards, links each; Readability
- * takes the hero's row for the page's main content, longer than a sliver
- * but one of the page's several rows, and a small part of what it shows.
+ * A ticket site's home page, its event cards drawn as `cards` says
+ * (`EventCards`): a header with a long menu of links, a hero with the page's
+ * heading, a line under it and a row of trending events, then a row of
+ * events for each of `eventRows`, each a section with its heading, and a
+ * footer. Readability takes one row for the page's main content, longer than
+ * a sliver but one of the page's several rows and a small part of what it
+ * shows: the hero's, or, with `described` cards, the first card, whose row
+ * is the listing it is one item of.
  */
-export const ticketHome =
+export const ticketHome = (cards: EventCards) =>
   `<!DOCTYPE html><html><head><title>Harbor Seats | Tickets for concerts, sports and theater</title></head><body>
 <header><nav><ul>${ticketMenu.join("")}</ul></nav></header>
 <div class="page"><div class="hero"><h1>Seats for every show</h1><p>The best seats, at fair prices.</p>
 <section class="trending"><h2>Trending events</h2><ul>${
-    Array.from({ length: 20 }, (_, index) => eventCard(0, index)).join("")
+    Array.from({ length: 20 }, (_, index) => eventCard(cards, 0, index)).join("")
   }</ul></section></div>
 <div class="rows">${
     eventRows.map((name, row) =>
       `<section class="row"><h2>${name}</h2><ul>${
-        Array.from({ length: 6 }, (_, index) => eventCard(row + 1, index)).join("")
+        Array.from({ length: 6 }, (_, index) => eventCard(cards, row + 1, index)).join("")
       }</ul></section>`
     ).join("\n")
   }</div></div>
 <footer><a href="/help">Help</a> <a href="/sell">Sell tickets</a> Harbor Seats</footer>
 </body></html>`
 
+const seatAdvice = [
+  "A seat near the middle of a hall hears the band as the engineer mixed it, while one at the side hears more of the nearest speaker, and the balance of the voices shifts with it.",
+  "In an arena, a seat a little above the floor sees over the crowd in front of it, and the stage stays in view when everyone stands up for the last songs of the night.",
+  "For a play, the first rows of the balcony are often better than the back of the stalls, since the whole stage is in view and the actors' faces are close enough to read.",
+  "For a game, a seat level with the middle of the field shows both ends, and the higher rows show the shape of each play as it develops.",
+  "Whatever the show, check how the venue numbers its rows before you buy, since some count from the stage and some from the back."
+]
+
 /**
- * An article on the same ticket site, under its long menu, with a list of
- * related stories below it: the article is a small part of what the page
- * shows, but it is prose, not a row of links, and is the page's content.
+ * What a ticket site's article holds beside its prose (`ticketArticle`):
+ * nothing more (`plain`); links, in its prose, to the box office's policies
+ * it discusses, over most of its words (`linkedProse`); or a list of its
+ * sources' links, folded in a closed `<details>` (`foldedSources`).
  */
-export const ticketArticle = `<!DOCTYPE html><html><head><title>How to pick a seat | Harbor Seats</title></head><body>
+export type ArticleLinks = "plain" | "linkedProse" | "foldedSources"
+
+/**
+ * An article on the same ticket site as `ticketHome`, under its long menu,
+ * with a list of related stories below it, and its links as `links` says
+ * (`ArticleLinks`): the article is a small part of what the page shows, but
+ * it reads as prose, and is the page's content.
+ */
+export const ticketArticle = (links: ArticleLinks) =>
+  `<!DOCTYPE html><html><head><title>How to pick a seat | Harbor Seats</title></head><body>
 <header><nav><ul>${ticketMenu.join("")}</ul></nav></header>
 <main><article><h1>How to pick a seat</h1>
-<p>A seat near the middle of a hall hears the band as the engineer mixed it, while one at the side hears more of the
-nearest speaker, and the balance of the voices shifts with it.</p>
-<p>In an arena, a seat a little above the floor sees over the crowd in front of it, and the stage stays in view when
-everyone stands up for the last songs of the night.</p>
-<p>For a play, the first rows of the balcony are often better than the back of the stalls: the whole stage is in view,
-and the actors' faces are close enough to read.</p>
-<p>For a game, a seat level with the middle of the field shows both ends, and the higher rows show the shape of each
-play as it develops.</p>
-<p>Whatever the show, check how the venue numbers its rows before you buy, since some count from the stage and some
-from the back.</p>
+${
+    seatAdvice.map((sentence, index) => {
+      if (links !== "linkedProse") return `<p>${sentence}</p>`
+      const comma = sentence.indexOf(", ")
+      return `<p>${sentence.slice(0, comma + 2)}<a href="/policies/${index}">${sentence.slice(comma + 2)}</a></p>`
+    }).join("\n")
+  }
+${
+    links === "foldedSources"
+      ? `<details><summary>Sources</summary><ul>${
+        Array.from(
+          { length: 30 },
+          (_, index) =>
+            `<li><a href="/sources/${index}">A survey of the sight lines of seaside halls, volume ${index}</a></li>`
+        ).join("")
+      }</ul></details>`
+      : ""
+  }
 <h2>Related stories</h2><ul>${
-  Array.from({ length: 8 }, (_, index) =>
-    `<li><a href="/stories/${index}">A guide to the venues by the sea, part ${index + 1}</a></li>`)
-    .join("")
-}</ul></article></main>
+    Array.from({ length: 8 }, (_, index) =>
+      `<li><a href="/stories/${index}">A guide to the venues by the sea, part ${index + 1}</a></li>`)
+      .join("")
+  }</ul></article></main>
 <footer><a href="/help">Help</a> <a href="/sell">Sell tickets</a> Harbor Seats</footer>
 </body></html>`

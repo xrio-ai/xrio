@@ -65,6 +65,11 @@ export interface MainContent {
    * content is mostly images and links.
    */
   readonly outsideMain: boolean
+  /**
+   * Whether it is a listing that Readability's pick was one item of, given
+   * in the pick's place (`listedOrPicked`), rather than the pick itself.
+   */
+  readonly listed: boolean
 }
 
 /**
@@ -694,10 +699,10 @@ const sharesOf = (content: Element): Shares => {
 
 /**
  * Whether more than half of the text `content` shows is the text of its
- * links, as a menu's, a footer's or a row of cards' is and an article's or a
- * profile's is not.
+ * links, as a menu's or a footer's is and an article's or a profile's is
+ * not.
  */
-export const isMostlyLinks = (content: Element): boolean => {
+const isMostlyLinks = (content: Element): boolean => {
   const links = [...content.querySelectorAll("a")].filter((link) =>
     !hasAncestor(link, (around) => around.localName === "a")
   )
@@ -815,27 +820,99 @@ const removeTextareas = (document: Document): void => {
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
 // shows more than four times as much, such as a news brief under long link
-// lists, is read whole too. A pick whose text is mostly its links'
-// (`isMostlyLinks`), as a row of event or product cards is, is held to the
-// share alone, however long: a home page of several such rows, each with
-// its heading, under a long menu, as a ticket site's, can give one row of
-// more than this, still a small part of the page, which a reader who asked
-// for the page did not want alone. Of 49 real pages measured, of every
-// kind, no article, documentation page or forum thread had a pick mostly of
-// links, and the four that did, three listings and a product page, each
-// showed more than this share of its page, and keep their pick.
+// lists, is read whole too. A pick that does not read as prose
+// (`readsAsProse`), as a row of event or product cards does not, is held to
+// the share alone, however long, and so is a listing given in the place of
+// a pick that was one of its items (`listedOrPicked`): a home page of several
+// such rows, each with its heading, under a long menu, as a ticket site's,
+// can give one row of more than this, still a small part of the page, which
+// a reader who asked for the page did not want alone. Every listing so given
+// on the real pages measured, a feed's, threads', a job board's and a
+// documentation page's, showed more
+// than this share of its page. Of 49 real pages measured, of every kind,
+// the six whose pick was this long and less than this share of the page
+// were an article and two forum threads, whose picks read as prose, and a
+// product page and two listings, whose picks did not, and held a fifth or
+// less of the text a person would take for their content.
 /**
  * The fewest characters a pick shows to be taken for the main content,
- * unless it is a fair share of the page; a pick mostly of links
- * (`isMostlyLinks`) is held to that share alone.
+ * unless it is a fair share of the page; a pick that does not read as prose
+ * (`readsAsProse`), or a listing given in its place, is held to that share
+ * alone.
  */
 export const leastMainContentCharacters = 1_000
 /**
  * The share of the page's text a pick shorter than
- * `leastMainContentCharacters`, or mostly of links (`isMostlyLinks`),
- * shows to be taken all the same.
+ * `leastMainContentCharacters`, one that does not read as prose
+ * (`readsAsProse`), or a listing given in its place, shows to be taken all
+ * the same.
  */
 export const leastMainContentShare = 0.25
+
+// Elements a browser lays out inline, inside the block around them: a text
+// in one belongs to that block's text, as a link's text belongs to its
+// paragraph's.
+const inlineNames: ReadonlySet<string> = new Set([
+  "a",
+  "abbr",
+  "b",
+  "bdi",
+  "bdo",
+  "cite",
+  "code",
+  "data",
+  "dfn",
+  "em",
+  "font",
+  "i",
+  "kbd",
+  "label",
+  "mark",
+  "q",
+  "s",
+  "samp",
+  "small",
+  "span",
+  "strong",
+  "sub",
+  "sup",
+  "time",
+  "u",
+  "var"
+])
+
+// A sentence: four words or more, the last ending in a letter and a full
+// stop, question mark or exclamation mark before white space or the end; or
+// a full stop or mark of the scripts that write no space between words. A
+// card's lines, as a name, a date or a venue, hold none, and an
+// abbreviation such as "Sat." ends no sentence.
+const sentence = /(?:\S+\s+){3}\S*\p{L}[.!?](?=\s|$)|[。！？]/u
+
+/**
+ * Whether more than half of the text `content` shows (`shownTextsUnder`) is
+ * in blocks that hold a sentence (`sentence`), each block's text read
+ * whole, with the inline elements in it (`inlineNames`), as an article's,
+ * a thread's or a product's description is and a row of cards' names,
+ * dates and prices is not, however its links fall.
+ */
+export const readsAsProse = (content: Element): boolean => {
+  const blocks = new Map<Element, Array<string>>()
+  for (const text of shownTextsUnder(content)) {
+    let block = text.parentElement ?? content
+    while (block !== content && inlineNames.has(block.localName)) block = block.parentElement ?? content
+    const texts = blocks.get(block)
+    if (texts === undefined) blocks.set(block, [text.data])
+    else texts.push(text.data)
+  }
+  let total = 0
+  let prose = 0
+  for (const texts of blocks.values()) {
+    const text = collapseWhiteSpace(texts.join(" "))
+    total += text.length
+    if (sentence.test(text)) prose += text.length
+  }
+  return prose * 2 > total
+}
 
 /**
  * How much text each element under `root` that a reader sees shows, as
@@ -1124,7 +1201,8 @@ export const mainContentOf = (
     fromFooter: mostlyFooter,
     fromFrame: mostlyFrame &&
       outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
-    outsideMain: hasMain && mostlyOutsideMain
+    outsideMain: hasMain && mostlyOutsideMain,
+    listed: content !== picked
   }
 }
 
