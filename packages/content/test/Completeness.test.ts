@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Exit, type Layer, Schema } from "effect"
+import { maxFormatsLength } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import { spansOf } from "./Spans.ts"
 
 const pageUrl = "https://example.com/board"
 
@@ -213,7 +215,16 @@ describe("Content.checkCompleteness", () => {
 
   it.effect("finds a page whose read holds text left for its scripts to fill incomplete", () =>
     Effect.gen(function*() {
-      for (const marker of ["{{ visitor.name }}", "${visitor}", "${user2}", "&lt;% greeting %&gt;", "&lt;div&gt;"]) {
+      for (
+        const marker of [
+          "{{ visitor.name }}",
+          "${visitor}",
+          "${user2}",
+          "&lt;% greeting %&gt;",
+          "&lt;div&gt;",
+          "&lt;order-card&gt;"
+        ]
+      ) {
         const html = pageOf("Harbor tides", article("Harbor tides", 30).replace("<p>", `<p>Welcome back ${marker}. `))
         assert.strictEqual(yield* verdictOf(html), "unfilledTemplate", marker)
       }
@@ -237,6 +248,108 @@ describe("Content.checkCompleteness", () => {
       assert.strictEqual(yield* verdictOf(html), "mainContentSliver")
     }))
 
+  it.effect("counts none of the Markdown that the page hides or shows only without scripts", () =>
+    Effect.gen(function*() {
+      // A shell: a heading and an empty root, with a menu kept hidden, or a fallback for readers without scripts.
+      const routes = Array.from(
+        { length: 150 },
+        (_, index) => `<li><a href="/route/${index}">Harbor route ${index}</a></li>`
+      )
+      for (
+        const shell of [
+          `<main><h1>Harbor app</h1><div id="app"></div></main><div hidden><ul>${routes.join("")}</ul></div>`,
+          `<main><h1>Harbor app</h1><div id="app"></div><noscript>${paragraphs(30)}</noscript></main>`
+        ]
+      ) {
+        const html = pageOf("Harbor app", shell)
+        const { markdown } = yield* render(html).pipe(Effect.provide(Content.layer))
+        assert.isAbove(markdown.length, 2_000, "the Markdown alone would pass the bar")
+        assert.strictEqual(yield* verdictOf(html), "tooShort", shell.slice(0, 80))
+      }
+    }))
+
+  it.effect("counts a link as its label when its address holds parentheses inside parentheses", () =>
+    Effect.gen(function*() {
+      const links = Array.from(
+        { length: 20 },
+        (_, index) =>
+          `<li><a href="/catalog/Coastal_(state_(district))/${
+            "survey-".repeat(10)
+          }${index}">Coastal report [PDF] ${index}</a></li>`
+      ).join("")
+      const html = pageOf("Harbor reports", `<main><h1>Harbor reports</h1><ul>${links}</ul></main>`)
+      assert.strictEqual(yield* verdictOf(html), "tooShort")
+    }))
+
+  it.effect("takes no hidden headline for the title's", () =>
+    Effect.gen(function*() {
+      const headline = "Quarterly gathering minutes"
+      const html = pageOf(
+        headline,
+        `<main><article>${paragraphs(30)}</article></main><aside hidden><h1>${headline}</h1></aside>`
+      )
+      assert.strictEqual(yield* verdictOf(html), "titleMissing")
+    }))
+
+  it.effect("keeps a shown left-out text that a longer hidden one holds", () =>
+    Effect.gen(function*() {
+      const notice = "Sailings to the outer islands leave from the north pier this week."
+      const html = pageOf(
+        "Harbor tides",
+        `${article("Harbor tides", 16)}<aside class="related"><p>${notice}</p>${paragraphs(9, 100)}</aside>` +
+          `<div hidden><p>Help: ${notice} Ask at the harbor desk for the timetable.</p></div>`
+      )
+      const { complete } = yield* completeRead(html)
+      assert.include(complete.markdown, `\n- ${notice}`)
+      assert.notInclude(complete.markdown, "Ask at the harbor desk")
+    }))
+
+  it.effect("leaves out a text whose words the Markdown holds only apart", () =>
+    Effect.gen(function*() {
+      const notice = "Ferry appointments resume Monday following scheduled harbor maintenance."
+      // Every three words of the notice in a row, each in a sentence of its own.
+      const apart = [
+        "Ferry appointments resume soon.",
+        "Appointments resume Monday at nine.",
+        "Crews resume Monday following the storm.",
+        "Arrivals Monday following scheduled checks wait.",
+        "Work following scheduled harbor rules is slow.",
+        "The scheduled harbor maintenance ran late."
+      ].join(" ")
+      const story = article("Harbor tides", 30).replace("<p>", `<p>${apart}</p><p>`)
+      const { complete } = yield* completeRead(
+        pageOf("Harbor tides", `${story}<aside class="related"><p>${notice}</p>${paragraphs(3, 100)}</aside>`)
+      )
+      assert.include(complete.markdown, `\n- ${notice}`)
+    }))
+
+  it.effect("compares text in scripts without spaces between words letter by letter", () =>
+    Effect.gen(function*() {
+      const inStory = "港口的潮水每天傍晚都会上涨，渔船慢慢回到码头。"
+      const leftOut = "灯塔守护者在日志里记下了每一次风暴的到来。"
+      const story = article("Harbor tides", 16).replace("<p>", `<p>${inStory}</p><p>`)
+      const { complete } = yield* completeRead(
+        pageOf(
+          "Harbor tides",
+          `${story}<aside class="related"><p>${inStory}</p><p>${leftOut}</p>${paragraphs(9, 100)}</aside>`
+        )
+      )
+      const added = complete.markdown?.slice(complete.markdown.indexOf(leftOutHeading)) ?? ""
+      assert.include(added, `- ${leftOut}`)
+      assert.notInclude(added, inStory)
+    }))
+
+  it.effect("finds a main content a sliver of a page that hides most of its text, whatever that text is", () =>
+    Effect.gen(function*() {
+      const rows = Array.from({ length: 150 }, (_, index) => `<tr><td>2025-01-${index}</td><td>3.${index} m</td></tr>`)
+      const html = pageOf(
+        "Harbor tides",
+        `${article("Harbor tides", 9)}<aside class="related">${paragraphs(14, 100)}</aside>` +
+          `<div hidden><table>${rows.join("")}</table></div>`
+      )
+      assert.strictEqual(yield* verdictOf(html), "mainContentSliver")
+    }))
+
   it.effect("finds a listing that names its next page to load after its last item incomplete", () =>
     Effect.gen(function*() {
       assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5))), "complete")
@@ -249,6 +362,8 @@ describe("Content.checkCompleteness", () => {
           `<article hx-get="/board/page/2" hx-trigger="revealed" hx-swap="outerHTML"></article>`,
           // The page's own path, with the next page's query.
           `<div hx-get="?page=2" hx-trigger="revealed"></div>`,
+          // A loader that shows text, as an item would, and loads more in its place.
+          `<article hx-get="/board/page/2" hx-trigger="revealed">Loading more harbor updates</article>`,
           `<feed-more src="https://api.example.com/board/more"></feed-more>`
         ]
       ) {
@@ -284,7 +399,16 @@ describe("Content.checkCompleteness", () => {
       for (
         const after of [
           `<dialog><login-dialog src="/account/login"></login-dialog></dialog>`,
-          `<div role="dialog"><login-dialog src="/account/login"></login-dialog></div>`
+          `<div role="dialog"><login-dialog src="/account/login"></login-dialog></div>`,
+          // A listing of a dialog's own, with its own loader or placeholders.
+          `<dialog><ul>${
+            Array.from({ length: 4 }, (_, index) => `<li>Harbor office number ${index} by the pier</li>`).join("")
+          }` +
+          `<li hx-get="/locations/more"></li></ul></dialog>`,
+          `<dialog><ul>${
+            Array.from({ length: 4 }, (_, index) => `<li>Harbor office number ${index} by the pier</li>`).join("")
+          }` +
+          `<li class="skeleton"></li><li class="skeleton"></li></ul></dialog>`
         ]
       ) {
         assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5, { after }))), "complete", after)
@@ -330,6 +454,30 @@ describe("Content.checkCompleteness", () => {
       const { markdown: _givenMarkdown, text: _givenText, ...givenOthers } = given
       assert.deepStrictEqual(others, givenOthers)
     }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("checks in a worker when the Content service has them, and refuses a page longer than it reads", () =>
+    Effect.gen(function*() {
+      const html = pageOf("Harbor tides", article("Harbor tides", 30))
+      const checkedHere = (layer: Layer.Layer<Content.Content>) =>
+        Effect.map(
+          spansOf(read(html, pageUrl, layer)),
+          ({ spans }) => spans.some((span) => span.name === "Content.completenessOf")
+        )
+      assert.isTrue(yield* checkedHere(Content.layer))
+      assert.isFalse(yield* checkedHere(Content.layerWorkers({ size: 1, smallPage: 0 })))
+      const long = `<p>${"a".repeat(maxFormatsLength)}</p>`
+      for (const layer of [Content.layer, Content.layerWorkers({ size: 1, smallPage: 0 })]) {
+        const check = Effect.gen(function*() {
+          const content = yield* Content.Content
+          return yield* content.checkCompleteness({ html: long, url: pageUrl }, { markdown: "a", metadata: {} })
+        })
+        const exit = yield* Effect.exit(check.pipe(Effect.provide(layer)))
+        assert.deepStrictEqual(
+          exit,
+          Exit.fail(new Content.FormatsTooLong({ passed: "page", maxLength: maxFormatsLength }))
+        )
+      }
+    }))
 
   it.effect("decides alike in a worker", () =>
     Effect.gen(function*() {
