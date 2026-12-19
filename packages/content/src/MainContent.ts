@@ -694,10 +694,10 @@ const sharesOf = (content: Element): Shares => {
 
 /**
  * Whether more than half of the text `content` shows is the text of its
- * links, as a menu's or a footer's is and an article's or a profile's is
- * not.
+ * links, as a menu's, a footer's or a row of cards' is and an article's or a
+ * profile's is not.
  */
-const isMostlyLinks = (content: Element): boolean => {
+export const isMostlyLinks = (content: Element): boolean => {
   const links = [...content.querySelectorAll("a")].filter((link) =>
     !hasAncestor(link, (around) => around.localName === "a")
   )
@@ -815,10 +815,26 @@ const removeTextareas = (document: Document): void => {
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
 // shows more than four times as much, such as a news brief under long link
-// lists, is read whole too.
-/** The fewest characters a pick shows to be taken for the main content, unless it is a fair share of the page. */
+// lists, is read whole too. A pick whose text is mostly its links'
+// (`isMostlyLinks`), as a row of event or product cards is, is held to the
+// share alone, however long: a home page of several such rows, each with
+// its heading, under a long menu, as a ticket site's, can give one row of
+// more than this, still a small part of the page, which a reader who asked
+// for the page did not want alone. Of 49 real pages measured, of every
+// kind, no article, documentation page or forum thread had a pick mostly of
+// links, and the four that did, three listings and a product page, each
+// showed more than this share of its page, and keep their pick.
+/**
+ * The fewest characters a pick shows to be taken for the main content,
+ * unless it is a fair share of the page; a pick mostly of links
+ * (`isMostlyLinks`) is held to that share alone.
+ */
 export const leastMainContentCharacters = 1_000
-/** The share of the page's text a pick shorter than `leastMainContentCharacters` shows to be taken all the same. */
+/**
+ * The share of the page's text a pick shorter than
+ * `leastMainContentCharacters`, or mostly of links (`isMostlyLinks`),
+ * shows to be taken all the same.
+ */
 export const leastMainContentShare = 0.25
 
 /**

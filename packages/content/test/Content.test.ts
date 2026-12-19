@@ -1063,6 +1063,31 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 
+  it.effect("gives the whole page when Readability's pick is one row of links of several, however long, as tooLittle", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.ticketHome, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["tooLittle"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["Trending events", ...Pages.eventRows, "Breakwater Kings live, night 6"]) {
+            assert.include(rendered.value[format], expected, `${mode} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps an article that is a small part of its page, since it is prose and not a row of links", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.ticketArticle, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          assert.include(rendered.value[format], "check how the venue numbers its rows", `${mode} ${format}`)
+          assert.notInclude(rendered.value[format], "near city number 7", `${mode} ${format}`)
+        }
+      }
+    }))
+
   it.effect("gives the whole page when Readability's pick is the page's footer, as footer, however long", () =>
     Effect.gen(function*() {
       const footers = [

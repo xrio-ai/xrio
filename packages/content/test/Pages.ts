@@ -1343,3 +1343,78 @@ ${
   ).join("\n")
 }
 </div></main></body></html>`
+
+const ticketMenu = Array.from(
+  { length: 160 },
+  (_, index) => `<li><a href="/browse/${index}">Tickets for shows and games near city number ${index}</a></li>`
+)
+
+const performers = [
+  "The Tidewater Band",
+  "Harbor Lights",
+  "North Jetty Quartet",
+  "Gull and Anchor",
+  "Saltmarsh Singers",
+  "Breakwater Kings"
+]
+const venues = ["Pier Hall", "Dune Arena", "Lighthouse Stage", "Quay Theater"]
+
+/** An event's card, as a ticket site draws one: a link around its picture, its name, and its date and venue. */
+const eventCard = (row: number, index: number) =>
+  `<li><a href="/events/${row}-${index}"><img src="/events/${row}-${index}.jpg" alt=""><div>${
+    performers[(row + index) % performers.length]
+  } live, night ${index + 1}</div><div>Dec ${10 + index} · ${venues[(row + index) % venues.length]}</div></a></li>`
+
+/** The kinds of events a ticket site's home page shows a row of each, under the row it shows first. */
+export const eventRows = ["Concerts", "Sports", "Theater", "Comedy", "Family", "Festivals", "Dance", "Classical"]
+
+/**
+ * A ticket site's home page: a header with a long menu of links, a hero with
+ * the page's heading, a line under it and a row of trending events, then a
+ * row of events for each of `eventRows`, each a section with its heading,
+ * and a footer. Every row is a list of event cards, links each; Readability
+ * takes the hero's row for the page's main content, longer than a sliver
+ * but one of the page's several rows, and a small part of what it shows.
+ */
+export const ticketHome =
+  `<!DOCTYPE html><html><head><title>Harbor Seats | Tickets for concerts, sports and theater</title></head><body>
+<header><nav><ul>${ticketMenu.join("")}</ul></nav></header>
+<div class="page"><div class="hero"><h1>Seats for every show</h1><p>The best seats, at fair prices.</p>
+<section class="trending"><h2>Trending events</h2><ul>${
+    Array.from({ length: 20 }, (_, index) => eventCard(0, index)).join("")
+  }</ul></section></div>
+<div class="rows">${
+    eventRows.map((name, row) =>
+      `<section class="row"><h2>${name}</h2><ul>${
+        Array.from({ length: 6 }, (_, index) => eventCard(row + 1, index)).join("")
+      }</ul></section>`
+    ).join("\n")
+  }</div></div>
+<footer><a href="/help">Help</a> <a href="/sell">Sell tickets</a> Harbor Seats</footer>
+</body></html>`
+
+/**
+ * An article on the same ticket site, under its long menu, with a list of
+ * related stories below it: the article is a small part of what the page
+ * shows, but it is prose, not a row of links, and is the page's content.
+ */
+export const ticketArticle = `<!DOCTYPE html><html><head><title>How to pick a seat | Harbor Seats</title></head><body>
+<header><nav><ul>${ticketMenu.join("")}</ul></nav></header>
+<main><article><h1>How to pick a seat</h1>
+<p>A seat near the middle of a hall hears the band as the engineer mixed it, while one at the side hears more of the
+nearest speaker, and the balance of the voices shifts with it.</p>
+<p>In an arena, a seat a little above the floor sees over the crowd in front of it, and the stage stays in view when
+everyone stands up for the last songs of the night.</p>
+<p>For a play, the first rows of the balcony are often better than the back of the stalls: the whole stage is in view,
+and the actors' faces are close enough to read.</p>
+<p>For a game, a seat level with the middle of the field shows both ends, and the higher rows show the shape of each
+play as it develops.</p>
+<p>Whatever the show, check how the venue numbers its rows before you buy, since some count from the stage and some
+from the back.</p>
+<h2>Related stories</h2><ul>${
+  Array.from({ length: 8 }, (_, index) =>
+    `<li><a href="/stories/${index}">A guide to the venues by the sea, part ${index + 1}</a></li>`)
+    .join("")
+}</ul></article></main>
+<footer><a href="/help">Help</a> <a href="/sell">Sell tickets</a> Harbor Seats</footer>
+</body></html>`

@@ -488,11 +488,13 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * of the text it shows, on a page that shows more than four times as much,
    * as on a store's front page, a profile or a listing, where it can be a
    * promotion or one item's caption, and as for a short article under long
-   * lists of links.
+   * lists of links; or, however long, mostly the text of its links, on a
+   * page that shows more than four times as much, as one row of event or
+   * product cards among a home page's several.
    */
   fullPage: described(
     Schema.Boolean,
-    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or the page's footer while it holds no h1, article or main element and shows less than half of the page's text, or outside a main region the page shows with text in it, or the page's header, menus, side panels and footer while none of them holds an h1, article or main element and the page shows more text outside them than it holds there, or shows under 1,000 characters on a page that shows more than four times as much",
+    "Whether markdown and text hold the whole page, not its main content alone; without it they still hold the whole page where its main content cannot be found, as for a PDF, or a page too large or too deep to search, and where what is found is mostly a dialog shown over the page, or the page's footer while it holds no h1, article or main element and shows less than half of the page's text, or outside a main region the page shows with text in it, or the page's header, menus, side panels and footer while none of them holds an h1, article or main element and the page shows more text outside them than it holds there, or shows under 1,000 characters, or is mostly the text of its links, on a page that shows more than four times as much",
     {
       default: fullPageByDefault
     }
