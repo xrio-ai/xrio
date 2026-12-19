@@ -51,7 +51,11 @@ export interface PageAsk {
    * proxy keeps that sticky session, and holds none open between pages.
    */
   readonly route: Route
-  /** Told once the request has gone out to the site, before any answer, so that a caller can tell it from one still waiting. */
+  /**
+   * Told once the request has its turn and its connection, as it is sent,
+   * before any answer, so that a caller can tell it from one still waiting
+   * for its turn.
+   */
   readonly onSent?: () => void
 }
 

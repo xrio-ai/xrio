@@ -224,8 +224,9 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * more on another backend; the result's `meta.backend` says which answered.
    * Where the other backend's first results page is read without a browser,
    * it is also asked beside the first, by that read alone, once the first
-   * has not answered within a short wait, and the first backend to answer
-   * with results answers the Search. Once two Searches in a row went from
+   * has not answered within a short wait, but for a query whose results
+   * page on the first shows a part only a browser's page holds, and the
+   * first backend to answer with results answers the Search. Once two Searches in a row went from
    * the Engine's first backend to the other so, the first having answered
    * them badly, and the other answered them with results, Searches that
    * name none start on the other for ten minutes, but for a query whose
@@ -237,7 +238,7 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's first results page is read without a browser, it is also asked for beside the first, and the first backend to answer with results answers; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's first results page is read without a browser, it is also asked for beside the first, but for a query whose results page on the first shows a part only a browser's page holds, and the first backend to answer with results answers; the answer's meta.backend names the one that answered"
     )
   ),
   /**
@@ -413,14 +414,14 @@ export const SearchMeta = Schema.Struct({
     "How long the Search took"
   ),
   /**
-   * What the Search cost, as a Fetch's `cost` counts it, over every
-   * attempt of every results page, on each backend it tried, that had ended
-   * when it answered: one stopped as another backend answered counts
-   * nothing.
+   * What the Search cost, as a Fetch's `cost` counts it, over the attempts
+   * of every results page's Fetch, on each backend it tried, that had ended
+   * when it answered: a Fetch stopped as another backend answered counts
+   * nothing, its earlier attempts included.
    */
   cost: described(
     Cost,
-    "What the Search cost, every attempt on every backend it tried counted that had ended when it answered"
+    "What the Search cost, the attempts of every results page's request on every backend it tried counted, but for a request stopped as another backend answered"
   )
 })
 export type SearchMeta = typeof SearchMeta.Type

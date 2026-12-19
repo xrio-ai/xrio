@@ -481,7 +481,9 @@ class SearchOptions(TypedDict, total=False):
 
     Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its
     site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's
-    Retry-After, hold past the time it has left, is tried once more on another backend.
+    Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's
+    first results page is read without a browser, it is also asked for beside the first, but for a query whose results
+    page on the first shows a part only a browser's page holds, and the first backend to answer with results answers.
     """
     timeout_ms: int
     """How long the Search may take, in milliseconds, from 1,000 to 290,000: 60,000 by default."""
@@ -809,7 +811,10 @@ class SearchMeta(_Result):
     timings_ms: Timings
     """How long the Search took."""
     cost: Cost
-    """What it cost, every attempt of every results page counted."""
+    """What it cost.
+
+    The attempts of every results page's request are counted, but for a request stopped as another backend answered.
+    """
 
 
 class SearchResponse(_Result):

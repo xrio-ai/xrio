@@ -414,7 +414,8 @@ export class Searcher extends Context.Service<Searcher, {
    * with results gives the Search's answer, and the other's try is stopped;
    * the next goes on to a page in a Session or one a browser builds only
    * once the first has ended as above, and when the first ends otherwise
-   * without results, the next's page read without a browser, once asked,
+   * without results, but for an error of the Engine's own, which ends the
+   * Search at once, the next's page read without a browser, once asked,
    * still answers the Search if it holds results. Its `meta.backend` names
    * the backend that answered, its `meta.pages` are that backend's pages,
    * and its `meta.cost` counts every Fetch it took, on either backend, as
