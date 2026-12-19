@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
-import { gzipSync } from "node:zlib"
+import { createGzip, gzipSync } from "node:zlib"
 
 const html = (body: string) => `<!DOCTYPE html><html><head><title>Test</title></head><body>${body}</body></html>`
 
@@ -257,6 +257,32 @@ const stores = `<script>
   document.title = "Stored"
 })()
 </script>`
+
+/**
+ * The parts of `/streamed-slowly`'s body, and of `/streamed-slowly-gzipped`'s
+ * before compression: each different, and long enough to come as chunks of
+ * its own, 100 ms apart.
+ */
+export const streamedParts: ReadonlyArray<string> = Array.from(
+  { length: 5 },
+  (_, part) =>
+    `${part === 0 ? "<!DOCTYPE html><title>Streamed</title>" : ""}<p>Part ${part}: ${
+      "Lorem ipsum ".repeat(1500 + part)
+    }</p>`
+)
+
+/**
+ * Writes `parts` to `write` one at a time, 100 ms apart, and calls `end`
+ * after the last, so that a body comes in chunks over half a second.
+ */
+const writeSlowly = (parts: ReadonlyArray<string>, write: (part: string) => void, end: () => void) => {
+  const next = (part: number) => {
+    if (part === parts.length) return end()
+    write(parts[part] ?? "")
+    setTimeout(() => next(part + 1), 100)
+  }
+  next(0)
+}
 
 /** What the test server records: the URLs asked of it as a proxy, and the target of every request. */
 interface Records {
@@ -1233,6 +1259,31 @@ root.innerHTML = '<div style="width: 200px; height: 40px; background: silver"></
       return response.end()
     case "/missing":
       return send(response, 404, "<p id=\"marker\">Not found</p>")
+    case "/streamed-slowly":
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      return writeSlowly(streamedParts, (part) => response.write(part), () => response.end())
+    case "/streamed-slowly-gzipped": {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-encoding": "gzip" })
+      const gzip = createGzip()
+      gzip.pipe(response)
+      // Flushed after each part, so that each goes out compressed as it is written.
+      return writeSlowly(streamedParts, (part) => {
+        gzip.write(part)
+        gzip.flush()
+      }, () => gzip.end())
+    }
+    case "/streamed-latin":
+      // A body in Windows-1252, whose bytes are not its text's UTF-8.
+      response.writeHead(200, { "content-type": "text/html; charset=windows-1252" })
+      return response.end(Buffer.from("<!DOCTYPE html><title>Latin</title><p>Caf\xe9</p>", "latin1"))
+    case "/streamed-framed":
+      // A frame whose document ends long before the page's own.
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      response.write("<!DOCTYPE html><title>Framed</title><iframe src=\"/streamed-frame\"></iframe>")
+      setTimeout(() => response.end("<p>After the frame</p>"), 500)
+      return
+    case "/streamed-frame":
+      return send(response, 200, "<p>The frame</p>")
     case "/redirect":
       response.writeHead(302, { location: "/" })
       return response.end()
