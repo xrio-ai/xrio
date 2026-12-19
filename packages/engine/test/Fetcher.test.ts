@@ -3505,19 +3505,21 @@ describe("firstRead", () => {
     }))
 })
 
+/** Whether the page still shows the document `L1` when its snapshot reads `seen` (`stillShown`). */
+const shownAsL1 = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
+  stillShown(() => Effect.succeed(seen), "L1")
+
 describe("stillShown", () => {
   it.effect("says the page still shows a document only at its loader, with no navigation under way", () =>
     Effect.gen(function*() {
-      const shown = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
-        stillShown(() => Effect.succeed(seen), "L1")
       assert.deepStrictEqual(
         [
-          yield* shown({ loaderId: "L1", navigating: false }),
+          yield* shownAsL1({ loaderId: "L1", navigating: false }),
           // On its way to another document, as a script that replaces the page takes it.
-          yield* shown({ loaderId: "L1", navigating: true }),
+          yield* shownAsL1({ loaderId: "L1", navigating: true }),
           // Gone on to another.
-          yield* shown({ loaderId: "L2", navigating: false }),
-          yield* shown({ navigating: false })
+          yield* shownAsL1({ loaderId: "L2", navigating: false }),
+          yield* shownAsL1({ navigating: false })
         ],
         [true, false, false, false]
       )
