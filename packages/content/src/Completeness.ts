@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { getDomain } from "tldts"
-import { maxFormatsLength } from "xrio-contract"
+import { maxFormatsLength, PageMetadata } from "xrio-contract"
 import { notContentNames } from "./Cleaning.ts"
 import { FormatsTooLong, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
-import { leastMainContentCharacters, leastMainContentShare } from "./MainContent.ts"
+import { isHidden, leastMainContentCharacters, leastMainContentShare } from "./MainContent.ts"
 import {
   baseOf,
   baseUrlOf,
@@ -17,7 +17,7 @@ import {
   isWebUrl,
   parseDocument
 } from "./Parsing.ts"
-import { escapeMarkdown, type Rendered, type Source } from "./Reading.ts"
+import { escapeMarkdown, Rendered, type Source } from "./Reading.ts"
 
 /**
  * The least a complete read holds, in characters (code points): its
@@ -32,8 +32,8 @@ export const leastCompleteCharacters = 2_000
  * these that holds, in this order:
  * - `titleMissing`: fewer than half of the title's words are in its text;
  * - `tooShort`: it holds fewer characters than `leastCompleteCharacters`;
- * - `unfilledTemplate`: its Markdown holds text left for the page's scripts
- *   to fill, such as `{{ name }}`;
+ * - `unfilledTemplate`: its text holds text left for the page's scripts to
+ *   fill, such as `{{ name }}`;
  * - `mainContentSliver`: its main content is a sliver of what the page
  *   draws, as `isSliver` says;
  * - `continuationDeclared`: after a listing's last item, the document names
@@ -41,13 +41,15 @@ export const leastCompleteCharacters = 2_000
  * - `placeholderItems`: after a listing's last item, empty items stand in
  *   for more, as a skeleton does.
  */
-export type Incompleteness =
-  | "titleMissing"
-  | "tooShort"
-  | "unfilledTemplate"
-  | "mainContentSliver"
-  | "continuationDeclared"
-  | "placeholderItems"
+export const Incompleteness = Schema.Literals([
+  "titleMissing",
+  "tooShort",
+  "unfilledTemplate",
+  "mainContentSliver",
+  "continuationDeclared",
+  "placeholderItems"
+])
+export type Incompleteness = typeof Incompleteness.Type
 
 /**
  * Whether a read of a page's served document is complete: when it is, its
@@ -55,29 +57,44 @@ export type Incompleteness =
  * their own, at the end of its Markdown and of its text; otherwise the first
  * reason it is not.
  */
-export type Completeness =
-  | { readonly _tag: "Complete"; readonly rendered: Rendered }
-  | { readonly _tag: "Incomplete"; readonly reason: Incompleteness }
+export const Completeness = Schema.Union([
+  Schema.TaggedStruct("Complete", { rendered: Rendered }),
+  Schema.TaggedStruct("Incomplete", { reason: Incompleteness })
+])
+export type Completeness = typeof Completeness.Type
+
+/** A page's Formats as a check of their completeness reads them: with their Markdown, and their metadata for the title. */
+export const CheckedFormats = Rendered.mapFields((fields) => ({
+  ...fields,
+  markdown: Schema.String,
+  metadata: PageMetadata
+}))
+export type CheckedFormats = typeof CheckedFormats.Type
 
 const incomplete = (reason: Incompleteness): Completeness => ({ _tag: "Incomplete", reason })
 
 // The heading the drawn text the main content left out goes under.
 const leftOutHeading = "The page's other text"
 
-// A Markdown link or image, whose text alone is read.
-const markdownLink = /!?\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)/g
+// A Markdown image, then a Markdown link, each read as its text alone. A
+// label holds what the renderer escaped, such as `\[PDF\]`; a link around
+// an image is read once the image is.
+const markdownImage = /!\[((?:\\[\s\S]|[^\\\]])*)\]\((?:[^()]|\([^)]*\))*\)/g
+const markdownLink = /\[((?:\\[\s\S]|[^\\\]])*)\]\((?:[^()]|\([^)]*\))*\)/g
 
-// A character Markdown shows as written when a backslash comes before it.
-const markdownEscape = /\\([\\`*_{}[\]()#+\-.!<>|~])/g
+/** Markdown with each image and link read as its text. */
+const linksAsText = (markdown: string): string => markdown.replace(markdownImage, "$1").replace(markdownLink, "$1")
 
 // Text a page leaves for its scripts to fill, which a browser would show
-// filled: `{{ name }}`, a tag escaped as text (`\<div\>`), `<% name %>` or
-// `${name}`.
-const unfilledTemplate = /\{\{[^{}\n]{1,80}\}\}|\\<\/?[a-z][a-z0-9]*\\?>|<%[^%]{1,40}%>|\$\{[a-zA-Z_.]{1,40}\}/u
+// filled: `{{ name }}`, a tag escaped as text (`\<div\>`), `<% name %>`,
+// also as Markdown escapes it, or `${name}`.
+const unfilledTemplate =
+  /\{\{[^{}\n]{1,80}\}\}|\\<\/?[a-z][a-z0-9]*\\?>|\\?<%[^%]{1,40}%\\?>|\$\{[A-Za-z_][\w.]{0,39}\}/u
 
-// A word of a title: a run of three or more letters. Shorter ones are as
-// often a title's articles and its site's initials as its subject.
-const titleWord = /\p{L}{3,}/gu
+// A word of a title: a run of three or more letters, with the marks some
+// scripts write their vowels with. Shorter ones are as often a title's
+// articles and its site's initials as its subject.
+const titleWord = /[\p{L}\p{M}]{3,}/gu
 
 /** The number of code points in `text`. */
 const codePointsOf = (text: string): number => {
@@ -87,31 +104,58 @@ const codePointsOf = (text: string): number => {
 }
 
 /**
- * Markdown as text to measure and search: without its first line when that
- * is a `# ` title, which Content puts on top of a main content from the
- * page's title, and with each link and image reduced to its text.
+ * Text as compared, for whether one text holds another: lower case, and
+ * every run of what is not a letter, a mark or a digit one space, so that
+ * Markdown's escapes and formatting, and a page's own punctuation, compare
+ * alike.
  */
-const bodyOf = (markdown: string): string => {
+const comparable = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
+
+/**
+ * Markdown without its first line when that is a `# ` title, which Content
+ * puts on top of a main content, from the page's title or its headline.
+ */
+const withoutTitleLine = (markdown: string): string => {
+  if (!markdown.startsWith("# ")) return markdown
   const end = markdown.indexOf("\n")
-  const body = !markdown.startsWith("# ") ? markdown : end === -1 ? "" : markdown.slice(end + 1)
-  return body.replace(markdownLink, "$1")
+  return end === -1 ? "" : markdown.slice(end + 1)
 }
 
-/** The characters of Markdown's body (`bodyOf`), each run of white space one. */
-const bodyLengthOf = (markdown: string): number => codePointsOf(collapseWhiteSpace(bodyOf(markdown)))
-
-/** Text as compared, for whether one text holds another: lower case, one apostrophe, white space collapsed. */
-const normalized = (text: string): string => collapseWhiteSpace(text.replaceAll("\u2019", "'").toLowerCase())
+/**
+ * The characters of Markdown's body: without its title line
+ * (`withoutTitleLine`), its links read as their text, each run of white
+ * space one.
+ */
+const bodyLengthOf = (markdown: string): number =>
+  codePointsOf(collapseWhiteSpace(linksAsText(withoutTitleLine(markdown))))
 
 /** The words of `text`, lower case (`titleWord`). */
 const wordsOf = (text: string): Set<string> =>
   new Set(Array.from(text.matchAll(titleWord), ([word]) => word.toLowerCase()))
 
-/** Whether at least half of the title's words are in `markdown`'s body; a title with none passes. */
-const showsTitle = (title: string, markdown: string): boolean => {
+/**
+ * The text the title's words are looked for in: the Markdown and the
+ * left-out text, without the Markdown's title line unless the page draws a
+ * heading of that text itself. Content puts the page's own title on top of
+ * a main content without a heading, which says nothing of what the page
+ * shows; a headline the page draws does.
+ */
+const titleEvidenceOf = (document: Document, markdown: string, leftOut: ReadonlyArray<string>): string => {
+  const body = withoutTitleLine(markdown)
+  const line = markdown.slice(0, markdown.length - body.length).slice(2)
+  const heading = comparable(line)
+  const drawn = heading !== "" &&
+    [...document.querySelectorAll("h1, h2, h3, h4, h5, h6")].some((element) =>
+      comparable(element.textContent ?? "") === heading
+    )
+  return [drawn ? markdown : body, ...leftOut].map(linksAsText).join("\n")
+}
+
+/** Whether at least half of the title's words are in `text`; a title with none passes. */
+const showsTitle = (title: string, text: string): boolean => {
   const words = wordsOf(title)
   if (words.size === 0) return true
-  const shown = wordsOf(bodyOf(markdown))
+  const shown = wordsOf(text)
   let found = 0
   for (const word of words) if (shown.has(word)) found++
   return found >= words.size / 2
@@ -119,13 +163,12 @@ const showsTitle = (title: string, markdown: string): boolean => {
 
 /**
  * Whether a main content of `markdownLength` characters is a sliver of a
- * page that draws `drawnLength` of its own, the two as a complete read
- * counts them: shorter than a main content is taken at, and shorter than its
- * share of the page, as Content's search for it reads both
- * (`leastMainContentCharacters`, `leastMainContentShare`). That search counts
- * the text a reader is shown; this one also what the page hides, which a
- * page that keeps most of itself hidden until a script shows it, behind a
- * short notice, holds.
+ * page that draws `drawnLength` of its own: shorter than a main content is
+ * taken at, and shorter than its share of the page, as Content's search for
+ * it reads both (`leastMainContentCharacters`, `leastMainContentShare`).
+ * That search counts the text a reader is shown; this one also what the
+ * page hides, which a page that keeps most of itself hidden until a script
+ * shows it, behind a short notice, holds.
  */
 const isSliver = (markdownLength: number, drawnLength: number): boolean =>
   markdownLength < leastMainContentCharacters && markdownLength < leastMainContentShare * drawnLength
@@ -135,19 +178,36 @@ const notDrawnNames: ReadonlySet<string> = new Set([...notContentNames, "noscrip
 
 const isNotDrawn = (node: Node): boolean => isElement(node) && notDrawnNames.has(node.localName)
 
-/** The text nodes a browser running scripts draws in `document`, in document order. */
-const drawnTextsOf = (document: Document): Array<Text> =>
-  descendantsOf(document.querySelector("body") ?? document.documentElement, isNotDrawn).filter(isText)
+/** A text node a browser running scripts draws, and whether a reader is shown it (`isHidden`). */
+interface DrawnText {
+  readonly text: Text
+  readonly shown: boolean
+}
+
+/** The text nodes a browser running scripts draws in the body of `document`, in document order. */
+const drawnTextsOf = (document: Document): Array<DrawnText> => {
+  const found: Array<DrawnText> = []
+  const body = document.querySelector("body") ?? document.documentElement
+  const pending = childrenOf(body).toReversed().map((node) => ({ node, shown: true }))
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const { node } = entry
+    if (isNotDrawn(node)) continue
+    const shown = entry.shown && !isHidden(node)
+    if (isText(node)) found.push({ text: node, shown })
+    for (const child of childrenOf(node).toReversed()) pending.push({ node: child, shown })
+  }
+  return found
+}
 
 // Scripts whose words are not set apart by spaces, so that one run of
 // letters can be a whole sentence.
 const unspacedScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u
-const letter = /\p{L}/u
+const letter = /[\p{L}\p{M}]/u
 const encoded = /[A-Za-z0-9+/_=-]{32,}/g
 const styleDeclaration = /(?:^|[;{\s])-?[a-z][a-z-]+\s*:\s*[^;{}]+;/g
 const codeToken = /=>|function\s*\(|\breturn\b|\bvar\s|\bconst\s|\blet\s|&&|\|\||===|!==|\)\s*\{|\};|\w\(\)/g
 const templateHole = /%\{\w+\}|\{\{[^}]*\}\}|\$\{[^}]*\}|\{\d+\}|%[sd]\b|\{[a-z_][\w.]*\}/iu
-const wordCore = /^\p{L}+(?:['\u2019\-&.]\p{L}+)*$/u
+const wordCore = /^[\p{L}\p{M}]+(?:['\u2019\-&.][\p{L}\p{M}]+)*$/u
 const edgePunctuation = /^[\p{P}|]+|[\p{P}|]+$/gu
 
 const countOf = (pattern: RegExp, text: string): number => Array.from(text.matchAll(pattern)).length
@@ -185,35 +245,46 @@ const isProse = (text: string): boolean => {
   return lettersOf(text) >= 0.5 * codePointsOf(text.replaceAll(" ", ""))
 }
 
+/** Drawn text the Markdown leaves out, and whether a reader is shown it. */
+interface LeftOut {
+  readonly text: string
+  readonly shown: boolean
+}
+
 /**
  * The drawn text of `document` that `markdown` leaves out, as prose
  * (`isProse`), in document order: each text node's, once, but for one that
- * the Markdown, or a longer one kept, already holds.
+ * the Markdown, or a longer one kept, already holds, as `comparable` reads
+ * them. A text the page draws both hidden and shown, as a menu kept twice
+ * for two widths, is shown.
  */
-const leftOutOf = (document: Document, markdown: string): Array<string> => {
-  const inMarkdown = normalized(
-    markdown.replace(markdownLink, "$1").replace(markdownEscape, "$1").replace(/[*_`|#>]/g, " ")
-  )
+const leftOutOf = (document: Document, markdown: string): Array<LeftOut> => {
+  const inMarkdown = ` ${comparable(linksAsText(markdown))} `
+  const kept = new Map<string, { readonly text: string; shown: boolean }>()
   const seen = new Set<string>()
-  const kept: Array<{ readonly text: string; readonly key: string }> = []
-  for (const node of drawnTextsOf(document)) {
+  for (const { text: node, shown } of drawnTextsOf(document)) {
     const text = collapseWhiteSpace(node.data)
     if (text === "" || !isProse(text)) continue
-    const key = normalized(text)
+    const key = comparable(text)
+    const already = kept.get(key)
+    if (already !== undefined) already.shown ||= shown
     if (seen.has(key)) continue
     seen.add(key)
-    if (!inMarkdown.includes(key)) kept.push({ text, key })
+    if (!inMarkdown.includes(` ${key} `)) kept.set(key, { text, shown })
   }
   // A text another kept one holds whole, as a label repeated in a longer
   // caption, is counted once, in the longer.
-  const longestFirst = kept.toSorted((a, b) => b.key.length - a.key.length)
-  const held = new Set<string>()
+  const keys = [...kept.keys()]
   const longer: Array<string> = []
-  for (const { key } of longestFirst) {
-    if (longer.some((other) => other.includes(key))) held.add(key)
+  const held = new Set<string>()
+  for (const key of keys.toSorted((a, b) => b.length - a.length)) {
+    if (longer.some((other) => ` ${other} `.includes(` ${key} `))) held.add(key)
     else longer.push(key)
   }
-  return kept.filter(({ key }) => !held.has(key)).map(({ text }) => text)
+  return keys.filter((key) => !held.has(key)).flatMap((key) => {
+    const entry = kept.get(key)
+    return entry === undefined ? [] : [{ text: entry.text, shown: entry.shown }]
+  })
 }
 
 // A listing's items: at least this many children of a parent, of one tag,
@@ -251,86 +322,125 @@ const placeholderClass = /(?:^|[-_\s])(?:skeleton|shimmer|placeholder)(?:$|[-_\s
 /** The registrable domain of a host, such as `example.co.uk`, or the host itself, as for an IP address. */
 const siteOf = (hostname: string): string => getDomain(hostname, { allowPrivateDomains: true }) ?? hostname
 
-/** A path without the slashes it ends with, so that `/a/` and `/a` are one page. */
-const pathOf = (url: URL): string => url.pathname.replace(/\/+$/, "")
+/** A URL's path, without the slashes it ends with, so that `/a/` and `/a` are one page, and its query. */
+const pageOf = (url: URL): string => `${url.pathname.replace(/\/+$/, "")}${url.search}`
 
 /**
  * Whether `element` names a page of `page`'s own site to load, in one of
  * `loadAttributes`, resolved against `base`: an http or https URL whose path
- * is not a static file, and is not the page's own, as a picker of a
- * product's variants names, which shows the page itself, not more of it.
+ * is not a static file, and that is not the page itself, by its path and
+ * query, as a picker of a product's variants names it, which shows the page
+ * again, not more of it.
  */
 const namesAPageToLoad = (element: Element, page: URL, base: URL): boolean =>
   loadAttributes.some((name) => {
     const value = element.getAttribute(name)?.trim()
     const url = value === undefined || value === "" ? null : URL.parse(value, base)
     return url !== null && isWebUrl(url) && !staticFile.test(url.pathname) &&
-      siteOf(url.hostname) === siteOf(page.hostname) && pathOf(url) !== pathOf(page)
+      siteOf(url.hostname) === siteOf(page.hostname) && pageOf(url) !== pageOf(page)
   })
 
+/** Whether an element is a dialog, whose content is the dialog's own, whatever follows on the page. */
+const isDialog = (element: Element): boolean =>
+  element.localName === "dialog" || /(?:^|\s)(?:alert)?dialog(?:\s|$)/i.test(element.getAttribute("role") ?? "")
+
 /**
- * The drawn text's length under each element of `document`, from the
- * lengths of its text nodes, each with its white space collapsed, counted
- * once for the whole document.
+ * What an element holds, as a listing's end is read: its drawn text's
+ * length, each text node's white space collapsed; whether it or an element
+ * under it, outside a dialog, loads more by `hx-get`, or is a custom element
+ * that does, and which custom elements those are; and whether it or an
+ * element under it names a placeholder's class.
  */
-const drawnLengthsOf = (document: Document): ReadonlyMap<Element, number> => {
-  const lengths = new Map<Element, number>()
+interface Held {
+  length: number
+  loadsByHxGet: boolean
+  loadingCustomElements: Set<string> | undefined
+  placeholder: boolean
+}
+
+/** What each element of `document` holds (`Held`), counted once for the whole document. */
+const heldOf = (document: Document, page: URL, base: URL): ReadonlyMap<Element, Held> => {
+  const held = new Map<Element, Held>()
+  const of = (element: Element): Held => {
+    let entry = held.get(element)
+    if (entry === undefined) {
+      entry = { length: 0, loadsByHxGet: false, loadingCustomElements: undefined, placeholder: false }
+      held.set(element, entry)
+    }
+    return entry
+  }
   // Reversed, a node comes after everything under it.
   for (const node of descendantsOf(document, isNotDrawn).toReversed()) {
     const parent = node.parentElement
+    if (isText(node)) {
+      if (parent !== null) of(parent).length += collapseWhiteSpace(node.data).length
+      continue
+    }
+    if (!isElement(node)) continue
+    const own = of(node)
+    if (placeholderClass.test(node.getAttribute("class") ?? "")) own.placeholder = true
+    const custom = node.localName.includes("-")
+    if ((custom || node.hasAttribute("hx-get")) && namesAPageToLoad(node, page, base)) {
+      if (node.hasAttribute("hx-get")) own.loadsByHxGet = true
+      else own.loadingCustomElements = new Set([...own.loadingCustomElements ?? [], node.localName])
+    }
     if (parent === null) continue
-    const own = isText(node) ? collapseWhiteSpace(node.data).length : isElement(node) ? lengths.get(node) ?? 0 : 0
-    if (own > 0) lengths.set(parent, (lengths.get(parent) ?? 0) + own)
+    const into = of(parent)
+    into.length += own.length
+    into.placeholder ||= own.placeholder
+    if (isDialog(node)) continue
+    into.loadsByHxGet ||= own.loadsByHxGet
+    if (own.loadingCustomElements !== undefined) {
+      into.loadingCustomElements = new Set([...into.loadingCustomElements ?? [], ...own.loadingCustomElements])
+    }
   }
-  return lengths
+  return held
 }
+
+const nothingHeld: Held = { length: 0, loadsByHxGet: false, loadingCustomElements: undefined, placeholder: false }
 
 /**
  * Whether a listing of `document`, after its last item, declares that it has
  * more to load: an element that names a page of the page's own site to load
- * into it (`namesAPageToLoad`), being a custom element, whose name holds a
- * hyphen, or one with `hx-get`; or `leastPlaceholders` empty items of the
- * listing's tag that name a placeholder's class. A listing is a parent's
- * children of one tag, at least `leastListingItems` of them holding text.
+ * into it (`namesAPageToLoad`), being an element with `hx-get`, or a custom
+ * element, whose name holds a hyphen, of another tag than the listing's
+ * items; or else `leastPlaceholders` empty items of the listing's tag that
+ * name a placeholder's class. A listing is a parent's children of one tag,
+ * at least `leastListingItems` of them holding text.
  *
- * Only what follows the last item counts: a page's menus and dialogs, made
- * of the same elements, sit before its listings or outside them, and a
- * listing that ends in placeholders, or in an element that loads the rest,
- * shows only its first items until a script fills it.
+ * Only what follows the last item counts, outside dialogs: a page's menus
+ * and dialogs, made of the same elements, sit before its listings, outside
+ * them or in a dialog of their own, and a listing that ends in placeholders,
+ * or in an element that loads the rest, shows only its first items until a
+ * script fills it.
  */
 const declaredMoreOf = (
   document: Document,
   page: URL
 ): "continuationDeclared" | "placeholderItems" | undefined => {
-  const lengths = drawnLengthsOf(document)
-  const lengthOf = (element: Element) => lengths.get(element) ?? 0
-  const base = baseUrlOf(baseOf(document, { scripting: true }), page)
-  for (const parent of descendantsOf(document, isNotDrawn).filter(isElement)) {
+  const held = heldOf(document, page, baseUrlOf(baseOf(document, { scripting: true }), page))
+  const heldBy = (element: Element) => held.get(element) ?? nothingHeld
+  let placeholders = false
+  for (const parent of held.keys()) {
     const children = childrenOf(parent).filter(isElement).filter((child) => !notItemNames.has(child.localName))
     if (children.length <= leastListingItems) continue
-    const tags = new Set(children.map((child) => child.localName))
-    for (const tag of tags) {
-      const items = children.filter((child) => child.localName === tag && lengthOf(child) >= leastItemCharacters)
+    for (const tag of new Set(children.map((child) => child.localName))) {
+      const items = children.filter((child) => child.localName === tag && heldBy(child).length >= leastItemCharacters)
       const last = items.at(-1)
       if (items.length < leastListingItems || last === undefined) continue
-      const after = children.slice(children.indexOf(last) + 1)
-      const continues = after.some((child) =>
-        [child, ...descendantsOf(child, isNotDrawn).filter(isElement)].some((element) =>
-          element.localName !== tag && (element.localName.includes("-") || element.hasAttribute("hx-get")) &&
-          namesAPageToLoad(element, page, base)
-        )
+      const after = children.slice(children.indexOf(last) + 1).filter((child) => !isDialog(child)).map(heldBy)
+      const continues = after.some(({ loadsByHxGet, loadingCustomElements }) =>
+        loadsByHxGet || [...loadingCustomElements ?? []].some((name) => name !== tag)
       )
       if (continues) return "continuationDeclared"
-      const placeholders = after.filter((child) =>
-        child.localName === tag && lengthOf(child) <= mostPlaceholderCharacters &&
-        [child, ...child.querySelectorAll("[class]")].some((element) =>
-          placeholderClass.test(element.getAttribute("class") ?? "")
-        )
-      )
-      if (placeholders.length >= leastPlaceholders) return "placeholderItems"
+      const empty = children.slice(children.indexOf(last) + 1).filter((child) => {
+        const { length, placeholder } = heldBy(child)
+        return child.localName === tag && length <= mostPlaceholderCharacters && placeholder
+      })
+      placeholders ||= empty.length >= leastPlaceholders
     }
   }
-  return undefined
+  return placeholders ? "placeholderItems" : undefined
 }
 
 /**
@@ -358,41 +468,12 @@ const formatsLengthOf = (rendered: Rendered): number =>
   )
 
 /**
- * Whether a read of a page's served document is complete, as a browser's
- * read of the page would be, with the page's scripts run: `source`, the
- * document as `http` Mode reads it, and `rendered`, its Formats, rendered in
- * `http` Mode, among them its Markdown and its metadata, whose title it
- * reads. A read is complete when each of these holds, and otherwise
- * incomplete for the first that does not, as `Incompleteness` names them:
- * - at least half of the title's words, runs of three or more letters in
- *   any case, are in its Markdown, the drawn text left out included (a
- *   title with no such words passes);
- * - its Markdown's body, without the title Content puts on top, its links
- *   read as their text and its white space collapsed, together with the
- *   drawn text the main content left out, holds at least
- *   `leastCompleteCharacters` characters;
- * - its Markdown holds no text left for scripts to fill;
- * - its main content is no sliver of what the page draws (`isSliver`);
- * - no listing declares, after its last item, that it has more to load
- *   (`declaredMoreOf`).
- *
- * The drawn text the main content left out is what a browser running
- * scripts draws of the page's body, outside scripts, styles, templates,
- * `<noscript>` and SVG, that reads as prose and that the Markdown does not
- * hold. A complete read's Formats are `rendered` with that text after its
- * Markdown and its text, when it has any, under a heading of their own,
- * each text on a line of its own; its other Formats are as given.
- *
- * Only the document's own markup is read: what its elements, attributes and
- * classes say, never a site's name. It parses the page again, on the
- * calling thread, with the bounds every parse of Content's has, and fails
- * as one does for a page past them (`PageTooDeep`, `PageTooManyElements`),
- * and with `FormatsTooLong` when the left-out text would make the Formats
- * longer than one result holds (`maxFormatsLength`).
+ * Whether a read of a page's served document is complete, as `Content`'s
+ * `checkCompleteness` says, read in the calling process.
  */
 export const completenessOf = Effect.fn("Content.completenessOf")(function*(
   source: Source,
-  rendered: Rendered & Required<Pick<Rendered, "markdown" | "metadata">>
+  rendered: CheckedFormats
 ) {
   const page = URL.parse(source.url)
   if (page === null || !isWebUrl(page)) {
@@ -401,19 +482,24 @@ export const completenessOf = Effect.fn("Content.completenessOf")(function*(
   const document = yield* Effect.fromResult(parseDocument(source.html, { scripting: true }))
   const decided = yield* Effect.try({
     try: (): Completeness => {
-      const kept = leftOutOf(document, rendered.markdown)
+      const leftOut = leftOutOf(document, rendered.markdown)
+      const kept = leftOut.filter(({ shown }) => shown).map(({ text }) => text)
       const markdown = withLeftOut(
         rendered.markdown,
         `## ${leftOutHeading}`,
         kept,
         (text) => `- ${escapeMarkdown(text)}`
       )
-      if (!showsTitle(rendered.metadata.title ?? "", markdown)) return incomplete("titleMissing")
+      if (!showsTitle(rendered.metadata.title ?? "", titleEvidenceOf(document, rendered.markdown, kept))) {
+        return incomplete("titleMissing")
+      }
       const markdownLength = bodyLengthOf(rendered.markdown)
-      const drawnLength = markdownLength + kept.reduce((sum, text) => sum + codePointsOf(text), 0)
-      if (drawnLength < leastCompleteCharacters) return incomplete("tooShort")
-      if (unfilledTemplate.test(rendered.markdown)) return incomplete("unfilledTemplate")
-      if (isSliver(markdownLength, drawnLength)) return incomplete("mainContentSliver")
+      const lengthOf = (texts: ReadonlyArray<string>) => texts.reduce((sum, text) => sum + codePointsOf(text), 0)
+      if (markdownLength + lengthOf(kept) < leastCompleteCharacters) return incomplete("tooShort")
+      if (unfilledTemplate.test(markdown)) return incomplete("unfilledTemplate")
+      if (isSliver(markdownLength, markdownLength + lengthOf(leftOut.map(({ text }) => text)))) {
+        return incomplete("mainContentSliver")
+      }
       const declared = declaredMoreOf(document, page)
       if (declared !== undefined) return incomplete(declared)
       const text = rendered.text === undefined

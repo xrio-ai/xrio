@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Exit, Schema } from "effect"
+import { Effect, Exit, type Layer, Schema } from "effect"
 import * as Content from "../src/Content.ts"
 
 const pageUrl = "https://example.com/board"
@@ -47,14 +47,17 @@ ${body}
 const article = (title: string, count: number, from = 0): string =>
   `<main><article><h1>${title}</h1>\n${paragraphs(count, from)}</article></main>`
 
-/** A feed of `posts` posts of five sentences each, as `<article>`s in a `<section>`, with `after` after the last. */
+/** A post of five sentences, the `index`th, as an `<article>`. */
+const post = (index: number): string => `<article class="post">${paragraphs(5, index * 5)}</article>`
+
+/** A feed of `posts` posts in a `<section>`, with `before` before the first and `after` after the last. */
 const feed = (posts: number, { before = "", after = "" }: { readonly before?: string; readonly after?: string } = {}) =>
   `<main><h1>Harbor board</h1><section class="feed">${before}${
-    Array.from({ length: posts }, (_, index) => `<article class="post">${paragraphs(5, index * 5)}</article>`).join("")
+    Array.from({ length: posts }, (_, index) => post(index)).join("")
   }${after}</section></main>`
 
-/** The page read as `http` Mode reads it, in Markdown, text and metadata, and its completeness. */
-const read = (html: string, url = pageUrl) =>
+/** The page rendered as `http` Mode renders it, in Markdown, text and metadata. */
+const render = (html: string, url = pageUrl) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
     const rendered = yield* content.render(
@@ -64,25 +67,40 @@ const read = (html: string, url = pageUrl) =>
     const { markdown, metadata } = rendered
     assert.isDefined(markdown)
     assert.isDefined(metadata)
-    const completeness = yield* Content.completenessOf({ html, url }, { ...rendered, markdown, metadata })
+    return { ...rendered, markdown, metadata }
+  })
+
+/** The page's `http` read, and its completeness, with the Content service `layer` gives, by default `Content.layer`. */
+const read = (html: string, url = pageUrl, layer: Layer.Layer<Content.Content> = Content.layer) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const rendered = yield* render(html, url)
+    const completeness = yield* content.checkCompleteness({ html, url }, rendered)
     return { rendered, completeness }
-  }).pipe(Effect.provide(Content.layer))
+  }).pipe(Effect.provide(layer))
 
 /** Why the page's read is incomplete, or `complete`. */
 const verdictOf = (html: string, url = pageUrl) =>
   Effect.map(read(html, url), ({ completeness }) => completeness._tag === "Complete" ? "complete" : completeness.reason)
 
+/** The Formats of the page's read when it is complete; a failure otherwise. */
+const completeRead = (html: string) =>
+  Effect.gen(function*() {
+    const { completeness, rendered } = yield* read(html)
+    assert.strictEqual(completeness._tag, "Complete", completeness._tag === "Incomplete" ? completeness.reason : "")
+    return { rendered, complete: completeness._tag === "Complete" ? completeness.rendered : rendered }
+  })
+
 const leftOutHeading = "The page's other text"
 
-describe("Content.completenessOf", () => {
+describe("Content.checkCompleteness", () => {
   it.effect("finds an article of its title's words, long enough and whole, complete", () =>
     Effect.gen(function*() {
-      const html = pageOf("Harbor tides and the keepers", article("Harbor tides and the keepers", 30))
-      const { completeness, rendered } = yield* read(html)
-      assert.strictEqual(completeness._tag, "Complete")
-      if (completeness._tag !== "Complete") return
+      const { complete, rendered } = yield* completeRead(
+        pageOf("Harbor tides and the keepers", article("Harbor tides and the keepers", 30))
+      )
       // Nothing of the page's prose was left out, so the read is returned as it was rendered.
-      assert.deepStrictEqual(completeness.rendered, rendered)
+      assert.deepStrictEqual(complete, rendered)
     }))
 
   it.effect("finds a page that shows too few of its title's words incomplete", () =>
@@ -96,12 +114,42 @@ describe("Content.completenessOf", () => {
       assert.strictEqual(yield* verdictOf(pageOf("A to Z", article("Notes", 30))), "complete")
     }))
 
+  it.effect("finds the title's words in a headline the page draws, but not in one put on top of it", () =>
+    Effect.gen(function*() {
+      // The page's own headline, which repeats its title, is the only place its words are.
+      const headline = "Quarterly gathering minutes"
+      const drawn = pageOf(headline, article(headline, 30))
+      assert.isTrue((yield* render(drawn).pipe(Effect.provide(Content.layer))).markdown.startsWith(`# ${headline}`))
+      assert.strictEqual(yield* verdictOf(drawn), "complete")
+      // Content puts the title on top of a main content without a heading: the page draws none.
+      const untitled = pageOf(headline, `<main><article>${paragraphs(30)}</article></main>`)
+      assert.isTrue((yield* render(untitled).pipe(Effect.provide(Content.layer))).markdown.startsWith(`# ${headline}`))
+      assert.strictEqual(yield* verdictOf(untitled), "titleMissing")
+    }))
+
+  it.effect("does not take the left-out text's own heading for the title's words", () =>
+    Effect.gen(function*() {
+      const html = pageOf("Other text", `${article("Notes", 30)}<aside>${paragraphs(9, 100)}</aside>`)
+      assert.strictEqual(yield* verdictOf(html), "titleMissing")
+    }))
+
   it.effect("finds a page under the bar too short, the title put on top not counted", () =>
     Effect.gen(function*() {
       const short = pageOf("Harbor tides", article("Harbor tides", 12))
-      const { rendered } = yield* read(short)
-      assert.isTrue((rendered.markdown ?? "").startsWith("# Harbor tides"))
+      assert.isTrue((yield* render(short).pipe(Effect.provide(Content.layer))).markdown.startsWith("# Harbor tides"))
       assert.strictEqual(yield* verdictOf(short), "tooShort")
+    }))
+
+  it.effect("counts a link as its label, escaped brackets and all, not its address", () =>
+    Effect.gen(function*() {
+      const address = `https://example.com/reports/${"coastal-survey-".repeat(6)}`
+      const links = (label: string) =>
+        Array.from({ length: 20 }, (_, index) => `<li><a href="${address}${index}">${label} ${index}</a></li>`)
+          .join("")
+      const index = (label: string) =>
+        pageOf("Harbor reports", `<main><h1>Harbor reports</h1><ul>${links(label)}</ul></main>`)
+      assert.strictEqual(yield* verdictOf(index("Coastal report PDF")), "tooShort")
+      assert.strictEqual(yield* verdictOf(index("Coastal report [PDF]")), "tooShort")
     }))
 
   it.effect("counts the drawn text the main content left out toward the bar, and returns it after the read", () =>
@@ -109,34 +157,75 @@ describe("Content.completenessOf", () => {
       const story = article("Harbor tides", 16)
       const aside = `<aside class="related">${paragraphs(9, 100)}</aside>`
       assert.strictEqual(yield* verdictOf(pageOf("Harbor tides", story)), "tooShort")
-      const html = pageOf("Harbor tides", `${story}${aside}`)
-      const { completeness, rendered } = yield* read(html)
-      assert.strictEqual(completeness._tag, "Complete")
-      if (completeness._tag !== "Complete") return
+      const { complete, rendered } = yield* completeRead(pageOf("Harbor tides", `${story}${aside}`))
       const leftOut = sentences(9, 100)
-      const markdown = rendered.markdown ?? ""
-      for (const sentence of leftOut) assert.notInclude(markdown, sentence)
-      assert.isTrue(completeness.rendered.markdown?.startsWith(`${markdown}\n\n## ${leftOutHeading}\n\n- `))
-      assert.isTrue(completeness.rendered.text?.startsWith(`${rendered.text}\n\n${leftOutHeading}\n\n`))
+      for (const sentence of leftOut) assert.notInclude(rendered.markdown, sentence)
+      assert.isTrue(complete.markdown?.startsWith(`${rendered.markdown}\n\n## ${leftOutHeading}\n\n- `))
+      assert.isTrue(complete.text?.startsWith(`${rendered.text}\n\n${leftOutHeading}\n\n`))
       // Each text node of the aside is one paragraph of three sentences, on a line of its own.
-      assert.include(completeness.rendered.markdown, `\n- ${leftOut.slice(0, 3).join(" ")}\n`)
-      assert.include(completeness.rendered.text, `\n${leftOut.slice(0, 3).join(" ")}\n`)
+      assert.include(complete.markdown, `\n- ${leftOut.slice(0, 3).join(" ")}\n`)
+      assert.include(complete.text, `\n${leftOut.slice(0, 3).join(" ")}\n`)
       // The menu's and footer's single words are not prose.
-      assert.notInclude(completeness.rendered.text?.slice((rendered.text ?? "").length), "Terms")
+      assert.notInclude(complete.text?.slice((rendered.text ?? "").length), "Terms")
     }))
 
-  it.effect("finds a page whose Markdown holds text left for its scripts to fill incomplete", () =>
+  it.effect("neither counts nor returns the text a page hides", () =>
     Effect.gen(function*() {
-      for (const marker of ["{{ visitor.name }}", "${visitor}", "&lt;% greeting %&gt;"]) {
+      const hidden = `<aside hidden>${paragraphs(9, 100)}</aside><div style="display: none">${paragraphs(9, 200)}</div>`
+      assert.strictEqual(
+        yield* verdictOf(pageOf("Harbor tides", `${article("Harbor tides", 16)}${hidden}`)),
+        "tooShort"
+      )
+      const { complete } = yield* completeRead(pageOf("Harbor tides", `${article("Harbor tides", 30)}${hidden}`))
+      assert.notInclude(complete.markdown, leftOutHeading)
+      assert.notInclude(complete.text, leftOutHeading)
+    }))
+
+  it.effect("leaves out no text the Markdown holds, whatever its punctuation", () =>
+    Effect.gen(function*() {
+      // Characters Markdown escapes or formats with: `#`, `_`, `*`, `|`, `>`, brackets.
+      const prose = [
+        "The keepers filed pull request #100 for the north jetty.",
+        "The pump_control valve opens at *high* water.",
+        "Tide | wind | swell readings > 2 m close the pier [today]."
+      ]
+      const story = article("Harbor tides", 30).replace("<p>", `<p>${prose.join(" ")}</p><p>`)
+      const { complete, rendered } = yield* completeRead(pageOf("Harbor tides", story))
+      assert.include(rendered.markdown, "pull request #100")
+      assert.notInclude(complete.markdown, leftOutHeading)
+    }))
+
+  it.effect("keeps prose in scripts that write their vowels as marks", () =>
+    Effect.gen(function*() {
+      const hindi = "बंदरगाह पर ज्वार हर शाम ऊँचा होता है और नावें धीरे धीरे लौटती हैं।"
+      const { complete } = yield* completeRead(
+        pageOf("Harbor tides", `${article("Harbor tides", 16)}<aside class="related"><p>${hindi}</p>${paragraphs(9, 100)}</aside>`)
+      )
+      assert.include(complete.markdown, `- ${hindi}`)
+      assert.include(complete.text, hindi)
+    }))
+
+  it.effect("finds a page whose read holds text left for its scripts to fill incomplete", () =>
+    Effect.gen(function*() {
+      for (const marker of ["{{ visitor.name }}", "${visitor}", "${user2}", "&lt;% greeting %&gt;", "&lt;div&gt;"]) {
         const html = pageOf("Harbor tides", article("Harbor tides", 30).replace("<p>", `<p>Welcome back ${marker}. `))
+        assert.strictEqual(yield* verdictOf(html), "unfilledTemplate", marker)
+      }
+      // In the left-out text too, which the read would return.
+      for (const marker of ["&lt;% visitor %&gt;", "&lt;div&gt;"]) {
+        const aside = `<aside><p>Ask the harbor manager ${marker} before every tour of the pier.</p></aside>`
+        const html = pageOf("Harbor tides", `${article("Harbor tides", 30)}${aside}`)
         assert.strictEqual(yield* verdictOf(html), "unfilledTemplate", marker)
       }
     }))
 
   it.effect("finds a main content that is a sliver of what the page draws incomplete", () =>
     Effect.gen(function*() {
-      // A short notice shown, and the page's content kept hidden until a script shows it.
-      const html = pageOf("Harbor tides", `${article("Harbor tides", 8)}<div hidden>${paragraphs(30, 200)}</div>`)
+      // A short notice and a few related links shown, and the page's content kept hidden until a script shows it.
+      const html = pageOf(
+        "Harbor tides",
+        `${article("Harbor tides", 9)}<aside class="related">${paragraphs(14, 100)}</aside><div hidden>${paragraphs(30, 200)}</div>`
+      )
       assert.strictEqual(yield* verdictOf(html), "mainContentSliver")
     }))
 
@@ -148,6 +237,10 @@ describe("Content.completenessOf", () => {
           `<feed-more slot="load-after" src="/board/more?after=5"></feed-more>`,
           `<div class="more"><feed-more data-url="/board/more?after=5"></feed-more></div>`,
           `<div hx-get="/board/page/2" hx-trigger="revealed"></div>`,
+          // An item of the listing's own tag that loads the next page in its place.
+          `<article hx-get="/board/page/2" hx-trigger="revealed" hx-swap="outerHTML"></article>`,
+          // The page's own path, with the next page's query.
+          `<div hx-get="?page=2" hx-trigger="revealed"></div>`,
           `<feed-more src="https://api.example.com/board/more"></feed-more>`
         ]
       ) {
@@ -164,14 +257,32 @@ describe("Content.completenessOf", () => {
       assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5, { after: one }))), "complete")
     }))
 
-  it.effect("reads nothing of the same elements before a listing or outside one", () =>
+  it.effect("gives a declared continuation before placeholders, whichever listing comes first", () =>
+    Effect.gen(function*() {
+      const skeletons = `<article class="post skeleton"></article>`.repeat(2)
+      const html = pageOf(
+        "Harbor board",
+        `${feed(5, { after: skeletons })}<section>${[5, 6, 7, 8].map(post).join("")}` +
+          `<feed-more src="/board/more"></feed-more></section>`
+      )
+      assert.strictEqual(yield* verdictOf(html), "continuationDeclared")
+    }))
+
+  it.effect("reads nothing of the same elements before a listing, outside one or in a dialog", () =>
     Effect.gen(function*() {
       const menu = `<nav><site-menu src="/menu/main">Menu</site-menu></nav>`
       const before = `<feed-more src="/board/newer"></feed-more>` +
         `<article class="post skeleton"></article>`.repeat(3)
       const dialog = `<login-dialog src="/account/login"></login-dialog>`
-      const html = pageOf("Harbor board", `${menu}${feed(5, { before })}${dialog}`)
-      assert.strictEqual(yield* verdictOf(html), "complete")
+      assert.strictEqual(yield* verdictOf(pageOf("Harbor board", `${menu}${feed(5, { before })}${dialog}`)), "complete")
+      for (
+        const after of [
+          `<dialog><login-dialog src="/account/login"></login-dialog></dialog>`,
+          `<div role="dialog"><login-dialog src="/account/login"></login-dialog></div>`
+        ]
+      ) {
+        assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5, { after }))), "complete", after)
+      }
     }))
 
   it.effect("reads nothing of a URL that is the page's own, a static file or another site's", () =>
@@ -179,12 +290,12 @@ describe("Content.completenessOf", () => {
       for (
         const after of [
           `<variant-picker data-url="/board"></variant-picker>`,
-          `<variant-picker data-url="/board/?variant=2"></variant-picker>`,
+          `<variant-picker data-url="/board/"></variant-picker>`,
           `<variant-picker data-url="#reviews"></variant-picker>`,
           `<lazy-media data-src="/media/next.webp"></lazy-media>`,
           `<feed-more src="https://other-example.net/board/more"></feed-more>`,
           `<feed-more src="javascript:void(0)"></feed-more>`,
-          // Not a custom element, nor one with `hx-get`: an image's own source.
+          // Neither a custom element nor one with `hx-get`: an image's own source.
           `<img src="/board/more">`
         ]
       ) {
@@ -192,7 +303,7 @@ describe("Content.completenessOf", () => {
       }
     }))
 
-  it.effect("leaves the read it is given as it was, and adds nothing to a render", () =>
+  it.effect("leaves the Formats it is given as they were, and adds nothing to a render", () =>
     Effect.gen(function*() {
       const html = pageOf("Harbor tides", `${article("Harbor tides", 16)}<aside>${paragraphs(9, 100)}</aside>`)
       const content = yield* Content.Content
@@ -204,7 +315,7 @@ describe("Content.completenessOf", () => {
       assert.notInclude(rendered.text, leftOutHeading)
       const given = { ...rendered, markdown: rendered.markdown ?? "", metadata: rendered.metadata ?? {} }
       const before = structuredClone(given)
-      const completeness = yield* Content.completenessOf({ html, url: pageUrl }, given)
+      const completeness = yield* content.checkCompleteness({ html, url: pageUrl }, given)
       assert.deepStrictEqual(given, before)
       assert.strictEqual(completeness._tag, "Complete")
       if (completeness._tag !== "Complete") return
@@ -214,13 +325,26 @@ describe("Content.completenessOf", () => {
       assert.deepStrictEqual(others, givenOthers)
     }).pipe(Effect.provide(Content.layer)))
 
+  it.effect("decides alike in a worker", () =>
+    Effect.gen(function*() {
+      const html = pageOf("Harbor tides", `${article("Harbor tides", 16)}<aside>${paragraphs(9, 100)}</aside>`)
+      const here = yield* read(html)
+      const there = yield* read(html, pageUrl, Content.layerWorkers({ size: 1, smallPage: 0 }))
+      assert.deepStrictEqual(there, here)
+      assert.strictEqual(there.completeness._tag, "Complete")
+      const short = pageOf("Harbor tides", article("Harbor tides", 12))
+      const shortThere = yield* read(short, pageUrl, Content.layerWorkers({ size: 1, smallPage: 0 }))
+      assert.deepStrictEqual(shortThere.completeness, { _tag: "Incomplete", reason: "tooShort" })
+    }))
+
   it.effect("fails for a URL that is not an absolute http or https URL", () =>
     Effect.gen(function*() {
+      const content = yield* Content.Content
       const exit = yield* Effect.exit(
-        Content.completenessOf({ html: "<p>x</p>", url: "file:///board" }, { markdown: "x", metadata: {} })
+        content.checkCompleteness({ html: "<p>x</p>", url: "file:///board" }, { markdown: "x", metadata: {} })
       )
       assert.isTrue(Exit.isFailure(exit))
-    }))
+    }).pipe(Effect.provide(Content.layer)))
 })
 
 /** Markup that stresses a parser: unclosed and misplaced tags, custom elements, placeholders and text. */
@@ -243,6 +367,8 @@ const Soup = Schema.Array(
     "</noscript>",
     "<svg>",
     "</svg>",
+    "<dialog>",
+    "<details>",
     "<feed-more src=\"/more\">",
     "<feed-more src=\"/board\">",
     "</feed-more>",
@@ -260,24 +386,25 @@ const Soup = Schema.Array(
   ])
 )
 
-describe("Content.completenessOf, for any markup", () => {
+describe("Content.checkCompleteness, for any markup", () => {
   it.effect.prop(
-    "decides every page it can parse, and returns a complete read's Formats with text added after them alone",
+    "decides every page Content renders, and adds to a complete read's Markdown and text alone, after them",
     [Schema.Array(Soup).check(Schema.isMaxLength(6))],
     ([parts]) =>
       Effect.gen(function*() {
         const html = parts.map((part) => part.join("")).join("<article>")
-        const exit = yield* Effect.exit(read(html))
-        if (Exit.isFailure(exit)) {
-          // Only a page past Content's bounds, which its render meets first, fails.
-          return
-        }
-        const { completeness, rendered } = exit.value
+        const rendered = yield* Effect.exit(render(html))
+        // A page past Content's bounds fails its render, and is not checked.
+        if (Exit.isFailure(rendered)) return
+        const content = yield* Content.Content
+        const completeness = yield* content.checkCompleteness({ html, url: pageUrl }, rendered.value)
         if (completeness._tag === "Incomplete") return
-        assert.isTrue(completeness.rendered.markdown?.startsWith(rendered.markdown ?? ""), JSON.stringify(html))
-        assert.isTrue(completeness.rendered.text?.startsWith(rendered.text ?? ""), JSON.stringify(html))
-        assert.deepStrictEqual(completeness.rendered.metadata, rendered.metadata)
-      })
+        const { markdown, text, ...others } = completeness.rendered
+        const { markdown: givenMarkdown, text: givenText, ...givenOthers } = rendered.value
+        assert.isTrue(markdown?.startsWith(givenMarkdown), JSON.stringify(html))
+        assert.isTrue(text?.startsWith(givenText ?? ""), JSON.stringify(html))
+        assert.deepStrictEqual(others, givenOthers)
+      }).pipe(Effect.provide(Content.layer))
   )
 
   it.effect.prop(
@@ -289,10 +416,7 @@ describe("Content.completenessOf, for any markup", () => {
     ([posts, at]) =>
       Effect.gen(function*() {
         const place = Math.min(at, posts)
-        const items = Array.from(
-          { length: posts },
-          (_, index) => `<article class="post">${paragraphs(5, index * 5)}</article>`
-        )
+        const items = Array.from({ length: posts }, (_, index) => post(index))
         items.splice(place, 0, `<feed-more src="/board/more"></feed-more>`)
         const html = pageOf("Harbor board", `<main><section>${items.join("")}</section></main>`)
         assert.strictEqual(yield* verdictOf(html), place === posts ? "continuationDeclared" : "complete", `${place}`)

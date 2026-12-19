@@ -170,7 +170,7 @@ export const removeFolded = (document: Document): void => {
  * Whether a reader does not see a node: an element that is unseen
  * (`isUnseen`, given `behindModal`), or what a closed `<details>` folds.
  */
-const isHidden = (node: Node, behindModal: ReadonlySet<Element> = noElements): boolean =>
+export const isHidden = (node: Node, behindModal: ReadonlySet<Element> = noElements): boolean =>
   isUnseen(node, behindModal) || isFolded(node)
 
 /**
