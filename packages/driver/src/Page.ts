@@ -3237,9 +3237,11 @@ const askStream = Effect.fn("Page.askStream")(function*(page: Page, requestId: N
  * finished. While the browser does not know it yet, asks again every 25 ms,
  * each ask to be answered within 3 s of the first refusal, so that past
  * them it fails with `CdpTimeout`. Gives that, or a refusal of another kind,
- * as a failed result, and so a body past `maxBodyBytes`, whatever the
- * browser reported receiving of it: by its bytes, or by its text's length,
- * since each of its UTF-16 code units was decoded from one byte or more.
+ * as a failed result, and so a body past `maxBodyBytes` by its own
+ * length: its bytes, or its text's UTF-16 code units. Each unit was decoded
+ * from one byte or more, so a text's length is a lower bound on its bytes,
+ * and a text within the bound may have been decoded from more bytes than
+ * the bound; `streamDocument` also counts the bytes the browser reported.
  */
 const readEndedBody = Effect.fn("Page.readEndedBody")(function*(
   page: Page,
@@ -3288,7 +3290,8 @@ const unsetBuffersOnClose = Effect.fnUntraced(function*(page: Page) {
  * Reads the body of the page's main-frame documents as it arrives, from now
  * until the first of them whose load ended, finished or failed, or until
  * the calling scope closes; start it before navigating, and run one at a
- * time on a page. Gives a wait for that document, which fails once the
+ * time on a page, the next once the scope of the one before has closed,
+ * since that close sets the Network buffers back to none. Gives a wait for that document, which fails once the
  * page has gone, or the connection has closed, before then, or once the
  * page's renderer has crashed. Nothing more is read or kept once the wait
  * has ended.
@@ -3352,7 +3355,9 @@ export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: P
   )
   const set = yield* page.send("Network.enable", streamBuffers).pipe(
     Effect.as(true),
-    Effect.raceFirst(Effect.as(Effect.exit(Deferred.await(first)), false))
+    Effect.raceFirst(Effect.as(Effect.exit(Deferred.await(first)), false)),
+    // A setup that failed, or whose caller stopped waiting, ends the reading too, since no wait is given to end it.
+    Effect.onExit((exit) => Exit.isSuccess(exit) ? Effect.void : Scope.close(reading, Exit.void))
   )
   if (!set) return Deferred.await(first)
   const events = yield* Scope.provide(page.listenAll(streamEvents), reading)

@@ -5049,4 +5049,30 @@ describe("Page.streamDocument", () => {
       // it gave; either held the document until the scope closed.
       assert.deepStrictEqual(references.map((reference) => reference?.deref()), [undefined, undefined])
     }))
+  it.effect("stops observing the page when setting the buffers fails or its caller stops waiting for it", () =>
+    Effect.gen(function*() {
+      for (const way of ["refused", "interrupted"] as const) {
+        const { count, page } = yield* openStreamingPage({
+          enable: () => way === "refused" ? { error: { code: -32000, message: "Refused" } } : undefined
+        })
+        // Whether each observation it made of the page has ended.
+        const ended: Array<boolean> = []
+        const watched: Page.Page = {
+          ...page,
+          observe: (events, handle) =>
+            Effect.gen(function*() {
+              yield* page.observe(events, handle)
+              const index = ended.push(false) - 1
+              yield* Effect.addFinalizer(() => Effect.sync(() => (ended[index] = true)))
+            })
+        }
+        const starting = yield* Effect.forkChild(Effect.exit(Page.streamDocument(watched, { maxBodyBytes })))
+        while (count("Network.enable") < 2) yield* drain
+        if (way === "interrupted") yield* Fiber.interrupt(starting)
+        else assert.isTrue(Exit.isFailure(yield* Fiber.join(starting)))
+        yield* drain
+        // Before, the observation went on until the calling scope closed.
+        assert.deepStrictEqual(ended, [true], way)
+      }
+    }))
 })
