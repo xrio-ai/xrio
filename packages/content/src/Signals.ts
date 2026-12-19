@@ -312,21 +312,25 @@ export const PageSignals = Schema.Struct({
   /**
    * Whether the page is such a notice (`asksToContinue`) whose request also
    * asks its visitor, in so many words, to click, tap or press a button it
-   * names as one (`pressVerbs`, `buttonWords`), in the same sentence, as
-   * "Click the button below to continue shopping", "To continue, press the
-   * button" or "Klicken Sie auf die Schaltfläche, um fortzufahren" do. A
-   * site's own short page that asks to continue asks for a click on a link,
-   * as an empty basket that says "Click here to continue shopping", or names
-   * where to go, as "Continue shopping" over a link: neither names a button,
-   * so neither asks so. A button's own label, as "Continue shopping", is not
-   * read at all, since Markdown and text leave buttons out of the main
-   * content. The limits:
+   * names as one, in the same sentence: the word for a button is what the
+   * verb asks to press, within four words of it with no new clause between
+   * (`pressedButton`), as in "Click the button below to continue shopping",
+   * "To continue, press the button" or "Klicken Sie auf die Schaltfläche, um
+   * fortzufahren". A site's own short page that asks to continue asks for a
+   * click on a link, as an empty basket that says "Click here to continue
+   * shopping", or names where to go, as "Continue shopping" over a link, and
+   * a button it names beside that is for something else, as "Click here to
+   * continue shopping, or use the button below to sign in": none of these
+   * asks so. The label of a `<button>`, as "Continue shopping", is not read
+   * at all, since the main content Markdown and text find holds no
+   * `<button>`; an element with a button's role keeps its text. The limits:
    * - A site's own short page that asks so, as one that says "Click the
    *   button below to continue" to go on to the next step of a form, asks it
    *   too.
    * - A notice that asks to click without naming a button, as "Click to
    *   continue" or "Klicken Sie auf Weiter", or that names it in a sentence
-   *   of its own, asks nothing, though it is `asksToContinue`.
+   *   of its own or past four words from the verb, asks nothing, though it is
+   *   `asksToContinue`.
    */
   asksToClickAButtonToContinue: Schema.Boolean
 })
@@ -988,19 +992,26 @@ const continueWords = /continu|proceed|go on|weiter|fortzufahren|seguir|继续|�
 // Where a sentence ends, in the languages above.
 const sentenceEnds = /[.!?。！？]+/u
 
-// A verb that asks to click, tap or press, in the languages above.
-const pressVerbs = new RegExp(
-  `${wordStart}(?:${[englishVerb, germanVerb, frenchVerb, spanishOrPortugueseVerb, italianVerb].join("|")})${wordEnd}` +
-    "|点击|點擊|单击|單擊|クリック|タップ|押",
-  "u"
-)
+// Words that start another clause after a verb, in the languages above: what
+// follows them is not what the verb asks to press.
+const clauseWords = "to|or|and|then|um|oder|und|dann|pour|ou|et|puis|para|per|oppure|poi"
 
-// A word for a button, in the languages above. A notice that stops a visitor
-// asks it to press the button it shows; a site's own page asks for a click on
-// a link, as "Click here to continue shopping", or names where to go, as
-// "Continue shopping".
-const buttonWords = new RegExp(
-  `${wordStart}(?:buttons?|schaltfläche|bouton|botón|botão|pulsante)${wordEnd}|按钮|按鈕|ボタン`,
+// A request to click, tap or press a button it names, in the languages above:
+// a verb, then within four words, none of them starting another clause
+// (`clauseWords`) and with no comma, colon or semicolon between, a word for a
+// button, as "click the button", "press the “Continue” button" or
+// "klicken Sie auf die Schaltfläche"; in Chinese, a verb then a button
+// within a few characters, and in Japanese, a button then the verb. A notice
+// that stops a visitor asks it to press the button it shows; a site's own page
+// asks for a click on a link, as "Click here to continue shopping", or names
+// where to go, as "Continue shopping", and a button it names beside that is
+// for something else, as "Click here to continue shopping, or use the button
+// below to sign in".
+const pressedButton = new RegExp(
+  `${wordStart}(?:${[englishVerb, germanVerb, frenchVerb, spanishOrPortugueseVerb, italianVerb].join("|")})` +
+    `${wordEnd}(?:\\s+(?!(?:${clauseWords})${wordEnd})[^\\s,;:]+){0,4}?\\s+` +
+    `(?:buttons?|schaltfläche|bouton|botón|botão|pulsante)${wordEnd}` +
+    "|(?:点击|點擊|单击|單擊)[^，,；;]{0,8}(?:按钮|按鈕)|ボタン[をに]?(?:クリック|タップ|押)",
   "u"
 )
 
@@ -1008,7 +1019,7 @@ const buttonWords = new RegExp(
  * How `text`, read as `statedTextOf` reads a page's, asks its reader to click
  * a button to continue, in a sentence that asks for nothing else
  * (`continuePhrases`, `otherRequest`): `"aButton"` when such a sentence asks
- * to click, tap or press a button it names (`pressVerbs`, `buttonWords`), as
+ * to click, tap or press a button it names (`pressedButton`), as
  * `PageSignals.asksToClickAButtonToContinue` reads it, `"inOtherWords"` when
  * none does, and none when no sentence asks so.
  */
@@ -1017,7 +1028,7 @@ const requestToContinueIn = (text: string): "aButton" | "inOtherWords" | undefin
     continuePhrases.test(sentence) && !otherRequest.test(sentence)
   )
   if (requests.length === 0) return undefined
-  return requests.some((sentence) => pressVerbs.test(sentence) && buttonWords.test(sentence))
+  return requests.some((sentence) => pressedButton.test(sentence))
     ? "aButton"
     : "inOtherWords"
 }

@@ -611,16 +611,20 @@ const blockOf = (attempt: Loaded): Verdict => {
  * Such a notice the site serves at the address asked for, with no redirect,
  * or only moved to its secure or canonical address or given a query, is
  * `blocked` too when its request also asks, in the same sentence, to click,
- * tap or press a button it names as one, as "Click the button below to
- * continue shopping", "To continue, press the button" or "Klicken Sie auf
- * die Schaltfläche, um fortzufahren" (`PageSignals.asksToClickAButtonToContinue`):
+ * tap or press a button it names as one, the word for the button being what
+ * the verb asks to press, as "Click the button below to continue shopping",
+ * "To continue, press the button" or "Klicken Sie auf die Schaltfläche, um
+ * fortzufahren" (`PageSignals.asksToClickAButtonToContinue`):
  * a site may stop a visitor so at the page's own address as well, in place of
  * the page it serves another visitor there. A site's own short page at the
  * address asked for that asks to continue asks for a click on a link, as an
  * empty basket that says "Click here to continue shopping", or names where to
- * go, as "Continue shopping": it stays the site's own, since its request
- * names no button. A button's own label, as an empty basket's "Continue
- * shopping", is not read for the request at all.
+ * go, as "Continue shopping", and a button it names beside that is for
+ * something else, as "or use the button below to sign in": it stays the
+ * site's own, since its request asks to press no button. The label of a
+ * `<button>`, as an empty basket's "Continue shopping", is not read for the
+ * request at all. A page that says only that it failed is `error` rather
+ * than such a notice, as below, whatever it asks.
  *
  * A page the site serves at the address asked for that asks to continue in
  * other words stays the site's own, as a short product page that links on
@@ -673,8 +677,9 @@ export const judge = (attempt: Attempt): Verdict => {
   const check = botCheckSentTo(attempt)
   if (check !== undefined) return check
   if (standsInForTheSite(attempt)) return blockOf(attempt)
-  if (sentToSignIn(attempt) || standsInToContinue(attempt)) return "blocked"
+  if (sentToSignIn(attempt)) return "blocked"
   if (saysOnlyThatItFailed(attempt)) return "error"
+  if (standsInToContinue(attempt)) return "blocked"
   if (attempt.signals.words === 0 && !attempt.signals.playsMedia) return "empty"
   return "ok"
 }

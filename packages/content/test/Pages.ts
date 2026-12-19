@@ -1005,13 +1005,14 @@ export const emptyBasket = shopPage(
 
 /**
  * A shop's own basket, empty, among its full menus, search box and footer,
- * that asks its visitor to click a link to continue shopping, with a button
- * to sign in for a saved basket beside it.
+ * that asks its visitor to click a link to continue shopping, or to use the
+ * button below it to sign in for a saved basket.
  */
 export const emptyBasketLinkingOn = shopPage(
   "Your basket - Harbor Goods",
-  `<div class="basket"><h1>Your basket is empty</h1><p>Click <a href="/">here</a> to continue shopping.</p>` +
-    `<form action="/account" method="get"><button>Sign in to see your saved basket</button></form></div>`
+  `<div class="basket"><h1>Your basket is empty</h1><p>Click <a href="/">here</a> to continue shopping, or use ` +
+    `the button below to sign in and see your saved basket.</p><form action="/account" method="get">` +
+    `<button>Sign in</button></form></div>`
 )
 
 /**

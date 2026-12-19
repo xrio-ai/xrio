@@ -14,6 +14,7 @@ import {
   deviceHelpPage,
   emptyBasketPage,
   emptyCheckPage,
+  failedContinuePage,
   failedPage,
   floorPlanPage,
   forbiddenArticlePage,
@@ -752,6 +753,10 @@ describe("judge", () => {
       assert.isFalse(linkingOn.asksToClickAButtonToContinue)
       assert.strictEqual(pageAt(basket, basket, 200, linkingOn), "ok")
       assert.strictEqual(pageAt(basket, product, 200, linkingOn), "blocked")
+      // A page that says only that it failed is an error, whatever it asks.
+      const failed = yield* signalsOf(failedContinuePage)
+      assert.isTrue(failed.asksToClickAButtonToContinue)
+      assert.strictEqual(pageAt(product, product, 200, failed), "error")
     }).pipe(Effect.provide(Content.layer)))
 
   it.prop(
