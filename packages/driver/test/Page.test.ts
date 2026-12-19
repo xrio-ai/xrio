@@ -16,6 +16,8 @@ import {
   Stream
 } from "effect"
 import { TestClock } from "effect/testing"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
 import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
@@ -4540,6 +4542,14 @@ describe("Page.screenshot, of a whole page, held to maxBytes", () => {
     }).pipe(Effect.scoped))
 })
 
+// The garbage collector, which `--expose-gc` gives a context made after it is set.
+setFlagsFromString("--expose-gc")
+const gc: unknown = runInNewContext("gc")
+
+const collect = () => {
+  if (typeof gc === "function") Reflect.apply(gc, undefined, [])
+}
+
 /** The longest body the streaming cases keep. */
 const maxBodyBytes = Page.BodyBytes.make(64)
 
@@ -4947,5 +4957,96 @@ describe("Page.streamDocument", () => {
           { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
         ]
       )
+    }))
+  it.effect("fails with PageCrashed at once when the renderer crashes while the browser has not answered setting the buffers", () =>
+    Effect.gen(function*() {
+      const { browser, count, page } = yield* openStreamingPage({ enable: () => undefined })
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(Effect.flatten(Page.streamDocument(page, { maxBodyBytes })))
+      )
+      while (count("Network.enable") < 2) yield* drain
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      yield* drain
+      // Before, the setup waited out the command's 30 s.
+      const ended = waiting.pollUnsafe()
+      assert.deepStrictEqual(
+        ended !== undefined && Exit.isSuccess(ended) ? ended.value : ended,
+        new Page.PageCrashed({ url: "about:blank" })
+      )
+    }))
+
+  it.effect("stops reading once the renderer crashes, asking nothing more of a body it was reading", () =>
+    Effect.gen(function*() {
+      const { browser, count, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ error: { code: -32000, message: "No resource with given identifier found" } })
+      })
+      const first = yield* Effect.forkChild(Effect.flip(yield* Page.streamDocument(page, { maxBodyBytes })))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      yield* drain
+      yield* TestClock.adjust("25 millis")
+      yield* drain
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      assert.deepStrictEqual(yield* Fiber.join(first), new Page.PageCrashed({ url: "https://a.test/" }))
+      yield* drain
+      const asked = count("Network.getResponseBody")
+      // Before, the reader went on asking for the body for its 3 s.
+      for (let step = 0; step < 10; step++) {
+        yield* TestClock.adjust("25 millis")
+        yield* drain
+      }
+      assert.strictEqual(count("Network.getResponseBody"), asked)
+    }))
+
+  it.effect("gives a body read at the load's end past the bound as too large, though the browser reported no chunk of it", () =>
+    Effect.gen(function*() {
+      const over = "x".repeat(maxBodyBytes + 1)
+      for (
+        const answer of [
+          { body: Buffer.from(over).toString("base64"), base64Encoded: true },
+          { body: over, base64Encoded: false }
+        ]
+      ) {
+        const { browser, finish, page, respond } = yield* openStreamingPage({ body: () => ({ result: answer }) })
+        const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+        yield* respond("L1", "https://a.test/")
+        yield* finish("L1")
+        const document = yield* Fiber.join(first)
+        assert.deepStrictEqual(
+          document._tag === "Unread" ? document.error : document._tag,
+          new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes }),
+          `base64: ${answer.base64Encoded}`
+        )
+      }
+    }))
+
+  it.effect("keeps nothing of the document it gave once its caller lets go of it, while the scope stays open", () =>
+    Effect.gen(function*() {
+      const { browser, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ result: { body: Buffer.from("<p>Given</p>").toString("base64"), base64Encoded: true } })
+      })
+      // In a function of its own, so that nothing of this test holds the document but the reference.
+      const given = (requestId: string) =>
+        Effect.gen(function*() {
+          const wait = yield* Page.streamDocument(page, { maxBodyBytes })
+          yield* requestSent(browser, { id: requestId, loaderId: requestId, url: "https://a.test/" })
+          yield* respond(requestId, "https://a.test/")
+          yield* finish(requestId)
+          const document = yield* wait
+          return document._tag === "Loaded" && document.body._tag === "Served"
+            ? new WeakRef(document.body.bytes)
+            : undefined
+        })
+      const references = [yield* given("L1"), yield* given("L2")]
+      assert.isTrue(references.every((reference) => reference !== undefined))
+      yield* drain
+      // A weak reference is cleared only after the job that made it, so the collection comes after a turn.
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)))
+      collect()
+      // Before, each reader stayed subscribed, and the scope's finalizer kept the call's span, which holds the wait
+      // it gave; either held the document until the scope closed.
+      assert.deepStrictEqual(references.map((reference) => reference?.deref()), [undefined, undefined])
     }))
 })
