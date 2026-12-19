@@ -937,9 +937,12 @@ interface PageListings {
  * `leastMainContentShare`), is left out too: a pick mostly from one of its
  * items gives the whole page, which holds the listing, and marking and
  * copying the many such lists a page holds, as an article whose every
- * paragraph holds a link, costs memory for nothing.
+ * paragraph holds a link, costs memory for nothing. Its links are read
+ * against `base`, the URL the page's own links resolve against. Every
+ * listing found, kept or not, has its small items marked
+ * (`markListedItems`).
  */
-const listingsIn = (document: Document, pageLength: number): PageListings => {
+const listingsIn = (document: Document, pageLength: number, base: URL): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
   const lengthOf = (element: Element): number => lengths.get(element) ?? 0
@@ -951,7 +954,7 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  const found = listingsOf(elements, lengthOf)
+  const found = listingsOf(elements, lengthOf, base)
   markListedItems(found, lengthOf)
   const listings = found.flatMap((listing) => {
     const items = listing.items.filter((item) => !holdsPageHeading(item))
@@ -1155,7 +1158,9 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
-  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0, pageLength }
+  const listings = options.listings
+    ? listingsIn(document, pageLength, base)
+    : { listings: [], lengthOf: () => 0, pageLength }
   markItems(listings.listings)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()

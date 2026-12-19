@@ -60,14 +60,30 @@ const kindOf = (group: ReadonlyArray<Element>, tag: string): Kind => {
 const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
+/** A URL without its fragment, which names a place in the document rather than another document. */
+const withoutFragment = (url: URL): string => url.href.slice(0, url.href.length - url.hash.length)
+
+/**
+ * Whether a link's address, read against `page`, is a fragment of `page`
+ * itself, as a page whose links were made absolute writes "#part-2" as
+ * `page`'s own URL with that fragment.
+ */
+const isFragmentOf = (link: Element, page: URL): boolean => {
+  const url = URL.parse(link.getAttribute("href")?.trim() ?? "", page)
+  return url !== null && url.hash !== "" && withoutFragment(url) === withoutFragment(page)
+}
+
 /**
  * Whether an element is, or holds, a title's link: a link that shows text, by
- * `lengthOf`, outside any paragraph. A listed item's title links to the item;
- * a link in a paragraph's text is the prose's own, as an article's is.
+ * `lengthOf`, outside any paragraph, to another document than `page`. A
+ * listed item's title links to the item; a link in a paragraph's text is the
+ * prose's own, as an article's is, and a link to a fragment of `page`, as the
+ * "¶" a guide's section heading carries to its own anchor, leads to no item.
  */
-const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
+const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number, page: URL): boolean =>
   [element, ...element.querySelectorAll("a[href]")].some((link) =>
-    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
+    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null &&
+    !isFragmentOf(link, page)
   )
 
 /** A group of alike items found among an element's children, with their kind. */
@@ -88,7 +104,7 @@ const leastGroupItems = 2
  * rest, such as the rules a feed draws between its posts, or an
  * advertisement among them, are not.
  */
-const foundIn = (container: Element, lengthOf: (element: Element) => number): Found | undefined => {
+const foundIn = (container: Element, lengthOf: (element: Element) => number, page: URL): Found | undefined => {
   const groups = new Map<string, Array<Element>>()
   for (const child of container.children) {
     if (lengthOf(child) === 0) continue
@@ -101,7 +117,7 @@ const foundIn = (container: Element, lengthOf: (element: Element) => number): Fo
   const tag = largest[0]?.localName
   if (tag === undefined || largest.length < leastGroupItems) return undefined
   const kind = kindOf(largest, tag)
-  const items = largest.filter((item) => isOfKind(item, kind) && holdsTitleLink(item, lengthOf))
+  const items = largest.filter((item) => isOfKind(item, kind) && holdsTitleLink(item, lengthOf, page))
   return items.length >= leastGroupItems && items.length * 2 >= largest.length
     ? { container, items, kind }
     : undefined
@@ -164,14 +180,15 @@ const sectionOfGroup = (container: Element): Element => isSection(container) ? c
 const widenedTo = (
   ofKind: ReadonlyArray<Element>,
   section: Element,
-  lengthOf: (element: Element) => number
+  lengthOf: (element: Element) => number,
+  page: URL
 ): Listing | undefined => {
   const inSection = ofKind.filter((element) => sectionAround(element) === section)
   const holder = holderOf(inSection)
   if (holder === undefined) return undefined
   const shown = inSection.reduce((sum, element) => sum + lengthOf(element), 0)
   if (shown * 2 <= lengthOf(holder)) return undefined
-  return { container: holder, items: inSection.filter((item) => holdsTitleLink(item, lengthOf)) }
+  return { container: holder, items: inSection.filter((item) => holdsTitleLink(item, lengthOf, page)) }
 }
 
 /** The elements of `kind` among `elements` (`isOfKind`), but those inside another of them. */
@@ -191,19 +208,21 @@ const outermostOfKind = (elements: ReadonlyArray<Element>, kind: Kind): Readonly
  * element (`foundIn`), widened to the other items of its kind in its section
  * (`widenedTo`) when there are more of those, with at least
  * `leastListingItems` items, each container once. `lengthOf` is how much text
- * an element shows, 0 for what a reader does not see. The items of a kind
+ * an element shows, 0 for what a reader does not see, and `page` is the URL
+ * the page's links are read against (`holdsTitleLink`). The items of a kind
  * are read once, and each section's widened listing once, which many groups
  * of a page can share, as a directory's do.
  */
 export const listingsOf = (
   elements: ReadonlyArray<Element>,
-  lengthOf: (element: Element) => number
+  lengthOf: (element: Element) => number,
+  page: URL
 ): ReadonlyArray<Listing> => {
   const listings = new Map<Element, Listing>()
   const byKind = new Map<string, ReadonlyArray<Element>>()
   const widened = new Map<string, Map<Element, Listing | undefined>>()
   for (const container of elements) {
-    const found = foundIn(container, lengthOf)
+    const found = foundIn(container, lengthOf, page)
     if (found === undefined) continue
     const key = `${found.kind.tag} ${found.kind.className ?? ""}`
     let ofKind = byKind.get(key)
@@ -217,7 +236,7 @@ export const listingsOf = (
       widened.set(key, bySection)
     }
     const section = sectionOfGroup(container)
-    if (!bySection.has(section)) bySection.set(section, widenedTo(ofKind, section, lengthOf))
+    if (!bySection.has(section)) bySection.set(section, widenedTo(ofKind, section, lengthOf, page))
     const wide = bySection.get(section)
     const listing = wide !== undefined && wide.items.length > found.items.length && wide.container.contains(container)
       ? wide

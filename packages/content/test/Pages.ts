@@ -1446,9 +1446,11 @@ const seatAdvice = [
  * discusses, over most of its words (`linkedProse`); with a list of its
  * sources' links, folded in a closed `<details>` (`foldedSources`); or each
  * paragraph a quotation, in English quotation marks, the full stop inside
- * (`quoted`), or in French ones, the full stop after (`guillemets`).
+ * (`quoted`), or in French ones, the full stop after (`guillemets`); or as a
+ * guide, each paragraph a section of its own under a heading that carries a
+ * "¶" link to its own anchor (`anchoredSections`).
  */
-export type ArticleLinks = "plain" | "linkedProse" | "foldedSources" | "quoted" | "guillemets"
+export type ArticleLinks = "plain" | "linkedProse" | "foldedSources" | "quoted" | "guillemets" | "anchoredSections"
 
 /**
  * An article on the same ticket site as `ticketHome`, under its long menu,
@@ -1462,6 +1464,10 @@ export const ticketArticle = (links: ArticleLinks) =>
 <main><article><h1>How to pick a seat</h1>
 ${
     seatAdvice.map((sentence, index) => {
+      if (links === "anchoredSections") {
+        return `<section id="part-${index}"><h2>Part ${index + 1} <a href="#part-${index}">\u00b6</a></h2>` +
+          `<p>${sentence}</p><p>When in doubt, ask the box office, which knows its own hall better than any chart.</p></section>`
+      }
       if (links === "quoted") return `<p>\u201c${sentence}\u201d</p>`
       if (links === "guillemets") return `<p>\u00ab ${sentence.slice(0, -1)} \u00bb.</p>`
       if (links !== "linkedProse") return `<p>${sentence}</p>`

@@ -1081,7 +1081,9 @@ describe("Content.render, a main content that is not what the page shows", () =>
 
   it.effect("keeps an article that is a small part of its page, however its links fall and its sentences end", () =>
     Effect.gen(function*() {
-      for (const links of ["plain", "linkedProse", "foldedSources", "quoted", "guillemets"] as const) {
+      for (
+        const links of ["plain", "linkedProse", "foldedSources", "quoted", "guillemets", "anchoredSections"] as const
+      ) {
         for (const mode of ["http", "headless"] as const) {
           const label = `${links} in ${mode}`
           const rendered = yield* mainContentOutcomes(
