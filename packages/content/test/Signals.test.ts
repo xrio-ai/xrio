@@ -770,6 +770,7 @@ describe("Content.inspect", () => {
         "Press the button to continue",
         "Click the button below to proceed.",
         "Please click the \u201cContinue shopping\u201d button below to continue shopping.",
+        "To continue shopping, click the button below.",
         "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
         "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
         "Cliquez sur le bouton ci-dessous pour continuer.",
@@ -796,7 +797,9 @@ describe("Content.inspect", () => {
         "Click here to continue shopping and then the button on the left of each saved item.",
         "Click the button below to sign in, or click here to continue shopping.",
         "Click the button below to continue to the questions.",
-        "Click the button below to continue to payment."
+        "Click the button below to continue to payment.",
+        "Click the button below to continue securely to payment.",
+        "Click the button below to continue directly to the questions."
       ]),
       Schema.Literals(["as written", "upper", "lower"])
     ],

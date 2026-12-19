@@ -654,7 +654,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  * search, nor one at the address asked for that asks without naming a
  * button, as "Click to continue", or names where its button leads, as "Click
  * the button below to continue to your basket". In Chinese and Japanese,
- * where a button leads is not told apart.
+ * where a button leads is not told apart; and a dash does not end the words
+ * of a press, so "To continue, click here — the button below is for signing
+ * in" is read as asking to press that button.
  *
  * A page that is no block but says only that it failed is `error`, as a page
  * that could not load is: served with a 2xx, it is thin, has no link and no

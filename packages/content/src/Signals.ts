@@ -337,6 +337,10 @@ export const PageSignals = Schema.Struct({
    *   one that names where its button leads.
    * - In Chinese and Japanese, where to is not told apart: a press of a
    *   button to continue asks so whatever follows it.
+   * - A dash does not end the words of a press as a comma does, so a
+   *   sentence that asks for a click on a link and names a button for
+   *   another end after a dash, as "To continue, click here — the button
+   *   below is for signing in", asks so.
    */
   asksToClickAButtonToContinue: Schema.Boolean
 })
@@ -1015,13 +1019,23 @@ const pressing = (verb: string, button: string) =>
 const whereTheButtonIs = "(?:\\s+[^\\s,;:]+){0,2}?"
 
 /**
+ * That what follows names nowhere: none of `onward`, the words that name where
+ * to, comes next or one word on, as in "to continue to payment" or "to
+ * continue securely to payment".
+ */
+const namesNowhere = (onward: string) => `(?!(?:\\s+[^\\s,;:]+)?\\s+(?:${onward})${wordEnd})`
+
+/**
  * A request to press a button it names (`pressing`) to continue, in the
  * languages above, where `continuing` is the words for continuing and
  * `onward` the words that name where to after them: the press, then
  * `continuing` within the same clause, as "click the button below to
- * continue", or `continuing` then the press, as "to continue, please click
- * the button". Continuing that names where to, as "to continue to payment",
- * is not asked for: such a request is a step of the site's own form.
+ * continue", or `continuing`, with a word after it that names nowhere, then
+ * the press, as "to continue, please click the button" or "to continue
+ * shopping, click the button below". Continuing that names where to, right
+ * after it or one word on, as "to continue to payment" or "to continue
+ * directly to the questions", is not asked for: such a request is a step of
+ * the site's own form.
  */
 const pressingToContinue = (
   { button, continuing, onward, please = "", verb }: {
@@ -1032,8 +1046,8 @@ const pressingToContinue = (
     readonly please?: string
   }
 ) => [
-  `${pressing(verb, button)}${whereTheButtonIs}${comma} ${continuing}(?!\\s+(?:${onward})${wordEnd})`,
-  `${continuing}${comma} ${please}${pressing(verb, button)}`
+  `${pressing(verb, button)}${whereTheButtonIs}${comma} ${continuing}${namesNowhere(onward)}`,
+  `${continuing}(?:\\s+(?!(?:${onward})${wordEnd})[^\\s,;:]+)?${comma} ${please}${pressing(verb, button)}`
 ]
 
 // A request to click, tap or press a button it names, and only that, to

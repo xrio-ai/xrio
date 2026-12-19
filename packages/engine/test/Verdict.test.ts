@@ -740,6 +740,15 @@ describe("judge", () => {
       }
       assert.strictEqual(pageAt("https://www.shop.example/item/123/", product, 200, notice), "blocked")
       assert.strictEqual(pageAt(`${product}?ref=continue`, product, 200, notice), "blocked")
+      // The same notice with what the press is for first.
+      const purposeFirst = yield* signalsOf(
+        continueNoticeAlonePage.replace(
+          "Click the button below to continue shopping",
+          "To continue shopping, click the button below."
+        )
+      )
+      assert.isTrue(purposeFirst.asksToClickAButtonToContinue)
+      assert.strictEqual(pageAt(product, product, 200, purposeFirst), "blocked")
       // The one that names its button among the shop's menus too.
       assert.strictEqual(pageAt(product, product, 200, yield* signalsOf(continuePage)), "blocked")
       // Led to by the caller's own input: the site's own page.
@@ -766,7 +775,9 @@ describe("judge", () => {
       for (
         const [html, at] of [
           [surveyStartPage, "https://shop.example/survey"],
-          [shortCheckoutStepPage, "https://shop.example/checkout/review"]
+          [surveyStartPage.replace("continue to", "continue directly to"), "https://shop.example/survey"],
+          [shortCheckoutStepPage, "https://shop.example/checkout/review"],
+          [shortCheckoutStepPage.replace("continue to", "continue securely to"), "https://shop.example/checkout/review"]
         ] as const
       ) {
         const step = yield* signalsOf(html)
