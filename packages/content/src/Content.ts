@@ -97,10 +97,10 @@ export class Content extends Context.Service<Content, {
    *   title line Content puts on top counted only when the page shows that
    *   heading itself (a title with no such word passes);
    * - its Markdown's body, without that title line, its links read as their
-   *   text and its white space collapsed, counted at most as long as the
-   *   rest of what the page shows a reader running its scripts, together
-   *   with the drawn text the main content left out that a reader is shown,
-   *   holds at least `leastCompleteCharacters` characters;
+   *   text and its white space collapsed, less what it holds only from text
+   *   the page hides or holds in `<noscript>`, together with the drawn text
+   *   the main content left out that a reader is shown, holds at least
+   *   `leastCompleteCharacters` characters;
    * - the Markdown it would return holds no text left for scripts to fill;
    * - its main content is no sliver of the text the page draws, hidden text
    *   included: under 1,000 characters and under a quarter of it;

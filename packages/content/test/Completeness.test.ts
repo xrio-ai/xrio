@@ -222,7 +222,9 @@ describe("Content.checkCompleteness", () => {
           "${user2}",
           "&lt;% greeting %&gt;",
           "&lt;div&gt;",
-          "&lt;order-card&gt;"
+          "&lt;order-card&gt;",
+          "&lt;order-card status=\"pending\"&gt;",
+          "${user_name}"
         ]
       ) {
         const html = pageOf("Harbor tides", article("Harbor tides", 30).replace("<p>", `<p>Welcome back ${marker}. `))
@@ -289,6 +291,12 @@ describe("Content.checkCompleteness", () => {
         `<main><article>${paragraphs(30)}</article></main><aside hidden><h1>${headline}</h1></aside>`
       )
       assert.strictEqual(yield* verdictOf(html), "titleMissing")
+      // A heading shown, whose words are hidden inside it.
+      const inside = pageOf(
+        headline,
+        `<h1><span hidden>${headline}</span></h1><main><article>${paragraphs(30)}</article></main>`
+      )
+      assert.strictEqual(yield* verdictOf(inside), "titleMissing")
     }))
 
   it.effect("keeps a shown left-out text that a longer hidden one holds", () =>
@@ -350,6 +358,68 @@ describe("Content.checkCompleteness", () => {
       assert.strictEqual(yield* verdictOf(html), "mainContentSliver")
     }))
 
+  it.effect("returns a shown text in its own words, though a hidden copy alike but for a sign comes first", () =>
+    Effect.gen(function*() {
+      const shown = "Delivery to the outer islands costs €25 for every parcel this week."
+      const hidden = "Delivery to the outer islands costs $25 for every parcel this week."
+      const html = pageOf(
+        "Harbor tides",
+        `<div hidden><p>${hidden}</p></div>${article("Harbor tides", 16)}` +
+          `<aside class="related"><p>${shown}</p>${paragraphs(9, 100)}</aside>`
+      )
+      const { complete } = yield* completeRead(html)
+      assert.include(complete.markdown, `\n- ${shown}`)
+      assert.notInclude(complete.markdown, "$25")
+    }))
+
+  it.effect("leaves out a text whose words end one block of the Markdown and start the next", () =>
+    Effect.gen(function*() {
+      const notice = "Ferry service resumes Monday after maintenance."
+      const story = article("Harbor tides", 30).replace(
+        "<p>",
+        "<p>The airport crews wait all week for the ferry service</p><h2>Resumes Monday after maintenance</h2><p>"
+      )
+      const { complete } = yield* completeRead(
+        pageOf("Harbor tides", `${story}<aside class="related"><p>${notice}</p>${paragraphs(3, 100)}</aside>`)
+      )
+      assert.include(complete.markdown, `\n- ${notice}`)
+    }))
+
+  it.effect("finds a page whose body itself is hidden too short", () =>
+    Effect.gen(function*() {
+      for (const body of [`<body hidden>`, `<body style="display: none">`]) {
+        const html = `<!DOCTYPE html><html><head><title>Harbor tides</title></head>${body}${
+          article("Harbor tides", 30)
+        }</body></html>`
+        assert.strictEqual(yield* verdictOf(html), "tooShort", body)
+      }
+    }))
+
+  it.effect("counts none of the fallback a shell holds in `<noscript>`, whatever else the page shows", () =>
+    Effect.gen(function*() {
+      // A short bulletin and a footer of links shown, and a long schedule for readers without scripts.
+      const ports = Array.from(
+        { length: 12 },
+        (_, index) => `<a href="/port/${index}">Port of the north coast ${index}</a>`
+      )
+      const bulletin = pageOf(
+        "Harbor bulletin",
+        `<main><h1>Harbor bulletin</h1><div id="app"></div>${paragraphs(12)}<noscript>${
+          paragraphs(30, 100)
+        }</noscript></main>` +
+          `<footer>${ports.join(" ")}</footer>`
+      )
+      assert.strictEqual(yield* verdictOf(bulletin), "tooShort")
+      // An empty root, a long catalog for readers without scripts, and a sidebar of readings shown.
+      const readings = Array.from({ length: 150 }, (_, index) => `<tr><td>06:${index}</td><td>${index}.2 m</td></tr>`)
+      const catalog = pageOf(
+        "Harbor catalog",
+        `<main><h1>Harbor catalog</h1><div id="app"></div><noscript>${paragraphs(30, 200)}</noscript></main>` +
+          `<aside class="related"><table>${readings.join("")}</table></aside>`
+      )
+      assert.strictEqual(yield* verdictOf(catalog), "tooShort")
+    }))
+
   it.effect("finds a listing that names its next page to load after its last item incomplete", () =>
     Effect.gen(function*() {
       assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5))), "complete")
@@ -364,6 +434,8 @@ describe("Content.checkCompleteness", () => {
           `<div hx-get="?page=2" hx-trigger="revealed"></div>`,
           // A loader that shows text, as an item would, and loads more in its place.
           `<article hx-get="/board/page/2" hx-trigger="revealed">Loading more harbor updates</article>`,
+          // An item of the listing's tag that holds only a button that loads more.
+          `<article><button hx-get="/board/page/2">Load more harbor notices</button></article>`,
           `<feed-more src="https://api.example.com/board/more"></feed-more>`
         ]
       ) {
@@ -378,6 +450,24 @@ describe("Content.checkCompleteness", () => {
       assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5, { after }))), "placeholderItems")
       const one = `<article class="post skeleton"></article>`
       assert.strictEqual(yield* verdictOf(pageOf("Harbor board", feed(5, { after: one }))), "complete")
+    }))
+
+  it.effect("takes no dialog for a listing's item or placeholder", () =>
+    Effect.gen(function*() {
+      const cards = Array.from({ length: 5 }, (_, index) => `<div class="card">${paragraphs(5, index * 5)}</div>`).join(
+        ""
+      )
+      const mounts = `<div role="dialog" class="modal-placeholder" hidden></div>`.repeat(2)
+      assert.strictEqual(
+        yield* verdictOf(pageOf("Harbor board", `<main><section>${cards}${mounts}</section></main>`)),
+        "complete"
+      )
+      const loader = `<div hx-get="/board/page/2" hx-trigger="revealed"></div>`
+      const signIn = `<div role="dialog" hidden><p>Sign in to follow the harbor board and all of its notices.</p></div>`
+      assert.strictEqual(
+        yield* verdictOf(pageOf("Harbor board", `<main><section>${cards}${loader}${signIn}</section></main>`)),
+        "continuationDeclared"
+      )
     }))
 
   it.effect("gives a declared continuation before placeholders, whichever listing comes first", () =>
