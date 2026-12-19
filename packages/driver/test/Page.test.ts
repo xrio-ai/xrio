@@ -16,6 +16,8 @@ import {
   Stream
 } from "effect"
 import { TestClock } from "effect/testing"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
 import { CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
@@ -4538,4 +4540,539 @@ describe("Page.screenshot, of a whole page, held to maxBytes", () => {
       const taken = yield* capturing([viewport, pngOf(1000, 1000, maxBytes + 10), pngOf(1000, 1000, 1_000)])
       assert.strictEqual(Result.isFailure(taken) ? taken.failure._tag : "succeeded", "CdpMessageTooLarge")
     }).pipe(Effect.scoped))
+})
+
+// The garbage collector, which `--expose-gc` gives a context made after it is set.
+setFlagsFromString("--expose-gc")
+const gc: unknown = runInNewContext("gc")
+
+const collect = () => {
+  if (typeof gc === "function") Reflect.apply(gc, undefined, [])
+}
+
+/** The longest body the streaming cases keep. */
+const maxBodyBytes = Page.BodyBytes.make(64)
+
+/** Base64 of `text`'s UTF-8, as the browser sends a body's bytes. */
+const base64Of = (text: string) => Buffer.from(text, "utf8").toString("base64")
+
+/**
+ * Opens a page on a fake browser that answers a stream's ask and a body's
+ * read as `bodies` says, each told how many of that command came before it,
+ * and every other command as the page's opening needs, recording each
+ * command sent.
+ */
+const openStreamingPage = (bodies: {
+  /** None leaves the ask unanswered. */
+  readonly stream?: (before: number) => Answer | undefined
+  /** None leaves the read unanswered. */
+  readonly body?: (before: number) => Answer | undefined
+  /** How `Network.enable` is answered after the page's opening; none leaves it unanswered. */
+  readonly enable?: () => Answer | undefined
+}) =>
+  Effect.gen(function*() {
+    const sent: Array<SentCommand> = []
+    const others = answers({})
+    const browser = yield* makeFakeBrowser((command) => {
+      const before = sent.filter(({ method }) => method === command.method).length
+      sent.push(command)
+      if (command.method === "Network.streamResourceContent") {
+        return bodies.stream === undefined ? { result: { bufferedData: "" } } : bodies.stream(before)
+      }
+      if (command.method === "Network.enable" && before > 0 && bodies.enable !== undefined) return bodies.enable()
+      if (command.method === "Network.getResponseBody") {
+        return bodies.body === undefined ? { result: { body: "", base64Encoded: false } } : bodies.body(before)
+      }
+      return others(command)
+    })
+    const connection = yield* Connection.make(browser.transport)
+    const page = yield* Page.open(yield* BrowserContext.make(connection))
+    const emit = (method: string, params: object) => browser.emit(method, params, "S1")
+    return {
+      browser,
+      connection,
+      page,
+      sent,
+      /** How many of the command `method` were sent. */
+      count: (method: string) => sent.filter((command) => command.method === method).length,
+      respond: (requestId: string, url: string, status = 200) =>
+        emit("Network.responseReceived", {
+          requestId,
+          loaderId: requestId,
+          timestamp: 1,
+          type: "Document",
+          response: { url, status, headers: { "content-type": "text/html" } },
+          hasExtraInfo: false,
+          frameId: "F1"
+        }),
+      /** Reports a chunk received, carrying `data` if given, of `dataLength` bytes, `data`'s length by default. */
+      receive: (requestId: string, data?: string, dataLength = data === undefined ? 10 : Buffer.byteLength(data)) =>
+        emit("Network.dataReceived", {
+          requestId,
+          timestamp: 1,
+          dataLength,
+          encodedDataLength: 10,
+          ...(data === undefined ? {} : { data: base64Of(data) })
+        }),
+      finish: (requestId: string) =>
+        emit("Network.loadingFinished", { requestId, timestamp: 1, encodedDataLength: 10 }),
+      fail: (requestId: string, errorText: string) =>
+        emit("Network.loadingFailed", { requestId, timestamp: 1, type: "Document", errorText })
+    }
+  })
+
+/** A streamed document as a tuple that reads in an assertion, its body as text. */
+const streamedOf = (document: Page.StreamedDocument) =>
+  document._tag === "Loaded"
+    ? [
+      "Loaded",
+      document.url,
+      document.response.status,
+      document.body._tag,
+      document.body._tag === "Served" ? Buffer.from(document.body.bytes).toString("utf8") : document.body.text
+    ]
+    : document._tag === "Unread"
+    ? [
+      "Unread",
+      document.url,
+      document.error._tag,
+      document.error._tag === "CdpProtocolError" && document.error.message
+    ]
+    : ["Failed", document.url, document.response?.status, document.reason]
+
+describe("Page.streamDocument", () => {
+  it.effect(
+    "reads the main frame's document as it arrives, what the browser held before the stream first, after its redirects, with the Network buffers set",
+    () =>
+      Effect.gen(function*() {
+        const { browser, count, finish, page, receive, respond, sent } = yield* openStreamingPage({
+          stream: () => ({ result: { bufferedData: base64Of("<p>First, ") } })
+        })
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+        const first = yield* Effect.forkChild(streamed)
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/hop" })
+        yield* browser.waitFor("Network.streamResourceContent")
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/page" }, { redirectedFrom: 302 })
+        yield* respond("L1", "https://a.test/page")
+        // A chunk that came before the stream was on carries nothing: its bytes are in what the browser held.
+        yield* receive("L1")
+        yield* receive("L1", "second, ")
+        yield* receive("L1", "third.</p>")
+        yield* finish("L1")
+        assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), [
+          "Loaded",
+          "https://a.test/page",
+          200,
+          "Served",
+          "<p>First, second, third.</p>"
+        ])
+        assert.strictEqual(count("Network.getResponseBody"), 0)
+        // Asked once, for the request as it was first sent.
+        assert.strictEqual(count("Network.streamResourceContent"), 1)
+        assert.deepStrictEqual(
+          sent.filter(({ method }) => method === "Network.enable").map(({ params }) => params),
+          [
+            { maxTotalBufferSize: 0, maxResourceBufferSize: 0 },
+            { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 }
+          ]
+        )
+      })
+  )
+
+  it.effect(
+    "reads the body at its load's end when the stream carried none of it, asking again while the browser does not know the request",
+    () =>
+      Effect.gen(function*() {
+        const { browser, count, finish, page, receive, respond } = yield* openStreamingPage({
+          stream: () => ({ error: { code: -32602, message: "Request with the provided ID does not exists" } }),
+          body: (before) =>
+            before < 2
+              ? { error: { code: -32000, message: "No resource with given identifier found" } }
+              : { result: { body: "<p>Caf\u00e9</p>", base64Encoded: false } }
+        })
+        const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+        yield* respond("L1", "https://a.test/")
+        yield* receive("L1")
+        yield* finish("L1")
+        for (let tries = 0; tries < 4; tries++) {
+          yield* drain
+          yield* TestClock.adjust("25 millis")
+        }
+        // The text the browser decoded the body to, as it gives a body it could decode.
+        assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), [
+          "Loaded",
+          "https://a.test/",
+          200,
+          "Decoded",
+          "<p>Caf\u00e9</p>"
+        ])
+        assert.strictEqual(count("Network.getResponseBody"), 3)
+      })
+  )
+
+  it.effect("gives the bytes the browser read at the load's end as served when it sends them as base64", () =>
+    Effect.gen(function*() {
+      const bytes = Buffer.from([0x3c, 0x70, 0x3e, 0xe9, 0xff, 0x3c, 0x2f, 0x70, 0x3e])
+      const { browser, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ result: { body: bytes.toString("base64"), base64Encoded: true } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      const document = yield* Fiber.join(first)
+      assert.strictEqual(document._tag, "Loaded")
+      if (document._tag === "Loaded") {
+        assert.strictEqual(document.body._tag, "Served")
+        if (document.body._tag === "Served") assert.deepStrictEqual(Buffer.from(document.body.bytes), bytes)
+      }
+    }))
+
+  it.effect("gives a document whose body the browser no longer holds as unread, with its refusal", () =>
+    Effect.gen(function*() {
+      const { browser, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ error: { code: -32000, message: "Request content was evicted from inspector cache" } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), [
+        "Unread",
+        "https://a.test/",
+        "CdpProtocolError",
+        "Request content was evicted from inspector cache"
+      ])
+    }))
+
+  it.effect("stops asking for a body the browser does not know after 3 seconds, and gives it as unread", () =>
+    Effect.gen(function*() {
+      const { browser, count, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ error: { code: -32000, message: "No resource with given identifier found" } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      yield* drain
+      // Stepped past its bound in steps of its spacing, so that each ask is made and answered.
+      for (let step = 0; step < 130; step++) {
+        yield* TestClock.adjust("25 millis")
+        yield* drain
+      }
+      // The ask that would come past the 3 s is not sent.
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), ["Unread", "https://a.test/", "CdpTimeout", false])
+      const asked = count("Network.getResponseBody")
+      assert.isAtLeast(asked, 100)
+      assert.isAtMost(asked, 125)
+    }))
+
+  it.effect("gives a failed load with the browser's network error, and takes no frame's or subresource's document", () =>
+    Effect.gen(function*() {
+      const { browser, count, fail, finish, page, receive } = yield* openStreamingPage({})
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* requestSent(browser, { id: "L9", loaderId: "L9", url: "https://ads.test/frame" }, { frameId: "F2" })
+      yield* requestSent(browser, { id: "S1", loaderId: "L1", url: "https://a.test/app.js" }, { type: "Script" })
+      // The frame's document and the script end first, and are not the page's document.
+      yield* receive("L9", "<p>Ad</p>")
+      yield* finish("L9")
+      yield* finish("S1")
+      yield* fail("L1", "net::ERR_CONNECTION_REFUSED")
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), [
+        "Failed",
+        "https://a.test/",
+        undefined,
+        "net::ERR_CONNECTION_REFUSED"
+      ])
+      // Only the page's own document was asked for.
+      assert.strictEqual(count("Network.streamResourceContent"), 1)
+    }))
+
+  it.effect("fails with CdpTargetGone once the page has gone before any document's load ended", () =>
+    Effect.gen(function*() {
+      const { browser, connection, page } = yield* openStreamingPage({})
+      const first = yield* Effect.forkChild(Effect.flip(yield* Page.streamDocument(page, { maxBodyBytes })))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* browser.emit("Target.detachedFromTarget", { sessionId: "S1", targetId: "F1" })
+      yield* connection.send("Browser.getVersion")
+      assert.deepStrictEqual(yield* Fiber.join(first), new CdpTargetGone({ method: "Page.streamDocument" }))
+    }))
+  it.effect("reads the body at the load's end when the ask failed, though chunks came with bytes after it", () =>
+    Effect.gen(function*() {
+      // As when the ask's answer, which held the body's start, was lost: the chunks after it are not the whole body.
+      const { browser, count, finish, page, receive, respond } = yield* openStreamingPage({
+        stream: () => ({ error: { code: -32000, message: "The answer was lost" } }),
+        body: () => ({ result: { body: "<p>The whole body</p>", base64Encoded: false } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* receive("L1", " body</p>")
+      yield* finish("L1")
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), [
+        "Loaded",
+        "https://a.test/",
+        200,
+        "Decoded",
+        "<p>The whole body</p>"
+      ])
+      assert.strictEqual(count("Network.getResponseBody"), 1)
+    }))
+
+  it.effect("holds an ask again after the browser's first refusal to its 3 s, though the browser does not answer it", () =>
+    Effect.gen(function*() {
+      const { browser, finish, page, respond } = yield* openStreamingPage({
+        body: (before) =>
+          before === 0 ? { error: { code: -32000, message: "No resource with given identifier found" } } : undefined
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      yield* drain
+      yield* TestClock.adjust("25 millis")
+      yield* browser.waitFor("Network.getResponseBody")
+      yield* drain
+      // Before, the second ask waited out a command's 30 s.
+      yield* TestClock.adjust("3 seconds")
+      yield* drain
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), ["Unread", "https://a.test/", "CdpTimeout", false])
+    }))
+
+  it.effect("lets a body go once it runs past the bound, whether it streamed or was read at the load's end", () =>
+    Effect.gen(function*() {
+      const long = "x".repeat(maxBodyBytes + 1)
+      for (const streams of [true, false]) {
+        const { browser, count, finish, page, receive, respond } = yield* openStreamingPage(
+          streams
+            ? {}
+            : {
+              stream: () => ({ error: { code: -32602, message: "Request with the provided ID does not exists" } }),
+              body: () => ({ result: { body: long, base64Encoded: false } })
+            }
+        )
+        const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+        yield* respond("L1", "https://a.test/")
+        if (streams) {
+          yield* receive("L1", long.slice(0, 40))
+          yield* receive("L1", long.slice(40))
+        } else {
+          yield* receive("L1", undefined, long.length)
+        }
+        yield* finish("L1")
+        const document = yield* Fiber.join(first)
+        assert.deepStrictEqual(
+          document._tag === "Unread" ? document.error : document._tag,
+          new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes }),
+          `streamed: ${streams}`
+        )
+        // A body past the bound is not read at the end.
+        assert.strictEqual(count("Network.getResponseBody"), 0)
+      }
+    }))
+
+  it.effect("fails with PageCrashed once the page's renderer crashes before any document's load ended", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openStreamingPage({})
+      const first = yield* Effect.forkChild(Effect.flip(yield* Page.streamDocument(page, { maxBodyBytes })))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      assert.deepStrictEqual(yield* Fiber.join(first), new Page.PageCrashed({ url: "https://a.test/" }))
+    }))
+
+  it.effect("sets the Network buffers back to none once its scope closes", () =>
+    Effect.gen(function*() {
+      const { page, sent } = yield* openStreamingPage({})
+      yield* Effect.scoped(Effect.asVoid(Page.streamDocument(page, { maxBodyBytes })))
+      yield* drain
+      assert.deepStrictEqual(
+        sent.filter(({ method }) => method === "Network.enable").map(({ params }) => params),
+        [
+          { maxTotalBufferSize: 0, maxResourceBufferSize: 0 },
+          { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 },
+          { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
+        ]
+      )
+    }))
+  it.effect("bounds a body by the bytes the browser received, whichever way it is read, though its text is longer in UTF-8", () =>
+    Effect.gen(function*() {
+      // 40 bytes in a one-byte encoding, whose text takes 80 in UTF-8, past the bound of 64.
+      const text = "\u00e9".repeat(40)
+      const { browser, finish, page, receive, respond } = yield* openStreamingPage({
+        stream: () => ({ error: { code: -32602, message: "Request with the provided ID does not exists" } }),
+        body: () => ({ result: { body: text, base64Encoded: false } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* receive("L1", undefined, 40)
+      yield* finish("L1")
+      assert.deepStrictEqual(streamedOf(yield* Fiber.join(first)), ["Loaded", "https://a.test/", 200, "Decoded", text])
+    }))
+
+  it.effect("gives a body whose held start is past the bound as too large", () =>
+    Effect.gen(function*() {
+      const { browser, count, finish, page, respond } = yield* openStreamingPage({
+        stream: () => ({ result: { bufferedData: base64Of("x".repeat(maxBodyBytes + 1)) } })
+      })
+      const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      const document = yield* Fiber.join(first)
+      assert.deepStrictEqual(
+        document._tag === "Unread" ? document.error : document._tag,
+        new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes })
+      )
+      assert.strictEqual(count("Network.getResponseBody"), 0)
+    }))
+
+  it.effect("fails with PageCrashed once the renderer crashes while the browser has not answered the ask to stream", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openStreamingPage({ stream: () => undefined })
+      const first = yield* Effect.forkChild(Effect.flip(yield* Page.streamDocument(page, { maxBodyBytes })))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* browser.waitFor("Network.streamResourceContent")
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      assert.deepStrictEqual(yield* Fiber.join(first), new Page.PageCrashed({ url: "https://a.test/" }))
+    }))
+
+  it.effect("sets the Network buffers back to none when its caller stops waiting for the browser to set them", () =>
+    Effect.gen(function*() {
+      const { count, page, sent } = yield* openStreamingPage({ enable: () => undefined })
+      const starting = yield* Effect.forkChild(
+        Effect.scoped(Effect.asVoid(Page.streamDocument(page, { maxBodyBytes })))
+      )
+      while (count("Network.enable") < 2) yield* drain
+      yield* Fiber.interrupt(starting)
+      yield* drain
+      assert.deepStrictEqual(
+        sent.filter(({ method }) => method === "Network.enable").map(({ params }) => params),
+        [
+          { maxTotalBufferSize: 0, maxResourceBufferSize: 0 },
+          { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 },
+          { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
+        ]
+      )
+    }))
+  it.effect("fails with PageCrashed at once when the renderer crashes while the browser has not answered setting the buffers", () =>
+    Effect.gen(function*() {
+      const { browser, count, page } = yield* openStreamingPage({ enable: () => undefined })
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(Effect.flatten(Page.streamDocument(page, { maxBodyBytes })))
+      )
+      while (count("Network.enable") < 2) yield* drain
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      yield* drain
+      // Before, the setup waited out the command's 30 s.
+      const ended = waiting.pollUnsafe()
+      assert.deepStrictEqual(
+        ended !== undefined && Exit.isSuccess(ended) ? ended.value : ended,
+        new Page.PageCrashed({ url: "about:blank" })
+      )
+    }))
+
+  it.effect("stops reading once the renderer crashes, asking nothing more of a body it was reading", () =>
+    Effect.gen(function*() {
+      const { browser, count, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ error: { code: -32000, message: "No resource with given identifier found" } })
+      })
+      const first = yield* Effect.forkChild(Effect.flip(yield* Page.streamDocument(page, { maxBodyBytes })))
+      yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+      yield* respond("L1", "https://a.test/")
+      yield* finish("L1")
+      yield* drain
+      yield* TestClock.adjust("25 millis")
+      yield* drain
+      yield* browser.emit("Inspector.targetCrashed", {}, "S1")
+      assert.deepStrictEqual(yield* Fiber.join(first), new Page.PageCrashed({ url: "https://a.test/" }))
+      yield* drain
+      const asked = count("Network.getResponseBody")
+      // Before, the reader went on asking for the body for its 3 s.
+      for (let step = 0; step < 10; step++) {
+        yield* TestClock.adjust("25 millis")
+        yield* drain
+      }
+      assert.strictEqual(count("Network.getResponseBody"), asked)
+    }))
+
+  it.effect("gives a body read at the load's end past the bound as too large, though the browser reported no chunk of it", () =>
+    Effect.gen(function*() {
+      const over = "x".repeat(maxBodyBytes + 1)
+      for (
+        const answer of [
+          { body: Buffer.from(over).toString("base64"), base64Encoded: true },
+          { body: over, base64Encoded: false }
+        ]
+      ) {
+        const { browser, finish, page, respond } = yield* openStreamingPage({ body: () => ({ result: answer }) })
+        const first = yield* Effect.forkChild(yield* Page.streamDocument(page, { maxBodyBytes }))
+        yield* requestSent(browser, { id: "L1", loaderId: "L1", url: "https://a.test/" })
+        yield* respond("L1", "https://a.test/")
+        yield* finish("L1")
+        const document = yield* Fiber.join(first)
+        assert.deepStrictEqual(
+          document._tag === "Unread" ? document.error : document._tag,
+          new Page.BodyTooLarge({ url: "https://a.test/", maxBodyBytes }),
+          `base64: ${answer.base64Encoded}`
+        )
+      }
+    }))
+
+  it.effect("keeps nothing of the document it gave once its caller lets go of it, while the scope stays open", () =>
+    Effect.gen(function*() {
+      const { browser, finish, page, respond } = yield* openStreamingPage({
+        body: () => ({ result: { body: Buffer.from("<p>Given</p>").toString("base64"), base64Encoded: true } })
+      })
+      // In a function of its own, so that nothing of this test holds the document but the reference.
+      const given = (requestId: string) =>
+        Effect.gen(function*() {
+          const wait = yield* Page.streamDocument(page, { maxBodyBytes })
+          yield* requestSent(browser, { id: requestId, loaderId: requestId, url: "https://a.test/" })
+          yield* respond(requestId, "https://a.test/")
+          yield* finish(requestId)
+          const document = yield* wait
+          return document._tag === "Loaded" && document.body._tag === "Served"
+            ? new WeakRef(document.body.bytes)
+            : undefined
+        })
+      const references = [yield* given("L1"), yield* given("L2")]
+      assert.isTrue(references.every((reference) => reference !== undefined))
+      yield* drain
+      // A weak reference is cleared only after the job that made it, so the collection comes after a turn.
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)))
+      collect()
+      // Before, each reader stayed subscribed, and the scope's finalizer kept the call's span, which holds the wait
+      // it gave; either held the document until the scope closed.
+      assert.deepStrictEqual(references.map((reference) => reference?.deref()), [undefined, undefined])
+    }))
+  it.effect("stops observing the page when setting the buffers fails or its caller stops waiting for it", () =>
+    Effect.gen(function*() {
+      for (const way of ["refused", "interrupted"] as const) {
+        const { count, page } = yield* openStreamingPage({
+          enable: () => way === "refused" ? { error: { code: -32000, message: "Refused" } } : undefined
+        })
+        // Whether each observation it made of the page has ended.
+        const ended: Array<boolean> = []
+        const watched: Page.Page = {
+          ...page,
+          observe: (events, handle) =>
+            Effect.gen(function*() {
+              yield* page.observe(events, handle)
+              const index = ended.push(false) - 1
+              yield* Effect.addFinalizer(() => Effect.sync(() => (ended[index] = true)))
+            })
+        }
+        const starting = yield* Effect.forkChild(Effect.exit(Page.streamDocument(watched, { maxBodyBytes })))
+        while (count("Network.enable") < 2) yield* drain
+        if (way === "interrupted") yield* Fiber.interrupt(starting)
+        else assert.isTrue(Exit.isFailure(yield* Fiber.join(starting)))
+        yield* drain
+        // Before, the observation went on until the calling scope closed.
+        assert.deepStrictEqual(ended, [true], way)
+      }
+    }))
 })

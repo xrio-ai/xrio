@@ -69,12 +69,14 @@ export class NotHeld extends Schema.TaggedError<NotHeld>()("NotHeld", {
 }) {}
 
 /**
- * A held response's body is longer than its reader takes, `maxBodyBytes`:
- * by its `Content-Length`, the length sent, or as it is read, once the
- * browser has undone its content encoding. A body read whole is refused by
- * its length before any of it is read; one whose first bytes decide whether
- * the rest is read, only once they have said so. The browser is asked to
- * fail the response, so that the page does not get it, and nothing of its
+ * A response's body is longer than its reader takes, `maxBodyBytes`, once
+ * the browser has undone its content encoding. A streamed one
+ * (`streamDocument`) is let go as it comes, and its page goes on loading
+ * it. A held one is found so by its `Content-Length`, the length sent, or
+ * as it is read. A held body read whole is refused by its length before any
+ * of it is read; one whose first bytes decide whether the rest is read,
+ * only once they have said so. The browser is asked to fail a held
+ * response, so that the page does not get it, and nothing of its
  * body is kept; it may refuse, as for a response a newer navigation
  * replaced, and then the page goes on to that one (`DocumentBodies.stopped`
  * gives a response whose failing it took, or did not answer within its
@@ -515,7 +517,8 @@ export const open = Effect.fn("Page.open")(function*(browserContext: BrowserCont
       : options.dialogs.add(sessionId)
     yield* page.send("Page.enable")
     yield* page.send("Page.setLifecycleEventsEnabled", { enabled: true })
-    // Response bodies are never read through the Network domain, so the browser keeps none in memory.
+    // Response bodies are read through the Network domain only once `streamDocument` sets its buffers, so until then
+    // the browser keeps none in memory.
     yield* page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
     yield* page.send("Inspector.enable")
     // Added after the close, so that it runs before it.
@@ -3124,6 +3127,317 @@ export const observeDocumentResponses = Effect.fn("Page.observeDocumentResponses
       })
     })
   )
+})
+
+/**
+ * The body of a page's document as `streamDocument` read it: the bytes the
+ * server sent, once the browser has undone their content encoding
+ * (`Served`); or the text the browser decoded them to by the document's
+ * character encoding (`Decoded`), as it gives a body it read whole at the
+ * load's end and could decode, from which the bytes cannot be had again.
+ */
+export type StreamedBody =
+  | { readonly _tag: "Served"; readonly bytes: Uint8Array }
+  | { readonly _tag: "Decoded"; readonly text: string }
+
+/**
+ * Why `streamDocument` has no body of a document whose load finished: the
+ * browser's refusal to give it, as when it no longer held it, or its body
+ * ran past `StreamOptions.maxBodyBytes`.
+ */
+export type UnreadBody = Exclude<CdpError, CdpConnectionClosed | CdpTargetGone> | BodyTooLarge
+
+/**
+ * The first of a page's main-frame documents whose load ended, as
+ * `streamDocument` gives it, with the URL its request last asked for, after
+ * every redirect, and the response the page got for it, when one came:
+ * - `Loaded`: its load finished, and `body` is its whole body;
+ * - `Unread`: its load finished, but its body could not be had, and `error`
+ *   says why;
+ * - `Failed`: its load failed, and `reason` is the browser's network error,
+ *   such as `net::ERR_CONNECTION_REFUSED`, or it finished with no response
+ *   reported.
+ */
+export type StreamedDocument =
+  | {
+    readonly _tag: "Loaded"
+    readonly url: string
+    readonly response: Network.Response
+    readonly body: StreamedBody
+  }
+  | {
+    readonly _tag: "Unread"
+    readonly url: string
+    readonly response: Network.Response | undefined
+    readonly error: UnreadBody
+  }
+  | {
+    readonly _tag: "Failed"
+    readonly url: string
+    readonly response: Network.Response | undefined
+    readonly reason: string
+  }
+
+/** How `streamDocument` reads a page's documents. */
+export interface StreamOptions {
+  /**
+   * The longest body it keeps, by the lengths the browser reports of the
+   * chunks it received, once it has undone their content encoding: one that
+   * runs past it is let go as it comes, and given as `Unread` with
+   * `BodyTooLarge`, while the page goes on loading it.
+   */
+  readonly maxBodyBytes: BodyBytes
+}
+
+// The Network domain's buffers while a document streams, in bytes: the
+// browser keeps a document's first bytes until its stream is on, and keeps
+// a body whole, up to the second bound, for the read at its load's end.
+const streamBuffers = { maxTotalBufferSize: 100_000_000, maxResourceBufferSize: 20_000_000 }
+
+// The buffers as `open` sets them, which `streamDocument` sets again once
+// it ends, so that the browser keeps no body for a page no one reads.
+const noBuffers = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }
+
+const streamEvents = [
+  "Network.requestWillBeSent",
+  "Network.responseReceived",
+  "Network.dataReceived",
+  "Network.loadingFinished",
+  "Network.loadingFailed"
+] as const
+
+// What the browser answers for a body asked for before the renderer of the
+// document it went to holds it, as for a small body that ended before the
+// page moved to that renderer: asked again until it does, for a while.
+const noResource = "No resource with given identifier found"
+
+const isNoResource = (error: CdpError) => error._tag === "CdpProtocolError" && error.message === noResource
+
+/**
+ * A command's failure that leaves the page as it was, so that a document's
+ * body is read another way, or not at all: not its page's end.
+ */
+const isRefusal = (error: CdpError): error is Exclude<CdpError, CdpConnectionClosed | CdpTargetGone> =>
+  error._tag !== "CdpTargetGone" && error._tag !== "CdpConnectionClosed"
+
+/**
+ * Asks the browser to stream the body of the document `requestId`, giving
+ * what it held of it until then; none when the ask failed, as when the
+ * page's renderer does not know the request, or its answer was lost.
+ */
+const askStream = Effect.fn("Page.askStream")(function*(page: Page, requestId: Network.RequestId) {
+  return yield* page.send("Network.streamResourceContent", { requestId }).pipe(
+    Effect.map(({ bufferedData }) => Option.some(Buffer.from(bufferedData, "base64"))),
+    Effect.catchIf(isRefusal, () => Effect.succeedNone)
+  )
+})
+
+/**
+ * Reads the whole body of the document `requestId` once its load has
+ * finished. While the browser does not know it yet, asks again every 25 ms,
+ * each ask to be answered within 3 s of the first refusal, so that past
+ * them it fails with `CdpTimeout`. Gives that, or a refusal of another kind,
+ * as a failed result, and so a body past `maxBodyBytes` by its own
+ * length: its bytes, or its text's UTF-16 code units. Each unit was decoded
+ * from one byte or more, so a text's length is a lower bound on its bytes,
+ * and a text within the bound may have been decoded from more bytes than
+ * the bound; `streamDocument` also counts the bytes the browser reported.
+ */
+const readEndedBody = Effect.fn("Page.readEndedBody")(function*(
+  page: Page,
+  requestId: Network.RequestId,
+  url: string,
+  maxBodyBytes: BodyBytes
+) {
+  const ask = (deadline?: number) =>
+    page.send("Network.getResponseBody", { requestId }, deadline === undefined ? {} : { deadline })
+  return yield* ask().pipe(
+    Effect.catchIf(isNoResource, () =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        ask(now + 3_000).pipe(
+          // Ends at the deadline, which fails the ask that would pass it.
+          Effect.retry({ while: isNoResource, schedule: Schedule.spaced("25 millis") })
+        ))),
+    Effect.map(({ base64Encoded, body }): Result.Result<StreamedBody, UnreadBody> => {
+      const read: StreamedBody = base64Encoded
+        ? { _tag: "Served", bytes: Buffer.from(body, "base64") }
+        : { _tag: "Decoded", text: body }
+      const atLeast = read._tag === "Served" ? read.bytes.length : read.text.length
+      return atLeast > maxBodyBytes ? Result.fail(new BodyTooLarge({ url, maxBodyBytes })) : Result.succeed(read)
+    }),
+    Effect.catchIf(isRefusal, (refusal) => Effect.succeed(Result.fail(refusal)))
+  )
+})
+
+/**
+ * Sets the page's Network buffers back to none once the calling scope
+ * closes, without waiting for the browser's answer, so that a page that
+ * does not answer holds back no close. Added to the scope itself, and in a
+ * function of its own, so that what the scope keeps until it closes holds
+ * the page alone: neither what `streamDocument` reads nor the context it
+ * runs in, whose span holds the wait it gives, and so the document.
+ */
+const unsetBuffersOnClose = Effect.fnUntraced(function*(page: Page) {
+  yield* Scope.addFinalizer(
+    yield* Scope.Scope,
+    Effect.asVoid(
+      Effect.forkDetach(Effect.ignore(page.send("Network.enable", noBuffers)), { startImmediately: true })
+    )
+  )
+})
+
+/**
+ * Reads the body of the page's main-frame documents as it arrives, from now
+ * until the first of them whose load ended, finished or failed, or until
+ * the calling scope closes; start it before navigating, and run one at a
+ * time on a page, the next once the scope of the one before has closed,
+ * since that close sets the Network buffers back to none. Gives a wait for that document, which fails once the
+ * page has gone, or the connection has closed, before then, or once the
+ * page's renderer has crashed. Nothing more is read or kept once the wait
+ * has ended.
+ *
+ * It only observes: it holds, changes and sends again nothing of the load,
+ * so that the page loads as it would without it. It sets the Network
+ * domain's buffers, which the browser keeps response bodies in, until the
+ * scope closes, and asks the browser to stream each document's body as the
+ * document's request is sent (`Network.streamResourceContent`), so that
+ * each chunk's bytes come with the report that it arrived. The browser
+ * cannot stream a document whose request the page's renderer does not
+ * know, as when the page goes to another renderer for it, nor one whose
+ * body ended before the ask; a body whose stream was not on is read whole
+ * once its load has finished (`Network.getResponseBody`), which the browser
+ * gives as the text it decoded it to when it could decode it, and keeps up
+ * to 20,000,000 bytes of. Frames' documents are left out. Each chunk's
+ * bytes come as base64 in the browser's report of it, so the connection
+ * must read events that long (`ConnectionOptions.maxMessageBytes`), as its
+ * default does.
+ */
+export const streamDocument = Effect.fn("Page.streamDocument")(function*(page: Page, options: StreamOptions) {
+  const { maxBodyBytes } = options
+  // Before the buffers are set, so that a caller that stops waiting for the
+  // answer leaves none set.
+  yield* unsetBuffersOnClose(page)
+  const first = yield* Deferred.make<StreamedDocument, CdpConnectionClosed | CdpTargetGone | PageCrashed>()
+  // What reads the page's events and what it keeps, closed once the wait
+  // has ended, however, so that no event is read and nothing kept after.
+  const reading = yield* Scope.fork(yield* Scope.Scope)
+  yield* Effect.forkScoped(Effect.andThen(Effect.exit(Deferred.await(first)), Scope.close(reading, Exit.void)))
+  // Each of the main frame's documents being loaded, by its request's id:
+  // the URL it last asked for; the page's response; whether its stream is
+  // on, with what it held and each chunk's bytes since, in order, which is
+  // its whole body, and how many bytes those are; and how many bytes the
+  // browser reports it received. The chunks are let go once either count
+  // runs past the bound.
+  interface Loading {
+    url: string
+    response: Network.Response | undefined
+    streams: boolean
+    chunks: Array<Uint8Array>
+    kept: number
+    received: number
+  }
+  const loading = new Map<Network.RequestId, Loading>()
+  yield* Scope.addFinalizer(reading, Effect.sync(() => loading.clear()))
+  // The URL of the document the page last asked for, for a crash.
+  let lastUrl = "about:blank"
+  // As the connection reads them, apart from the documents' reader, which
+  // can wait on a command that a crashed renderer never answers, from
+  // before the buffers are set, which it may not answer either.
+  yield* Scope.provide(
+    page.observe(["Network.requestWillBeSent", "Inspector.targetCrashed"], (event) => {
+      if (event.method === "Inspector.targetCrashed") {
+        Deferred.doneUnsafe(first, Exit.fail(new PageCrashed({ url: lastUrl })))
+      } else if (event.params.type === "Document" && event.params.frameId === page.targetId) {
+        lastUrl = event.params.request.url
+      }
+    }),
+    reading
+  )
+  const set = yield* page.send("Network.enable", streamBuffers).pipe(
+    Effect.as(true),
+    Effect.raceFirst(Effect.as(Effect.exit(Deferred.await(first)), false)),
+    // A setup that failed, or whose caller stopped waiting, ends the reading too, since no wait is given to end it.
+    Effect.onExit((exit) => Exit.isSuccess(exit) ? Effect.void : Scope.close(reading, Exit.void))
+  )
+  if (!set) return Deferred.await(first)
+  const events = yield* Scope.provide(page.listenAll(streamEvents), reading)
+  const pastBound = (document: Loading) => document.kept > maxBodyBytes || document.received > maxBodyBytes
+  /** Keeps `bytes` of the stream of `document`, unless they take it past the bound, which lets go of all of it. */
+  const keep = (document: Loading, bytes: Uint8Array) => {
+    document.kept += bytes.length
+    if (pastBound(document)) document.chunks = []
+    else document.chunks.push(bytes)
+  }
+  const read = (event: EventMessage<typeof streamEvents[number]>) =>
+    Effect.gen(function*() {
+      // Only the first document whose load ends is given, though an event may come before the reading has closed.
+      if (Deferred.isDoneUnsafe(first)) return
+      if (event.method === "Network.requestWillBeSent") {
+        const { frameId, request, requestId, type } = event.params
+        // A page target's main frame has the target's id.
+        if (type !== "Document" || frameId !== page.targetId) return
+        const known = loading.get(requestId)
+        // Sent again after a redirect, under the same id: its stream, if any, goes on.
+        if (known !== undefined) {
+          known.url = request.url
+          return
+        }
+        const document: Loading = {
+          url: request.url,
+          response: undefined,
+          streams: false,
+          chunks: [],
+          kept: 0,
+          received: 0
+        }
+        loading.set(requestId, document)
+        // Awaited before the events that came after the ask are read, which
+        // carry the bytes that came after what the browser held until then.
+        // An ask that failed leaves the stream off, though the browser may
+        // have turned it on, as when its answer was lost: what came before
+        // the chunks would be missing, so the body is read at the end.
+        const held = yield* askStream(page, requestId)
+        if (Option.isSome(held)) {
+          document.streams = true
+          keep(document, held.value)
+        }
+        return
+      }
+      const document = loading.get(event.params.requestId)
+      if (document === undefined) return
+      const { url, response } = document
+      if (event.method === "Network.responseReceived") {
+        document.response = event.params.response
+      } else if (event.method === "Network.dataReceived") {
+        const { data, dataLength } = event.params
+        document.received += dataLength
+        // A chunk that came before the stream was on carries nothing: its bytes were held.
+        if (pastBound(document)) document.chunks = []
+        else if (document.streams && data !== undefined) keep(document, Buffer.from(data, "base64"))
+      } else if (event.method === "Network.loadingFailed") {
+        yield* Deferred.succeed(first, { _tag: "Failed", url, response, reason: event.params.errorText })
+      } else {
+        const body = pastBound(document)
+          ? Result.fail(new BodyTooLarge({ url, maxBodyBytes }))
+          : !document.streams || document.kept === 0
+          ? yield* readEndedBody(page, event.params.requestId, url, maxBodyBytes)
+          : Result.succeed<StreamedBody>({ _tag: "Served", bytes: Buffer.concat(document.chunks) })
+        yield* Deferred.succeed(
+          first,
+          Result.isFailure(body)
+            ? { _tag: "Unread", url, response, error: body.failure }
+            : response === undefined
+            ? { _tag: "Failed", url, response, reason: "No response was reported" }
+            : { _tag: "Loaded", url, response, body: body.success }
+        )
+      }
+    })
+  // Once the page's events end, so has the page.
+  yield* Effect.forkIn(
+    Deferred.complete(first, Effect.andThen(Stream.runForEach(events, read), page.ended("Page.streamDocument"))),
+    reading
+  )
+  return Deferred.await(first)
 })
 
 // How long a page's main frame must have had no request in flight to count

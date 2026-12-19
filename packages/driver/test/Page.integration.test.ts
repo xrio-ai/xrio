@@ -9,12 +9,12 @@ import { createServer } from "node:net"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
 import * as Connection from "../src/Connection.ts"
-import { CdpTargetGone } from "../src/Errors.ts"
+import { CdpProtocolError, CdpTargetGone } from "../src/Errors.ts"
 import * as Framing from "../src/Framing.ts"
 import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
 import * as Png from "../src/Png.ts"
-import { makeTestServer, unusedPort } from "./TestServer.ts"
+import { makeTestServer, streamedParts, unusedPort } from "./TestServer.ts"
 import { isXrioBrowser } from "./XrioBrowser.ts"
 
 // The browser to test, usually a build of Xrio Browser.
@@ -1592,3 +1592,171 @@ const drawsOf = (
   }
   return { _tag: "Drawn", draws, secondOrder }
 }
+
+/**
+ * `page`, but with the methods of the commands it sends recorded in `sent`,
+ * and the browser's ask to stream a body refused before it is sent when
+ * `refuseStream`, as the browser refuses one for a request its renderer does
+ * not know.
+ */
+const recording = (page: Page.Page, refuseStream = false) => {
+  const sent: Array<string> = []
+  const send: Page.Page["send"] = (method, ...args) => {
+    sent.push(method)
+    return refuseStream && method === "Network.streamResourceContent"
+      ? Effect.fail(
+        new CdpProtocolError({ method, code: -32602, message: "Request with the provided ID does not exists" })
+      )
+      : page.send(method, ...args)
+  }
+  return { page: { ...page, send }, sent }
+}
+
+/** A streamed document as a tuple that reads in an assertion, its body as text. */
+const streamedOf = (document: Page.StreamedDocument) =>
+  document._tag === "Loaded"
+    ? [
+      "Loaded",
+      document.url,
+      document.response.status,
+      document.body._tag,
+      document.body._tag === "Served" ? Buffer.from(document.body.bytes).toString("utf8") : document.body.text
+    ]
+    : document._tag === "Unread"
+    ? ["Unread", document.url, document.error._tag]
+    : ["Failed", document.url, document.reason]
+
+layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a body that comes in chunks over half a second whole, as the stream carries it, gzipped or not, after a redirect",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        for (const path of ["/streamed-slowly", "/streamed-slowly-gzipped"]) {
+          const opened = yield* openPage()
+          const { page, sent } = recording(opened)
+          // On the site first, so that the page's renderer knows the request when it is sent.
+          yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+          const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+          yield* Page.navigate(page, `${server.origin}/redirect-to/${encodeURIComponent(path)}`, { maxWait })
+          assert.deepStrictEqual(streamedOf(yield* streamed), [
+            "Loaded",
+            `${server.origin}${path}`,
+            200,
+            "Served",
+            streamedParts.join("")
+          ], path)
+          // The stream carried it all: nothing was read at the load's end.
+          assert.notInclude(sent, "Network.getResponseBody", path)
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads a body the stream carried none of whole at the load's end, as the text the browser decoded it to",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const { page, sent } = recording(yield* openPage(), true)
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+        yield* Page.navigate(page, `${server.origin}/streamed-latin`, { maxWait })
+        assert.deepStrictEqual(streamedOf(yield* streamed), [
+          "Loaded",
+          `${server.origin}/streamed-latin`,
+          200,
+          "Decoded",
+          "<!DOCTYPE html><title>Latin</title><p>Caf\u00e9</p>"
+        ])
+        assert.include(sent, "Network.getResponseBody")
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the body of a small page whole from a new page, and from another site at the load's end, the page having moved to another renderer",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        // 127.0.0.1 and localhost are two sites, so the second navigation goes to another renderer.
+        const otherSite = server.origin.replace("127.0.0.1", "localhost")
+        const { page, sent } = recording(yield* openPage())
+        // Whether each body was read at the load's end.
+        const readAtEnd: Array<boolean> = []
+        for (const url of [`${server.origin}/`, `${otherSite}/`]) {
+          sent.length = 0
+          const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+          yield* Page.navigate(page, url, { maxWait })
+          const document = yield* streamed
+          readAtEnd.push(sent.includes("Network.getResponseBody"))
+          assert.strictEqual(document._tag, "Loaded", url)
+          if (document._tag !== "Loaded") continue
+          const text = document.body._tag === "Served"
+            ? Buffer.from(document.body.bytes).toString("utf8")
+            : document.body.text
+          assert.strictEqual(
+            text,
+            "<!DOCTYPE html><html><head><title>Test</title></head><body><p id=\"marker\">Home</p></body></html>",
+            url
+          )
+        }
+        // The renderer the page moved to for the other site did not know the request when it was sent.
+        assert.isTrue(readAtEnd[1])
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "gives a load that failed with the browser's network error",
+    () =>
+      Effect.gen(function*() {
+        const page = yield* openPage()
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+        const url = `http://127.0.0.1:${unusedPort}/`
+        yield* Effect.flip(Page.navigate(page, url, { maxWait }))
+        assert.deepStrictEqual(streamedOf(yield* streamed), ["Failed", url, "net::ERR_CONNECTION_REFUSED"])
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "takes the page's own document, not a frame's whose load ended first",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const page = yield* openPage()
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+        yield* Page.navigate(page, `${server.origin}/streamed-framed`, { maxWait })
+        const document = yield* streamed
+        assert.strictEqual(document._tag, "Loaded")
+        if (document._tag !== "Loaded") return
+        assert.strictEqual(document.url, `${server.origin}/streamed-framed`)
+        const text = document.body._tag === "Served"
+          ? Buffer.from(document.body.bytes).toString("utf8")
+          : document.body.text
+        assert.strictEqual(
+          text,
+          "<!DOCTYPE html><title>Framed</title><iframe src=\"/streamed-frame\"></iframe><p>After the frame</p>"
+        )
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "leaves the navigation as it is: the same requests, the same response and the same page as without it",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const load = (streaming: boolean) =>
+          Effect.gen(function*() {
+            const page = yield* openPage()
+            const before = server.received.length
+            const streamed = streaming ? yield* Page.streamDocument(page, { maxBodyBytes }) : undefined
+            const navigation = yield* Page.navigate(page, `${server.origin}/held`, { maxWait })
+            if (streamed !== undefined) assert.strictEqual((yield* streamed)._tag, "Loaded")
+            return {
+              navigation: [navigation.url, navigation.response?.status, navigation.loaded, navigation.networkQuiet],
+              html: yield* Page.content(page),
+              received: server.received.slice(before).toSorted()
+            }
+          }).pipe(Effect.scoped)
+        const plain = yield* load(false)
+        assert.deepStrictEqual(yield* load(true), plain)
+      })
+  )
+})
