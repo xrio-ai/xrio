@@ -1587,15 +1587,15 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               const relay = Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
                 Layer.provide(Layer.merge(Guard.layer({ allow: [] }), NodeServices.layer))
               )
-              const direct = yield* Searcher.directPages(pool).pipe(
+              const withoutBrowser = yield* Searcher.pagesWithoutBrowser(pool).pipe(
                 Effect.provide(Layer.mergeAll(Guard.layer({ allow: [] }), Politeness.layer({}), relay))
               )
-              assert.isTrue(direct.direct, "a Direct pool")
+              assert.isTrue(withoutBrowser.direct, "a Direct pool")
               // Nothing before a Session has served a page, and no Session made to learn it.
-              assert.isUndefined(yield* direct.exit)
+              assert.isUndefined(yield* withoutBrowser.exit)
               assert.strictEqual(made.length, 0)
               yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
-              const exit = yield* direct.exit
+              const exit = yield* withoutBrowser.exit
               assert.strictEqual(exit?.country, "DE")
               // A Search then reads its first page without a browser, in what the Session showed: the Engine's own
               // client, asking a site on this machine in place of the backend's.
@@ -1624,7 +1624,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
                 pool.checkNetworkServiceOf,
                 undefined,
                 {
-                  ...direct,
+                  ...withoutBrowser,
                   read: (url, ask) => {
                     const { pathname, search } = new URL(url)
                     return client.read(

@@ -66,11 +66,11 @@ const searcherOver = (
   settings?: Searcher.SearcherSettings,
   checkNetworkServiceOf?: Searcher.CheckNetworkServiceOf,
   sessions?: Searcher.PageSessions,
-  direct?: Searcher.DirectPages
+  withoutBrowser?: Searcher.PagesWithoutBrowser
 ) => ({
   search: (request: SearchRequest, options?: Searcher.SearchOptions) =>
     Effect.flatMap(
-      Searcher.make(fetch, settings, checkNetworkServiceOf, sessions, direct),
+      Searcher.make(fetch, settings, checkNetworkServiceOf, sessions, withoutBrowser),
       (searcher) => searcher.search(request, options)
     )
 })
@@ -125,7 +125,7 @@ type Answer = (Page & { readonly redirected?: boolean }) | FetchError
 const searcherAnswering = (
   answer: (page: number, asked: number) => Answer,
   settings?: Searcher.SearcherSettings,
-  direct?: Searcher.DirectPages
+  withoutBrowser?: Searcher.PagesWithoutBrowser
 ) => {
   const requests: Array<FetchRequest> = []
   const options: Array<
@@ -146,7 +146,7 @@ const searcherAnswering = (
     settings,
     undefined,
     undefined,
-    direct
+    withoutBrowser
   )
   return { options, requests, searcher }
 }
@@ -1472,13 +1472,13 @@ describe("Searcher", () => {
         "Searcher.tryOn",
         "Searcher.readPages",
         "Searcher.readPage",
-        "Searcher.directPageOf",
+        "Searcher.pageWithoutBrowserOf",
         "Searcher.fetchPage",
         "TimeLimit.until",
         "Searcher.readAnswered",
         "Searcher.parse",
         "Searcher.readPage",
-        "Searcher.directPageOf",
+        "Searcher.pageWithoutBrowserOf",
         "Searcher.fetchPage",
         "TimeLimit.until",
         "Searcher.readAnswered",
@@ -3167,7 +3167,7 @@ const clientTrusting = (
 /**
  * A site over HTTP/2 at 127.0.0.1 that answers each request with the page
  * `answer` gives for its path, gzipped, and the Engine's own client asking it in place of
- * the backend's origin, as `Searcher.DirectPages`, the exit as `exit` gives
+ * the backend's origin, as `Searcher.PagesWithoutBrowser`, the exit as `exit` gives
  * it, as the Session Pool shows it, and its Site's limits `limits`; with each
  * request the
  * site received, the client's Site limits and the site's Site.
@@ -3181,7 +3181,7 @@ const directSite = (
     const site = yield* answeringSite(answer)
     const politeness = yield* Politeness.make(limits)
     const client = yield* clientTrusting(site.certificates, politeness)
-    const direct: Searcher.DirectPages = {
+    const withoutBrowser: Searcher.PagesWithoutBrowser = {
       read: (url, ask) => {
         const page = new URL(url)
         return client.read(Schema.decodeSync(HttpUrl)(`${site.origin}${page.pathname}${page.search}`), ask)
@@ -3190,7 +3190,7 @@ const directSite = (
       rates: {},
       direct: true
     }
-    return { asked: site.asked, direct, politeness, site: Site.of(Schema.decodeSync(HttpUrl)(site.origin)) }
+    return { asked: site.asked, withoutBrowser, politeness, site: Site.of(Schema.decodeSync(HttpUrl)(site.origin)) }
   })
 
 /** The made-up name a site answers by through a stand-in Proxy Source. */
@@ -3212,7 +3212,7 @@ const credentialsOf = (route: Relay.Route) => {
  * `directSite`'s site, by a made-up name, reached through a stand-in Proxy
  * Source at 127.0.0.1 that tunnels that name to it, by the Route of the
  * Session that showed the exit, as `exit` gives it for the proxy's Route:
- * as `Searcher.DirectPages` of an Engine whose Sessions leave through a
+ * as `Searcher.PagesWithoutBrowser` of an Engine whose Sessions leave through a
  * Proxy Source, its traffic priced at as much a gigabyte as a gigabyte has
  * bytes, so that a page's price is its bytes; with the proxy, its Route, and
  * each name the client resolved on the machine, which nothing through the
@@ -3234,7 +3234,7 @@ const proxiedSite = (
       politeness,
       (host) => Effect.sync(() => resolved.push(host)).pipe(Effect.as([]))
     )
-    const direct: Searcher.DirectPages = {
+    const withoutBrowser: Searcher.PagesWithoutBrowser = {
       read: (url, ask) => {
         const page = new URL(url)
         return client.read(Schema.decodeSync(HttpUrl)(`https://${proxiedHost}${page.pathname}${page.search}`), ask)
@@ -3245,7 +3245,7 @@ const proxiedSite = (
     }
     return {
       asked: site.asked,
-      direct,
+      withoutBrowser,
       politeness,
       proxy,
       resolved,
@@ -3287,7 +3287,7 @@ const searcherTopicOn = (offTopic: () => boolean, shown: () => SeenExit) =>
       undefined,
       undefined,
       undefined,
-      site.direct
+      site.withoutBrowser
     )
     return { requests, searcher, site }
   })
@@ -3296,7 +3296,7 @@ describe("A Search's first page read without a browser", () => {
   it.live("answers from the page the Engine's own client read, on one connection kept across Searches, in no Session", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(ok({ results: results(12), next: true }))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       const first = yield* searcher.search(search())
       const second = yield* searcher.search(search())
       assert.strictEqual(requests.length, 0)
@@ -3343,7 +3343,11 @@ describe("A Search's first page read without a browser", () => {
     it.live(`asks for the page as sent in a Session, in the same Search, when the site ${served} without a browser`, () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* directSite(() => answer)
-        const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+        const { requests, searcher } = searcherAnswering(
+          () => ({ results: results(10) }),
+          undefined,
+          site.withoutBrowser
+        )
         const { data, meta } = yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 1)
         assert.deepStrictEqual(requests.map((request) => request.mode), ["http"])
@@ -3357,7 +3361,7 @@ describe("A Search's first page read without a browser", () => {
   it.live("asks for the page a browser builds, as for a page as sent, when the page holds fewer results than wanted", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(ok({ results: results(9) }))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       const { data, meta } = yield* searcher.search(search({ limit: 10 }))
       assert.strictEqual(site.asked.length, 1)
       assert.deepStrictEqual(requests.map((request) => request.mode), [backends.bing.mode])
@@ -3371,7 +3375,11 @@ describe("A Search's first page read without a browser", () => {
     () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* directSite(ok({ results: results(10), next: true }))
-        const { searcher } = searcherAnswering(() => ({ results: results(10), next: true }), undefined, site.direct)
+        const { searcher } = searcherAnswering(
+          () => ({ results: results(10), next: true }),
+          undefined,
+          site.withoutBrowser
+        )
         yield* Effect.exit(searcher.search(search({ country: Schema.decodeSync(CountryCode)("DE") })))
         yield* Effect.exit(searcher.search(search({ query: "weather in paris" })))
         yield* Effect.exit(searcher.search(search({ limit: 15 })))
@@ -3386,7 +3394,7 @@ describe("A Search's first page read without a browser", () => {
   it.live("asks in US English, with the exit's country in the page's URL and the Search's language alone", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(ok({ results: results(10) }), exitIn(Schema.decodeSync(CountryCode)("FR")))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       yield* searcher.search(search())
       yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en-GB") }))
       assert.strictEqual(requests.length, 0)
@@ -3405,7 +3413,7 @@ describe("A Search's first page read without a browser", () => {
   it.live("asks for the page of a Search in another language than English in a Session", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(ok({ results: results(10) }))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("de") }))
       yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("pt-BR") }))
       assert.strictEqual(site.asked.length, 0)
@@ -3419,7 +3427,7 @@ describe("A Search's first page read without a browser", () => {
     Effect.scoped(Effect.gen(function*() {
       let shown: SeenExit | undefined
       const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 0)
       shown = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
@@ -3438,7 +3446,7 @@ describe("A Search's first page read without a browser", () => {
       // Shown just now, from an Exit IP whose reuse lasts another minute.
       let shown: SeenExit = { ...fresh, until: { now: Monotonic.after(at, 60_000), wallNow: wallAt + 60_000 } }
       const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
       // Its reuse ended a moment ago on the monotonic clock.
@@ -3456,7 +3464,7 @@ describe("A Search's first page read without a browser", () => {
       const fresh = yield* exitIn(Schema.decodeSync(CountryCode)("FR"))
       let shown = fresh
       const site = yield* directSite(ok({ results: results(10) }), Effect.sync(() => shown))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
       // As old as the window on the wall clock, with the monotonic clock as it was.
@@ -3485,7 +3493,7 @@ describe("A Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       // The site resets the first stream, as after the machine's network moved.
       yield* searcher.search(search())
@@ -3508,7 +3516,7 @@ describe("A Search's first page read without a browser", () => {
         status: 403,
         attempts: 1
       })
-      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.direct)
+      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.withoutBrowser)
       const error = yield* Effect.flip(searcher.search(search()))
       assert.strictEqual(site.asked.length, 1)
       // The request without a browser, the page as sent in a Session, and the page a browser built.
@@ -3528,7 +3536,7 @@ describe("A Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const error = yield* Effect.flip(searcher.search(search({ limit: 10 })))
       assert.strictEqual(site.asked.length, 1)
@@ -3559,7 +3567,7 @@ describe("A Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const error = yield* Effect.flip(searcher.search(search()))
       assert.strictEqual(error._tag, "Blocked")
@@ -3590,7 +3598,7 @@ describe("A Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const error = yield* Effect.flip(searcher.search(search({ timeoutMs: 10_000 })))
       assert.strictEqual(error._tag, "Timeout")
@@ -3616,13 +3624,13 @@ describe("A Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
       challenged = false
       // Within the hold, no page is asked for without a browser.
-      yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+      yield* TestClock.adjust(Searcher.withoutBrowserHeldForMs - 1)
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 1)
       assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
@@ -3651,7 +3659,7 @@ describe("A Search's first page read without a browser", () => {
         yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 2)
         assert.strictEqual(requests.length, 3)
-        yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+        yield* TestClock.adjust(Searcher.withoutBrowserHeldForMs - 1)
         shown = yield* exitIn(france)
         yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 2)
@@ -3719,7 +3727,7 @@ describe("A Search's first page read without a browser", () => {
           concurrency: "unbounded"
         })
         assert.strictEqual(site.asked.length, 3)
-        yield* TestClock.adjust(Searcher.directHeldForMs)
+        yield* TestClock.adjust(Searcher.withoutBrowserHeldForMs)
         shown = yield* exitIn(france)
         // Past the hold, one rejection is not two in a row.
         yield* searcher.search(search())
@@ -3765,7 +3773,7 @@ describe("A Search's first page read without a browser", () => {
       const site = yield* directSite(() =>
         asked++ === 0 ? { status: 200, body: bingPage({ results: about }) } : { status: 403, body: query }
       )
-      const { searcher } = searcherAnswering(() => ({ results: about }), undefined, site.direct)
+      const { searcher } = searcherAnswering(() => ({ results: about }), undefined, site.withoutBrowser)
       const searched = searcher.search(search({ query })).pipe(
         Effect.provide(Logger.layer([logger])),
         Effect.provideService(References.MinimumLogLevel, "Debug"),
@@ -3774,7 +3782,7 @@ describe("A Search's first page read without a browser", () => {
       yield* searched
       yield* searched
       assert.isTrue(lines.some((line) => line.includes("read without a browser is asked for in a Session")))
-      assert.isTrue(spans.some((span) => span.name === "Searcher.readDirect"))
+      assert.isTrue(spans.some((span) => span.name === "Searcher.readWithoutBrowser"))
       assert.isTrue(spans.some((span) => span.name === "PageClient.read"))
       const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
@@ -3785,8 +3793,8 @@ describe("A Search's first page read without a browser", () => {
       Effect.gen(function*() {
         const browserVersion = "159.0.8154.59"
         const lastExit = Effect.succeed(undefined)
-        assert.isFalse((yield* Searcher.directPages({ direct: false, browserVersion, lastExit })).direct)
-        assert.isTrue((yield* Searcher.directPages({ direct: true, browserVersion, lastExit })).direct)
+        assert.isFalse((yield* Searcher.pagesWithoutBrowser({ direct: false, browserVersion, lastExit })).direct)
+        assert.isTrue((yield* Searcher.pagesWithoutBrowser({ direct: true, browserVersion, lastExit })).direct)
       }).pipe(Effect.provide(Layer.mergeAll(
         Guard.layer({ allow: [] }),
         Politeness.layer({}),
@@ -3800,7 +3808,7 @@ describe("A proxied Search's first page read without a browser", () => {
     Effect.scoped(Effect.gen(function*() {
       const page = bingPage({ results: results(10) })
       const site = yield* proxiedSite(() => ({ status: 200, body: page }))
-      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.withoutBrowser)
       const first = yield* searcher.search(search())
       const second = yield* searcher.search(search())
       assert.strictEqual(requests.length, 0)
@@ -3820,7 +3828,7 @@ describe("A proxied Search's first page read without a browser", () => {
   it.live("asks for the page in a Session, and nothing of the site from the machine or through the proxy, before a Session has shown the exit", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* proxiedSite(formServing(aboutTrains(10)), () => Effect.succeed(undefined))
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       // DuckDuckGo's page, which a Direct Engine reads before any Session has shown the exit, and Bing's.
       yield* searcher.search(onDuckDuckGo())
       yield* searcher.search(search())
@@ -3859,7 +3867,7 @@ describe("A proxied Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const searched = searcher.search(search()).pipe(
         Effect.provide(Logger.layer([logger])),
@@ -3899,7 +3907,7 @@ describe("A proxied Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       // A Search of 10 seconds gives the page without a browser 2 of them.
       const timed = Effect.gen(function*() {
@@ -3942,7 +3950,7 @@ describe("A proxied Search's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const error = yield* Effect.flip(searcher.search(search()))
       assert.strictEqual(error._tag, "Blocked")
@@ -3966,11 +3974,11 @@ const formServing = (shown: ReadonlyArray<ShownResult>, echo?: string) => () => 
 
 /**
  * One Searcher for every Search, as the Engine has, reading without a
- * browser through `direct`, whose Fetch answers every results page as a
+ * browser through `withoutBrowser`, whose Fetch answers every results page as a
  * browser builds it, with the same ten results about night trains in its
  * backend's markup, and keeps the requests it was given.
  */
-const searcherOnBoth = (direct: Searcher.DirectPages) =>
+const searcherOnBoth = (withoutBrowser: Searcher.PagesWithoutBrowser) =>
   Effect.gen(function*() {
     const requests: Array<FetchRequest> = []
     const searcher = yield* Searcher.make(
@@ -3983,7 +3991,7 @@ const searcherOnBoth = (direct: Searcher.DirectPages) =>
       undefined,
       undefined,
       undefined,
-      direct
+      withoutBrowser
     )
     return { requests, searcher }
   })
@@ -3997,7 +4005,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
   it.live("answers from its page without scripts, read by the Engine's own client before any Session has shown the exit", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(formServing(aboutTrains(10)), Effect.succeed(undefined))
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       const { data, meta } = yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(requests.length, 0)
       assert.strictEqual(meta.backend, "duckduckgo")
@@ -4029,7 +4037,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
     it.live(`asks for the page a browser builds, in the same Search, when the site ${served} without a browser`, () =>
       Effect.scoped(Effect.gen(function*() {
         const site = yield* directSite(answer)
-        const { requests, searcher } = yield* searcherOnBoth(site.direct)
+        const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
         const { data, meta } = yield* searcher.search(onDuckDuckGo({ limit: 10 }))
         assert.strictEqual(site.asked.length, 1)
         // No page as sent in a Session, which DuckDuckGo's results page does not hold: the browser's page at once.
@@ -4048,7 +4056,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
         status: 403,
         attempts: 1
       })
-      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.direct)
+      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.withoutBrowser)
       const error = yield* Effect.flip(searcher.search(onDuckDuckGo()))
       assert.strictEqual(site.asked.length, 1)
       // The request without a browser and the page a browser built.
@@ -4077,7 +4085,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        site.direct
+        site.withoutBrowser
       )
       const error = yield* Effect.flip(searcher.search(onDuckDuckGo()))
       assert.deepInclude(error, { _tag: "Blocked", status: 429 })
@@ -4087,7 +4095,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
   it.live("asks the client for no page wanting more than ten results, or asking for a currency's conversion", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(formServing(aboutTrains(10)))
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       yield* searcher.search(onDuckDuckGo({ limit: 11 }))
       yield* searcher.search(onDuckDuckGo({ query: "100 usd to eur" }))
       assert.strictEqual(site.asked.length, 0)
@@ -4121,7 +4129,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
         status: 403,
         attempts: 1
       })
-      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.direct)
+      const searcher = searcherOver(() => Effect.fail(refused), undefined, undefined, undefined, site.withoutBrowser)
       const { data, meta } = yield* searcher.search(searchNamingNone())
       assert.strictEqual(meta.backend, next)
       assert.strictEqual(data.results.length, 10)
@@ -4141,7 +4149,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
       ) ?? assert.fail("no query needs a browser on the first backend alone")
       // How long each page asked for without a browser had, by the backend whose page it was.
       const shares: Array<readonly [string | undefined, number]> = []
-      const direct: Searcher.DirectPages = {
+      const withoutBrowser: Searcher.PagesWithoutBrowser = {
         read: (url, ask) =>
           Effect.gen(function*() {
             shares.push([new URL(url).hostname, ask.until - (yield* Monotonic.now)])
@@ -4180,7 +4188,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
         undefined,
         undefined,
         undefined,
-        direct
+        withoutBrowser
       )
       const { meta } = yield* searcher.search(searchNamingNone({ query, timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
@@ -4196,7 +4204,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
           ? { status: 202, body: "<!doctype html><html><body><p>Please wait</p></body></html>" }
           : formPage(aboutTrains(10))
       )
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       yield* searcher.search(onDuckDuckGo())
       checking = false
       yield* searcher.search(onDuckDuckGo())
@@ -4215,14 +4223,14 @@ describe("DuckDuckGo's first page read without a browser", () => {
             : formPage(aboutTrains(10))
           : { status: 200, body: bingPage({ results: aboutTrains(10) }) }
       )
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(site.asked.length, 1)
       challenged = false
       // Bing's site asked no check of the client: its page is still read without a browser.
       yield* searcher.search(search())
       assert.strictEqual(site.asked.length, 2)
-      yield* TestClock.adjust(Searcher.directHeldForMs - 1)
+      yield* TestClock.adjust(Searcher.withoutBrowserHeldForMs - 1)
       yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(site.asked.length, 2)
       assert.deepStrictEqual(requests.map((request) => request.mode), ["headless", "headless"])
@@ -4236,7 +4244,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
     Effect.scoped(Effect.gen(function*() {
       let gardens = true
       const site = yield* directSite(() => formPage(gardens ? aboutGardens(10) : aboutTrains(10)))
-      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      const { requests, searcher } = yield* searcherOnBoth(site.withoutBrowser)
       yield* searcher.search(onDuckDuckGo())
       yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(site.asked.length, 2)
@@ -4244,7 +4252,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
       yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(site.asked.length, 2)
       assert.strictEqual(requests.length, 3)
-      yield* TestClock.adjust(Searcher.directHeldForMs)
+      yield* TestClock.adjust(Searcher.withoutBrowserHeldForMs)
       yield* searcher.search(onDuckDuckGo())
       assert.strictEqual(site.asked.length, 3)
       assert.strictEqual(requests.length, 3)
@@ -4276,12 +4284,12 @@ const clientPageOf = (backend: SearchBackendName, count = 10) => ({
 })
 
 /**
- * One Searcher for every Search, as the Engine has, over `direct`, whose
+ * One Searcher for every Search, as the Engine has, over `withoutBrowser`, whose
  * Fetch answers each results page as `page` says of its backend and its
  * Mode, and keeps each request with the backend it asked and when.
  */
 const searcherRacing = (
-  direct: Searcher.DirectPages,
+  withoutBrowser: Searcher.PagesWithoutBrowser,
   page: (backend: SearchBackendName, request: FetchRequest) => Effect.Effect<FetchResponse, FetchError>
 ) =>
   Effect.gen(function*() {
@@ -4296,7 +4304,7 @@ const searcherRacing = (
       undefined,
       undefined,
       undefined,
-      direct
+      withoutBrowser
     )
     return { requests, searcher }
   })
@@ -4313,7 +4321,7 @@ const clientStandIn = (
   ) => Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>
 ) => {
   const asked: Array<readonly [SearchBackendName, number]> = []
-  const direct: Searcher.DirectPages = {
+  const withoutBrowser: Searcher.PagesWithoutBrowser = {
     read: (url, ask) =>
       Effect.gen(function*() {
         const backend = SearchBackendName.literals.find((each) => clientHostOf(each) === new URL(url).hostname) ??
@@ -4325,7 +4333,7 @@ const clientStandIn = (
     rates: {},
     direct: true
   }
-  return { asked, direct }
+  return { asked, withoutBrowser }
 }
 
 /** `backend`'s first page about night trains as the Engine's own client reads it. */
@@ -4363,7 +4371,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       )
       const stopped = yield* Deferred.make<void>()
       const { requests, searcher } = yield* searcherRacing(
-        site.direct,
+        site.withoutBrowser,
         () => Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)))
       )
       const { data, meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
@@ -4389,7 +4397,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const site = yield* proxiedSite((path) =>
         path === clientPathOf(next) ? clientPageOf(next) : { status: 403, body: "Forbidden" }
       )
-      const { requests, searcher } = yield* searcherRacing(site.direct, () => Effect.never)
+      const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, () => Effect.never)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
       // Both pages went through the Proxy Source, as the Session's own exit, and no name was resolved on the machine.
@@ -4402,7 +4410,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.live("asks the other backend nothing when the first answers within the wait", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite((path) => path === clientPathOf(first) ? clientPageOf(first) : clientPageOf(next))
-      const { requests, searcher } = yield* searcherRacing(site.direct, () => Effect.never)
+      const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, () => Effect.never)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, first)
       assert.isBelow(meta.timingsMs.total, Searcher.nextBackendAfterMs)
@@ -4415,11 +4423,11 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("asks the other backend at once when the first's page read without a browser falls short, without the wait", () =>
     Effect.gen(function*() {
       // The test's clock, which nothing moves: the first's site refuses its client, and the other's reads.
-      const { asked, direct } = clientStandIn((backend, ask) =>
+      const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first ? refusedClient(true, ask) : clientRead(next)
       )
       // The first backend's page in a Session never comes.
-      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
+      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, withoutBrowser)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
       const at = asked[0]?.[1] ?? assert.fail("no page was asked of the Engine's own client")
@@ -4429,8 +4437,8 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("asks the other backend once the first's page read without a browser has not answered within the wait", () =>
     Effect.gen(function*() {
       // The first's client never answers; the other's reads.
-      const { asked, direct } = clientStandIn((backend) => backend === first ? Effect.never : clientRead(next))
-      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
+      const { asked, withoutBrowser } = clientStandIn((backend) => backend === first ? Effect.never : clientRead(next))
+      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, withoutBrowser)
       const searching = yield* Effect.forkChild(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
       yield* TestClock.adjust(Searcher.nextBackendAfterMs - 1)
       assert.deepStrictEqual(asked.map(([backend]) => backend), [first])
@@ -4446,8 +4454,10 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // The first's client is refused, and its pages in a Session and a browser cannot be loaded, an error the other
       // backend is not tried for; the other's client answers a moment later.
       const ending = (other: Effect.Effect<PageClient.ClientPage, PageClient.PageClientFailed>) => {
-        const { asked, direct } = clientStandIn((backend, ask) => backend === first ? refusedClient(true, ask) : other)
-        const searcher = searcherOver(() => Effect.fail(failed), undefined, undefined, undefined, direct)
+        const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
+          backend === first ? refusedClient(true, ask) : other
+        )
+        const searcher = searcherOver(() => Effect.fail(failed), undefined, undefined, undefined, withoutBrowser)
         return Effect.map(
           Effect.result(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))),
           (ended) => ({ asked, ended })
@@ -4465,8 +4475,10 @@ describe("A Search that names no backend, asking the Engine's other backend besi
     Effect.gen(function*() {
       // The first's client never sends its request, as one its Site's limits keep waiting, and its page in a Session
       // never comes; the other's client reads.
-      const { asked, direct } = clientStandIn((backend) => backend === first ? refusedClient(false) : clientRead(next))
-      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, direct)
+      const { asked, withoutBrowser } = clientStandIn((backend) =>
+        backend === first ? refusedClient(false) : clientRead(next)
+      )
+      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, withoutBrowser)
       for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
         assert.strictEqual((yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))).meta.backend, next)
       }
@@ -4480,12 +4492,12 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("starts Searches on the other backend after two in a row it answered while the first's sent request went unanswered", () =>
     Effect.gen(function*() {
       // The first's client sends its request, which its site never answers; the other's client reads.
-      const { asked, direct } = clientStandIn((backend, ask) =>
+      const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first
           ? Effect.andThen(Effect.sync(() => ask.onSent?.()), Effect.never)
           : clientRead(next)
       )
-      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, direct)
+      const searcher = yield* Searcher.make(() => Effect.never, undefined, undefined, undefined, withoutBrowser)
       for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
         const searching = yield* Effect.forkChild(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
         yield* TestClock.adjust(Searcher.nextBackendAfterMs)
@@ -4500,8 +4512,16 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const engineFailed = new Internal({ message: "The Engine's browser stopped" })
       // The first's client is refused, and its page in a Session ends with the Engine's own error; the other's client
       // never answers.
-      const { direct } = clientStandIn((backend, ask) => backend === first ? refusedClient(true, ask) : Effect.never)
-      const searcher = yield* Searcher.make(() => Effect.fail(engineFailed), undefined, undefined, undefined, direct)
+      const { withoutBrowser } = clientStandIn((backend, ask) =>
+        backend === first ? refusedClient(true, ask) : Effect.never
+      )
+      const searcher = yield* Searcher.make(
+        () => Effect.fail(engineFailed),
+        undefined,
+        undefined,
+        undefined,
+        withoutBrowser
+      )
       for (let count = 0; count <= Searcher.firstBackendHeldAfter; count++) {
         assert.deepStrictEqual(
           yield* Effect.flip(searcher.search(searchNamingNone({ timeoutMs: 10_000 }))),
@@ -4513,7 +4533,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("answers with the other backend's page read without a browser before the first only when it holds as many results as the Search wants, or once half the Search's time has passed", () =>
     Effect.gen(function*() {
       // The first's client is refused; the other's reads 8 results, fewer than the 10 a Search with no limit wants.
-      const { asked, direct } = clientStandIn((backend, ask) =>
+      const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first
           ? refusedClient(true, ask)
           : Effect.succeed({ html: clientPageOf(next, 8).body, status: 200, connection: "1", bytes: 1_000 })
@@ -4531,7 +4551,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         undefined,
         undefined,
         undefined,
-        direct
+        withoutBrowser
       )
       const waited = yield* Effect.forkChild(searcher.search(searchNamingNone({ timeoutMs: 10_000 })))
       while (asked.length < 2) yield* Effect.yieldNow
@@ -4580,11 +4600,11 @@ describe("A Search that names no backend, asking the Engine's other backend besi
     Effect.scoped(Effect.gen(function*() {
       // The first's client is refused, and its pages show garden furniture a moment in; the other's client reads
       // train results half a second in.
-      const { direct } = clientStandIn((backend, ask) =>
+      const { withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first ? refusedClient(true, ask) : Effect.andThen(Effect.sleep("500 millis"), clientRead(next))
       )
       const { requests, searcher } = yield* searcherRacing(
-        direct,
+        withoutBrowser,
         (backend, request) =>
           Effect.andThen(
             Effect.sleep("50 millis"),
@@ -4605,7 +4625,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
     Effect.gen(function*() {
       // The other's first request has no turn in its Site's queue in its time; asked again, it reads.
       let nextAsked = 0
-      const { asked, direct } = clientStandIn((backend, ask) =>
+      const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first ? refusedClient(true, ask) : nextAsked++ === 0 ? refusedClient(false) : clientRead(next)
       )
       // The first's pages are refused a moment in; the other's pages in a browser cannot be loaded.
@@ -4618,7 +4638,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         undefined,
         undefined,
         undefined,
-        direct
+        withoutBrowser
       )
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
@@ -4686,7 +4706,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // The other's first request waits in its Site's queue and ends unsent, after the first has fallen; asked again,
       // it reads.
       let nextAsked = 0
-      const { asked, direct } = clientStandIn((backend, ask) =>
+      const { asked, withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first
           ? refusedClient(true, ask)
           : nextAsked++ === 0
@@ -4703,7 +4723,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         undefined,
         undefined,
         undefined,
-        direct
+        withoutBrowser
       )
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))
       assert.strictEqual(meta.backend, next)
@@ -4720,10 +4740,10 @@ describe("A Search that names no backend, asking the Engine's other backend besi
           return Tracer.nativeTracer.span(options)
         }
       })
-      const { direct } = clientStandIn((backend, ask) =>
+      const { withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first ? refusedClient(true, ask) : clientRead(next)
       )
-      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, direct)
+      const searcher = searcherOver(() => Effect.never, undefined, undefined, undefined, withoutBrowser)
       const { meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 })).pipe(
         Effect.provideService(Tracer.Tracer, tracer)
       )
@@ -4735,7 +4755,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
     Effect.scoped(Effect.gen(function*() {
       // Every client's request is refused; the first's pages in a browser are refused a second in, the other's read.
       const site = yield* directSite(() => ({ status: 403, body: "Forbidden" }))
-      const { requests, searcher } = yield* searcherRacing(site.direct, (backend, request) =>
+      const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, (backend, request) =>
         backend === next
           ? Effect.succeed(answered(request, pageWriters[next](resultsOn(next, 10))))
           : Effect.andThen(Effect.sleep("1 second"), Effect.fail(refusal("Refused"))))
@@ -4756,7 +4776,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const site = yield* directSite((path) =>
         path === clientPathOf(next) ? clientPageOf(next, 8) : { status: 403, body: "Forbidden" }
       )
-      const { requests, searcher } = yield* searcherRacing(site.direct, (backend, request) =>
+      const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, (backend, request) =>
         Effect.andThen(
           Effect.sleep(Searcher.nextBackendAfterMs * 2),
           Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10))))
@@ -4777,7 +4797,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const site = yield* directSite(() =>
         clientPageOf(next)
       )
-      const { requests, searcher } = yield* searcherRacing(site.direct, (backend, request) =>
+      const { requests, searcher } = yield* searcherRacing(site.withoutBrowser, (backend, request) =>
         Effect.andThen(
           Effect.sleep(Searcher.nextBackendAfterMs * 3),
           Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10))))
@@ -4796,7 +4816,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // The first's pages in a Session never come, until they answer at the end.
       let answering = false
       const { requests, searcher } = yield* searcherRacing(
-        site.direct,
+        site.withoutBrowser,
         (backend, request) =>
           answering ? Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10)))) : Effect.never
       )
@@ -4825,7 +4845,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // The first's pages in a Session never come, until they answer at the end.
       let answering = false
       const { requests, searcher } = yield* searcherRacing(
-        site.direct,
+        site.withoutBrowser,
         (backend, request) =>
           answering ? Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10)))) : Effect.never
       )
