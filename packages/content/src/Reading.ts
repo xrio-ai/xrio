@@ -14,7 +14,6 @@ import {
   mainContentOf,
   modalTextLengthOf,
   notContentBecause,
-  readsAsProse,
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf
@@ -258,11 +257,11 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * mostly a dialog's text or the page's footer's, when it is mostly outside
  * the main region the page marks or the page's frame, its header, menus,
  * side panels and footer, or when it holds too little of the page's,
- * as `leastMainContentCharacters` says: a pick that does not read as prose
- * (`readsAsProse`), or a listing given in its place (`listed`), as one row
- * of cards among a home page's several, is held to its share of the page
- * alone, however long. For that last case, the whole page's text is read
- * only for a pick that is short, listed or not prose.
+ * as `leastMainContentCharacters` says: a pick mostly of the items of the
+ * page's listings (`fromListings`), as one row of cards among a home page's
+ * several, is held to its share of the page alone, however long. For that
+ * last case, the whole page's text is read only for a pick that is short or
+ * mostly listed.
  */
 const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
@@ -270,7 +269,7 @@ const coverOf = (main: MainContent | undefined, page: Document) => {
   if (notContent !== undefined) return wholePage(notContent)
   const length = shownTextLengthOf(main.element)
   if (
-    (length < leastMainContentCharacters || main.listed || !readsAsProse(main.element)) &&
+    (length < leastMainContentCharacters || main.fromListings) &&
     length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
   ) {
     return wholePage("tooLittle")

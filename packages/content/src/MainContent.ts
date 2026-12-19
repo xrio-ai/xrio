@@ -66,10 +66,11 @@ export interface MainContent {
    */
   readonly outsideMain: boolean
   /**
-   * Whether it is a listing that Readability's pick was one item of, given
-   * in the pick's place (`listedOrPicked`), rather than the pick itself.
+   * Whether most of the text it shows is the items of the page's listings
+   * (`markListedItems`), as one of a home page's rows of cards, or a feed's
+   * posts, is: never so when it was searched for without listings.
    */
-  readonly listed: boolean
+  readonly fromListings: boolean
 }
 
 /**
@@ -820,100 +821,28 @@ const removeTextareas = (document: Document): void => {
 // pick so small, while the listings and store pages that did had most of
 // their own content outside it. An article shorter than this on a page that
 // shows more than four times as much, such as a news brief under long link
-// lists, is read whole too. A pick that does not read as prose
-// (`readsAsProse`), as a row of event or product cards does not, is held to
-// the share alone, however long, and so is a listing given in the place of
-// a pick that was one of its items (`listedOrPicked`): a home page of several
-// such rows, each with its heading, under a long menu, as a ticket site's,
-// can give one row of more than this, still a small part of the page, which
-// a reader who asked for the page did not want alone. Every listing so given
-// on the real pages measured, a feed's, threads', a job board's and a
-// documentation page's, showed more
-// than this share of its page. Of 49 real pages measured, of every kind,
-// the six whose pick was this long and less than this share of the page
-// were an article and two forum threads, whose picks read as prose, and a
-// product page and two listings, whose picks did not, and held a fifth or
-// less of the text a person would take for their content.
+// lists, is read whole too. A pick most of whose text is the items of the
+// page's listings (`fromListings`), as a row of event or product cards, is
+// held to the share alone, however long: a home page of several such rows,
+// each with its heading, under a long menu, as a ticket site's, can give
+// one row of more than this, still a small part of the page, which a reader
+// who asked for the page did not want alone. Of 49 real pages measured, of
+// every kind, six had a pick this long and less than this share of the
+// page: an article, two forum threads, a product page and two listings. One
+// listing's pick was mostly listed items, and held a fifth of the text a
+// person would take for its content; the other five keep their pick.
 /**
  * The fewest characters a pick shows to be taken for the main content,
- * unless it is a fair share of the page; a pick that does not read as prose
- * (`readsAsProse`), or a listing given in its place, is held to that share
- * alone.
+ * unless it is a fair share of the page; a pick mostly of the items of the
+ * page's listings (`MainContent.fromListings`) is held to that share alone.
  */
 export const leastMainContentCharacters = 1_000
 /**
  * The share of the page's text a pick shorter than
- * `leastMainContentCharacters`, one that does not read as prose
- * (`readsAsProse`), or a listing given in its place, shows to be taken all
- * the same.
+ * `leastMainContentCharacters`, or mostly of the items of the page's
+ * listings (`MainContent.fromListings`), shows to be taken all the same.
  */
 export const leastMainContentShare = 0.25
-
-// Elements a browser lays out inline, inside the block around them: a text
-// in one belongs to that block's text, as a link's text belongs to its
-// paragraph's.
-const inlineNames: ReadonlySet<string> = new Set([
-  "a",
-  "abbr",
-  "b",
-  "bdi",
-  "bdo",
-  "cite",
-  "code",
-  "data",
-  "dfn",
-  "em",
-  "font",
-  "i",
-  "kbd",
-  "label",
-  "mark",
-  "q",
-  "s",
-  "samp",
-  "small",
-  "span",
-  "strong",
-  "sub",
-  "sup",
-  "time",
-  "u",
-  "var"
-])
-
-// A sentence: four words or more, the last ending in a full stop, question
-// mark or exclamation mark before white space or the end, after a closing
-// quote as French puts it ("»."), too; or a full stop or mark of the scripts
-// that write no space between words. A card's lines, as a name, a date or a
-// venue, hold none, and an abbreviation that starts a line, such as "Sat.",
-// ends no sentence.
-const sentence = /(?:\S+\s+){3}\S*[.!?](?=\s|$)|[。！？]/u
-
-/**
- * Whether more than half of the text `content` shows (`shownTextsUnder`) is
- * in blocks that hold a sentence (`sentence`), each block's text read
- * whole, with the inline elements in it (`inlineNames`), as an article's,
- * a thread's or a product's description is and a row of cards' names,
- * dates and prices is not, however its links fall.
- */
-export const readsAsProse = (content: Element): boolean => {
-  const blocks = new Map<Element, Array<string>>()
-  for (const text of shownTextsUnder(content)) {
-    let block = text.parentElement ?? content
-    while (block !== content && inlineNames.has(block.localName)) block = block.parentElement ?? content
-    const texts = blocks.get(block)
-    if (texts === undefined) blocks.set(block, [text.data])
-    else texts.push(text.data)
-  }
-  let total = 0
-  let prose = 0
-  for (const texts of blocks.values()) {
-    const text = collapseWhiteSpace(texts.join(" "))
-    total += text.length
-    if (sentence.test(text)) prose += text.length
-  }
-  return prose * 2 > total
-}
 
 /**
  * How much text each element under `root` that a reader sees shows, as
@@ -945,6 +874,49 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
  */
 const holdsPageHeading = (element: Element): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => part.localName === "h1" || isMainRegion(part))
+
+// Marks each element of each small item of the page's listings
+// (`markListedItems`), so that the main content shows how much of its text
+// came from them, as the keys `markItems` gives do. Readability scores an
+// element by its tag, class and id, so a mark leaves its pick as it was.
+const listedItemMark = "data-xrio-listed-item"
+
+/**
+ * Gives every element of each item of `listings` that shows less than half
+ * of the text its listing's items show, by `lengthOf`, and holds no page
+ * heading (`holdsPageHeading`), the mark `listedItemMark`: an item that
+ * shows most of its listing, as an article's block among a few short lists
+ * of links, is the page's content rather than one of its listed items, as
+ * `listingPickedFrom` reads it.
+ */
+const markListedItems = (listings: ReadonlyArray<Listing>, lengthOf: (element: Element) => number): void => {
+  for (const listing of listings) {
+    const listed = listing.items.reduce((sum, item) => sum + lengthOf(item), 0)
+    for (const item of listing.items) {
+      if (lengthOf(item) * 2 >= listed || holdsPageHeading(item)) continue
+      for (const element of [item, ...item.querySelectorAll("*")]) element.setAttribute(listedItemMark, "")
+    }
+  }
+}
+
+/**
+ * Whether more than half of the text `content` shows (`shownTextsUnder`),
+ * each text counted by its own length, white space collapsed, is inside an
+ * element `markListedItems` marked; then takes the marks off.
+ */
+const isMostlyListed = (content: Element): boolean => {
+  let total = 0
+  let listed = 0
+  for (const text of shownTextsUnder(content)) {
+    const length = collapseWhiteSpace(text.data).length
+    total += length
+    if (text.parentElement?.closest(`[${listedItemMark}]`) != null) listed += length
+  }
+  for (const element of [content, ...content.querySelectorAll(`[${listedItemMark}]`)]) {
+    element.removeAttribute(listedItemMark)
+  }
+  return listed * 2 > total
+}
 
 /** The listings of a page, how much text each of its elements shows, and how much the page shows. */
 interface PageListings {
@@ -979,7 +951,9 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
+  const found = listingsOf(elements, lengthOf)
+  markListedItems(found, lengthOf)
+  const listings = found.flatMap((listing) => {
     const items = listing.items.filter((item) => !holdsPageHeading(item))
     return items.some((item) => lengthOf(item) >= leastItemLength) ? [{ ...listing, items }] : []
   })
@@ -1188,6 +1162,7 @@ export const mainContentOf = (
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
   const { content, shares } = listedOrPicked(picked, listings, listingCopies)
+  const fromListings = isMostlyListed(content)
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
@@ -1203,7 +1178,7 @@ export const mainContentOf = (
     fromFrame: mostlyFrame &&
       outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
     outsideMain: hasMain && mostlyOutsideMain,
-    listed: content !== picked
+    fromListings
   }
 }
 

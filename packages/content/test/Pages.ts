@@ -1362,12 +1362,13 @@ const venues = ["Pier Hall", "Dune Arena", "Lighthouse Stage", "Quay Theater"]
 /**
  * How a ticket site draws the cards of its home page's trending row, each
  * card of the other rows a link around its picture, name, date and venue:
- * as those are (`linked`); with a link on its name alone, its date, venue
- * and door time in plain text (`titleLinked`); or as those are, with a line
- * describing its event, the first card's description long (`described`),
- * so that the row reads as prose.
+ * as those are (`linked`); with a link on its name alone, its day, time
+ * ("7:30 p.m.") and venue in plain text (`titleLinked`); as those are, with
+ * a sentence describing its event (`summarized`); or so, the first card's
+ * description long (`described`), so that Readability picks that card
+ * alone, and the row is the listing it is one item of.
  */
-export type EventCards = "linked" | "titleLinked" | "described"
+export type EventCards = "linked" | "titleLinked" | "summarized" | "described"
 
 const eventDescription = [
   "An evening of songs from the harbor towns, with a guest choir from the north shore and a brass section.",
@@ -1390,11 +1391,12 @@ const eventCard = (cards: EventCards, row: number, index: number) => {
   const when = `Dec ${10 + index} · ${venues[(row + index) % venues.length]}`
   const picture = `<img src="/events/${row}-${index}.jpg" alt="">`
   if (cards === "titleLinked" && row === 0) {
-    return `<li>${picture}<div><a href="${href}">${name}</a></div><div>${when} · Doors at 7 pm</div></li>`
+    const day = `Friday, December ${10 + index} at 7:30 p.m. · ${venues[index % venues.length]}`
+    return `<li>${picture}<div><a href="${href}">${name}</a></div><div>${day}</div></li>`
   }
-  const description = cards !== "described" || row !== 0
+  const description = row !== 0 || cards === "linked" || cards === "titleLinked"
     ? ""
-    : index === 0
+    : cards === "described" && index === 0
     ? eventDescription.map((sentence) => `<p>${sentence}</p>`).join("")
     : `<p>An evening of songs from the harbor towns, with guests.</p>`
   return `<li><a href="${href}">${picture}<div>${name}</div><div>${when}</div>${description}</a></li>`
@@ -1439,18 +1441,20 @@ const seatAdvice = [
 ]
 
 /**
- * What a ticket site's article holds beside its prose (`ticketArticle`):
- * nothing more (`plain`); links, in its prose, to the box office's policies
- * it discusses, over most of its words (`linkedProse`); or a list of its
- * sources' links, folded in a closed `<details>` (`foldedSources`).
+ * How a ticket site's article is written (`ticketArticle`): plainly
+ * (`plain`); with links, in its prose, to the box office's policies it
+ * discusses, over most of its words (`linkedProse`); with a list of its
+ * sources' links, folded in a closed `<details>` (`foldedSources`); or each
+ * paragraph a quotation, in English quotation marks, the full stop inside
+ * (`quoted`), or in French ones, the full stop after (`guillemets`).
  */
-export type ArticleLinks = "plain" | "linkedProse" | "foldedSources"
+export type ArticleLinks = "plain" | "linkedProse" | "foldedSources" | "quoted" | "guillemets"
 
 /**
  * An article on the same ticket site as `ticketHome`, under its long menu,
  * with a list of related stories below it, and its links as `links` says
  * (`ArticleLinks`): the article is a small part of what the page shows, but
- * it reads as prose, and is the page's content.
+ * it is the page's content, and no item of a listing.
  */
 export const ticketArticle = (links: ArticleLinks) =>
   `<!DOCTYPE html><html><head><title>How to pick a seat | Harbor Seats</title></head><body>
@@ -1458,6 +1462,8 @@ export const ticketArticle = (links: ArticleLinks) =>
 <main><article><h1>How to pick a seat</h1>
 ${
     seatAdvice.map((sentence, index) => {
+      if (links === "quoted") return `<p>\u201c${sentence}\u201d</p>`
+      if (links === "guillemets") return `<p>\u00ab ${sentence.slice(0, -1)} \u00bb.</p>`
       if (links !== "linkedProse") return `<p>${sentence}</p>`
       const comma = sentence.indexOf(", ")
       return `<p>${sentence.slice(0, comma + 2)}<a href="/policies/${index}">${sentence.slice(comma + 2)}</a></p>`
