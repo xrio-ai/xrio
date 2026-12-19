@@ -3,13 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, Layer, Logger, References } from "effect"
+import { Effect, FileSystem, Layer, Logger, References } from "effect"
 import { createServer } from "node:http"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
 import { page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
-import { engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
+import { browserReadingThrough, engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -101,19 +101,23 @@ const fetchLogged = (origin: string, path: string, fields: Readonly<Record<strin
     return {
       result,
       read: annotationsOf("The page's main document was read at its body's end"),
-      returned: annotationsOf("The attempt returns the complete read of the page's main document")
+      returned: annotationsOf("The attempt returns the complete read of the page's main document"),
+      notStreamed: annotationsOf("The page's main document could not be streamed, so the browser reads the page")
     }
   })
 
-/** The Engine, `completeReadsInAuto` as given and with `playbooks`, beside `completeSite`. */
-const engineBeside = (completeReadsInAuto: boolean | undefined, playbooks?: PlaybookSettingsInput) =>
+/** The Engine, `completeReadsInAuto` as given, with `playbooks` and on `browser` when given, beside `completeSite`. */
+const engineBeside = (
+  completeReadsInAuto: boolean | undefined,
+  options: { readonly playbooks?: PlaybookSettingsInput; readonly browser?: string } = {}
+) =>
   Effect.gen(function*() {
     const site = yield* completeSite
     const engine = yield* Layer.build(
       engineLayer({
         echoEndpoint: `${site.origin}/trace`,
         ...(completeReadsInAuto === undefined ? {} : { completeReadsInAuto }),
-        ...(playbooks === undefined ? {} : { playbooks })
+        ...options
       })
     )
     return { ...site, engine }
@@ -221,11 +225,58 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       60_000 * timeScale
     )
 
+    it.effect(
+      "reads the page in the browser when the browser refuses to stream its main document",
+      () =>
+        Effect.gen(function*() {
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          // The Network buffers the stream needs, set to a value the browser refuses.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  $message =~ s/"maxTotalBufferSize":100000000/"maxTotalBufferSize":"refused"/;`,
+            "  print $message;",
+            "}"
+          ], `${directory}/unused`)
+          const { engine, origin } = yield* engineBeside(true, { browser })
+          const { notStreamed, read, result } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["headless", "ok", 1])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.isDefined(notStreamed)
+          assert.isUndefined(read)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns a complete read without waiting for the browser to answer the stop of the page's load",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The stop is never passed to the browser, so that it is never answered.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  if ($message =~ /"method":"Page\.stopLoading"/) { mark("$ARGV[0].stop"); next; }`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin } = yield* engineBeside(true, { browser })
+          const { result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["http", "ok"])
+          assert.isBelow(result.meta.timingsMs.total, heldMs / 2)
+          assert.isTrue(yield* fileSystem.exists(`${marker}.stop`))
+        }),
+      60_000 * timeScale
+    )
+
     it.effect.skipIf(!headedOutOfSight)(
       "reads the page in the browser for an attempt in headed, as for a Site pinned there",
       () =>
         Effect.gen(function*() {
-          const { engine, origin } = yield* engineBeside(true, { pinnedModes: { "127.0.0.1": "headed" } })
+          const { engine, origin } = yield* engineBeside(true, {
+            playbooks: { pinnedModes: { "127.0.0.1": "headed" } }
+          })
           const { read, result } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headed", "ok"])
           assert.isUndefined(read)
