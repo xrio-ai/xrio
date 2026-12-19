@@ -214,10 +214,10 @@ export interface SearchBackendParts {
   readonly pageUrl: (query: PageQuery) => URL
   /**
    * How its first page is read without a browser, by the Engine's own client
-   * (`PageClient`), when the Engine's Sessions go Direct: absent for a
-   * backend whose page that client is not asked for. The page it reads can
-   * be another form of the engine's page than the browser's, which `read`
-   * tells apart by its URL.
+   * (`PageClient`), Direct or by the Route of the Session that showed the
+   * exit: absent for a backend whose page that client is not asked for. The
+   * page it reads can be another form of the engine's page than the
+   * browser's, which `read` tells apart by its URL.
    */
   readonly readsWithoutBrowser?: ReadsWithoutBrowser
   /**
