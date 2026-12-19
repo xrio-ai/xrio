@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import type { Page as DriverPage } from "@xrio-ai/driver"
 import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, References, Result, Schema, Scope, Tracer } from "effect"
@@ -31,6 +32,7 @@ import * as Guard from "../src/Guard.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as PageClient from "../src/PageClient.ts"
 import * as Politeness from "../src/Politeness.ts"
+import * as Relay from "../src/Relay.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
 import { exitLanguages } from "../src/SessionLanguages.ts"
@@ -39,7 +41,7 @@ import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
 import { bingPage, type Page, type ShownResult } from "./BingPages.ts"
 import { duckDuckGoFormPage, duckDuckGoPage } from "./DuckDuckGoPages.ts"
-import { makeHttp2Site } from "./Servers.ts"
+import { makeFakeProxy, makeHttp2Site } from "./Servers.ts"
 import { hour, steppedBy, withMonotonicTime } from "./WallClock.ts"
 
 /**
@@ -3086,6 +3088,53 @@ describe("Searcher with a Session taken for its page as sent", () => {
     }))
 })
 
+/** What a stand-in site answers a request for `path` with; a status of 0 stands for no answer. */
+type SiteAnswer = (path: string) => {
+  readonly status: number
+  readonly body: string
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+/** A site over HTTP/2 at 127.0.0.1, by the name `name`, that answers each request as `answer` says, gzipped. */
+const answeringSite = (answer: SiteAnswer, name?: string) =>
+  makeHttp2Site((stream, asked) => {
+    const { body, headers = {}, status } = answer(asked.path)
+    // A status of 0 stands for no answer: the stream is reset.
+    if (status === 0) {
+      stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+      return
+    }
+    stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html", ...headers })
+    stream.end(gzipSync(body))
+  }, name)
+
+/**
+ * The Engine's own client, trusting `certificates`, keeping to `politeness`,
+ * with a Relay for its Routes, resolving names on the machine by `resolve`
+ * when given.
+ */
+const clientTrusting = (
+  certificates: string,
+  politeness: Politeness.Politeness["Service"],
+  resolve?: (host: string) => Effect.Effect<ReadonlyArray<string>>
+) => {
+  const guard = Guard.layer({ allow: ["127.0.0.1"] })
+  return PageClient.make({
+    browserVersion: "159.0.8154.59",
+    certificates,
+    ...(resolve === undefined ? {} : { resolve })
+  })
+    .pipe(
+      Effect.provide(Layer.mergeAll(
+        guard,
+        Relay.layer({ udpAddresses: { v4: "127.0.0.1", v6: "::1" } }).pipe(
+          Layer.provide(Layer.merge(guard, NodeServices.layer))
+        ),
+        Layer.succeed(Politeness.Politeness, politeness)
+      ))
+    )
+}
+
 /**
  * A site over HTTP/2 at 127.0.0.1 that answers each request with the page
  * `answer` gives for its path, gzipped, and the Engine's own client asking it in place of
@@ -3095,50 +3144,95 @@ describe("Searcher with a Session taken for its page as sent", () => {
  * site received, the client's Site limits and the site's Site.
  */
 const directSite = (
-  answer: (path: string) => {
-    readonly status: number
-    readonly body: string
-    readonly headers?: Readonly<Record<string, string>>
-  },
+  answer: SiteAnswer,
   exit: Effect.Effect<SeenExit | undefined> = exitIn(undefined),
   limits: Politeness.SiteLimitsSettings = {}
 ) =>
   Effect.gen(function*() {
-    const site = yield* makeHttp2Site((stream, asked) => {
-      const { body, headers = {}, status } = answer(asked.path)
-      // A status of 0 stands for no answer: the stream is reset.
-      if (status === 0) {
-        stream.close(constants.NGHTTP2_INTERNAL_ERROR)
-        return
-      }
-      stream.respond({ ":status": status, "content-encoding": "gzip", "content-type": "text/html", ...headers })
-      stream.end(gzipSync(body))
-    })
+    const site = yield* answeringSite(answer)
     const politeness = yield* Politeness.make(limits)
-    const client = yield* PageClient.make({ browserVersion: "159.0.8154.59", certificates: site.certificates }).pipe(
-      Effect.provide(
-        Layer.merge(Guard.layer({ allow: ["127.0.0.1"] }), Layer.succeed(Politeness.Politeness, politeness))
-      )
-    )
+    const client = yield* clientTrusting(site.certificates, politeness)
     const direct: Searcher.DirectPages = {
       read: (url, ask) => {
         const page = new URL(url)
         return client.read(Schema.decodeSync(HttpUrl)(`${site.origin}${page.pathname}${page.search}`), ask)
       },
       exit,
-      rates: {}
+      rates: {},
+      direct: true
     }
     return { asked: site.asked, direct, politeness, site: Site.of(Schema.decodeSync(HttpUrl)(site.origin)) }
   })
 
+/** The made-up name a site answers by through a stand-in Proxy Source. */
+const proxiedHost = "results.example.com"
+
+/** The Route of a Session whose sticky session is `session`, through the stand-in Proxy Source at `port`. */
+const routeThrough = (port: number, session = "standin"): Relay.Route => ({
+  _tag: "ProxySource",
+  url: `http://user-session-${session}:secret@127.0.0.1:${port}`
+})
+
+/** The header a Proxy Source receives with `route`'s credentials. */
+const credentialsOf = (route: Relay.Route) => {
+  const url = new URL(route._tag === "ProxySource" ? route.url : "")
+  return `Proxy-Authorization: Basic ${Buffer.from(`${url.username}:${url.password}`).toString("base64")}`
+}
+
+/**
+ * `directSite`'s site, by a made-up name, reached through a stand-in Proxy
+ * Source at 127.0.0.1 that tunnels that name to it, by the Route of the
+ * Session that showed the exit, as `exit` gives it for the proxy's Route:
+ * as `Searcher.DirectPages` of an Engine whose Sessions leave through a
+ * Proxy Source, its traffic priced at as much a gigabyte as a gigabyte has
+ * bytes, so that a page's price is its bytes; with the proxy, its Route, and
+ * each name the client resolved on the machine, which nothing through the
+ * proxy does.
+ */
+const proxiedSite = (
+  answer: SiteAnswer,
+  exit: (route: Relay.Route) => Effect.Effect<SeenExit | undefined> = (route) => exitIn(undefined, route),
+  limits: Politeness.SiteLimitsSettings = {}
+) =>
+  Effect.gen(function*() {
+    const site = yield* answeringSite(answer, proxiedHost)
+    const proxy = yield* makeFakeProxy({ tunnels: { [`${proxiedHost}:443`]: Number(new URL(site.origin).port) } })
+    const route = routeThrough(proxy.port)
+    const politeness = yield* Politeness.make(limits)
+    const resolved: Array<string> = []
+    const client = yield* clientTrusting(
+      site.certificates,
+      politeness,
+      (host) => Effect.sync(() => resolved.push(host)).pipe(Effect.as([]))
+    )
+    const direct: Searcher.DirectPages = {
+      read: (url, ask) => {
+        const page = new URL(url)
+        return client.read(Schema.decodeSync(HttpUrl)(`https://${proxiedHost}${page.pathname}${page.search}`), ask)
+      },
+      exit: exit(route),
+      rates: { perGigabyte: 1_000_000_000 },
+      direct: false
+    }
+    return {
+      asked: site.asked,
+      direct,
+      politeness,
+      proxy,
+      resolved,
+      route,
+      site: Site.of(Schema.decodeSync(HttpUrl)(`https://${proxiedHost}`))
+    }
+  })
+
 const ok = (page: Page) => () => ({ status: 200, body: bingPage(page) })
 
-/** An exit as a Session made just now showed it, in `country`, or in none known. */
-const exitIn = (country: CountryCode | undefined): Effect.Effect<SeenExit> =>
+/** An exit as a Session made just now on `route`, Direct if not given, showed it, in `country`, or in none known. */
+const exitIn = (country: CountryCode | undefined, route: Relay.Route = { _tag: "Direct" }): Effect.Effect<SeenExit> =>
   Clock.clockWith((clock) =>
     Effect.sync(() => {
       const { now, wallNow } = Monotonic.bothOf(clock)
-      return { languages: exitLanguages(country), country, at: now, wallAt: wallNow }
+      return { languages: exitLanguages(country), country, route, at: now, wallAt: wallNow }
     })
   )
 
@@ -3658,15 +3752,175 @@ describe("A Search's first page read without a browser", () => {
       for (const word of query.split(" ")) assert.notInclude(recorded, word)
     })))
 
-  it.effect("gives the Engine's own client to Searches only when its Sessions go Direct", () =>
+  it.effect("gives the Engine's own client to Searches whether its Sessions go Direct or through a Proxy Source, saying which", () =>
     Effect.scoped(
       Effect.gen(function*() {
         const browserVersion = "159.0.8154.59"
         const lastExit = Effect.succeed(undefined)
-        assert.isUndefined(yield* Searcher.directPages({ direct: false, browserVersion, lastExit }))
-        assert.isDefined(yield* Searcher.directPages({ direct: true, browserVersion, lastExit }))
-      }).pipe(Effect.provide(Layer.merge(Guard.layer({ allow: [] }), Politeness.layer({}))))
+        assert.isFalse((yield* Searcher.directPages({ direct: false, browserVersion, lastExit })).direct)
+        assert.isTrue((yield* Searcher.directPages({ direct: true, browserVersion, lastExit })).direct)
+      }).pipe(Effect.provide(Layer.mergeAll(
+        Guard.layer({ allow: [] }),
+        Politeness.layer({}),
+        Relay.layer().pipe(Layer.provide(Layer.merge(Guard.layer({ allow: [] }), NodeServices.layer)))
+      )))
     ))
+})
+
+describe("A proxied Search's first page read without a browser", () => {
+  it.live("leaves by the Route of the Session that showed the exit, on a connection of its own, in no Session, priced as the Proxy Source's traffic", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const page = bingPage({ results: results(10) })
+      const site = yield* proxiedSite(() => ({ status: 200, body: page }))
+      const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
+      const first = yield* searcher.search(search())
+      const second = yield* searcher.search(search())
+      assert.strictEqual(requests.length, 0)
+      assert.strictEqual(first.data.results.length, 10)
+      assert.deepStrictEqual(site.resolved, [])
+      // Each through the proxy with the Session's own credentials, which name its sticky session.
+      assert.deepStrictEqual(site.proxy.exits(), [credentialsOf(site.route)])
+      assert.strictEqual(site.proxy.accepted(), 2)
+      assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 2])
+      assert.notStrictEqual(first.meta.pages[0].session.id, second.meta.pages[0].session.id)
+      // Every byte the proxy carried, its TLS and headers beside the page, priced at the Proxy Source's rate.
+      assert.isAbove(first.meta.cost.bytes, gzipSync(page).length)
+      assert.strictEqual(first.meta.cost.price, first.meta.cost.bytes)
+      assert.strictEqual(first.meta.cost.browserMs, 0)
+    })))
+
+  it.live("asks for the page in a Session, and nothing of the site from the machine or through the proxy, before a Session has shown the exit", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* proxiedSite(formServing(aboutTrains(10)), () => Effect.succeed(undefined))
+      const { requests, searcher } = yield* searcherOnBoth(site.direct)
+      // DuckDuckGo's page, which a Direct Engine reads before any Session has shown the exit, and Bing's.
+      yield* searcher.search(onDuckDuckGo())
+      yield* searcher.search(search())
+      assert.strictEqual(site.asked.length, 0)
+      assert.strictEqual(site.proxy.accepted(), 0)
+      assert.deepStrictEqual(site.resolved, [])
+      assert.strictEqual(requests.length, 2)
+    })))
+
+  it.live("asks for the page in a Session once the Proxy Source gave no tunnel, until a Session shows another exit, naming no credential on a log line or a span", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const lines: Array<string> = []
+      const logger = Logger.make((options) => {
+        lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+      })
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      // A Session's exit whose sticky session the proxy no longer serves: it refuses every tunnel.
+      const refusing = yield* makeFakeProxy(502)
+      const brokenRoute = routeThrough(refusing.port, "brokenexit")
+      let shown: SeenExit = yield* exitIn(undefined, brokenRoute)
+      const site = yield* proxiedSite(ok({ results: results(10) }), () => Effect.sync(() => shown))
+      const requests: Array<FetchRequest> = []
+      const searcher = yield* Searcher.make(
+        (request) =>
+          Effect.sync(() => {
+            requests.push(request)
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      const searched = searcher.search(search()).pipe(
+        Effect.provide(Logger.layer([logger])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      yield* searched
+      yield* searched
+      assert.strictEqual(refusing.accepted(), 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      // A later Session's exit, on a sticky session the proxy serves.
+      shown = yield* exitIn(undefined, site.route)
+      yield* searched
+      assert.strictEqual(site.asked.length, 1)
+      assert.strictEqual(requests.length, 2)
+      assert.isTrue(lines.some((line) => line.includes("read without a browser is asked for in a Session")))
+      assert.isTrue(spans.some((span) => span.name === "PageClient.openThrough"))
+      const recorded = JSON.stringify([lines, spans.map((span) => [span.name, [...span.attributes]])])
+      for (const part of ["secret", "brokenexit", "standin", String(refusing.port), String(site.proxy.port)]) {
+        assert.notInclude(recorded, part)
+      }
+    })))
+
+  it.live("asks for the page in a Session in time when the Proxy Source never answers its tunnel, and the next Search's at once, until a Session shows another exit", () =>
+    Effect.scoped(Effect.gen(function*() {
+      // A Session's exit whose sticky session has stalled: the proxy takes every connection and never answers.
+      const silent = yield* makeFakeProxy("silent")
+      let shown: SeenExit = yield* exitIn(undefined, routeThrough(silent.port, "stalledexit"))
+      const site = yield* proxiedSite(ok({ results: results(10) }), () => Effect.sync(() => shown))
+      const requests: Array<FetchRequest> = []
+      const searcher = yield* Searcher.make(
+        (request) =>
+          Effect.sync(() => {
+            requests.push(request)
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      // A Search of 10 seconds gives the page without a browser 2 of them.
+      const timed = Effect.gen(function*() {
+        const started = performance.now()
+        const { data } = yield* searcher.search(search({ timeoutMs: 10_000 }))
+        assert.strictEqual(data.results.length, 10)
+        return performance.now() - started
+      })
+      assert.isBelow(yield* timed, 4_000)
+      assert.isBelow(yield* timed, 1_000)
+      assert.strictEqual(silent.accepted(), 1)
+      assert.deepStrictEqual(requests.map((request) => request.mode), ["http", "http"])
+      shown = yield* exitIn(undefined, site.route)
+      yield* timed
+      assert.strictEqual(site.asked.length, 1)
+      assert.strictEqual(requests.length, 2)
+    })))
+
+  it.live("ends with the site's 429 when its Retry-After, answered through the Proxy Source, holds the page in a Session past the Search's time", () =>
+    Effect.scoped(Effect.gen(function*() {
+      const site = yield* proxiedSite(
+        () => ({ status: 429, body: "slow down", headers: { "retry-after": "3600" } }),
+        undefined,
+        { honorRetryAfter: true }
+      )
+      // Each page in a Session keeps to the same Site's limits as the page read through the Proxy Source.
+      const requests: Array<FetchRequest> = []
+      const searcher = searcherOver(
+        (request, options) =>
+          Effect.gen(function*() {
+            requests.push(request)
+            const held = yield* Effect.result(
+              site.politeness.checkHold(site.site, Monotonic.after(yield* Monotonic.now, request.timeoutMs))
+            )
+            if (Result.isFailure(held)) {
+              return yield* heldBy(options, new Timeout({ message: "No turn in time", timeoutMs: request.timeoutMs }))
+            }
+            return answered(request, bingPage({ results: results(10) }))
+          }),
+        undefined,
+        undefined,
+        undefined,
+        site.direct
+      )
+      const error = yield* Effect.flip(searcher.search(search()))
+      assert.strictEqual(error._tag, "Blocked")
+      assert.strictEqual(error._tag === "Blocked" ? error.status : undefined, 429)
+      assert.strictEqual(site.asked.length, 1)
+    })))
 })
 
 /** A Search of "night trains" on the DuckDuckGo backend, with what `fields` give. */
@@ -3866,7 +4120,8 @@ describe("DuckDuckGo's first page read without a browser", () => {
             })
           }),
         exit: exitIn(undefined),
-        rates: {}
+        rates: {},
+        direct: true
       }
       // The first backend's pages are refused, the first of them 7 seconds into a Search of 10.
       let refusals = 0

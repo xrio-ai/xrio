@@ -634,6 +634,11 @@ export const layer = (
   // One Content service, and with it one set of workers, for the Session
   // Pool's checks and the Fetcher's pages.
   const content = contentLayer(options.contentWorkers)
+  // One Relay, for the Session Pool's Sessions and the Searcher's own client,
+  // which leaves by a Session's Route through it.
+  const relay = Relay.layer(options.nameResolver === undefined ? {} : { nameResolver: options.nameResolver }).pipe(
+    Layer.provide(guard)
+  )
   const pool = SessionPool.layer({
     browser: options.browser,
     ...(options.proxySource === undefined ? {} : { proxySource: options.proxySource }),
@@ -643,9 +648,7 @@ export const layer = (
     ...(options.launch === undefined ? {} : { launch: options.launch })
   }).pipe(
     Layer.provide(Layer.mergeAll(
-      Relay.layer(options.nameResolver === undefined ? {} : { nameResolver: options.nameResolver }).pipe(
-        Layer.provide(guard)
-      ),
+      relay,
       LocationDatabase.layer(options.locationDatabase),
       content
     ))
@@ -705,7 +708,7 @@ export const layer = (
               Layer.provideMerge(Layer.merge(webhookOutbox, webhookPost(options.webhooks))),
               Layer.provide(jobQueue(settings, floor).pipe(Layer.provide(guard)))
             ),
-            Searcher.layer(options.search, rates).pipe(Layer.provide(guard)),
+            Searcher.layer(options.search, rates).pipe(Layer.provide(Layer.merge(guard, relay))),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
             Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),

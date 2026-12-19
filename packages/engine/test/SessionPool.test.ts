@@ -1255,6 +1255,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const first = yield* freshClosed(pool)
           assert.deepStrictEqual(first.exitIp, { address: "1.1.1.1", country: undefined })
           assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
+          assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.route)), { _tag: "Direct" })
           const contexts = receivedOf(browser, "Target.createBrowserContext").length
           const second = yield* freshClosed(pool)
           assert.deepStrictEqual(second.exitIp, first.exitIp)
@@ -1399,6 +1400,22 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         assert.strictEqual(worlds(), before)
         assert.deepStrictEqual(yield* pool.lastExit.pipe(Effect.map((exit) => exit?.languages)), ["en-US"])
         yield* hold.release
+      }).pipe(Effect.scoped))
+
+    it.effect("keeps what a Session through a Proxy Source showed of its exit with its Route, its own sticky session, and nothing of one asked for a country", () =>
+      Effect.gen(function*() {
+        const { pool } = yield* poolOn(firstOf(ownLanguages, echoing("ip=1.1.1.1")), nowhereSource)
+        const session = yield* freshClosed(pool)
+        const shown = yield* pool.lastExit
+        // The browser's own languages, as a Session that presents the machine shows them through a proxy too.
+        assert.deepStrictEqual(shown?.languages, ["en-US"])
+        assert.deepStrictEqual(shown?.route, {
+          _tag: "ProxySource",
+          url: `http://user-country-us-session-${session.id}:secret@127.0.0.1:9/`
+        })
+        // A Session asked for a country leaves where a request that names none would not.
+        yield* freshClosed(pool, { country: countryCode("DE") })
+        assert.strictEqual(yield* pool.lastExit, shown)
       }).pipe(Effect.scoped))
 
     it.effect("checks every Session through a Proxy Source, each on its own exit", () =>

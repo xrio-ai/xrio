@@ -93,13 +93,17 @@ const SearchQuery = Schema.String.check(
  * takes a Fresh Session, with a sticky proxy session and an Exit IP check of
  * its own, which the proxy may answer with an earlier Session's Exit IP.
  *
- * Without a proxy, that first page is read first without a browser, by the
+ * That first page is read first without a browser, by the
  * Engine's own client, for a Search that names no country and no language
  * but English (`en`, `en-*`), on a backend whose page Xrio reads so
  * (`bing`), and for a query its classifier does not take for one asking for
  * a currency's conversion, the weather or a fact, whose answer boxes only
- * the page a browser gets holds: the client keeps one connection to the
- * backend's site across Searches, sends a Windows desktop Chrome's
+ * the page a browser gets holds: without a proxy, the client keeps one
+ * connection to the backend's site across Searches; through one, it opens a
+ * connection of its own for each page, through the proxy with the sticky
+ * proxy session of the Session that showed the exit (below), so that the
+ * page leaves from that Session's Exit IP while the proxy keeps that
+ * session, and no proxy session is held open between pages. It sends a Windows desktop Chrome's
  * `user-agent` of the installed browser's version, whatever system the
  * Engine runs on, by the choice of Xrio's maintainer, asks
  * in US English, sends no cookie and keeps none, keeps to the Site's limits
@@ -113,12 +117,15 @@ const SearchQuery = Schema.String.check(
  * the Sessions that serve pages, with none of the client's own. A Session
  * with a Persona's device, as on Linux, shows its exit's country's
  * languages; one that presents the machine, as on macOS and Windows, the
- * browser's own. Until a Session has shown them, the page is asked for in a
+ * browser's own. Through a proxy, that Session is the last one that asked
+ * for no country. Until a Session has shown them, the page is asked for in a
  * Session. A page it reads that the site refuses, that cannot be read, that
  * says the search found nothing or that does not answer the query asked is
  * asked for in a Session, as above, in the same Search; one that holds
  * fewer results than the Search wants is
- * asked for as a browser builds it. After a page it reads that is no
+ * asked for as a browser builds it; either where the Search's time and the
+ * Site's limits allow, as a site's `Retry-After` past the Search's time does
+ * not, when the Search ends with that site's refusal. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
  * first page on that backend is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
@@ -133,14 +140,16 @@ const SearchQuery = Schema.String.check(
  * the client's connection as its Session, with `windows`, the operating
  * system its `user-agent` presents, and no `exitCountry`, in `http` Mode,
  * with one attempt, and `meta.cost` counts no browser time for it, and its
- * bytes up to where reading stopped.
+ * bytes up to where reading stopped; through a proxy, every byte the proxy
+ * carried for it, priced as the proxy's traffic.
  *
  * The client reads `duckduckgo`'s first page too, on the same terms but
  * these. It reads the page the engine serves without scripts, whole, at most
  * ten results, with the region the page a browser builds would ask for, from
  * the Search's language, or else the one the engine reads from the Exit IP,
- * so that it needs no Session to have shown the exit first, wherever
- * Sessions present. That page shows no answer box, so a query its classifier
+ * so that, without a proxy, it needs no Session to have shown the exit
+ * first, wherever Sessions present; through one, it needs that Session's
+ * sticky proxy session. That page shows no answer box, so a query its classifier
  * takes for one asking for a currency's conversion, the one answer box that
  * backend reads, is asked for as a browser builds it. A page it reads that
  * falls short is asked for as a browser builds it, in the same Search, since

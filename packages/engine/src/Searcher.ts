@@ -40,6 +40,7 @@ import {
 import * as Monotonic from "./Monotonic.ts"
 import * as PageClient from "./PageClient.ts"
 import { type NoTurnInTime, Politeness } from "./Politeness.ts"
+import type { Route } from "./Relay.ts"
 import { backends, backendsByDefault } from "./search/Backends.ts"
 import type {
   PageDegradation,
@@ -113,7 +114,9 @@ export const firstBackendHeldForMs = 10 * 60_000
  * How long what a Session showed of the exit is asked with: a Direct exit
  * moves only when the machine's network does, which a page that goes
  * unanswered also tells, and a Search after it asks in a Session, which
- * shows it again.
+ * shows it again. Through a Proxy Source, the Session's sticky session keeps
+ * its Exit IP for some minutes after it was checked, which a proxy may end
+ * sooner, as a page that goes unanswered also tells.
  */
 export const exitMaxAgeMs = 5 * 60_000
 
@@ -456,16 +459,25 @@ export interface PageSessions {
 
 /**
  * Where a Searcher reads a backend's first results page without a browser
- * (`PageClient`), when the Engine's Sessions go Direct; what the last Session
- * showed of the exit (`SessionPool.lastExit`), whose language and country
- * the page's URL carries; and the rates that price what it carried, as a
- * Fetch's are.
+ * (`PageClient`); what the last Session showed of the exit
+ * (`SessionPool.lastExit`), whose language and country the page's URL
+ * carries, and by whose Route the page leaves; the rates that price what it
+ * carried, as a Fetch's are; and whether the Engine's Sessions go Direct.
  */
 export interface DirectPages {
   readonly read: PageClient.PageClient["Service"]["read"]
   readonly exit: Effect.Effect<SessionPool.SeenExit | undefined>
   readonly rates: Cost.Rates
+  /**
+   * Whether the Engine's Sessions go Direct, so that a page may leave from
+   * the machine before any Session has shown the exit; through a Proxy
+   * Source, none leaves but by the Route of a Session that has.
+   */
+  readonly direct: boolean
 }
+
+/** The Route of a Direct Engine's pages, from the machine's own address. */
+const directRoute: Route = { _tag: "Direct" }
 
 /**
  * The market of `query`'s page read without a browser from `exit`: its URL,
@@ -1151,7 +1163,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * them and otherwise the exit's, as the backend writes them; a page the
    * site never answered on the network leaves the exit to be learned again
    * (`exitForgottenAt`), since the network that moved may have moved the
-   * exit. A page that is no results page, as a check the site asks a client
+   * exit. It leaves by `route`, the Route of the Session that showed the
+   * exit, or Direct, and what it carried is priced as that Route's traffic.
+   * A page that is no results page, as a check the site asks a client
    * to pass, whether read or answered with a status of 2xx other than 200,
    * as a site can answer such a check, keeps every first page of its backend
    * from the client for
@@ -1168,16 +1182,17 @@ export const make = Effect.fn("Searcher.make")(function*(
     query: PageQuery,
     url: HttpUrl,
     market: string,
+    route: Route,
     soFar: SoFar,
     run: SearchRun
   ) {
     const asked = yield* Monotonic.nowExact
     const left = Math.min(run.time.timeoutMs, run.time.deadline - asked)
     const until = Monotonic.at(Math.min(run.time.deadline, asked + Math.floor(left * sentPageShare)))
-    const answer = yield* Effect.result(read(url, { readEnd: reads.readEnd, until }))
+    const answer = yield* Effect.result(read(url, { readEnd: reads.readEnd, until, route }))
     if (Result.isFailure(answer) && answer.failure.unanswered) exitForgottenAt = yield* Monotonic.now
     const bytes = Result.isSuccess(answer) ? answer.success.bytes : answer.failure.bytes
-    run.spent.push(Cost.priced({ bytes, browserMs: 0 }, rates, { direct: true }))
+    run.spent.push(Cost.priced({ bytes, browserMs: 0 }, rates, { direct: route._tag === "Direct" }))
     const page = Result.isFailure(answer) ? undefined : yield* readAnswered(
       backend,
       query,
@@ -1401,9 +1416,9 @@ export const make = Effect.fn("Searcher.make")(function*(
             )
         )
       )
-    // The first page, read first without a browser when the Engine's Sessions
-    // go Direct, the Search wants no more results than that page holds and
-    // names no country, which a Direct Session cannot give it, and no
+    // The first page, read first without a browser when the Search wants no
+    // more results than that page holds and names no country, which the
+    // client's exit, a Session's that named none, cannot give it, and no
     // language but English, which the client asks in, the backend reads the
     // page for the query so, no page of the backend's that was no results
     // page holds the client back (`directHeld`), nor pages of its market not
@@ -1411,6 +1426,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     // URL: one whose URL carries the exit's language and country gives none
     // until a Session has shown them, so that the page is asked for in a
     // Session, and none is asked for in a language and a country guessed.
+    // It leaves by the Route of the Session that showed the exit, from the
+    // same Exit IP while the proxy keeps that sticky session; Direct, from the machine, also before any Session has,
+    // and through a Proxy Source by no other Route, so that no page leaves
+    // from the machine.
     const reads = firstAsSent && direct !== undefined && query.country === undefined &&
         inEnglish(query.language) && backend.readsWithoutBrowser !== undefined &&
         soFar.wanted <= backend.readsWithoutBrowser.holds &&
@@ -1418,6 +1437,7 @@ export const make = Effect.fn("Searcher.make")(function*(
       ? backend.readsWithoutBrowser
       : undefined
     const exit = reads === undefined || direct === undefined ? undefined : yield* knownExit(direct)
+    const route = exit?.route ?? (direct?.direct === true ? directRoute : undefined)
     const market = reads === undefined ? undefined : marketOf(reads, query, exit)
     const directHref = reads === undefined || market === undefined || (yield* marketHeld(market))
       ? undefined
@@ -1425,9 +1445,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     const directUrl = directHref === undefined
       ? Option.none()
       : yield* Schema.decodeEffect(HttpUrl)(directHref).pipe(Effect.option)
-    const read = reads === undefined || direct === undefined || market === undefined || Option.isNone(directUrl)
+    const read = reads === undefined || direct === undefined || market === undefined || route === undefined ||
+        Option.isNone(directUrl)
       ? undefined
-      : yield* readDirect(direct, backend, reads, query, directUrl.value, market, soFar, run)
+      : yield* readDirect(direct, backend, reads, query, directUrl.value, market, route, soFar, run)
     // The request without a browser counts among the page's attempts when it
     // went out and did not answer the page itself, whose own count holds it.
     const directAttempts = read !== undefined && read.page === undefined && read.dispatched ? 1 : 0
@@ -1722,28 +1743,27 @@ export const poolSessions = Effect.fn("Searcher.poolSessions")(function*(
  * (`PageClient`), presenting `pool`'s browser's version, what it carries
  * priced by `rates`, closed with the scope, with what `pool`'s Sessions show
  * of their exit (`SessionPool.lastExit`), learned from the Sessions that
- * serve pages, with none of its own; none unless `pool`'s Sessions go
- * Direct: through a Proxy Source, each page leaves from the exit
- * of the Session it is given, which the client has none of, so every page is
- * asked for in a Session there, as before.
+ * serve pages, with none of its own. Through a Proxy Source, each page
+ * leaves by the Route of the Session that showed the exit, from its Exit IP
+ * while the proxy keeps that sticky session, so none is read before a
+ * Session has shown one.
  */
 export const directPages = Effect.fn("Searcher.directPages")(function*(
   pool: Pick<SessionPool.SessionPool["Service"], "direct" | "browserVersion" | "lastExit">,
   rates: Cost.Rates = {}
 ) {
-  if (!pool.direct) return undefined
   const client = yield* PageClient.make({ browserVersion: pool.browserVersion })
-  const pages: DirectPages = { read: client.read, exit: pool.lastExit, rates }
+  const pages: DirectPages = { read: client.read, exit: pool.lastExit, rates, direct: pool.direct }
   return pages
 })
 
 /**
  * The Searcher, as `settings` set it up, fetching through the Engine's
  * Fetcher, each backend's page as the server sends it in that backend's
- * Session of the Session Pool's when its browser is Xrio Browser
- * (`poolSessions`), what that Session used priced by `rates`, as the
- * Fetcher's costs are; and, when the pool's Sessions go Direct, such a page
- * read first without a browser by the Engine's own client (`PageClient`).
+ * Session of the Session Pool's when its browser is Xrio Browser and its
+ * Sessions go Direct (`poolSessions`), what that Session used priced by
+ * `rates`, as the Fetcher's costs are; and such a page read first without a
+ * browser by the Engine's own client (`PageClient`).
  */
 export const layer = (settings: SearcherSettings = {}, rates: Cost.Rates = {}) =>
   Layer.effect(
