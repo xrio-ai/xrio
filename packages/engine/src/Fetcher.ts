@@ -2785,7 +2785,7 @@ interface CompleteReadWait<A> {
  * where it waits: the browser's read is never in a Content call as the
  * complete read stops it.
  */
-export const contentTurn = Effect.gen(function*() {
+export const makeContentTurn = Effect.gen(function*() {
   const turn = yield* Semaphore.make(1)
   let serving = false
   return {
@@ -2799,8 +2799,8 @@ export const contentTurn = Effect.gen(function*() {
   }
 })
 
-/** An attempt's Content turn (`contentTurn`). */
-type ContentTurn = Effect.Success<typeof contentTurn>
+/** An attempt's Content turn (`makeContentTurn`). */
+type ContentTurn = Effect.Success<typeof makeContentTurn>
 
 /** The read `decided` gives, once it gives one: never, should it give none. */
 const passed = <A>(decided: Effect.Effect<A | undefined>) =>
@@ -3417,7 +3417,7 @@ interface OpenedPage {
   /**
    * The attempt's Content turn, which its reads of the page take their
    * Content calls in, when a complete read of its main document races them
-   * (`contentTurn`).
+   * (`makeContentTurn`).
    */
   readonly contentTurn?: ContentTurn | undefined
 }
@@ -5697,8 +5697,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * that returns the browser's read of the page runs, as the calling scope's
    * close also does; and the attempt's Content turn, which the decision takes
    * its steps in, for the browser's reads of the page to take theirs in
-   * (`contentTurn`). Its Content work is never cut short, which would end the
-   * Content worker it runs in, and the parses that worker holds of other
+   * (`makeContentTurn`). Its Content work is never cut short, which would end
+   * the Content worker it runs in, and the parses that worker holds of other
    * pages: abandoned, it is let end, in the Fetcher's own scope, and takes no
    * next step, and the parse of its read, held apart from the attempt's other
    * reads (`KeepRead.apart`), is let go, unless the read's `kept` has made it
@@ -5720,7 +5720,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       return undefined
     }
     const streamed = streaming.value
-    const turn = yield* contentTurn
+    const turn = yield* makeContentTurn
     const decided = yield* Deferred.make<CompleteRead | undefined>()
     const abandoned = yield* Deferred.make<void>()
     // The parse of a complete read until it is kept or let go.

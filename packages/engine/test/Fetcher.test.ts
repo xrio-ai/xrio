@@ -63,7 +63,6 @@ import {
   closeInOrder,
   closeKeptAttempt,
   closeOnce,
-  contentTurn,
   decidedUnlessAbandoned,
   type DiagnosisFailure,
   diagnosticError,
@@ -83,6 +82,7 @@ import {
   learnedOnce,
   madeBy,
   make,
+  makeContentTurn,
   makeRecordings,
   mebibyte,
   NoAnswer,
@@ -3664,19 +3664,18 @@ const onOneWorker = <A, E>(
   })
   return test(logged).pipe(
     Effect.scoped,
-    Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 })),
-    Effect.provide(Logger.layer([logger]))
+    Effect.provide(Layer.merge(Content.layerWorkers({ size: 1, smallPage: 0 }), Logger.layer([logger])))
   )
 }
 
-describe("contentTurn", () => {
+describe("makeContentTurn", () => {
   it.live(
     "stops the browser's read for a complete read accepted while the browser's Content call waits, before that call begins",
     () =>
       onOneWorker((logged) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
-          const turn = yield* contentTurn
+          const turn = yield* makeContentTurn
           const checked = yield* Deferred.make<void>()
           const browserAsks = yield* Deferred.make<void>()
           let browserCallBegan = false
@@ -3704,7 +3703,7 @@ describe("contentTurn", () => {
             return "browser"
           })
           const first = yield* firstRead(browserRead, {
-            decided: Effect.map(decision, Option.getOrUndefined),
+            decided: Effect.map(Effect.orDie(decision), Option.getOrUndefined),
             abandon: Effect.void
           })
           assert.deepStrictEqual(first, { _tag: "Complete", read: "complete" })
@@ -3723,7 +3722,7 @@ describe("contentTurn", () => {
       onOneWorker((logged) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
-          const turn = yield* contentTurn
+          const turn = yield* makeContentTurn
           const browserCalling = yield* Deferred.make<void>()
           const browserCallEnds = yield* Deferred.make<void>()
           let abandoned = false
