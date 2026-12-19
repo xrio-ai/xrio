@@ -17,8 +17,10 @@ const searchUrl = "https://www.bing.com/search"
  * before the page, from 1. A country is sent as `cc` and a language as
  * `setlang`, and with both, the market they make (`mkt`), of the language's
  * primary subtag and the country. `cc` and `setlang` sent together changed
- * both the page's language and its results; neither was measured alone.
- * Which of the three the engine reads first was not measured either: it
+ * both the page's language and its results. Each alone was measured from one
+ * exit, by a client that asks in US English: with `setlang` alone the engine
+ * sent its smaller page, and with `cc` alone its full page (`exitPageUrl`).
+ * Which of the three the engine reads first was not measured: it
  * matters at least where the language names a region other than the
  * country, as `pt-BR` with `PT`, since `setlang` then names another region
  * than `cc` and `mkt` do.
@@ -194,19 +196,20 @@ const resultsEnd = (html: string): number | undefined => {
 
 /**
  * The results page for `query` from a client that asks in US English, with
- * the exit's language and country, `exit`, as the engine's own settings
- * write them: `setlang`, the primary subtag of the exit's first language,
- * and `cc`, its country, but where the Search names its own; none while no
- * Session has shown the exit. As measured from an exit in France, a plain
- * client asking in French got the engine's challenge on every page, and one
- * asking in US English with `setlang=fr` and `cc=FR` got the French page
- * with its results.
+ * the exit's country, `exit`, as the engine's own setting writes it, `cc`,
+ * but where the Search names its own; none while no Session has shown the
+ * exit. It carries no language but one the Search names, as a browser's
+ * request for the page carries none: as measured from one exit, the engine
+ * sent this client its smaller page, with no related searches and often
+ * about something other than the query, whenever the URL also carried
+ * `setlang` with the exit's first language, and its full page, as to a
+ * browser, to the same request without it. From an exit in France, a client
+ * asking in French got the engine's challenge on every page, and one asking
+ * in US English got pages with results, with that `setlang` or without it.
  */
 const exitPageUrl = (query: PageQuery, exit: ExitSettings | undefined): URL | undefined => {
   if (exit === undefined) return undefined
   const url = resultsPageUrl(query)
-  const [first] = exit.languages
-  if (query.language === undefined && first !== undefined) url.searchParams.set("setlang", first.split("-")[0] ?? first)
   if (query.country === undefined && exit.country !== undefined) url.searchParams.set("cc", exit.country)
   return url
 }

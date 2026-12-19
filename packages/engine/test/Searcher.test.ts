@@ -48,7 +48,6 @@ import * as Politeness from "../src/Politeness.ts"
 import * as Relay from "../src/Relay.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
-import { exitLanguages } from "../src/SessionLanguages.ts"
 import type { SeenExit } from "../src/SessionPool.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
@@ -3262,7 +3261,7 @@ const exitIn = (country: CountryCode | undefined, route: Relay.Route = { _tag: "
   Clock.clockWith((clock) =>
     Effect.sync(() => {
       const { now, wallNow } = Monotonic.bothOf(clock)
-      return { languages: exitLanguages(country), country, route, at: now, wallAt: wallNow }
+      return { country, route, at: now, wallAt: wallNow }
     })
   )
 
@@ -3323,8 +3322,9 @@ describe("A Search's first page read without a browser", () => {
       assert.strictEqual(second.meta.pages[0].session.id, connection)
       assert.deepStrictEqual(site.asked.map((asked) => asked.connection), [1, 1])
       const url = backends.bing.pageUrl({ query: "night trains", page: 0 })
-      // The backend's own URL, with the exit's language: an exit in no known country has no country to give.
-      assert.strictEqual(site.asked[0]?.path, `${url.pathname}${url.search}&setlang=en`)
+      // The backend's own URL: an exit in no known country has no country to give, and the exit's language goes in
+      // no URL.
+      assert.strictEqual(site.asked[0]?.path, `${url.pathname}${url.search}`)
       assert.strictEqual(first.meta.cost.browserMs, 0)
       assert.isAbove(first.meta.cost.bytes, 0)
       assert.isTrue(Schema.is(SearchResponse)(first))
@@ -3383,7 +3383,7 @@ describe("A Search's first page read without a browser", () => {
       }))
   )
 
-  it.live("asks in US English, with the exit's language and country in the page's URL, the Search's own first", () =>
+  it.live("asks in US English, with the exit's country in the page's URL and the Search's language alone", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(ok({ results: results(10) }), exitIn(Schema.decodeSync(CountryCode)("FR")))
       const { requests, searcher } = searcherAnswering(() => ({ results: results(10) }), undefined, site.direct)
@@ -3398,8 +3398,8 @@ describe("A Search's first page read without a browser", () => {
         const query = new URLSearchParams(asked.path.split("?")[1])
         return [query.get("setlang"), query.get("cc"), query.get("mkt")]
       })
-      // The exit's, as the engine's own settings write them, and a language the Search names in its place.
-      assert.deepStrictEqual(settings, [["fr", "FR", null], ["en-GB", "FR", null]])
+      // The exit's country, as the engine's own setting writes it, and a language only where the Search names one.
+      assert.deepStrictEqual(settings, [[null, "FR", null], ["en-GB", "FR", null]])
     })))
 
   it.live("asks for the page of a Search in another language than English in a Session", () =>
@@ -3680,12 +3680,12 @@ describe("A Search's first page read without a browser", () => {
         let gardens = true
         const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
         const english = search({ language: Schema.decodeSync(SearchLanguage)("en-GB") })
-        // One rejected in the exit's language and one in English: neither is held.
+        // One rejected with no language in the URL and one in English: neither is held.
         yield* searcher.search(search())
         yield* searcher.search(english)
         yield* searcher.search(search())
         assert.strictEqual(site.asked.length, 3)
-        // The exit's language is now held, and English, asked of the same exit, is not.
+        // The page with no language is now held, and English, asked of the same exit, is not.
         gardens = false
         yield* searcher.search(search())
         yield* searcher.search(english)
@@ -3693,23 +3693,21 @@ describe("A Search's first page read without a browser", () => {
         assert.strictEqual(requests.length, 4)
       })))
 
-    it.effect("counts Searches whose pages' URLs carry the same language and country as one market", () =>
+    it.effect("counts a Search that names English apart from one that names no language, since only its URL carries it", () =>
       Effect.scoped(Effect.gen(function*() {
-        // An exit in the United States, whose first language, en-US, the page's URL carries as `en`.
         const shown = yield* exitIn(Schema.decodeSync(CountryCode)("US"))
         let gardens = true
         const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
-        // No language, and `en`: one market, so two rejections hold it.
+        const english = search({ language: Schema.decodeSync(SearchLanguage)("en") })
+        // One rejected in each: two markets, so neither is held.
         yield* searcher.search(search())
-        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en") }))
+        yield* searcher.search(english)
         assert.strictEqual(site.asked.length, 2)
         gardens = false
         yield* searcher.search(search())
-        assert.strictEqual(site.asked.length, 2)
-        // `en-US` is another language in the URL, and still read without a browser.
-        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en-US") }))
-        assert.strictEqual(site.asked.length, 3)
-        assert.strictEqual(requests.length, 3)
+        yield* searcher.search(english)
+        assert.strictEqual(site.asked.length, 4)
+        assert.strictEqual(requests.length, 2)
       })))
 
     it.effect("counts no page that comes back while its market is held toward the next hold", () =>
@@ -3992,7 +3990,7 @@ const searcherOnBoth = (direct: Searcher.DirectPages) =>
 
 /** The host `backend`'s first page is asked for at without a browser, from an exit in no known country. */
 const clientHostOf = (backend: SearchBackendName) =>
-  backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, { languages: ["en"], country: undefined })
+  backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, { country: undefined })
     ?.hostname
 
 describe("DuckDuckGo's first page read without a browser", () => {
@@ -4257,7 +4255,7 @@ describe("DuckDuckGo's first page read without a browser", () => {
 const clientPathOf = (backend: SearchBackendName) => {
   const url = backends[backend].readsWithoutBrowser?.pageUrl(
     { query: "night trains", page: 0 },
-    { languages: exitLanguages(undefined), country: undefined }
+    { country: undefined }
   ) ?? assert.fail(`${backend}'s first page is not read without a browser`)
   return `${url.pathname}${url.search}`
 }

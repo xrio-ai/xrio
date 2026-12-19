@@ -588,8 +588,8 @@ export interface PageSessions {
 /**
  * Where a Searcher reads a backend's first results page without a browser
  * (`PageClient`); what the last Session showed of the exit
- * (`SessionPool.lastExit`), whose language and country the page's URL
- * carries, and by whose Route the page leaves; the rates that price what it
+ * (`SessionPool.lastExit`), whose country the page's URL carries, and by
+ * whose Route the page leaves; the rates that price what it
  * carried, as a Fetch's are; and whether the Engine's Sessions go Direct.
  */
 export interface DirectPages {
@@ -1279,9 +1279,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * the backend's that was no results page holds the client back
    * (`directHeld`), nor pages of its market not about their queries
    * (`marketHeld`), and the backend gives the page its URL: one whose URL
-   * carries the exit's language and country gives none until a Session has
-   * shown them, so that the page is asked for in a Session, and none is
-   * asked for in a language and a country guessed. It leaves by the Route of
+   * carries the exit's country gives none until a Session has shown it, so
+   * that the page is asked for in a Session, and none is asked for in a
+   * country guessed. It leaves by the Route of
    * the Session that showed the exit, from the same Exit IP while the proxy
    * keeps that sticky session; Direct, from the machine, also before any
    * Session has, and through a Proxy Source by no other Route, so that no
@@ -1327,7 +1327,7 @@ export const make = Effect.fn("Searcher.make")(function*(
    * then hold the page in a Session past its time, as for a page as sent
    * that the site refused. It is asked for at `url`, which carries the
    * language and country it is sent with, the Search's own where it names
-   * them and otherwise the exit's, as the backend writes them; a page the
+   * them and otherwise the exit's country, as the backend writes it; a page the
    * site never answered on the network leaves the exit to be learned again
    * (`exitForgottenAt`), since the network that moved may have moved the
    * exit. It leaves by `route`, the Route of the Session that showed the
