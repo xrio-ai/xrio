@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { type ResolvedMode, type RetryAction, RetryRules } from "xrio-contract"
+import { type ResolvedMode, type RetryAction, RetryRules, type Verdict } from "xrio-contract"
 import * as NextAction from "../src/NextAction.ts"
 
 const defaults = new RetryRules({})
@@ -15,6 +15,39 @@ const throughProxy = (
 
 /** An attempt in headless that has ended, after attempts in that Mode that began with `taken`. */
 const endedInHeadless = (taken: ReadonlyArray<RetryAction>) => throughProxy(3, false, false, new Set(taken), "headless")
+
+/**
+ * The Mode of each attempt of a page every attempt of which ends as
+ * `verdict`, under the default rules and attempt limit, through `ladder`, the
+ * Modes `auto` escalates through: as the Fetcher keeps them, `escalate` moves
+ * to the next Mode and starts its record of the actions taken there anew, and
+ * each other action that begins an attempt is added to that record.
+ */
+const modesUnderDefaults = (verdict: Exclude<Verdict, "ok">, ladder: ReadonlyArray<ResolvedMode>) => {
+  const modes: Array<ResolvedMode> = []
+  const takenInMode = new Set<RetryAction>()
+  let rung = 0
+  for (let attempts = 1;; attempts++) {
+    const mode = ladder[rung]!
+    modes.push(mode)
+    // Read once the attempt has ended, any wait on its page behind it.
+    const action = NextAction.next(defaults, verdict, new Set(), {
+      pageCanWait: false,
+      direct: false,
+      attemptsLeft: defaults.maxAttempts - attempts,
+      modeCanEscalate: rung < ladder.length - 1,
+      mode,
+      takenInMode
+    })
+    if (action === undefined) return modes
+    if (action === "escalate") {
+      rung++
+      takenInMode.clear()
+    } else {
+      takenInMode.add(action)
+    }
+  }
+}
 
 describe("NextAction.next", () => {
   it("takes each Verdict's actions in order, passing over those taken and those that cannot run", () => {
@@ -203,5 +236,43 @@ describe("NextAction.next", () => {
       "new-session"
     )
     assert.isUndefined(NextAction.next(rules, "error", new Set(), throughProxy(1)))
+  })
+
+  it("gives a page refused on every attempt six attempts by default, reaching headed from http at the fifth", () => {
+    const withHeaded = ["http", "headless", "headed"] as const
+    const twoInEach = ["http", "http", "headless", "headless", "headed", "headed"]
+    assert.deepStrictEqual(modesUnderDefaults("blocked", withHeaded), twoInEach)
+    assert.deepStrictEqual(modesUnderDefaults("captcha", withHeaded), twoInEach)
+    assert.deepStrictEqual(
+      modesUnderDefaults("challenge", withHeaded),
+      ["http", "headless", "headed", "headed", "headed", "headed"]
+    )
+    // Where its Site does not start it in http, a page in auto starts in headless.
+    assert.deepStrictEqual(
+      modesUnderDefaults("blocked", ["headless", "headed"]),
+      ["headless", "headless", "headed", "headed", "headed", "headed"]
+    )
+    assert.deepStrictEqual(
+      modesUnderDefaults("challenge", ["headless", "headed"]),
+      ["headless", "headed", "headed", "headed", "headed", "headed"]
+    )
+    // Where auto escalates no further than headless, a new Session follows another there.
+    assert.deepStrictEqual(
+      modesUnderDefaults("blocked", ["http", "headless"]),
+      ["http", "http", "headless", "headless", "headless", "headless"]
+    )
+  })
+
+  it("takes new exits after an error page or a timeout up to the default limit, and ends an empty page well short of it", () => {
+    assert.deepStrictEqual(
+      modesUnderDefaults("error", ["http", "headless", "headed"]),
+      ["http", "http", "headless", "headless", "headless", "headless"]
+    )
+    assert.deepStrictEqual(modesUnderDefaults("timeout", ["headless", "headed"]), Array(6).fill("headless"))
+    assert.deepStrictEqual(modesUnderDefaults("empty", ["http", "headless", "headed"]), [
+      "http",
+      "headless",
+      "headless"
+    ])
   })
 })

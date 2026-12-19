@@ -344,7 +344,7 @@ class RetryRules(_Request):
     """What to do when an attempt's Verdict is not ``ok``: for each Verdict, the steps to take, in order."""
 
     max_attempts: int | None = None
-    """The most attempts a Fetch makes, the first included, up to 10: 4 by default."""
+    """The most attempts a Fetch makes, the first included, up to 10: 6 by default."""
     wait_ms: int | None = None
     """How long a ``wait`` lasts when a step after it can still run, and a wait on an empty page at most, in
     milliseconds: 15,000 by default. A wait on a CAPTCHA drawn over the page lasts ``drawn_captcha_wait_ms`` instead, or

@@ -115,10 +115,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         ]
         assert.deepStrictEqual(outcomes, ["ok", "Blocked", "NavigationFailed", "InvalidRequest"])
         const playbook = yield* playbooks.show(local)
-        // Each of the refusal's four attempts, in a new Session each, is one
-        // of its own; a page that could not be loaded takes no new exit, as
-        // Sessions go Direct.
-        assert.deepStrictEqual(playbook.modes, { http: { attempts: 6, succeeded: 1, successRate: 1 / 6 } })
+        // Each of the refusal's six attempts, the default limit, in a new
+        // Session each, is one of its own; a page that could not be loaded
+        // takes no new exit, as Sessions go Direct.
+        assert.deepStrictEqual(playbook.modes, { http: { attempts: 8, succeeded: 1, successRate: 1 / 8 } })
       }))
 
     it.effect("counts a page in http that shows almost nothing as no success there, though its Verdict is ok, and in headless by its Verdict", () =>
@@ -875,6 +875,26 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             ],
             ["headed", 3, [403, 403, 200], "image/png"]
           )
+        })
+    )
+
+    it.effect.skipIf(!headedOutOfSight)(
+      "escalates a page refused from http to headed at its fifth attempt, within the default rules' six",
+      () =>
+        Effect.gen(function*() {
+          // A Site pinned to http starts there, and escalates through headless to headed.
+          const { fetcher, launched } = yield* headedEngine({ pinnedModes: { "127.0.0.1": "http" } })
+          const refusing = yield* refusingFirst(undefined, undefined, 4)
+          // The default rules, but for a short wait on each refusal in a browser, which replaces itself with nothing.
+          const { meta } = yield* fetcher.fetch(
+            yield* request({ url: `${refusing.origin}/`, timeoutMs: 30_000 * timeScale, retryRules: { waitMs: 500 } })
+          )
+          // Two Sessions in http, two in headless, then one in headed, which four attempts never reached.
+          assert.deepStrictEqual(
+            [meta.mode, meta.verdict, meta.attempts, refusing.statuses],
+            ["headed", "ok", 5, [403, 403, 403, 403, 200]]
+          )
+          assert.deepStrictEqual(yield* launched, bothBrowsers)
         })
     )
   })

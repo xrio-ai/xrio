@@ -6,7 +6,7 @@ import { errorRuleByDefault, FetchRequest, HttpUrl, RetryRules } from "../src/in
 const decode = Schema.decodeUnknownEffect(FetchRequest)
 
 const defaults: Readonly<Record<string, unknown>> = {
-  maxAttempts: 4,
+  maxAttempts: 6,
   waitMs: 15_000,
   challenge: ["wait", "escalate", "new-session"],
   blocked: ["wait", "new-session", "escalate", "switch-source"],

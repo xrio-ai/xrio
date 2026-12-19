@@ -895,12 +895,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const rates = { perGigabyte: 8, perBrowserHour: 0.09 }
           const { fetcher, httpsSite, proxy } = yield* throughProxy([], undefined, rates)
-          // Each refusal takes a new exit, up to the four attempts the rules allow by default.
+          // Each refusal takes a new exit, up to the four attempts the request allows.
           const error = yield* Effect.flip(fetcher.fetch(
             yield* request({
               url: `${httpsSite.origin}/refused`,
               mode: "headless",
-              retryRules: { blocked: ["new-exit"] }
+              retryRules: { maxAttempts: 4, blocked: ["new-exit"] }
             })
           ))
           const blocked = error._tag === "Blocked" ? error : undefined

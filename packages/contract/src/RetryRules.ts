@@ -58,7 +58,12 @@ const rule = <S extends typeof RetryAction | typeof ActionWithoutWait>(
   )
 }
 
-const maxAttemptsByDefault = 4
+// The request's time bounds every attempt, so a higher limit only lets a page
+// a site keeps refusing take more Sessions while its time lasts. On a site
+// that refused most Sessions, refused Fetches ran out of 4 attempts 36 to 49
+// seconds into 60, while later Sessions there got the page about 4 times in
+// 10.
+const maxAttemptsByDefault = 6
 // Checks in the browser that pass were seen to replace themselves within
 // about 2 to 15 seconds of the check, in Chrome as in a Session, so a check
 // that has not passed by then is better left for a new Session.
@@ -104,12 +109,15 @@ export const errorRuleByDefault: ReadonlyArray<RetryAction> = ["new-exit", "esca
  * `auto`, a page refused in `http` under the default `blocked` rule takes
  * one new Session in `http`, then escalates to `headless`. A page that
  * stays `blocked` there takes one new Session again before it escalates to
- * `headed`, which takes a fifth attempt, so the default `maxAttempts` of 4
- * ends it in `headless`; a page that starts in `headless`, or one whose
- * rule there escalates sooner, as `challenge`'s does, reaches `headed`
- * within four. Where `escalate` cannot run, as in `headed`, each new
- * attempt starts each rule from its beginning. When nothing is left to
- * take, the Fetch ends with the last attempt's outcome: a block is the
+ * `headed` at its fifth attempt, and the default `maxAttempts` of 6 leaves
+ * it one more there, in a new Session. A page that starts in `headless`, as
+ * one in `auto` does unless its Site starts it in `http`, reaches `headed`
+ * at its third attempt, and one whose rule escalates sooner, as
+ * `challenge`'s does, at its second, or at its third from `http`. Where
+ * `escalate` cannot run, as in `headed`, or in `headless` where `auto`
+ * stops there, each new attempt starts each rule from its beginning. When
+ * nothing is left to take, the Fetch ends with the last attempt's outcome: a
+ * block is the
  * error `Blocked`, which counts the attempts made; an `empty` page, and a
  * page that loaded and says only that it failed, are a result, whose Verdict
  * is `empty` or `error`; and a page that could not be loaded is the error

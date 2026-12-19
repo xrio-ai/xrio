@@ -483,12 +483,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           const engine = yield* Layer.build(
             engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace`, directExitIpMaxAgeMs: 0 })
           )
-          // Time for all four attempts, each in a Session prepared anew, and the check given up on.
+          // Time for all four attempts the request allows, each in a Session prepared anew, and the check given up on.
           const timeoutMs = 10_000 * timeScale
           const started = yield* Clock.currentTimeMillis
           const error = yield* Effect.flip(
             Context.get(engine, Fetcher.Fetcher).fetch(
-              yield* request({ url: refusal, timeoutMs, retryRules: { blocked: ["new-session"] } })
+              yield* request({ url: refusal, timeoutMs, retryRules: { maxAttempts: 4, blocked: ["new-session"] } })
             )
           )
           // Every attempt the request allows, each refused: the check given up on held none of them.
