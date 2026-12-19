@@ -183,13 +183,13 @@ export interface ReadsWithoutBrowser {
   readonly readEnd: (html: string) => number | undefined
   /**
    * The page's URL for `query` from a client that asks in US English. For an
-   * engine that reads the client's language and country from the URL, it
-   * carries the exit's, `exit`, written as the engine's own settings write
-   * them, but where the Search names its own, which the URL gives as it
-   * gives any Search's; and it is `undefined` while no Session has shown the
-   * exit, so that no page is asked for in a language and a country guessed.
-   * An engine that reads them from the Exit IP, as its browser's page does,
-   * needs none.
+   * engine that reads the client's country from the URL, it carries the
+   * exit's, from `exit`, written as the engine's own setting writes it, but
+   * where the Search names its own, and a language only where the Search
+   * names one, both of which the URL gives as it gives any Search's; and it
+   * is `undefined` while no Session has shown the exit, so that no page is
+   * asked for in a country guessed. An engine that reads the country from
+   * the Exit IP, as its browser's page does, needs none.
    */
   readonly pageUrl: (query: PageQuery, exit: ExitSettings | undefined) => URL | undefined
 }

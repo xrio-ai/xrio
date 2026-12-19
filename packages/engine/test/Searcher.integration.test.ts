@@ -1651,7 +1651,8 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               assert.deepStrictEqual(answer.meta.pages.map((each) => each.mode), ["http"])
               assert.strictEqual(answer.meta.cost.browserMs, 0)
               const sent = new URLSearchParams(backend.asked[0]?.path.split("?")[1])
-              assert.deepStrictEqual([sent.get("setlang"), sent.get("cc")], [exit?.languages[0]?.split("-")[0], "DE"])
+              // The exit's country, and no language the Search did not name.
+              assert.deepStrictEqual([sent.get("setlang"), sent.get("cc")], [null, "DE"])
               // The Fetch's Session alone.
               assert.strictEqual(made.length, 1)
             }).pipe(Effect.provideService(Tracer.Tracer, tracer))

@@ -110,16 +110,15 @@ const SearchQuery = Schema.String.check(
  * as a page in the kept Session does, its interval counted from the moment
  * the request is sent, and reads the page only up to the end of its results
  * list. Its handshake and its HTTP/2 settings are Node's, not a browser's,
- * which a site can tell. The page's URL carries the exit's language and
- * country as the backend's own settings write them, where the Search names
- * none of its own: those that the last Session showed, within five minutes
- * and since the last page that went unanswered on the network, learned from
- * the Sessions that serve pages, with none of the client's own. A Session
- * with a Persona's device, as on Linux, shows its exit's country's
- * languages; one that presents the machine, as on macOS and Windows, the
- * browser's own. Through a proxy, that Session is the last one that asked
- * for no country. Until a Session has shown them, the page is asked for in a
- * Session. A page it reads that the site refuses, that cannot be read, that
+ * which a site can tell. The page's URL carries the exit's country as the
+ * backend's own setting writes it, where the Search names none of its own,
+ * and a language only where the Search names one, so that a Search that
+ * names none gets the page of the exit's country in US English: the country
+ * that the last Session showed, within five minutes and since the last page
+ * that went unanswered on the network, learned from the Sessions that serve
+ * pages, with none of the client's own. Through a proxy, that Session is
+ * the last one that asked for no country. Until a Session has shown it, the
+ * page is asked for in a Session. A page it reads that the site refuses, that cannot be read, that
  * says the search found nothing or that does not answer the query asked is
  * asked for in a Session, as above, in the same Search; one that holds
  * fewer results than the Search wants is
