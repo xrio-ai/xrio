@@ -51,6 +51,12 @@ export interface PageAsk {
    * proxy keeps that sticky session, and holds none open between pages.
    */
   readonly route: Route
+  /**
+   * Told once the request has its turn and its connection, as it is sent,
+   * before any answer, so that a caller can tell it from one still waiting
+   * for its turn.
+   */
+  readonly onSent?: () => void
 }
 
 /** A page the client read: its HTML up to where its reading stopped, and what it took. */
@@ -409,10 +415,11 @@ export const make = Effect.fn("PageClient.make")(function*(options: PageClientOp
     url: URL,
     turn: Turn,
     connection: Connection,
-    { readEnd }: PageAsk,
+    { onSent, readEnd }: PageAsk,
     sent: Sent
   ) {
     sent.dispatched = true
+    onSent?.()
     // Spans of their own, with no attribute, so that a trace shows when the
     // response's headers came and when the read end did.
     const response = yield* responseOf(connection, url).pipe(
