@@ -29,8 +29,7 @@ import {
   Schedule,
   Schema,
   Scope,
-  Stream,
-  Tracer
+  Stream
 } from "effect"
 import { CountryCode } from "xrio-contract"
 import { personaLibraryFolder } from "../src/Files.ts"
@@ -38,7 +37,6 @@ import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
 import * as Relay from "../src/Relay.ts"
-import { exitLanguages } from "../src/SessionLanguages.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import { browserDirectory, browsersToCompare, browserWith, headedOutOfSight, isXrioBrowser } from "./Browsers.ts"
@@ -73,11 +71,6 @@ const maxWait = "10 seconds"
 const timezonePage = `<!DOCTYPE html><p id="timezone"></p><script>
 document.getElementById("timezone").textContent =
   Intl.DateTimeFormat().resolvedOptions().timeZone + " " + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()
-</script>`
-
-// The languages a page's scripts see.
-const languagesPage = `<!DOCTYPE html><p id="languages"></p><script>
-document.getElementById("languages").textContent = navigator.languages.join(",")
 </script>`
 
 // The processors and memory a page's scripts see.
@@ -210,7 +203,6 @@ addEventListener("load", () => setTimeout(() => { const end = Date.now() + 4000;
   },
   "/trace-with-cookie": { status: 200, body: "ip=93.184.216.34\n", headers: { "set-cookie": "seen=1; Max-Age=3600" } },
   "/timezone": { status: 200, body: timezonePage, type: "text/html" },
-  "/languages": { status: 200, body: languagesPage, type: "text/html" },
   "/hardware": { status: 200, body: hardwarePage, type: "text/html" },
   "/renderer": { status: 200, body: rendererPage, type: "text/html" },
   "/scopes": { status: 200, body: scopesPage, type: "text/html" },
@@ -1097,40 +1089,24 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
   )
 
   it.effect.skipIf(machineBrowser === undefined)(
-    "keeps what a Session that presents the machine showed of its exit: the browser's own languages, read once",
+    "keeps what a Session that presents the machine showed of its exit: its country, learned again by a later Session",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
-        const reads: Array<string> = []
-        const tracer = Tracer.make({
-          span(options) {
-            if (options.name === "SessionPool.browserLanguages") reads.push(options.name)
-            return Tracer.nativeTracer.span(options)
-          }
-        })
-        yield* Effect.gen(function*() {
-          const pool = yield* makePool({ echoEndpoint: `${origin}/trace` }, machineBrowser)
-          // Xrio Browser on Linux, where the run names no reference browser, presents a Persona's device.
-          if (pool.presentsPersonas) return
-          assert.isUndefined(yield* pool.lastExit)
-          const session = yield* pool.fresh()
-          const page = yield* session.openPage
-          yield* Page.navigate(page, `${origin}/languages`, { maxWait })
-          const shown = /<p id="languages">([^<]*)<\/p>/.exec(yield* Page.content(page))?.[1]
-          const exit = yield* pool.lastExit
-          assert.isDefined(shown)
-          assert.strictEqual(exit?.languages.join(","), shown)
-          assert.strictEqual(exit?.country, "DE")
-          // A later Session learns its exit again, and the browser's languages no more.
-          yield* pool.fresh()
-          assert.isAbove((yield* pool.lastExit)?.at ?? 0, exit?.at ?? 0)
-          assert.strictEqual(reads.length, 1)
-        }).pipe(Effect.provideService(Tracer.Tracer, tracer))
+        const pool = yield* makePool({ echoEndpoint: `${origin}/trace` }, machineBrowser)
+        // Xrio Browser on Linux, where the run names no reference browser, presents a Persona's device.
+        if (pool.presentsPersonas) return
+        assert.isUndefined(yield* pool.lastExit)
+        yield* pool.fresh()
+        const exit = yield* pool.lastExit
+        assert.strictEqual(exit?.country, "DE")
+        yield* pool.fresh()
+        assert.isAbove((yield* pool.lastExit)?.at ?? 0, exit?.at ?? 0)
       })
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "keeps what a Session with a Persona's device showed of its exit: its exit's country's languages",
+    "keeps what a Session with a Persona's device showed of its exit: its country",
     () =>
       Effect.gen(function*() {
         const { origin } = yield* site
@@ -1139,10 +1115,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         const session = yield* pool.fresh()
         assert.isDefined(session.personaId)
         const seen = yield* pool.lastExit
-        assert.deepStrictEqual(seen && { languages: seen.languages, country: seen.country }, {
-          languages: exitLanguages(countryCode("DE")),
-          country: countryCode("DE")
-        })
+        assert.strictEqual(seen?.country, countryCode("DE"))
       })
   )
 

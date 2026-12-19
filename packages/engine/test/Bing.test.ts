@@ -420,7 +420,7 @@ describe("The Bing backend's page read without a browser", () => {
   })
 
   it("writes the exit's country in the page's URL as the engine's setting, and no language the Search does not name", () => {
-    const france = { languages: ["fr-FR", "fr", "en-US", "en"], country: Schema.decodeSync(CountryCode)("FR") }
+    const france = { country: Schema.decodeSync(CountryCode)("FR") }
     // As a browser's request carries none: with the exit's language, the engine sent this client a smaller page.
     assert.deepStrictEqual(settings(withoutBrowser.pageUrl({ query: "night trains", page: 0 }, france)), [
       null,
@@ -454,7 +454,7 @@ describe("The Bing backend's page read without a browser", () => {
     // An exit in no known country gives no setting at all: the page a browser's request asks for.
     assert.deepStrictEqual(
       settings(
-        withoutBrowser.pageUrl({ query: "night trains", page: 0 }, { languages: ["en-US", "en"], country: undefined })
+        withoutBrowser.pageUrl({ query: "night trains", page: 0 }, { country: undefined })
       ),
       [null, null, null]
     )

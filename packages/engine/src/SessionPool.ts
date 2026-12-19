@@ -9,7 +9,6 @@ import {
   type CdpError,
   type Connection,
   Humanize,
-  IsolatedWorld,
   Page,
   Scopes,
   Targets,
@@ -341,9 +340,8 @@ export interface Session extends SessionUsage {
   readonly browserIsRetired: Effect.Effect<boolean>
 }
 
-/** What a Session presents of its exit (`SessionPool.lastExit`), by which Route, and when it was made. */
+/** What a Session showed of its exit (`SessionPool.lastExit`): its country, by which Route, and when it was made. */
 export interface SeenExit {
-  readonly languages: ReadonlyArray<string>
   readonly country: CountryCode | undefined
   /**
    * The Session's Route: Direct, or the Proxy Source with the Session's own
@@ -428,11 +426,8 @@ export class SessionPool extends Context.Service<SessionPool, {
   readonly direct: boolean
   /**
    * What the last Session asked for no country learned of its exit, when its
-   * check learned its Exit IP: the languages it presents, that country, and
-   * its Route. A Session made with a Persona's device presents its exit's
-   * country's languages (`exitLanguages`); one that presents the machine,
-   * the browser's own, which its check's BrowserContext reads
-   * (`browserLanguages`). None before such a Session. For a client of the
+   * check learned its Exit IP: that country, and its Route. None before such
+   * a Session. For a client of the
    * Engine's own that asks as a Session on the same exit would, so that it
    * learns the exit from the Sessions that serve pages, with none of its own,
    * and leaves where a request that names no country would.
@@ -519,10 +514,7 @@ export class SessionPool extends Context.Service<SessionPool, {
    * own: no BrowserContext for it, and no request to the IP echo endpoint.
    * A check that learned none is never reused. The Exit IP's age is read on
    * the monotonic clock and on the wall clock, which goes on while the
-   * machine sleeps, and counts from when the check learned it. A Session
-   * that presents the machine and reuses an Exit IP before any has read the
-   * browser's own languages, as `lastExit` needs, reads them in its own
-   * BrowserContext, before its first page.
+   * machine sleeps, and counts from when the check learned it.
    *
    * Through a Proxy Source, a Session whose check cannot reach the IP echo
    * endpoint at all takes another exit, with a warning, since its pages
@@ -972,31 +964,6 @@ const sessionSettings = Effect.fn("SessionPool.sessionSettings")(function*(
   return settings
 })
 
-const isLanguages = Schema.is(Schema.NonEmptyArray(Schema.String))
-
-/**
- * The languages a browser presents of its own, `navigator.languages`, read
- * in an isolated world of a blank page of `browserContext`'s, never in a
- * page's own world, within `maxWait`, the page's opening included: those a
- * Session that presents the machine shows, which the browser takes from the
- * machine's settings. None when they cannot be read by then.
- */
-const browserLanguages = Effect.fn("SessionPool.browserLanguages")(
-  function*(browserContext: BrowserContext.BrowserContext, maxWait: Duration.Input) {
-    const page = yield* Page.open(browserContext)
-    const world = yield* IsolatedWorld.make(page, { closesWithPage: true })
-    const value = yield* world.evaluate("navigator.languages", { timeout: maxWait, maxBytes: 4096 })
-    return Option.isSome(value) && isLanguages(value.value) ? value.value : undefined
-  },
-  (effect, _browserContext, maxWait) =>
-    effect.pipe(
-      Effect.scoped,
-      Effect.timeoutOption(maxWait),
-      Effect.map(Option.getOrUndefined),
-      Effect.orElseSucceed(() => undefined)
-    )
-)
-
 /**
  * Builds the Session Pool, which replaces a browser that disconnects or stops
  * answering at once, and one past its other limits once its open Sessions
@@ -1218,11 +1185,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // The last check of any browser, as `lastBrowserCheck` gives it.
   let lastCheck: BrowserCheck | undefined
   let lastExit: SeenExit | undefined
-  // The languages the browser presents of its own (`browserLanguages`), kept
-  // from the first Direct Session that presents the machine to read them
-  // within its check's time: they are the machine's for as long as the
-  // Engine runs. Sessions that run before any has kept them each read them.
-  let ownLanguages: ReadonlyArray<string> | undefined
   // The Exit IP the last Direct check learned, and when it learned it, which
   // Direct Sessions reuse while it is younger than `directExitIpMaxAgeMs`
   // (`fresh`). Kept by this pool alone, so that no other Engine reads it.
@@ -1596,10 +1558,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // No check is made that opening its route left no time for: its
         // BrowserContext could not be made and closed in no time.
         const timely = left > 0
-        // A Session that presents the machine reads the languages the browser
-        // presents beside the check, in its BrowserContext, until one has:
-        // what the pool keeps of its exit (`lastExit`).
-        const readsLanguages = drawn === undefined && ownLanguages === undefined
         // A Direct Session leaves from the machine's one exit, which an
         // earlier Direct check may have learned recently enough to reuse.
         const reused = direct ? yield* reusableDirectExit : undefined
@@ -1607,37 +1565,20 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           ? Effect.succeed<Checked>({ exitIp: reused.exitIp, failure: undefined })
           : timely
           ? Effect.scoped(Effect.gen(function*() {
-            const answer = yield* Effect.gen(function*() {
-              const context = yield* BrowserContext.make(connection, {
-                proxyServer: relayPort.proxyServer,
-                ...(checkSettings === undefined ? {} : { session: checkSettings })
-              })
-              const languages = readsLanguages
-                ? yield* Effect.forkScoped(browserLanguages(context, maxWait))
-                : undefined
-              const exitIp = yield* ExitIp.check(context, { endpoint, maxWait })
-              // Kept for reuse as soon as it is learned, never a failure,
-              // and aged from now on both clocks: a Direct Session made
-              // while this one waits for the browser's languages reuses it.
-              if (direct) directExit = { exitIp, at: yield* readings }
-              return { exitIp, languages }
-            }).pipe(
-              // The check's time covers the whole check, its BrowserContext
-              // and page opened and its answer read, not the navigation alone.
-              Effect.timeoutOption(maxWait)
-            )
-            // The languages get what is left of the check's time, so that a
-            // slow read never costs the Session the Exit IP its check learned;
-            // one not read by then is read by a later Session.
-            if (Option.isSome(answer) && answer.value.languages !== undefined) {
-              const read = yield* Fiber.join(answer.value.languages).pipe(
-                Effect.timeoutOption(Duration.millis(Math.max(0, yield* timeLeftForChecks)))
-              )
-              ownLanguages ??= Option.getOrUndefined(read)
-            }
-            return Option.map(answer, ({ exitIp }) => exitIp)
+            const context = yield* BrowserContext.make(connection, {
+              proxyServer: relayPort.proxyServer,
+              ...(checkSettings === undefined ? {} : { session: checkSettings })
+            })
+            const exitIp = yield* ExitIp.check(context, { endpoint, maxWait })
+            // Kept for reuse as soon as it is learned, never a failure, and
+            // aged from now on both clocks.
+            if (direct) directExit = { exitIp, at: yield* readings }
+            return exitIp
           })).pipe(
             Effect.provideService(Content.Content, content),
+            // The check's time covers the whole check, its BrowserContext and
+            // page opened and its answer read, not the navigation alone.
+            Effect.timeoutOption(maxWait),
             Effect.map((answer): Checked =>
               Option.isSome(answer)
                 ? { exitIp: answer.value, failure: undefined }
@@ -1674,10 +1615,6 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         // The location database's country, or else the echo endpoint's.
         const exitCountry = location.country ?? checked.exitIp?.country
         const reusedUntil = reused?.until
-        // A Session that reused an Exit IP made no check, so the browser's
-        // languages, when none has read them yet, are read in its own
-        // BrowserContext, which presents the machine as the check's would.
-        const languagesUnread = reused !== undefined && readsLanguages
         return {
           id,
           scope,
@@ -1688,8 +1625,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           location,
           unplaced,
           exitCountry,
-          reusedUntil,
-          languagesUnread
+          reusedUntil
         }
       })
 
@@ -1755,8 +1691,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         location,
         unplaced,
         exitCountry,
-        reusedUntil,
-        languagesUnread
+        reusedUntil
       } = route
       const { proxyServer } = relayPort
       const warn = warnOf(id)
@@ -1779,24 +1714,13 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
           carriesUdp ? { ...settings, proxyCarriesUdp: true } : settings,
           warn
         )
-      // Before its targets are followed, so that the page they are read in
-      // is none of the Session's own; within what is left of the check's time.
-      if (languagesUnread) {
-        // Read before `ownLanguages` is, so that a read that ends with none
-        // never undoes one another Session kept while this one read.
-        const read = yield* browserLanguages(browserContext, Duration.millis(Math.max(0, yield* timeLeftForChecks)))
-        ownLanguages ??= read
-      }
       // What the Session shows of its exit, kept for a client that asks as
-      // it would (`lastExit`): with a device, its exit's country's languages;
-      // presenting the machine, the browser's own. Only of a Session asked
-      // for no country, whose exit is where such a client's request, which
-      // names none, would leave from in a Session of its own.
-      const shownLanguages = drawn === undefined ? ownLanguages : exitLanguages(exitCountry)
-      if (exitIp !== undefined && shownLanguages !== undefined && requested === undefined) {
+      // it would (`lastExit`). Only of a Session asked for no country, whose
+      // exit is where such a client's request, which names none, would leave
+      // from in a Session of its own.
+      if (exitIp !== undefined && requested === undefined) {
         const { now, wallNow } = yield* readings
         lastExit = {
-          languages: shownLanguages,
           country: exitCountry,
           route: sessionRoute,
           at: now,

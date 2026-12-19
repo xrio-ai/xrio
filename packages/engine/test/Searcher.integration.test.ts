@@ -30,7 +30,6 @@ import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import { bing } from "../src/search/Bing.ts"
 import { duckDuckGo } from "../src/search/DuckDuckGo.ts"
 import * as Searcher from "../src/Searcher.ts"
-import { exitLanguages } from "../src/SessionLanguages.ts"
 import { SessionPool } from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
 import * as Telemetry from "../src/Telemetry.ts"
@@ -44,7 +43,6 @@ import { exportedAt, isolated, makeCollector } from "./Collector.ts"
 import { duckDuckGoPage, resultHtml } from "./DuckDuckGoPages.ts"
 import { engineLayer, executablePath, retryMessage } from "./Fetchers.ts"
 import { closestOf } from "./PolitenessStarts.ts"
-import { headerOf } from "./RequestIdentity.ts"
 import { makeFakeProxy, makeHttp2Site, makeStalledSite, makeTextSite, makeTlsTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -1564,7 +1562,7 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
     // present the machine, as every Session on macOS and Windows does.
     for (const browser of browsersToCompare) {
       it.effect(
-        `learns the exit from a Session a Fetch made, the languages it presents, makes no Session of its own for it, and reads a Search's first page without a browser in them${
+        `learns the exit's country from a Session a Fetch made, makes no Session of its own for it, and reads a Search's first page without a browser with that country and no language${
           browser === executablePath ? "" : ", with the reference browser"
         }`,
         () =>
@@ -1598,16 +1596,6 @@ describe.skipIf(executablePath === undefined)("Searcher with a browser", () => {
               assert.strictEqual(made.length, 0)
               yield* Context.get(engine, Fetcher).fetch(Schema.decodeSync(FetchRequest)({ url: `${site.origin}/page` }))
               const exit = yield* direct.exit
-              // With a Persona's device, its exit's country's; presenting the machine, as on macOS and Windows,
-              // the browser's own, which its page asked in.
-              const asked = site.received.find((request) => request.line.startsWith("GET /page "))
-              const firstAsked = asked === undefined ? undefined : headerOf(asked, "accept-language").split(/[,;]/)[0]
-              assert.isDefined(firstAsked)
-              if (pool.presentsPersonas) {
-                assert.deepStrictEqual(exit?.languages, exitLanguages(Schema.decodeSync(CountryCode)("DE")))
-              } else {
-                assert.strictEqual(exit?.languages[0], firstAsked)
-              }
               assert.strictEqual(exit?.country, "DE")
               // A Search then reads its first page without a browser, in what the Session showed: the Engine's own
               // client, asking a site on this machine in place of the backend's.

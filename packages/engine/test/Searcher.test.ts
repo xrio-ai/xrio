@@ -48,7 +48,6 @@ import * as Politeness from "../src/Politeness.ts"
 import * as Relay from "../src/Relay.ts"
 import { backends, backendsByDefault } from "../src/search/Backends.ts"
 import * as Searcher from "../src/Searcher.ts"
-import { exitLanguages } from "../src/SessionLanguages.ts"
 import type { SeenExit } from "../src/SessionPool.ts"
 import type { Session } from "../src/SessionPool.ts"
 import * as Site from "../src/Site.ts"
@@ -3262,7 +3261,7 @@ const exitIn = (country: CountryCode | undefined, route: Relay.Route = { _tag: "
   Clock.clockWith((clock) =>
     Effect.sync(() => {
       const { now, wallNow } = Monotonic.bothOf(clock)
-      return { languages: exitLanguages(country), country, route, at: now, wallAt: wallNow }
+      return { country, route, at: now, wallAt: wallNow }
     })
   )
 
@@ -3694,24 +3693,21 @@ describe("A Search's first page read without a browser", () => {
         assert.strictEqual(requests.length, 4)
       })))
 
-    it.effect("counts Searches whose pages' URLs carry the same language and country as one market, whatever languages the exit shows", () =>
+    it.effect("counts a Search that names English apart from one that names no language, since only its URL carries it", () =>
       Effect.scoped(Effect.gen(function*() {
-        let shown = yield* exitIn(france)
+        const shown = yield* exitIn(Schema.decodeSync(CountryCode)("US"))
         let gardens = true
         const { requests, searcher, site } = yield* searcherTopicOn(() => gardens, () => shown)
+        const english = search({ language: Schema.decodeSync(SearchLanguage)("en") })
+        // One rejected in each: two markets, so neither is held.
         yield* searcher.search(search())
-        // An exit in the same country whose Session shows English, as a browser that presents the machine can: the
-        // page's URL carries the country alone, as before, so one market, and two rejections hold it.
-        shown = { ...(yield* exitIn(france)), languages: ["en-US", "en"] }
-        yield* searcher.search(search())
+        yield* searcher.search(english)
         assert.strictEqual(site.asked.length, 2)
         gardens = false
         yield* searcher.search(search())
-        assert.strictEqual(site.asked.length, 2)
-        // `en` the Search names is a language in the URL, another market, still read without a browser.
-        yield* searcher.search(search({ language: Schema.decodeSync(SearchLanguage)("en") }))
-        assert.strictEqual(site.asked.length, 3)
-        assert.strictEqual(requests.length, 3)
+        yield* searcher.search(english)
+        assert.strictEqual(site.asked.length, 4)
+        assert.strictEqual(requests.length, 2)
       })))
 
     it.effect("counts no page that comes back while its market is held toward the next hold", () =>
@@ -3994,7 +3990,7 @@ const searcherOnBoth = (direct: Searcher.DirectPages) =>
 
 /** The host `backend`'s first page is asked for at without a browser, from an exit in no known country. */
 const clientHostOf = (backend: SearchBackendName) =>
-  backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, { languages: ["en"], country: undefined })
+  backends[backend].readsWithoutBrowser?.pageUrl({ query: "", page: 0 }, { country: undefined })
     ?.hostname
 
 describe("DuckDuckGo's first page read without a browser", () => {

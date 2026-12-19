@@ -355,7 +355,7 @@ describe("The DuckDuckGo backend's page without scripts", () => {
     assert.strictEqual(url.search, duckDuckGo.pageUrl(query).search)
     assert.deepStrictEqual(askedFor(url), ["uk-en", "en_GB"])
     // The region comes from the URL or the Exit IP, as on the browser's page, so the exit's settings change nothing.
-    const exit = { languages: ["fr-FR", "fr"], country: Schema.decodeSync(CountryCode)("FR") }
+    const exit = { country: Schema.decodeSync(CountryCode)("FR") }
     assert.strictEqual(form.pageUrl(query, exit)?.href, url.href)
   })
 

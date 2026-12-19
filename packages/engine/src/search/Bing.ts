@@ -17,8 +17,10 @@ const searchUrl = "https://www.bing.com/search"
  * before the page, from 1. A country is sent as `cc` and a language as
  * `setlang`, and with both, the market they make (`mkt`), of the language's
  * primary subtag and the country. `cc` and `setlang` sent together changed
- * both the page's language and its results; neither was measured alone.
- * Which of the three the engine reads first was not measured either: it
+ * both the page's language and its results. Each alone was measured from one
+ * exit, by a client that asks in US English: with `setlang` alone the engine
+ * sent its smaller page, and with `cc` alone its full page (`exitPageUrl`).
+ * Which of the three the engine reads first was not measured: it
  * matters at least where the language names a region other than the
  * country, as `pt-BR` with `PT`, since `setlang` then names another region
  * than `cc` and `mkt` do.

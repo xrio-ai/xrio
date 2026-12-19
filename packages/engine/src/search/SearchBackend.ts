@@ -194,12 +194,8 @@ export interface ReadsWithoutBrowser {
   readonly pageUrl: (query: PageQuery, exit: ExitSettings | undefined) => URL | undefined
 }
 
-/**
- * What a Session on the Engine's exit presents: its languages, the first
- * the one it prefers, and the exit's country, when it is known.
- */
+/** What a Session on the Engine's exit showed of it: the exit's country, when it is known. */
 export interface ExitSettings {
-  readonly languages: ReadonlyArray<string>
   readonly country: CountryCode | undefined
 }
 

@@ -110,12 +110,13 @@ const SearchQuery = Schema.String.check(
  * as a page in the kept Session does, its interval counted from the moment
  * the request is sent, and reads the page only up to the end of its results
  * list. Its handshake and its HTTP/2 settings are Node's, not a browser's,
- * which a site can tell. The page's URL carries the exit's country as the
- * backend's own setting writes it, where the Search names none of its own,
- * and a language only where the Search names one, so that a Search that
- * names none gets the page of the exit's country in US English: the country
- * that the last Session showed, within five minutes and since the last page
- * that went unanswered on the network, learned from the Sessions that serve
+ * which a site can tell. The page's URL carries the exit's country, when
+ * it is known, as the backend's own setting writes it, where the Search
+ * names none of its own, and a language only where the Search names one, as
+ * a browser's request for the page does; the site then chooses the page's
+ * language, for a client that asks in US English. That exit is the one the
+ * last Session showed, within five minutes and since the last page that
+ * went unanswered on the network, learned from the Sessions that serve
  * pages, with none of the client's own. Through a proxy, that Session is
  * the last one that asked for no country. Until a Session has shown it, the
  * page is asked for in a Session. A page it reads that the site refuses, that cannot be read, that
