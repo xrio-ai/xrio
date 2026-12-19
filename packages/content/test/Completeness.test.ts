@@ -129,8 +129,11 @@ describe("Content.checkCompleteness", () => {
 
   it.effect("does not take the left-out text's own heading for the title's words", () =>
     Effect.gen(function*() {
-      const html = pageOf("Other text", `${article("Notes", 30)}<aside>${paragraphs(9, 100)}</aside>`)
-      assert.strictEqual(yield* verdictOf(html), "titleMissing")
+      const html = pageOf("Other text", `${article("Notes", 30)}<aside class="related">${paragraphs(9, 100)}</aside>`)
+      const { completeness, rendered } = yield* read(html)
+      assert.deepStrictEqual(completeness, { _tag: "Incomplete", reason: "titleMissing" })
+      // The page's prose holds neither word: only the heading the left-out text would go under does.
+      assert.notMatch(rendered.markdown, /other|text/i)
     }))
 
   it.effect("finds a page under the bar too short, the title put on top not counted", () =>
@@ -264,13 +267,11 @@ describe("Content.checkCompleteness", () => {
 
   it.effect("gives a declared continuation before placeholders, whichever listing comes first", () =>
     Effect.gen(function*() {
-      const skeletons = `<article class="post skeleton"></article>`.repeat(2)
-      const html = pageOf(
-        "Harbor board",
-        `${feed(5, { after: skeletons })}<section>${[5, 6, 7, 8].map(post).join("")}` +
-          `<feed-more src="/board/more"></feed-more></section>`
-      )
-      assert.strictEqual(yield* verdictOf(html), "continuationDeclared")
+      const placeholders = feed(5, { after: `<article class="post skeleton"></article>`.repeat(2) })
+      const continued = `<section>${[5, 6, 7, 8].map(post).join("")}<feed-more src="/board/more"></feed-more></section>`
+      for (const body of [`${placeholders}${continued}`, `${continued}${placeholders}`]) {
+        assert.strictEqual(yield* verdictOf(pageOf("Harbor board", body)), "continuationDeclared")
+      }
     }))
 
   it.effect("reads nothing of the same elements before a listing, outside one or in a dialog", () =>
