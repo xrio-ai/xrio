@@ -11,8 +11,8 @@ We used Gemini's URL context tool and Claude's web fetch tool. For the ChatGPT r
 Each attempt was judged automatically on whether it returned the real page. A block page didn't count as a success.
 
 - **What was judged.** Xrio and Claude's web fetch tool return the text of the page they fetched, and we judged that text. Gemini's URL context tool and OpenAI's web search don't return the page itself. For those two, we asked the model to open the page and quote its title and about 15 short lines from it, and we judged those lines. An attempt counted only when the tool also reported that it had opened the page. Their results measure the tool's fetch and the model's quote together.
-- **Pages Claude declined.** Claude's web fetch tool declined 51 of its 156 attempts by its own policy. We counted those as not returning the real page. On the attempts it didn't decline, Claude returned the real page in 64 of 105, or 61.0%.
-- **Retries.** Each AI tool made one call per attempt, with no retries. Each Xrio attempt was one Fetch, which tries the page again by itself when a try is blocked or fails, up to four tries by default.
+- **Pages Claude declined.** In 51 of its 156 attempts, Claude declined to fetch the page: its web fetch tool reported the page as not allowed, or the model refused. We counted those as not returning the real page. On its other 105 attempts, Claude returned the real page in 64, or 61.0%.
+- **Retries.** The benchmark didn't retry an AI tool's attempt. Each Xrio attempt was one Fetch, which can try the page again by itself while its time lasts, up to four tries by default.
 
 | Tool    | Attempts that returned the real page |
 | ------- | -----------------------------------: |
