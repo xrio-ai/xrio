@@ -1637,7 +1637,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
           const { page, sent } = recording(opened)
           // On the site first, so that the page's renderer knows the request when it is sent.
           yield* Page.navigate(page, `${server.origin}/`, { maxWait })
-          const streamed = yield* Page.streamDocument(page)
+          const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
           yield* Page.navigate(page, `${server.origin}/redirect-to/${encodeURIComponent(path)}`, { maxWait })
           assert.deepStrictEqual(streamedOf(yield* streamed), [
             "Loaded",
@@ -1658,7 +1658,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const { page, sent } = recording(yield* openPage(), true)
-        const streamed = yield* Page.streamDocument(page)
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
         yield* Page.navigate(page, `${server.origin}/streamed-latin`, { maxWait })
         assert.deepStrictEqual(streamedOf(yield* streamed), [
           "Loaded",
@@ -1672,17 +1672,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reads the body of a small page whole, whichever way the browser gives it, from a new page and from another site",
+    "reads the body of a small page whole from a new page, and from another site at the load's end, the page having moved to another renderer",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
         // 127.0.0.1 and localhost are two sites, so the second navigation goes to another renderer.
         const otherSite = server.origin.replace("127.0.0.1", "localhost")
-        const page = yield* openPage()
+        const { page, sent } = recording(yield* openPage())
+        // Whether each body was read at the load's end.
+        const readAtEnd: Array<boolean> = []
         for (const url of [`${server.origin}/`, `${otherSite}/`]) {
-          const streamed = yield* Page.streamDocument(page)
+          sent.length = 0
+          const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
           yield* Page.navigate(page, url, { maxWait })
           const document = yield* streamed
+          readAtEnd.push(sent.includes("Network.getResponseBody"))
           assert.strictEqual(document._tag, "Loaded", url)
           if (document._tag !== "Loaded") continue
           const text = document.body._tag === "Served"
@@ -1694,6 +1698,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
             url
           )
         }
+        // The renderer the page moved to for the other site did not know the request when it was sent.
+        assert.isTrue(readAtEnd[1])
       }).pipe(Effect.scoped)
   )
 
@@ -1702,7 +1708,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
     () =>
       Effect.gen(function*() {
         const page = yield* openPage()
-        const streamed = yield* Page.streamDocument(page)
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
         const url = `http://127.0.0.1:${unusedPort}/`
         yield* Effect.flip(Page.navigate(page, url, { maxWait }))
         assert.deepStrictEqual(streamedOf(yield* streamed), ["Failed", url, "net::ERR_CONNECTION_REFUSED"])
@@ -1715,7 +1721,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
       Effect.gen(function*() {
         const server = yield* makeTestServer
         const page = yield* openPage()
-        const streamed = yield* Page.streamDocument(page)
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
         yield* Page.navigate(page, `${server.origin}/streamed-framed`, { maxWait })
         const document = yield* streamed
         assert.strictEqual(document._tag, "Loaded")
@@ -1740,7 +1746,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
           Effect.gen(function*() {
             const page = yield* openPage()
             const before = server.received.length
-            const streamed = streaming ? yield* Page.streamDocument(page) : undefined
+            const streamed = streaming ? yield* Page.streamDocument(page, { maxBodyBytes }) : undefined
             const navigation = yield* Page.navigate(page, `${server.origin}/held`, { maxWait })
             if (streamed !== undefined) assert.strictEqual((yield* streamed)._tag, "Loaded")
             return {

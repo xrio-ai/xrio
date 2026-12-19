@@ -4869,7 +4869,7 @@ describe("Page.streamDocument", () => {
   it.effect("sets the Network buffers back to none once its scope closes", () =>
     Effect.gen(function*() {
       const { page, sent } = yield* openStreamingPage({})
-      yield* Effect.scoped(Page.streamDocument(page, { maxBodyBytes }))
+      yield* Effect.scoped(Effect.asVoid(Page.streamDocument(page, { maxBodyBytes })))
       yield* drain
       assert.deepStrictEqual(
         sent.filter(({ method }) => method === "Network.enable").map(({ params }) => params),
