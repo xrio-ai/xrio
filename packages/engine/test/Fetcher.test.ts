@@ -3735,15 +3735,18 @@ describe("contentTurn", () => {
             yield* Deferred.await(browserCallEnds)
           }))))
           yield* Deferred.await(browserCalling)
-          const step = yield* Effect.forkChild(turn.step(
-            () => !abandoned,
-            Effect.scoped(Effect.andThen(
-              Effect.sync(() => {
-                stepBegan = true
-              }),
-              content.inspect(workerPage, { mode: "http" })
-            ))
-          ))
+          const step = yield* Effect.forkChild(
+            turn.step(
+              () => !abandoned,
+              Effect.scoped(Effect.andThen(
+                Effect.sync(() => {
+                  stepBegan = true
+                }),
+                content.inspect(workerPage, { mode: "http" })
+              ))
+            ),
+            { startImmediately: true }
+          )
           // The browser's read is returned, which abandons the complete read, while its step waits for its turn.
           abandoned = true
           yield* Deferred.succeed(browserCallEnds, undefined)
