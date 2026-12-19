@@ -3670,44 +3670,36 @@ const onOneWorker = <A, E>(
 
 describe("makeContentTurn", () => {
   it.live(
-    "stops the browser's read for a complete read accepted while the browser's Content call waits, before that call begins",
+    "serves a complete read once the browser's Content call under way has ended, and stops the browser's read outside it",
     () =>
       onOneWorker((logged) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
-          const turn = yield* makeContentTurn
+          const turn = yield* makeContentTurn()
           const checked = yield* Deferred.make<void>()
-          const browserAsks = yield* Deferred.make<void>()
-          let browserCallBegan = false
-          // The complete read's check, a Content call, then its acceptance, as the page is found still shown once
-          // the browser's read has asked for its next Content call.
-          const decision = turn.step(
-            () => true,
-            Effect.gen(function*() {
-              yield* Effect.scoped(content.inspect(workerPage, { mode: "http" }))
-              yield* Deferred.succeed(checked, undefined)
-              yield* Deferred.await(browserAsks)
-              yield* turn.serving
-              return "complete"
-            })
-          )
+          const browserCalling = yield* Deferred.make<void>()
+          let browserCallEnded = false
+          // The complete read's check, a Content call; then it is served, the page found still shown once the
+          // browser's read is in its next Content call.
+          const decision = Effect.gen(function*() {
+            yield* turn.step(() => true, Effect.scoped(content.inspect(workerPage, { mode: "http" })))
+            yield* Deferred.succeed(checked, undefined)
+            const whether = yield* turn.serve(() => true, Effect.as(Deferred.await(browserCalling), true))
+            return whether === "served" ? "complete" : undefined
+          })
+          // The browser's read, which goes on after its Content call, as a page still settling does.
           const browserRead = Effect.gen(function*() {
             yield* Deferred.await(checked)
-            yield* Deferred.succeed(browserAsks, undefined)
-            yield* turn.browser(Effect.scoped(Effect.andThen(
-              Effect.sync(() => {
-                browserCallBegan = true
-              }),
-              content.inspect(workerPage, { mode: "headless" })
-            )))
-            return "browser"
+            yield* turn.browser(Effect.scoped(Effect.gen(function*() {
+              yield* Deferred.succeed(browserCalling, undefined)
+              yield* content.inspect(workerPage, { mode: "headless" })
+              browserCallEnded = true
+            })))
+            return yield* Effect.never
           })
-          const first = yield* firstRead(browserRead, {
-            decided: Effect.map(Effect.orDie(decision), Option.getOrUndefined),
-            abandon: Effect.void
-          })
+          const first = yield* firstRead(browserRead, { decided: Effect.orDie(decision), abandon: Effect.void })
           assert.deepStrictEqual(first, { _tag: "Complete", read: "complete" })
-          assert.isFalse(browserCallBegan)
+          assert.isTrue(browserCallEnded)
           // The worker, never cut short, reads on.
           assert.notInclude(logged, workerEnded)
           yield* Effect.scoped(content.inspect(workerPage, { mode: "headless" }))
@@ -3716,13 +3708,32 @@ describe("makeContentTurn", () => {
     60_000
   )
 
+  it.live("asks whether the page still shows its document outside the turn, the browser's calls going on meanwhile", () =>
+    Effect.gen(function*() {
+      const turn = yield* makeContentTurn()
+      const pageShown = yield* Deferred.make<boolean>()
+      const serving = yield* Effect.forkChild(turn.serve(() => true, Deferred.await(pageShown)), {
+        startImmediately: true
+      })
+      const call = yield* turn.browser(Effect.succeed("read")).pipe(Effect.timeoutOption("1 second"))
+      assert.deepStrictEqual(call, Option.some("read"))
+      yield* Deferred.succeed(pageShown, true)
+      assert.strictEqual(yield* Fiber.join(serving), "served")
+      // Not served when the page has gone on, nor once the read is no longer wanted.
+      const other = yield* makeContentTurn()
+      assert.deepStrictEqual(
+        [yield* other.serve(() => true, Effect.succeed(false)), yield* other.serve(() => false, Effect.succeed(true))],
+        ["replaced", "abandoned"]
+      )
+    }))
+
   it.live(
     "takes no step of a complete read abandoned, as the browser's read is returned, while the step waits for its turn",
     () =>
       onOneWorker((logged) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
-          const turn = yield* makeContentTurn
+          const turn = yield* makeContentTurn()
           const browserCalling = yield* Deferred.make<void>()
           const browserCallEnds = yield* Deferred.make<void>()
           let abandoned = false

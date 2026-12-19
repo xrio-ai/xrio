@@ -21,6 +21,10 @@ import { timeScale } from "./TimeScale.ts"
 // of the page, from ending meanwhile.
 const heldMs = 10_000 * timeScale
 
+// How long the site holds the picture of the pages a complete read leaves to the browser, which keeps the browser's
+// read of each from ending before the read of its main document is decided.
+const brieflyHeldMs = 2_000 * timeScale
+
 // How long the site holds the page `/moves` goes on to, so that the page is still on its way there once the read of
 // the document it left has been decided.
 const movedMs = 3_000 * timeScale
@@ -32,7 +36,8 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * The local site: `/complete`, the article with a picture the site holds for
  * `heldMs`; `/shell`, a page whose script fills it with the article;
  * `/short`, a page of one paragraph, too short to be a complete read, which
- * its script then adds the article to; `/plain`, the article alone, which
+ * its script then adds the article to, both with a picture the site holds
+ * for `brieflyHeldMs`; `/plain`, the article alone, which
  * loads at once; `/moves`, the article, whose script replaces the page, as
  * it is read, with `/moved`, the article again, which the site holds for
  * `movedMs`; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
@@ -50,7 +55,8 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/shell") {
       answer(
         page(
-          `<div id="app"></div><script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`,
+          `<div id="app"></div><script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`
+            + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
       )
@@ -67,10 +73,14 @@ const completeSite = Effect.gen(function*() {
       answer(
         page(
           `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
-            + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`,
+            + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`
+            + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
       )
+    } else if (pathname === "/briefly-held.png") {
+      const timer = setTimeout(() => response.writeHead(404).end(), brieflyHeldMs)
+      response.on("close", () => clearTimeout(timer))
     } else if (pathname === "/held.png") {
       const timer = setTimeout(() => {
         pictureEnded = true

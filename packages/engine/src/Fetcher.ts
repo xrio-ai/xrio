@@ -2779,13 +2779,15 @@ interface CompleteReadWait<A> {
  *
  * The complete read takes each step of its Content work in the turn
  * (`step`), none once it is no longer `wanted` as its turn comes, so that a
- * browser read returned waits for at most the one step under way; and it is
- * accepted, to be returned, only in a step (`serving`), after which a
- * browser read's call in the turn (`browser`) never begins, to be stopped
- * where it waits: the browser's read is never in a Content call as the
- * complete read stops it.
+ * browser read returned waits for at most the one step under way. It is
+ * served, to be returned, only once the page is found still `shown`, which is
+ * asked outside the turn, so that the browser's reads never wait for the
+ * page's answer; and then only in its turn, while it is still wanted
+ * (`serve`): from then on, a browser read's call in the turn (`browser`)
+ * never begins, to be stopped where it waits, so the browser's read is never
+ * in a Content call as the complete read stops it.
  */
-export const makeContentTurn = Effect.gen(function*() {
+export const makeContentTurn = Effect.fn("Fetcher.makeContentTurn")(function*() {
   const turn = yield* Semaphore.make(1)
   let serving = false
   return {
@@ -2793,14 +2795,20 @@ export const makeContentTurn = Effect.gen(function*() {
       turn.withPermit(Effect.suspend(() => serving ? Effect.never : call)),
     step: <A, E, R>(wanted: () => boolean, step: Effect.Effect<A, E, R>) =>
       turn.withPermit(Effect.suspend(() => wanted() ? Effect.map(step, Option.some) : Effect.succeedNone)),
-    serving: Effect.sync(() => {
-      serving = true
-    })
+    serve: (wanted: () => boolean, shown: Effect.Effect<boolean>) =>
+      Effect.flatMap(shown, (isShown) =>
+        isShown
+          ? turn.withPermit(Effect.sync(() => {
+            if (!wanted()) return "abandoned" as const
+            serving = true
+            return "served" as const
+          }))
+          : Effect.succeed("replaced" as const))
   }
 })
 
 /** An attempt's Content turn (`makeContentTurn`). */
-type ContentTurn = Effect.Success<typeof makeContentTurn>
+type ContentTurn = Effect.Success<ReturnType<typeof makeContentTurn>>
 
 /** The read `decided` gives, once it gives one: never, should it give none. */
 const passed = <A>(decided: Effect.Effect<A | undefined>) =>
@@ -5720,7 +5728,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       return undefined
     }
     const streamed = streaming.value
-    const turn = yield* makeContentTurn
+    const turn = yield* makeContentTurn()
     const decided = yield* Deferred.make<CompleteRead | undefined>()
     const abandoned = yield* Deferred.make<void>()
     // The parse of a complete read until it is kept or let go.
@@ -5736,11 +5744,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.gen(function*() {
         const outcome = yield* completeReadFrom(document, request, keep, {
           inTurn: (step) => turn.step(wanted, step),
-          // Taken as the read is accepted, so that a page that has gone on to another document since is not stopped.
-          accepted: Effect.flatMap(
-            stillShown(snapshot, document.requestId),
-            (shown) => shown ? Effect.as(turn.serving, true) : Effect.succeed(false)
-          )
+          // Asked once the read is found complete, so that a page that has gone on to another document since is not
+          // stopped.
+          serving: turn.serve(wanted, stillShown(snapshot, document.requestId))
         })
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
@@ -5781,24 +5787,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * (`Content.checkCompleteness`) and the answer made from the same render.
    * Each step of its Content work is taken `inTurn`, which gives none for a
    * read no longer wanted as its turn comes; and a read the check finds
-   * complete is `accepted`, or not, in the same step as the check, so that no
-   * other Content call of the attempt's starts between them.
-   * `Complete` with the read when it is complete and accepted, its parse held
+   * complete is then `serving`, which says whether it is served, or why not.
+   * `Complete` with the read when it is complete and served, its parse held
    * apart (`KeepRead.apart`); otherwise `Incomplete`, with why, its parse let
    * go: the document's load failed or its body could not be read, as one
    * past `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by
-   * that Verdict; the check found it incomplete, by the check's reason; it
-   * was not accepted (`replaced`); Content could not read it, by its error;
-   * or it was no longer wanted as a step's turn came, which takes no step
-   * (`abandoned`).
+   * that Verdict; the check found it incomplete, by the check's reason; the
+   * page no longer shows its document (`replaced`); Content could not read
+   * it, by its error; or it was no longer wanted as a step's turn came, which
+   * takes no step, or as it was to be served (`abandoned`).
    */
   const completeReadFrom = Effect.fn("Fetcher.completeReadFrom")(function*(
     document: Page.StreamedDocument,
     request: FetchRequest,
     keep: KeepRead,
-    { accepted, inTurn }: {
+    { inTurn, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
-      readonly accepted: Effect.Effect<boolean>
+      readonly serving: Effect.Effect<"served" | "replaced" | "abandoned">
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -5837,18 +5842,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const rendered = renderedRead.value
       const { markdown, metadata } = rendered
       if (markdown === undefined || metadata === undefined) return "notRendered" as const
-      const checked = yield* inTurn(Effect.gen(function*() {
-        const completeness = yield* content.checkCompleteness(source, { ...rendered, markdown, metadata })
-        if (completeness._tag === "Incomplete") return completeness.reason
-        return (yield* accepted) ? completeness : "replaced" as const
-      }))
+      const checked = yield* inTurn(content.checkCompleteness(source, { ...rendered, markdown, metadata }))
       if (Option.isNone(checked)) return "abandoned" as const
-      if (typeof checked.value === "string") return checked.value
+      const completeness = checked.value
+      if (completeness._tag === "Incomplete") return completeness.reason
+      const whether = yield* serving
+      if (whether !== "served") return whether
       const complete: Omit<CompleteRead, "kept" | "startedAt"> = {
         url,
         status,
         inspected,
-        rendered: Struct.pick(checked.value.rendered, request.formats),
+        rendered: Struct.pick(completeness.rendered, request.formats),
         ...(served.shownAsText ? { shownAsText: true as const } : {})
       }
       return complete
