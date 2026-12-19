@@ -4310,7 +4310,8 @@ const clientStandIn = (
         return yield* answer(backend, ask)
       }),
     exit: exitIn(undefined),
-    rates: {}
+    rates: {},
+    direct: true
   }
   return { asked, direct }
 }
