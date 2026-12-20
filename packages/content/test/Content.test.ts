@@ -201,6 +201,10 @@ describe("Content.render, the main content", () => {
         .replaceAll("</article>", "</article></div></div>")
       const { text: embeddedText = "" } = yield* render(embedded, ["text"])
       for (const index of [1, 2, 3]) assert.include(embeddedText, `Listing ${index}:`)
+      // Those components side by side, with no main region around them: Readability's own pick holds every section.
+      const siblings = embedded.replace("<main>", "<div>").replace("</main>", "</div>")
+      const { text: siblingsText = "" } = yield* render(siblings, ["text"])
+      for (const index of [1, 2, 3]) assert.include(siblingsText, `Listing ${index}:`)
       // A masthead headed by the page's title, holding a promotion in an article, above a feed of stories.
       const masthead = Pages.storyAboveNextStory
         .replace("<title>Harbor dues rise for the first time in a decade</title>", "<title>Coastal News</title>")
@@ -249,6 +253,43 @@ describe("Content.render, the main content", () => {
             assert.notInclude(output, "lighthouse keeper", label)
           }
         }
+      }
+    }))
+
+  it.effect("leaves the stories as they are when the title also covers another story's heading", () =>
+    Effect.gen(function*() {
+      // A long title whose first words head the asked story, and which, with one word changed, heads a short next
+      // story: the title says the next story's heading both ways, and the asked one's only one way.
+      const title = "Harbor board approves fee increase for fishing boats after months of negotiations with operators"
+      const page = Pages.storyAboveNextStory
+        .replace("<title>Harbor dues rise for the first time in a decade</title>", `<title>${title}</title>`)
+        .replace(
+          "<h1>Harbor dues rise for the first time in a decade</h1>",
+          "<h1>Harbor board approves fee increase for fishing boats</h1>"
+        )
+        .replace(
+          "<h1>A lighthouse keeper looks back on forty years</h1>",
+          `<h1>${title.replace("approves", "rejects")}</h1>`
+        )
+        .replace(/(She first climbed the tower at nineteen\..*?<\/p>\n.*?<\/p>)\n.*?(\n<\/article>)/s, "$1$2")
+      for (const mode of ["http", "headless"] as const) {
+        const { text = "" } = yield* render(page, ["text"], { mode })
+        assert.include(text, "The harbor board voted", mode)
+        assert.notInclude(text, "She first climbed the tower", mode)
+      }
+    }))
+
+  it.effect("names a story by a heading that breaks a line between its words", () =>
+    Effect.gen(function*() {
+      const page = Pages.storyAboveNextStory.replace(
+        "<h1>Harbor dues rise for the first time in a decade</h1>",
+        "<h1>Harbor dues rise<br>for the first time in a decade</h1>"
+      )
+      for (const mode of ["http", "headless"] as const) {
+        const { text = "" } = yield* render(page, ["text"], { mode })
+        assert.include(text, "The harbor board voted", mode)
+        assert.notInclude(text, "She first climbed the tower", mode)
+        assert.lengthOf(text.match(/Harbor dues rise/g) ?? [], 1, mode)
       }
     }))
 
