@@ -1343,3 +1343,72 @@ ${
   ).join("\n")
 }
 </div></main></body></html>`
+
+/**
+ * A story and, below it, the next story a news page loads into the same
+ * document as its reader scrolls, each with its own heading in a header
+ * block beside its own main region and article. The page's title is the
+ * first story's. The next story is longer and keeps its paragraphs right
+ * under its article, where the first keeps most of its own a level lower,
+ * so Readability scores the next one higher.
+ */
+export const storyAboveNextStory = `<!DOCTYPE html><html><head>
+<title>Harbor dues rise for the first time in a decade</title></head><body>
+<nav><a href="/">Home</a> <a href="/news">News</a> <a href="/weather">Weather</a></nav>
+<div class="feed">
+<div class="story">
+<div class="story-content">
+<div class="story-top"><h1>Harbor dues rise for the first time in a decade</h1><span>By the harbor desk</span></div>
+<div role="main"><article>
+${paragraph("The harbor board voted on Tuesday to raise its dues.")}
+${paragraph("Fishing boats pay a lower rate than visiting yachts.")}
+<div class="rest">${
+  [
+    "The new rates take effect in the spring.",
+    "Owners of small boats asked for a longer notice.",
+    "The board said the money goes to the north jetty.",
+    "Dredging the channel costs more each year.",
+    "The last rise came after the storm of the winter before.",
+    "Visiting yachts will pay by the length of their hull.",
+    "A public meeting on the rates is planned for next month."
+  ].map(paragraph).join("\n")
+}</div>
+</article></div>
+</div>
+<div class="story-side"><a href="/weather">Weather this week</a></div>
+</div>
+<div class="story next-story">
+<div class="story-content">
+<div class="story-top"><h1>A lighthouse keeper looks back on forty years</h1><span>By the coast desk</span></div>
+<div role="main"><article>
+${
+  [
+    "She first climbed the tower at nineteen.",
+    "The lamp then burned paraffin and needed trimming every few hours.",
+    "Storms were the worst nights, and the quiet ones the longest.",
+    "Ships passed close enough to read their names.",
+    "Her husband kept the logbook in a careful hand.",
+    "The light was automated in the spring of her last year.",
+    "She still walks to the point most mornings.",
+    "Visitors ask her what the keepers did all night.",
+    "She tells them about the fog signal and the long watches.",
+    "The tower is now a museum run by volunteers.",
+    "A ship's bell from a wreck hangs by its door.",
+    "She hopes the museum keeps the old lamp lit on holidays.",
+    "The keepers' cottage below the tower has been restored.",
+    "Its kitchen still holds the range she cooked on.",
+    "Schoolchildren visit each spring to see the lens.",
+    "The lens was made in pieces and carried up by hand.",
+    "On clear nights its beam reached thirty miles out.",
+    "The fog signal could be heard across the bay.",
+    "She kept a garden in the lee of the tower wall.",
+    "Supply boats came once a fortnight in good weather."
+  ].map(paragraph).join("\n")
+}
+</article></div>
+</div>
+<div class="story-side"><a href="/weather">Weather this week</a></div>
+</div>
+</div>
+<footer>Copyright Coastal News.</footer>
+</body></html>`

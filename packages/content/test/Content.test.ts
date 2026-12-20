@@ -109,6 +109,35 @@ describe("Content.render, the main content", () => {
       assert.notMatch(markdown, /^# Overview$/m)
     }))
 
+  it.effect("keeps to the story the page's title names, not the longer next story loaded below it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "", text = "" } = yield* render(Pages.storyAboveNextStory, ["markdown", "text"], { mode })
+        assert.isTrue(markdown.startsWith("# Harbor dues rise for the first time in a decade\n\n"), mode)
+        assert.isTrue(text.startsWith("Harbor dues rise for the first time in a decade\n\n"), mode)
+        for (const output of [markdown, text]) {
+          for (const story of ["The harbor board voted", "A public meeting on the rates is planned for next month."]) {
+            assert.include(output, story, mode)
+          }
+          for (const unwanted of ["lighthouse keeper", "She first climbed the tower"]) {
+            assert.notInclude(output, unwanted, mode)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps to the next story when the page's title names it, as a page that changed its title does", () =>
+    Effect.gen(function*() {
+      const page = Pages.storyAboveNextStory.replace(
+        "<title>Harbor dues rise for the first time in a decade</title>",
+        "<title>A lighthouse keeper looks back on forty years</title>"
+      )
+      const { text = "" } = yield* render(page, ["text"])
+      assert.isTrue(text.startsWith("A lighthouse keeper looks back on forty years\n\n"), text.slice(0, 80))
+      assert.include(text, "She first climbed the tower")
+      assert.notInclude(text, "The harbor board voted")
+    }))
+
   it.effect("shows a title as written, not as Markdown formatting", () =>
     Effect.gen(function*() {
       const { markdown = "" } = yield* render(Pages.articleWith("[Breaking] *Tides* rise", ""), ["markdown"])

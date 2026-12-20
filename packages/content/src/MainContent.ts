@@ -552,6 +552,57 @@ const showBehindModal = (document: Document): boolean => {
   return behind.size > 0
 }
 
+// An article or a main region, by its tag or its role, as `isArticle` and `isMainRegion` read them.
+const storyRegions = `article, main, [role~="article" i], [role~="main" i]`
+
+/**
+ * The story an `<h1>` heads: the nearest element around it that is an
+ * article or a main region (`storyRegions`), or that holds one, as a
+ * story's header block sits beside its article. None for a heading in the
+ * page's frame (`isFrame`) or a dialog, or one whose nearest such element
+ * is the whole page.
+ */
+const storyOf = (heading: Element): Element | undefined => {
+  if (hasAncestor(heading, (element) => isFrame(element) || isDialog(element))) return undefined
+  for (let element = heading.parentElement; element !== null; element = element.parentElement) {
+    if (element.localName === "body" || element.localName === "html") return undefined
+    if (element.matches(storyRegions) || element.querySelector(storyRegions) !== null) return element
+  }
+  return undefined
+}
+
+/**
+ * Removes from the copy Readability reads the stories a page holds beside
+ * the one its title names: when exactly one story (`storyOf`) has an `<h1>`
+ * that repeats the page's title (`repeatsTitle`), every other story with an
+ * `<h1>` of its own goes, unless it holds that story or lies inside it. A
+ * news page can load its next story into the same document as its reader
+ * scrolls, each with its own heading beside its own article, and keep its
+ * address and title. Readability scores the longer story higher, and the
+ * heading that repeats the title is put back above whatever it picked, so
+ * the reader would get one story's headline over another's text. With two
+ * stories headed so, or none, which story is the page's is unclear, and
+ * nothing goes.
+ */
+const removeOtherStories = (document: Document): void => {
+  // The title `putTitleAloneInHead` put there. Not `document.title`, which in linkedom fails on a page whose root
+  // element a style hid and `removeUnseenToReadability` removed.
+  const title = collapseWhiteSpace(document.querySelector("head > title")?.textContent ?? "")
+  if (title === "") return
+  const stories = [...document.querySelectorAll("h1")].flatMap((heading) => {
+    const story = storyOf(heading)
+    return story === undefined
+      ? []
+      : [{ story, titled: repeatsTitle(title, collapseWhiteSpace(heading.textContent ?? "")) }]
+  })
+  const titled = stories.filter((story) => story.titled)
+  const named = titled[0]?.story
+  if (named === undefined || titled.some((story) => story.story !== named)) return
+  for (const { story } of stories) {
+    if (!story.contains(named) && !named.contains(story)) story.remove()
+  }
+}
+
 /**
  * Wraps each of `nodes` that is a text that is not blank, in an HTML element,
  * in a `<span>` with `mark`, or gives the mark to the `<span>` it is in
@@ -1053,8 +1104,9 @@ const listedOrPicked = (
  * go, as `putTitleAloneInHead` and `removeTextareas` say. What it marks
  * `aria-hidden="true"` behind a modal dialog is shown, as `showBehindModal`
  * says; its modal dialogs go, as `removeModals` says; its closed dialogs and
- * what an inline style hides go, as `removeUnseenToReadability` says; and
- * the text of its shown dialogs, of its footer, of its frame and of its main
+ * what an inline style hides go, as `removeUnseenToReadability` says; the
+ * stories it holds beside the one its title names go, as
+ * `removeOtherStories` says; and the text of its shown dialogs, of its footer, of its frame and of its main
  * regions is marked, as `markParts` says, so that the result says whether
  * its text is mostly a dialog's (`fromDialog`), the footer's (`fromFooter`),
  * the frame's (`fromFrame`), or outside the main regions the page marks
@@ -1084,6 +1136,7 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
+  removeOtherStories(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
