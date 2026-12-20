@@ -16,8 +16,8 @@ import {
   notContentBecause,
   removedHeadingOf,
   removeFolded,
-  showsHeading,
-  shownTextLengthOf
+  shownTextLengthOf,
+  showsHeading
 } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
