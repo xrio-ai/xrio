@@ -281,15 +281,24 @@ describe("Content.render, the main content", () => {
 
   it.effect("names a story by a heading that breaks a line between its words", () =>
     Effect.gen(function*() {
-      const page = Pages.storyAboveNextStory.replace(
-        "<h1>Harbor dues rise for the first time in a decade</h1>",
-        "<h1>Harbor dues rise<br>for the first time in a decade</h1>"
-      )
+      // A short headline, of which one word joined to the next would leave too little in common with the title.
+      const page = Pages.storyAboveNextStory
+        .replace(
+          "<title>Harbor dues rise for the first time in a decade</title>",
+          "<title>Harbor commission approves marina expansion</title>"
+        )
+        .replace(
+          "<h1>Harbor dues rise for the first time in a decade</h1>",
+          "<h1>Harbor commission<br>approves marina expansion</h1>"
+        )
       for (const mode of ["http", "headless"] as const) {
-        const { text = "" } = yield* render(page, ["text"], { mode })
-        assert.include(text, "The harbor board voted", mode)
-        assert.notInclude(text, "She first climbed the tower", mode)
-        assert.lengthOf(text.match(/Harbor dues rise/g) ?? [], 1, mode)
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        for (const output of [markdown, text]) {
+          assert.include(output, "The harbor board voted", mode)
+          assert.notInclude(output, "She first climbed the tower", mode)
+          assert.notInclude(output, "commissionapproves", mode)
+          assert.lengthOf(output.match(/Harbor commission/g) ?? [], 1, mode)
+        }
       }
     }))
 
