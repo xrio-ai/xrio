@@ -132,6 +132,9 @@ const toSignIn = (asksForAuthentication: boolean, actionsToRun: boolean) =>
     actionsToRun
   })
 
+// A story's text: `paragraph` eight times over, past what a thin page holds.
+const story = (paragraph: string) => `<p>${paragraph}</p>`.repeat(8)
+
 // The signals of a check that shows nothing until its script draws it: no words, and no link.
 const emptyCheck: Partial<Content.PageSignals> = { words: 0, characters: 0, links: 0 }
 
@@ -971,6 +974,83 @@ describe("judge", () => {
         assert.isBelow(signals.links, 10, own)
         assert.strictEqual(loaded(200, signals), "ok", own)
       }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a real article or help page that says its visitor is not a robot, in English or another language, as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // News stories about CAPTCHAs, in Russian and German titled and headed with what a check says to its visitor,
+      // and in English with "I'm not a robot" in their text: past thin, and leading nowhere, as an article read in
+      // `http` Mode whose menu a script builds does.
+      const articles = [
+        fixturePage(
+          "<article><h1>Почему сайты просят подтвердить, что вы не робот</h1>" +
+            story(
+              "Проверки появляются, когда сайт видит много запросов с одного адреса. Посетитель отмечает галочку " +
+                "или выбирает картинки, и сайт открывается снова. Эксперты советуют не спешить и обновить страницу."
+            ) +
+            "<p><a href=\"/news\">Все новости</a></p></article>",
+          "<title>Почему сайты просят подтвердить, что вы не робот</title>"
+        ),
+        fixturePage(
+          "<article><h1>Warum Websites fragen, ob Sie kein Roboter sind</h1>" +
+            "<h2>Woran Sie erkennen, dass Sie kein Roboter sind</h2>" +
+            story(
+              "Viele Websites zeigen eine Prüfung, wenn von einer Adresse sehr viele Anfragen kommen. Besucher " +
+                "setzen ein Häkchen oder wählen Bilder aus, und die Seite öffnet sich wieder wie gewohnt."
+            ) +
+            "<p><a href=\"/news\">Alle Nachrichten</a></p></article>",
+          "<title>Warum Websites fragen, ob Sie kein Roboter sind</title>"
+        ),
+        fixturePage(
+          "<article><h1>Why sites keep asking if you are human</h1>" +
+            story(
+              "Ticking the box that says \u201cI'm not a robot\u201d is the most common check on the web. Sites " +
+                "show it when one address sends many requests, and most visitors pass it in a second or two."
+            ) +
+            "<p><a href=\"/news\">All news</a></p></article>",
+          "<title>Why sites keep asking if you are human</title>"
+        )
+      ]
+      for (const article of articles) {
+        const signals = yield* signalsOf(article)
+        assert.isAtLeast(signals.words, 100, article)
+        assert.isBelow(signals.links, 10, article)
+        assert.strictEqual(loaded(200, signals), "ok", article)
+      }
+      // Help pages: a short one that says it only in its text, leading nowhere; and a short one headed with it among
+      // the site's menus, which lead on into the site.
+      const helpInText = fixturePage(
+        "<h1>Anmeldung</h1><p>Bestätigen Sie, dass Sie kein Roboter sind, indem Sie das Kästchen markieren.</p>" +
+          "<p><a href=\"/hilfe\">Weitere Hilfe</a></p>",
+        "<title>Hilfe: Anmeldung</title>"
+      )
+      const inText = yield* signalsOf(helpInText)
+      assert.isBelow(inText.words, 100)
+      assert.isBelow(inText.links, 10)
+      assert.strictEqual(loaded(200, inText), "ok")
+      const helpHeaded = yield* signalsOf(
+        fixturePage(
+          `<nav>${
+            [
+              "Главная",
+              "Помощь",
+              "Безопасность",
+              "Вход",
+              "Аккаунт",
+              "Почта",
+              "Новости",
+              "Контакты",
+              "Вакансии",
+              "Пресса"
+            ]
+              .map((name, index) => `<a href="/${index}">${name}</a>`).join("")
+          }</nav><h1>Как подтвердить, что вы не робот</h1><p>Отметьте галочку и нажмите «Продолжить».</p>`,
+          "<title>Помощь</title>"
+        )
+      )
+      assert.isBelow(helpHeaded.words, 100)
+      assert.isTrue(helpHeaded.namesACheck)
+      assert.strictEqual(loaded(200, helpHeaded), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>
