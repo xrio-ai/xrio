@@ -947,9 +947,17 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, check), "challenge")
       // The same words on a site's own page, which leads on into the site, are the site's.
       assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
+      // Such a check headed in Turkish capitals, or in Chinese with part of its words in inline markup.
+      for (
+        const heading of ["ROBOT OLMADIĞINIZI DOĞRULAYIN", "请确认您<strong>不是机器人</strong>"]
+      ) {
+        const signals = yield* signalsOf(fixturePage(`<h1>${heading}</h1><button type="button">Continue</button>`))
+        assert.strictEqual(loaded(200, signals), "challenge", heading)
+      }
       // A site's own short pages, each thin and leading nowhere, that say such words outside a title or a heading,
-      // in the first person, or quoted: a contact form's own checkbox, with its verification step kept hidden by a
-      // style; a help page's sentence on a device; a series' episode; and searches that found nothing for them.
+      // in the first person, quoted, in a form to fill in or after "if": a contact form's own checkbox and its
+      // verification step, shown or kept hidden by a style; a help page's sentence on a device; a series' episode;
+      // searches that found nothing for them; and a help page headed with what to do if the visitor is not a robot.
       for (
         const own of [
           fixturePage(
@@ -966,6 +974,24 @@ describe("judge", () => {
           fixturePage("<h1>Результаты поиска: Я не робот</h1><p>Ничего не найдено.</p>"),
           fixturePage("<h1>0 результатов для \u2018вы не робот\u2019</h1>"),
           fixturePage("<h1>По запросу <q>вы не робот</q> ничего не найдено</h1>"),
+          fixturePage(
+            "<h1>Aucun résultat pour \u2018l\u2019aide pour vérifier que vous n\u2019êtes pas un robot\u2019</h1>"
+          ),
+          // A contact form's own verification step, headed in the second person, shown or kept hidden by a style.
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2><input type=\"checkbox\">" +
+              "<button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<section style=\"display:none\"><h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2></section>" +
+              "<button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          // A help page headed with what to do if the visitor is not a robot.
+          fixturePage("<h1>Что делать, если вы не робот?</h1><p>Обновите страницу и попробуйте снова.</p>"),
           fixturePage("<h1>По запросу «Вы не робот» ничего не найдено</h1>", "<title>Поиск: «вы не робот»</title>")
         ]
       ) {
