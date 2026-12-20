@@ -218,26 +218,32 @@ describe("Content.render, the main content", () => {
 
   it.effect("leaves the stories as they are when the page's titles name different stories", () =>
     Effect.gen(function*() {
-      // The sharing title names the next story, as a route that changed one title and not the other leaves it.
-      const page = Pages.storyAboveNextStory.replace(
-        "</title>",
-        `</title><meta property="og:title" content="A lighthouse keeper looks back on forty years">`
-      )
-      const { text = "" } = yield* render(page, ["text"])
-      assert.isTrue(text.startsWith("A lighthouse keeper looks back on forty years\n\n"), text.slice(0, 80))
-      assert.include(text, "She first climbed the tower")
-      assert.notInclude(text, "The harbor board voted")
+      // The sharing title names the next story, as a route that changed one title and not the other leaves it, by
+      // its headline or by its headline and a subtitle.
+      for (
+        const sharingTitle of [
+          "A lighthouse keeper looks back on forty years",
+          "A lighthouse keeper looks back on forty years: Memories from a lifetime on the coast"
+        ]
+      ) {
+        const page = Pages.storyAboveNextStory.replace(
+          "</title>",
+          `</title><meta property="og:title" content="${sharingTitle}">`
+        )
+        const { text = "" } = yield* render(page, ["text"])
+        assert.isTrue(text.startsWith("A lighthouse keeper looks back on forty years\n\n"), text.slice(0, 80))
+        assert.include(text, "She first climbed the tower")
+        assert.notInclude(text, "The harbor board voted")
+      }
     }))
 
   it.effect("puts the story the page's title names under its own heading, whatever title its metadata gives", () =>
     Effect.gen(function*() {
       // Titles that name no story beside the one `<title>` names, and that the search for the main content's title
-      // reads before it: a second sharing title, a sharing title with a subtitle, and a stale title for analytics.
+      // reads before it: a second sharing title, and a stale title for analytics.
       const pages = {
         "two sharing titles": `<meta property="og:title" content="Harbor dues rise for the first time in a decade">` +
           `<meta property="og:title" content="A lighthouse keeper looks back on forty years">`,
-        "a sharing title with a subtitle":
-          `<meta property="og:title" content="A lighthouse keeper looks back on forty years: Memories from a lifetime on the coast">`,
         "a stale title for analytics":
           `<meta name="parsely-title" content="A lighthouse keeper looks back on forty years">`
       }
