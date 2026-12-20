@@ -35,7 +35,7 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740,
-      "description": "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether results are cached: 0, the default, fetches every page live and adds nothing to the cache"
+      "description": "How many seconds old a cached result may be to be returned instead of fetching the page live, and whether results are cached: 0, the default, fetches every page live and adds nothing to the cache, a page read so with an ok Verdict replacing only a result already cached for the same request"
     },
     "keepCachedForMs": {
       "type": "integer",

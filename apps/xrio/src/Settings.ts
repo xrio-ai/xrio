@@ -899,7 +899,7 @@ const flaggedSettings = {
     metavar: "integer",
     schema: MaxAgeSeconds,
     description: "How many seconds old a cached result may be to be returned instead of fetching the page live, and "
-      + "whether results are cached: 0, the default, fetches every page live and adds nothing to the cache"
+      + "whether results are cached: 0, the default, fetches every page live and adds nothing to the cache, a page read so with an ok Verdict replacing only a result already cached for the same request"
   }, Effect.succeed(0)),
   keepCachedForMs: optional({
     key: ["keepCachedForMs"],

@@ -34,8 +34,9 @@ export class CacheUnavailable extends Schema.TaggedError<CacheUnavailable>()("Ca
 /** The cache's settings, as the Engine takes them. */
 export interface CacheSettings {
   /**
-   * The maximum age, in milliseconds, of a request that names none: 0, which
-   * takes nothing from the cache and puts nothing in it, unless given.
+   * The maximum age, in milliseconds, of a request that names none: 0 unless
+   * given, which takes nothing from the cache and adds nothing new to it,
+   * its `ok` result kept only in place of one cached for the same request.
    */
   readonly maxAgeMs?: number
   /**
@@ -163,6 +164,7 @@ const Entry = Schema.Struct({ storedAt: Schema.Int, response: FetchResponse })
 const EntryJson = Schema.fromJsonString(Entry)
 
 const StoredAt = Schema.Array(Schema.Struct({ stored_at: Schema.Int }))
+const Stored = Schema.Array(Schema.Struct({ stored_at: Schema.Int, expires_at: Schema.Int }))
 const Scanned = Schema.Array(Schema.Struct({ key: Schema.String, time: Schema.Int, stored: Schema.Int }))
 const Keys = Schema.Array(Schema.Struct({ key: Schema.String }))
 const RowIds = Schema.Array(Schema.Struct({ id: Schema.Int }))
@@ -254,6 +256,11 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   const folder = path.join(directory, cacheFolder)
   const fileOf = (key: string) => path.join(folder, `${key}${resultSuffix}`)
 
+  // The condition that leaves out, at `now`, a row stored longer ago than this Engine's time to keep results, when it
+  // was given one, which applies at once, before a pass lowers the row's time.
+  const withinOwnTime = (now: number) =>
+    givenRetentionMs === undefined ? sql.literal("") : sql`AND stored_at > ${now - givenRetentionMs}`
+
   /**
    * The result kept for `key`, with its age, if it is no older than
    * `maxAgeMs` once its file has been read and has not expired, by its own
@@ -266,11 +273,6 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * its file into place after a later write had: the row's time to be
    * removed is not that file's.
    */
-  // The condition that leaves out, at `now`, a row stored longer ago than this Engine's time to keep results, when it
-  // was given one, which applies at once, before a pass lowers the row's time.
-  const withinOwnTime = (now: number) =>
-    givenRetentionMs === undefined ? sql.literal("") : sql`AND stored_at > ${now - givenRetentionMs}`
-
   const lookup = Effect.fn("Cache.lookup")(function*(key: string, maxAgeMs: number) {
     const now = yield* Clock.currentTimeMillis
     const rows = yield* sql`SELECT stored_at FROM cache_entries
@@ -297,16 +299,30 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
   })
 
   /**
-   * Whether the index holds a result for `key` that has not expired, by its
-   * own time or this Engine's, as `lookup` reads one, whatever its age: one
-   * a request that allows a maximum age could still take.
+   * The index's row of the result kept for `key`, its times to be stored and
+   * removed, when a request that allows a maximum age could still take it,
+   * whatever its age: a row not expired, by its own time or this Engine's,
+   * whose file is there and is that row's, as `lookup` reads one. So a row
+   * left after the cache's folder was removed to empty it is none.
    */
-  const isKept = Effect.fn("Cache.isKept")(function*(key: string) {
+  const keptRow = Effect.fn("Cache.keptRow")(function*(key: string) {
     const now = yield* Clock.currentTimeMillis
-    const rows = yield* sql`SELECT stored_at FROM cache_entries
-      WHERE key = ${key} AND expires_at > ${now} ${withinOwnTime(now)}`.pipe(Effect.mapError(unavailable))
-    return rows.length > 0
+    const [row] = yield* sql`SELECT stored_at, expires_at FROM cache_entries
+      WHERE key = ${key} AND expires_at > ${now} ${withinOwnTime(now)}`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Stored)),
+      Effect.mapError(unavailable)
+    )
+    if (row === undefined) return Option.none()
+    const found = yield* lookup(key, Number.MAX_SAFE_INTEGER)
+    return Option.isSome(found) ? Option.some(row) : Option.none()
   })
+
+  // Puts back a row as it was before a replacement whose file could not be written, which indexed its own time first,
+  // so that the file still there is read as its row's again (`lookup`), with its own times to be stored and removed.
+  const restoreRow = (key: string, row: typeof Stored.Type[number]) =>
+    sql`UPDATE cache_entries SET stored_at = ${row.stored_at}, expires_at = ${row.expires_at} WHERE key = ${key}`.pipe(
+      Effect.mapError(unavailable)
+    )
 
   // Indexes the result, with the time it is to be removed.
   const indexEntry = (key: string, storedAt: number) =>
@@ -658,15 +674,25 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * age takes the newer read, not the one it was asked again to replace.
    * Where none is kept, it keeps nothing, so that a caller that never allows
    * a maximum age, as a Search reading its results pages, leaves the cache as
-   * it was. An index that cannot be read says nothing, as for any request
-   * that allows no maximum age; a read that cannot be kept in the place found
-   * says so, since the older result then stays.
+   * it was, and so does one whose result's file is gone, as after its folder
+   * was removed to empty it (`keptRow`). A cache that cannot be read says
+   * nothing, as for any request that allows no maximum age. A read that
+   * cannot be kept in the place found leaves the older result as it was,
+   * its row put back (`restoreRow`), and says so.
    */
   const replaceKept = Effect.fn("Cache.replaceKept")(function*(request: FetchRequest, response: FetchResponse) {
     if (response.meta.verdict !== "ok" || retentionMs === 0) return
     const key = keyOf(request, settings.partition)
-    const kept = yield* isKept(key).pipe(Effect.catch(() => Effect.succeed(false)))
-    if (kept) yield* store(key, response).pipe(Effect.catch(warn("The fresh read could not replace the cached result")))
+    const kept = yield* keptRow(key).pipe(Effect.catch(() => Effect.succeedNone))
+    if (Option.isNone(kept)) return
+    yield* store(key, response).pipe(
+      Effect.catch((error) =>
+        restoreRow(key, kept.value).pipe(
+          Effect.catch(warn("The cached result could not be put back after a fresh read failed to replace it")),
+          Effect.andThen(warn("The fresh read could not replace the cached result")(error))
+        )
+      )
+    )
   })
 
   const through = Effect.fn("Cache.through")(

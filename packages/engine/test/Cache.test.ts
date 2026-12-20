@@ -223,6 +223,52 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 3)
     })))
 
+  it.effect("keeps no fresh read of a request whose result's file is gone, as after the cache's folder was removed to empty it", () =>
+    run(Effect.gen(function*() {
+      const { directory, fetch, loads } = yield* setUp()
+      yield* fetch({ maxAgeMs: 10 * minute })
+      yield* (yield* FileSystem.FileSystem).remove(`${directory}/cache`, { recursive: true })
+      yield* fetch({ maxAgeMs: 0 })
+      // The emptied cache stays empty: the next request that allows a maximum age loads live.
+      assert.deepStrictEqual((yield* keptIn(directory)).files, [])
+      assert.isFalse((yield* fetch({ maxAgeMs: 10 * minute })).meta.cached)
+      assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("leaves the result kept as it was, with its age, when a fresh read cannot be written in its place", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* newStateDirectory
+      let failing = false
+      const changed = yield* changedFileSystem((real) => ({
+        rename: (from, to) =>
+          failing
+            ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "rename",
+                pathOrDescriptor: to
+              })
+            )
+            : real.rename(from, to)
+      }))
+      const cache = yield* open(directory).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+      const { fetch, loads } = yield* fetchingThrough(cache)
+      const kept = yield* fetch({ maxAgeMs: 10 * minute })
+      yield* TestClock.adjust(minute)
+      failing = true
+      const fresh = yield* logging(fetch({ maxAgeMs: 0 }))
+      failing = false
+      assert.isFalse(fresh.value.meta.cached)
+      assert.deepStrictEqual(fresh.messages, ["The fresh read could not replace the cached result"])
+      yield* TestClock.adjust(minute)
+      const after = yield* fetch({ maxAgeMs: 10 * minute })
+      assert.isTrue(after.meta.cached)
+      assert.deepStrictEqual(after.data, kept.data)
+      assert.strictEqual(after.meta.ageMs, 2 * minute)
+      assert.strictEqual(yield* loads, 2)
+    })))
+
   it.effect("keeps no fresh read of a request no result is kept for, nor one of a request whose result has expired", () =>
     run(Effect.gen(function*() {
       const { directory, fetch, loads } = yield* setUp({ keepCachedForMs: 10 * minute })

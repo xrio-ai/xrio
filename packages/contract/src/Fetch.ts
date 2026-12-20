@@ -817,7 +817,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   maxAgeMs: Schema.optionalKey(
     described(
       MaxAgeMs,
-      "How old, in milliseconds, a cached result may be; 0 for a live load. Without it, the Engine's own setting, 0 unless changed"
+      "How old, in milliseconds, a cached result may be; 0 for a live load, whose ok result replaces one cached for the same request. Without it, the Engine's own setting, 0 unless changed"
     )
   ),
   /**
