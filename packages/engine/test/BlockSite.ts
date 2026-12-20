@@ -109,6 +109,26 @@ export const pressAndHoldPage = page(
 )
 
 /**
+ * A check served with 200 in place of a site's page that says, in Russian,
+ * that it checks its visitor is not a robot: "Проверяем, что вы не робот", in
+ * its title and its heading. It is a measured check's markup with its
+ * scripts, styles and drawings left out: a button to start the check, a
+ * button to close it and a message for when it fails, both hidden until its
+ * script needs them, one link, to its terms, and a trace number. Thin, and
+ * leading nowhere; it names no CAPTCHA, and its address names no check.
+ */
+export const notARobotCheckPage = page(
+  "<div class=\"modal\"><h2 class=\"title\">Проверяем,<br>что вы не робот</h2>" +
+    "<button class=\"start\" type=\"button\">Продолжить</button>" +
+    "<button class=\"close-button hidden\" type=\"button\">Закрыть</button>" +
+    "<p class=\"error hidden\">Что-то пошло не так. Повторите попытку позже.</p>" +
+    "<p class=\"backlink hidden\"><a class=\"backlink-url\"></a></p>" +
+    "<p class=\"legal\"><a class=\"legal-link\" href=\"/check/terms.html\">Условия использования</a></p>" +
+    "<p class=\"trace-id\">a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5</p></div>",
+  "<meta charset=\"UTF-8\"><title>Проверяем, что вы не робот</title>"
+)
+
+/**
  * A site's own help page, as thin as such a check and leading almost nowhere,
  * served with 200, that asks its reader to press and hold a device's button,
  * and names no human, robot or bot. Written for these tests.
@@ -705,6 +725,12 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a check served with 200, in the site's own words, that asks its visitor to press and hold a button, with an element named for a CAPTCHA",
     expected: { _tag: "Blocked", verdict: "captcha" },
     answer: (response) => send(response, 200, pressAndHoldPage)
+  },
+  {
+    path: "/served-not-a-robot-check",
+    about: "a check served with 200 that says in Russian that it checks its visitor is not a robot",
+    expected: { _tag: "Blocked", verdict: "challenge" },
+    answer: (response) => send(response, 200, notARobotCheckPage)
   },
   {
     path: "/device-help",

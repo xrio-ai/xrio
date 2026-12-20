@@ -23,6 +23,8 @@ import {
   linkOnlyNoticePage,
   membersPage,
   noErrorsPage,
+  notARobotCheckPage,
+  page as fixturePage,
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
@@ -129,6 +131,9 @@ const toSignIn = (asksForAuthentication: boolean, actionsToRun: boolean) =>
     asksForAuthentication,
     actionsToRun
   })
+
+// A story's text: `paragraph` eight times over, past what a thin page holds.
+const story = (paragraph: string) => `<p>${paragraph}</p>`.repeat(8)
 
 // The signals of a check that shows nothing until its script draws it: no words, and no link.
 const emptyCheck: Partial<Content.PageSignals> = { words: 0, characters: 0, links: 0 }
@@ -930,6 +935,166 @@ describe("judge", () => {
         assert.isFalse(help.passwordField, page)
         assert.strictEqual(loaded(200, help), "ok", page)
       }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a check served with 200 that says in another language than English that it checks its visitor is not a robot, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const check = yield* signalsOf(notARobotCheckPage)
+      // Thin and leading nowhere, with no CAPTCHA named: only what it says makes it a block.
+      assert.isBelow(check.words, 100)
+      assert.isBelow(check.links, 10)
+      assert.isFalse(check.captcha)
+      assert.strictEqual(loaded(200, check), "challenge")
+      // The same words on a site's own page, which leads on into the site, are the site's.
+      assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
+      // Such a check headed in Turkish capitals; in Chinese or Korean with part of its words in inline markup; with
+      // "if" in its own instruction; or in its own form, which asks for one answer.
+      for (
+        const checkPage of [
+          ...[
+            "ROBOT OLMADIĞINIZI DOĞRULAYIN",
+            "请确认您<strong>不是机器人</strong>",
+            "로봇이 <strong>아님</strong>을 확인해 주세요",
+            "Wenn Sie fortfahren möchten, bestätigen Sie bitte, dass Sie kein Roboter sind",
+            "Klicken Sie auf Weiter, wenn Sie kein Roboter sind"
+          ].map((heading) => fixturePage(`<h1>${heading}</h1><button type="button">Weiter</button>`)),
+          fixturePage(
+            "<form><h1>Подтвердите, что вы не робот</h1><label>Сколько будет три плюс пять? " +
+              "<input name=\"answer\"></label><button>Проверить</button></form>",
+            "<title>Проверка безопасности</title>"
+          )
+        ]
+      ) {
+        const signals = yield* signalsOf(checkPage)
+        assert.strictEqual(loaded(200, signals), "challenge", checkPage)
+      }
+      // A site's own short pages, each thin and leading nowhere, that say such words outside a title or a heading,
+      // in the first person, quoted, in a form to fill in or after "if": a contact form's own checkbox and its
+      // verification step, shown or kept hidden by a style; a help page's sentence on a device; a series' episode;
+      // searches that found nothing for them; and a help page headed with what to do if the visitor is not a robot.
+      for (
+        const own of [
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<label><input type=\"checkbox\"> Ich bin kein Roboter</label>" +
+              "<section style=\"display:none\"><h2>Ich bin kein Roboter</h2></section><button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          fixturePage(
+            "<h1>Устройства</h1><p>Если вы не робот-пылесос, удалите устройство из списка.</p>",
+            "<title>Устройства</title>"
+          ),
+          fixturePage("<h1>Я не робот</h1><p>Сериал, 2022. Серия 1.</p>", "<title>Я не робот — 1 серия</title>"),
+          fixturePage("<h1>Результаты поиска: Я не робот</h1><p>Ничего не найдено.</p>"),
+          fixturePage("<h1>0 результатов для \u2018вы не робот\u2019</h1>"),
+          fixturePage("<h1>По запросу <q>вы не робот</q> ничего не найдено</h1>"),
+          fixturePage(
+            "<h1>Aucun résultat pour \u2018l\u2019aide pour vérifier que vous n\u2019êtes pas un robot\u2019</h1>"
+          ),
+          fixturePage(
+            "<h1>Aucun résultat pour \u2018l\u2019<em>aide</em> pour vérifier que vous n\u2019êtes pas un robot\u2019</h1>"
+          ),
+          fixturePage("<h1>Нет результатов по запросу \"\"Проверяем, что вы не робот\"\"</h1>"),
+          // A contact form's own verification step, headed in the second person, shown or kept hidden by a style.
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2><input type=\"checkbox\">" +
+              "<button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<section style=\"display:none\"><h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2></section>" +
+              "<button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          // A help page headed with what to do if the visitor is not a robot.
+          fixturePage("<h1>Что делать, если вы не робот?</h1><p>Обновите страницу и попробуйте снова.</p>"),
+          fixturePage("<h1>По запросу «Вы не робот» ничего не найдено</h1>", "<title>Поиск: «вы не робот»</title>")
+        ]
+      ) {
+        const signals = yield* signalsOf(own)
+        assert.isBelow(signals.words, 100, own)
+        assert.isBelow(signals.links, 10, own)
+        assert.strictEqual(loaded(200, signals), "ok", own)
+      }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a real article or help page that says its visitor is not a robot, in English or another language, as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // News stories about CAPTCHAs, in Russian and German titled and headed with what a check says to its visitor,
+      // and in English with "I'm not a robot" in their text: past thin, and leading nowhere, as an article read in
+      // `http` Mode whose menu a script builds does.
+      const articles = [
+        fixturePage(
+          "<article><h1>Почему сайты просят подтвердить, что вы не робот</h1>" +
+            story(
+              "Проверки появляются, когда сайт видит много запросов с одного адреса. Посетитель отмечает галочку " +
+                "или выбирает картинки, и сайт открывается снова. Эксперты советуют не спешить и обновить страницу."
+            ) +
+            "<p><a href=\"/news\">Все новости</a></p></article>",
+          "<title>Почему сайты просят подтвердить, что вы не робот</title>"
+        ),
+        fixturePage(
+          "<article><h1>Warum Websites fragen, ob Sie kein Roboter sind</h1>" +
+            "<h2>Woran Sie erkennen, dass Sie kein Roboter sind</h2>" +
+            story(
+              "Viele Websites zeigen eine Prüfung, wenn von einer Adresse sehr viele Anfragen kommen. Besucher " +
+                "setzen ein Häkchen oder wählen Bilder aus, und die Seite öffnet sich wieder wie gewohnt."
+            ) +
+            "<p><a href=\"/news\">Alle Nachrichten</a></p></article>",
+          "<title>Warum Websites fragen, ob Sie kein Roboter sind</title>"
+        ),
+        fixturePage(
+          "<article><h1>Why sites keep asking if you are human</h1>" +
+            story(
+              "Ticking the box that says \u201cI'm not a robot\u201d is the most common check on the web. Sites " +
+                "show it when one address sends many requests, and most visitors pass it in a second or two."
+            ) +
+            "<p><a href=\"/news\">All news</a></p></article>",
+          "<title>Why sites keep asking if you are human</title>"
+        )
+      ]
+      for (const article of articles) {
+        const signals = yield* signalsOf(article)
+        assert.isAtLeast(signals.words, 100, article)
+        assert.isBelow(signals.links, 10, article)
+        assert.strictEqual(loaded(200, signals), "ok", article)
+      }
+      // Help pages: a short one that says it only in its text, leading nowhere; and a short one headed with it among
+      // the site's menus, which lead on into the site.
+      const helpInText = fixturePage(
+        "<h1>Anmeldung</h1><p>Bestätigen Sie, dass Sie kein Roboter sind, indem Sie das Kästchen markieren.</p>" +
+          "<p><a href=\"/hilfe\">Weitere Hilfe</a></p>",
+        "<title>Hilfe: Anmeldung</title>"
+      )
+      const inText = yield* signalsOf(helpInText)
+      assert.isBelow(inText.words, 100)
+      assert.isBelow(inText.links, 10)
+      assert.strictEqual(loaded(200, inText), "ok")
+      const helpHeaded = yield* signalsOf(
+        fixturePage(
+          `<nav>${
+            [
+              "Главная",
+              "Помощь",
+              "Безопасность",
+              "Вход",
+              "Аккаунт",
+              "Почта",
+              "Новости",
+              "Контакты",
+              "Вакансии",
+              "Пресса"
+            ]
+              .map((name, index) => `<a href="/${index}">${name}</a>`).join("")
+          }</nav><h1>Как подтвердить, что вы не робот</h1><p>Отметьте галочку и нажмите «Продолжить».</p>`,
+          "<title>Помощь</title>"
+        )
+      )
+      assert.isBelow(helpHeaded.words, 100)
+      assert.isTrue(helpHeaded.namesACheck)
+      assert.strictEqual(loaded(200, helpHeaded), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>

@@ -100,9 +100,47 @@ export const PageSignals = Schema.Struct({
   links: Schema.Int,
   /**
    * Whether the page's title or text says it is checking its visitor: that
-   * it verifies the visitor is a person, or checks the browser. A check that
-   * asks its visitor to hold a button down says "press", "and" or "&", and
-   * "hold", with a space or an ASCII hyphen between each and the next, as
+   * it verifies the visitor is a person, or checks the browser.
+   *
+   * In other languages than English, it reads what such a check says to its
+   * visitor, that it is checking the visitor is not a robot or a bot, in
+   * common translations, as "что вы не робот", "dass Sie kein Roboter sind",
+   * "que vous n'êtes pas un robot", "que no eres un robot" or "您不是机器人"
+   * (`checkPhrasesInOtherLanguages`). Each addresses the visitor, or, where
+   * a language leaves out the person, says it as a clause to be confirmed;
+   * the first person, "Я не робот", names a series, a song or a form's own
+   * checkbox as often as a check, and is not read. It is read where a check
+   * names itself: in the page's title, or in a heading (`<h1>` to `<h6>`, or
+   * an element whose `role` attribute holds the word `heading`, in any case)
+   * outside elements with the `hidden` attribute and outside a form with
+   * two fields or more to type in, whose heading asks of a contact form's
+   * sender what its own checkbox does, where a check asks for one answer at
+   * most; outside a quotation there, between «», ‹›, “”, ‘’, „“, ‚‘, "",
+   * 「」 or 『』, a run of straight double marks read as one, or in a `<q>`,
+   * as a search that found nothing for those words quotes them, a
+   * typographic apostrophe between two letters closing none; and not in a
+   * question after a word for "if" earlier in it, as a help page's "Что
+   * делать, если вы не робот?" asks, though a check's own "Klicken Sie auf
+   * Weiter, wenn Sie kein Roboter sind" is read. A help page's sentence on a
+   * device that is not a robot is in no heading. A heading is read as a
+   * browser draws it, with nothing between two text nodes that inline markup
+   * splits, as "请确认您<strong>不是机器人</strong>", "로봇이
+   * <strong>아님</strong>을" or "l’<em>aide</em>", and a space for a line
+   * break or a block. Each phrase stands as words of their own, with no
+   * letter or digit of any script beside them, but for the Chinese, Japanese
+   * and Korean ones, which may have letters beside them; and a heading in
+   * Turkish capitals, as "DEĞİLSİNİZ" or "OLMADIĞINIZI", says it as in lower
+   * case. Its limits:
+   * a check that says so only in its text, or in the first person, or in
+   * another language, or in other words, as only "Проверяем браузер", names
+   * none; a quotation between straight single marks, which these languages
+   * also write as an apostrophe, is read; a heading a style hides outside
+   * such a form is read, as `characters` reads text a style hides; and a
+   * site's own thin page that leads nowhere and is titled or headed so,
+   * outside quotation marks, names one.
+   *
+   * A check that asks its visitor to hold a button down says "press", "and"
+   * or "&", and "hold", with a space or an ASCII hyphen between each and the next, as
    * "press and hold", "press & hold" and "press-and-hold". Those words count
    * too, but only when the page's title or text also, anywhere, says "a
    * human", or denies a robot or a bot: "not", then "a" or "an" or neither,
@@ -621,8 +659,9 @@ export const fewLinks = 10
 
 // What a page served in place of a site's says of itself, in the words such
 // pages use. Each phrase is general: none names a site or a vendor, and each
-// is the plain way to say what the page does. English only, for now: a page in
-// another language names neither.
+// is the plain way to say what the page does. English only: a check in another
+// language is read by what it says of its visitor (`checkPhrasesInOtherLanguages`),
+// and a refusal in another language names none.
 const checkPhrases = new RegExp(
   "\\b(?:" + [
     "not a (?:ro)?bot",
@@ -634,6 +673,169 @@ const checkPhrases = new RegExp(
     "enable javascript and cookies"
   ].join("|") + ")\\b"
 )
+
+// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
+const letterOrDigit = "[\\p{L}\\p{N}]"
+const wordStart = `(?<!${letterOrDigit})`
+const wordEnd = `(?!${letterOrDigit})`
+
+// What a check says to its visitor in other languages than English, in lower
+// case, with the ASCII apostrophe: that it is checking the visitor is not a
+// robot or a bot, in common translations, as a check served in place of a
+// site's page says it in the site's own language. Each addresses the visitor,
+// "you are not a robot", "that you are not a robot", or, where a language
+// leaves out the person, says it as a clause to be confirmed, as the
+// Japanese "ロボットではないこと" and the Korean "로봇이 아님을". Not the first
+// person, "I am not a robot", which names a series, a song or a form's own
+// checkbox as often as a check; and not "no robot found", which a robot
+// vacuum's help says of the device, as English leaves out "no robot". A
+// general list in several languages, which names no site. Chinese, Japanese
+// and Korean are read with letters beside them, since they set no space
+// between words or join a word to the endings after it.
+const checkPhrasesInOtherLanguages = new RegExp(
+  [
+    // Russian and Ukrainian: "что вы не робот", "ви не робот".
+    "(?:вы|ты|ви) не (?:ро)?бот",
+    // German: "dass Sie kein Roboter sind", "dass du kein Bot bist".
+    "(?:sie|du) kein (?:roboter|bot) (?:sind|bist)",
+    // French: "que vous n'êtes pas un robot".
+    "(?:vous n'êtes|tu n'es) pas un (?:ro)?bot",
+    // Spanish: "que no eres un robot", "que no es un robot".
+    "que no (?:eres|es) un (?:ro)?bot",
+    // Portuguese: "que você não é um robô", "que não és um robô".
+    "(?:você|que) não (?:é|és) um (?:robô|robo|bot)",
+    // Italian: "che non sei un robot", "di non essere un robot".
+    "(?:non sei|di non essere) un (?:ro)?bot",
+    // Polish: "że nie jesteś robotem".
+    "nie jesteś (?:robotem|botem)",
+    // Turkish: "robot olmadığınızı", "robot değilsiniz". In capitals, Turkish
+    // writes the dotless ı as I, which reads in lower case as "i".
+    "(?:robot|bot) (?:olmad[ıi]ğ[ıi]n[ıi]z[ıi]|değilsiniz)"
+  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+    "(?:您|你)(?:不是|并非|並非)(?:机器人|機器人)",
+    "ロボットで(?:は)?ないこと",
+    "로봇이 아(?:님을|닌지)"
+  ]).join("|"),
+  "u"
+)
+
+// A word that makes a heading that asks a question speak of what to do if the
+// visitor is not a robot, as a help page's "Что делать, если вы не робот?"
+// does, in the languages above: "if" or "in case". A check's own instruction
+// says "if" too, as "Klicken Sie auf Weiter, wenn Sie kein Roboter sind", but
+// asks nothing. The French "si" and the Portuguese and
+// Italian "se" count only right before the visitor or the claim, as "si
+// vous", "se você" and "se non", since elsewhere they are also pronouns or
+// "yes". Not "whether", as the German "ob": a check says it checks whether
+// its visitor is a person.
+const conditionalInOtherLanguages = new RegExp(
+  ["если", "якщо", "wenn", "falls", "jeśli", "jeżeli", "si(?= (?:vous|tu) )", "se(?= (?:você|non) )"]
+    .map((word) => `${wordStart}${word}${wordEnd}`)
+    .concat(["如果", "もし", "만약"])
+    .join("|"),
+  "u"
+)
+
+// A space between two letters of Chinese or Japanese, which set no space
+// between words: one that joining a page's text nodes put where inline
+// markup, as `<strong>`, splits a phrase. Korean keeps its spaces, which it
+// writes between words, so a page whose text names a robot in Korean,
+// "로봇", has its title and headings read whatever its text says.
+const spaceBetweenWordsWithoutSpaces =
+  /(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu
+
+/**
+ * `text`, in lower case and with each run of white space as one, as the
+ * phrases in other languages are read: a capital dotted I, which JavaScript
+ * writes in lower case as "i" and a combining dot, as "i", so that a Turkish
+ * heading in capitals, "ROBOT DEĞİLSİNİZ", says it too; and with no space
+ * between two letters of Chinese or Japanese (`spaceBetweenWordsWithoutSpaces`).
+ */
+const readInOtherLanguages = (text: string): string =>
+  text.replaceAll("i\u0307", "i").replaceAll(spaceBetweenWordsWithoutSpaces, "")
+
+// A quotation, between the marks the languages above quote with, as a search
+// that found nothing for some words quotes them: "По запросу «вы не робот»
+// ничего не найдено". Not the straight single mark, which the languages above
+// also write as an apostrophe, as French "n'êtes" does. A run of straight
+// double marks is read as one, as a search quotes again a query its visitor
+// quoted: `""вы не робот""`.
+const quotation = /«[^»]*»|‹[^›]*›|“[^”]*”|‘[^’]*’|„[^“”]*[“”]|‚[^‘’]*[‘’]|"[^"]*"|「[^」]*」|『[^』]*』/gu
+
+/**
+ * Whether `text`, a title's or a heading's, says outside its quotations that
+ * the visitor is not a robot or a bot, in another language than English
+ * (`checkPhrasesInOtherLanguages`), unless it asks a question with a
+ * conditional word before (`conditionalInOtherLanguages`). It is read as
+ * `readInOtherLanguages` reads text. A typographic apostrophe between two
+ * letters, as in "n’êtes" or "l’aide", reads as the ASCII one before
+ * quotations are set aside, so that it closes no "‘"; any other "’" reads so
+ * only once they are.
+ */
+const claimsNotARobotIn = (text: string): boolean => {
+  const read = readInOtherLanguages(collapseWhiteSpace(text.normalize("NFKC").toLowerCase()))
+    .replaceAll(/(?<=\p{L})\u2019(?=\p{L})/gu, "'")
+    .replaceAll(/"+/g, "\"")
+    .replaceAll(quotation, " ")
+    .replaceAll("\u2019", "'")
+  const claim = read.search(checkPhrasesInOtherLanguages)
+  if (claim === -1) return false
+  const condition = read.search(conditionalInOtherLanguages)
+  return condition === -1 || condition > claim || !/[?？]\s*$/u.test(read)
+}
+
+/**
+ * The text of `heading` a reader is shown as it says something itself, from
+ * the text nodes `unhiddenTextsUnder` gives, but for what a `<q>` quotes:
+ * joined as a browser draws them, with nothing between two that inline
+ * markup splits, as `l’<em>aide</em>` or `아님</strong>을`, and a space for
+ * a line break or a block (`breaksALine`).
+ */
+const headingTextOf = (heading: Element): string =>
+  descendantsOf(
+    heading,
+    (node) =>
+      (isElement(node) && (unshown.has(node.localName) || node.hasAttribute("hidden") || node.localName === "q")) ||
+      inAFallback(node)
+  ).map((node) => isText(node) ? node.data : isElement(node) && breaksALine.has(node.localName) ? " " : "").join("")
+
+// The elements that start a line of their own inside a heading: a line break,
+// and the blocks a heading may hold, as a `role="heading"` element's `<div>`s.
+const breaksALine: ReadonlySet<string> = new Set(["br", "div", "p", "li", "section", "header"])
+
+/**
+ * Whether `heading` is in a form with two fields or more to type in
+ * (`typingFieldSelector`), as a contact form's own verification step is,
+ * whose form asks for the sender's address and message. A check served in
+ * place of the page asks for one answer at most, as an arithmetic one.
+ */
+const inAFormToFillIn = (heading: Element): boolean =>
+  (heading.closest("form")?.querySelectorAll(typingFieldSelector).length ?? 0) >= 2
+
+/**
+ * Whether a page, whose shown elements are `elements` and whose title's text
+ * nodes are `title`, names itself a check in another language than English,
+ * as `PageSignals.namesACheck` reads it: its title, or a heading outside
+ * elements with the `hidden` attribute and outside a form to fill in
+ * (`inAFormToFillIn`), says outside its quotations that the visitor is not a
+ * robot or a bot (`claimsNotARobotIn`). `text` is the page's
+ * whole text as `statedTextOf` reads it, which holds every heading's and the
+ * title's words, so a page whose text holds no such phrase, its quotations
+ * and all, is read no further.
+ */
+const namesACheckInOtherLanguages = (
+  text: string,
+  elements: ReadonlyArray<Element>,
+  title: ReadonlyArray<Text>
+): boolean =>
+  (checkPhrasesInOtherLanguages.test(readInOtherLanguages(text)) || text.includes("로봇")) &&
+  (claimsNotARobotIn(title.map((node) => node.data).join("")) ||
+    elements.some((element) =>
+      element.matches(headingSelector) && element.closest("[hidden]") === null &&
+      !inAFormToFillIn(element) &&
+      claimsNotARobotIn(headingTextOf(element))
+    ))
+
 // A check that asks a person to hold a button down, as a program clicking it
 // would not, often in the site's own words: "press and hold the button
 // below". The words alone say only what to do, as a device's help page says
@@ -803,7 +1005,6 @@ const signInWords = [
 // Chinese and Japanese set no space between words, and Korean joins a word
 // to the endings after it, as "로그인하기".
 const signInWordsWithoutSpaces = ["登录", "登入", "登錄", "ログイン", "로그인"].join("|")
-const letterOrDigit = "[\\p{L}\\p{N}]"
 
 // A part of a title that starts or ends with words for signing in, with an
 // exclamation mark or a full stop after them or not. A part that only holds
@@ -865,9 +1066,6 @@ const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(
 // runs past it.
 const shortMainContent = 300
 
-// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
-const wordStart = `(?<!${letterOrDigit})`
-const wordEnd = `(?!${letterOrDigit})`
 // Up to `characters` characters between a verb and what it asks for, within one sentence.
 const withinASentence = (characters: number) => `[^.!?。！？]{0,${characters}}`
 const sameSentence = withinASentence(80)
@@ -1171,7 +1369,8 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text) || (holdPhrase.test(text) && humanOrNoBot.test(text)),
+    namesACheck: checkPhrases.test(text) || namesACheckInOtherLanguages(text, elements, title) ||
+      (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),

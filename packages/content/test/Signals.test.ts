@@ -972,6 +972,115 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("notices a page whose title or heading says, in another language than English, that it checks its visitor is not a robot or a bot", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A check's title and heading in Russian, the heading broken in two as such a page draws it.
+          `<head><title>Проверяем, что вы не робот</title></head><body><h2>Проверяем,<br>что вы не робот</h2></body>`,
+          // The title alone, or a heading alone, beside text of its own.
+          `<head><title>Подтвердите, что вы не бот</title></head><body><p>Нажмите кнопку.</p></body>`,
+          `<body><h1>Bitte bestätigen Sie, dass Sie kein Roboter sind</h1><button>Weiter</button></body>`,
+          `<body><h1>Vérifions que vous n'êtes pas un robot</h1></body>`,
+          `<body><h1>Vérifions que vous n’êtes pas un robot</h1></body>`,
+          `<body><h1>Demuestra que no eres un robot</h1></body>`,
+          `<body><h1>Confirme que você não é um robô</h1></body>`,
+          `<body><h3>Conferma di non essere un robot</h3></body>`,
+          `<body><div role="heading" aria-level="1">Potwierdź, że nie jesteś robotem</div></body>`,
+          `<body><h1>Robot olmadığınızı doğrulayın</h1></body>`,
+          // Languages written without spaces, or that join a word to its endings, set it against their own letters.
+          `<head><title>请确认您不是机器人</title></head><body></body>`,
+          `<body><h1>ロボットではないことを確認してください</h1></body>`,
+          `<body><h1>로봇이 아님을 확인해 주세요</h1></body>`,
+          // Capitals, as a heading may be written; in Turkish, with the capital dotted I.
+          `<body><h1>ВЫ НЕ РОБОТ?</h1></body>`,
+          `<body><h1>ROBOT DEĞİLSİNİZ</h1></body>`,
+          // In Turkish capitals, the dotless ı is written I, which reads in lower case as "i".
+          `<body><h1>ROBOT OLMADIĞINIZI DOĞRULAYIN</h1></body>`,
+          // Inline markup in Chinese or Japanese, which joins no space between its words.
+          `<body><h1>请确认您<strong>不是机器人</strong></h1></body>`,
+          `<body><h1><em>ロボット</em>ではないことを確認してください</h1></body>`,
+          `<body><h1>로봇이 <strong>아님</strong>을 확인해 주세요</h1></body>`,
+          // A check whose own form asks for one answer, an arithmetic one, under its heading.
+          `<head><title>Проверка безопасности</title></head><body><form><h1>Подтвердите, что вы не робот</h1>` +
+          `<label>Сколько будет три плюс пять? <input name="answer"></label><button>Проверить</button></form></body>`,
+          // A check's own instruction, which says "if" but asks nothing.
+          `<body><h1>Klicken Sie auf Weiter, wenn Sie kein Roboter sind</h1><button>Weiter</button></body>`,
+          `<body><h1>Wenn Sie fortfahren möchten, bestätigen Sie bitte, dass Sie kein Roboter sind</h1></body>`,
+          // "Si", a pronoun in Italian, before the claim.
+          `<body><h1>Si prega di confermare di non essere un robot</h1></body>`,
+          // A quotation elsewhere in the heading leaves the claim outside it.
+          `<body><h1>«Безопасность»: проверяем, что вы не робот</h1></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+    }))
+
+  it.effect("reads no check in another language in words that only name a robot, speak in the first person, or say so outside a title or a heading or inside a quotation", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A robot vacuum's help, which says "no robot found" of the device, as English leaves "no robot" out.
+          `<head><title>Робот не найден</title></head><body><h1>Робот не найден</h1></body>`,
+          `<body><h1>Kein Roboter gefunden?</h1><p>Halten Sie die WLAN-Taste drei Sekunden lang gedrückt.</p></body>`,
+          `<body><h1>Aucun robot trouvé</h1></body>`,
+          `<body><h1>No se encontró ningún robot</h1></body>`,
+          `<body><h1>未找到机器人</h1></body>`,
+          // A word that only holds the phrase: "вы не роботизированный", "Sie kein Roboterarm sind".
+          `<body><h1>Вы не роботизированный склад</h1></body>`,
+          `<body><h1>Dass Sie kein Roboterarm sind</h1></body>`,
+          // A product page that names robots, and denies none.
+          `<body><h1>Робот-пылесос</h1><p>Робот убирает квартиру за час.</p></body>`,
+          // The first person, which names a series and its episodes, a song, or a form's own checkbox.
+          `<head><title>Я не робот — 1 серия</title></head><body><h1>Я не робот</h1><p>Сериал, 2022.</p></body>`,
+          `<body><h1>Ich bin kein Roboter</h1></body>`,
+          `<body><h1>Je ne suis pas un robot</h1></body>`,
+          `<body><h1>No soy un robot</h1></body>`,
+          `<body><h1>ROBOT DEĞİLİM</h1></body>`,
+          `<body><h1>我不是机器人</h1></body>`,
+          `<body><h1>ロボットではありません</h1></body>`,
+          `<body><h1>로봇이 아닙니다</h1></body>`,
+          // A form's own checkbox, labeled so, on a short contact page; and its verification step, kept hidden.
+          `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
+          `<textarea name="message"></textarea><label><input type="checkbox"> Ich bin kein Roboter</label>` +
+          `<section style="display:none"><h2>Ich bin kein Roboter</h2></section><button>Senden</button></form></body>`,
+          // A help page's sentence on a device that is not a robot.
+          `<head><title>Устройства</title></head><body><h1>Устройства</h1>` +
+          `<p>Если вы не робот-пылесос, удалите устройство из списка.</p></body>`,
+          // Searches that found nothing for the words, which they quote in their title or their heading.
+          `<head><title>Поиск: «вы не робот»</title></head><body><h1>По запросу «Вы не робот» ничего не найдено</h1></body>`,
+          `<body><h1>По запросу <q>вы не робот</q> ничего не найдено</h1></body>`,
+          `<body><h1>0 результатов для ‘вы не робот’</h1></body>`,
+          `<body><h1>Keine Ergebnisse für „dass Sie kein Roboter sind“</h1></body>`,
+          `<body><h1>Résultats pour "vous n'êtes pas un robot"</h1></body>`,
+          // A quotation whose words hold a typographic apostrophe, which does not close it.
+          `<body><h1>Aucun résultat pour ‘l’aide pour vérifier que vous n’êtes pas un robot’</h1></body>`,
+          `<body><h1>Aucun résultat pour ‘l’<em>aide</em> pour vérifier que vous n’êtes pas un robot’</h1></body>`,
+          // A query the visitor quoted, which the search quotes again.
+          `<body><h1>Нет результатов по запросу ""Проверяем, что вы не робот""</h1></body>`,
+          // A contact form's own verification step, headed in the second person, shown or kept hidden by a style.
+          `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
+          `<textarea name="message"></textarea><h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2>` +
+          `<input type="checkbox"><button>Senden</button></form></body>`,
+          `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
+          `<textarea name="message"></textarea><section style="display:none">` +
+          `<h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2></section><button>Senden</button></form></body>`,
+          // A help page's heading that asks what to do if the visitor is not a robot.
+          `<body><h1>Что делать, если вы не робот?</h1><p>Обновите страницу.</p></body>`,
+          `<body><h1>Was tun, wenn Sie kein Roboter sind?</h1></body>`,
+          `<body><h1>Que faire si vous n’êtes pas un robot ?</h1></body>`,
+          `<body><h1>如果您不是机器人，该怎么办？</h1></body>`,
+          // A heading kept hidden until it is needed.
+          `<body><h1 hidden>Проверяем, что вы не робот</h1><p>Добро пожаловать.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
   it.effect("notices a page that says a service powers and protects it, which is no check in so many words", () =>
     Effect.gen(function*() {
       const signals = yield* inspect(`<body><div hidden></div><p>Powered and protected by Example Shield</p></body>`)
