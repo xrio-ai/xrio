@@ -100,7 +100,7 @@ export interface CacheFetch {
 /**
  * The results of earlier Fetches, kept for requests that allow a maximum age
  * above 0, for as long as the settings keep them, each replaced by a later
- * fresh read of the same request. Each result is a file in
+ * fresh read of the same request whose Verdict is `ok`. Each result is a file in
  * the state directory's `cache` folder, and the index of what is kept, by
  * request, is in Storage.
  */
@@ -684,6 +684,12 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * cannot be kept in the place found, or whose write is interrupted, as
    * when its client goes away, leaves the older result as it was, its row
    * put back (`restoreRow`), and one that cannot be kept says so.
+   *
+   * Its limits, which take no lock: two writes of one request in the same
+   * instant, a fresh read's among them, leave one of their results or none,
+   * never one older than its row says, and an interruption in the instant
+   * after the file is in place may cost the result. Either way the next
+   * Fetch reads live, or takes one of two results read at the same time.
    */
   const replaceKept = Effect.fn("Cache.replaceKept")(function*(request: FetchRequest, response: FetchResponse) {
     if (response.meta.verdict !== "ok" || retentionMs === 0) return
