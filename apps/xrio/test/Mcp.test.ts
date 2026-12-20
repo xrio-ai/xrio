@@ -90,6 +90,22 @@ const unreadReferences = (document: JsonSchema.Document<"draft-2020-12">): Array
     ]
   })
 
+/**
+ * What a model's API refuses in a pattern of a tool's input schema, and with
+ * it the whole request that lists the tool, so that an agent whose client
+ * passes the schemas on as served loses every tool: each with a check that
+ * finds it in a pattern's text and a pattern that holds it. OpenAI's API
+ * refuses a half of a character named by its escape, as `\uD800`, as no
+ * regular expression it can read.
+ */
+const refusedInPatterns = [
+  {
+    construct: "a half of a character, named by its escape",
+    holds: /\\u(?:[Dd][89A-Fa-f]|\{0*[Dd][89A-Fa-f])[0-9A-Fa-f]{2}/u,
+    sample: String.raw`^[^\uD800-\uDFFF]*$`
+  }
+]
+
 /** The error a tool's result that is one gives, as its header names its type. */
 const errorTypeOf = (result: ToolResult) => /^- Error: (\S+)$/mu.exec(textsOf(result)[0] ?? "")?.[1]
 
@@ -384,6 +400,28 @@ layer(idleEngine)("The MCP server's tools", (it) => {
         assert.notInclude(text, `"$ref"`, name)
         assert.notInclude(text, `"$defs"`, name)
       }
+    }))
+
+  it.effect("hold no pattern a model's API refuses, which would lose the agent every tool the server lists", () =>
+    Effect.gen(function*() {
+      const listed = yield* inSession((session) => session.request("tools/list", {}))
+      const { tools } = Schema.decodeUnknownSync(Schema.Struct({
+        tools: Schema.Array(
+          Schema.Struct({ name: Schema.String, inputSchema: Schema.Record(Schema.String, Schema.Unknown) })
+        )
+      }))("result" in listed ? listed.result : undefined)
+      const patterns = tools.flatMap(({ inputSchema, name }) =>
+        objectsWithin(inputSchema).flatMap((node) =>
+          typeof node["pattern"] === "string" ? [{ name, pattern: node["pattern"] }] : []
+        )
+      )
+      assert.isNotEmpty(patterns)
+      const refused = patterns.flatMap(({ name, pattern }) =>
+        refusedInPatterns.flatMap(({ construct, holds }) => holds.test(pattern) ? [`${name}: ${construct}`] : [])
+      )
+      assert.deepStrictEqual(refused, [])
+      // Each check finds what it names.
+      for (const { construct, holds, sample } of refusedInPatterns) assert.isTrue(holds.test(sample), construct)
     }))
 
   it.effect("say a cursor of a result no longer held is not_found, and one of another tool's is invalid_request", () =>

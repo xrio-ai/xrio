@@ -330,13 +330,15 @@ describe("SearchRequest", () => {
     "\udf0d\ud83c",
     "\ud83c "
   ])(
-    "reads a query of %j as the document's pattern does, by code units and by code points",
+    "reads a query of %j as the document's pattern does, by code units and by code points, but for half of a character, which the decoder alone refuses",
     (query) =>
       Effect.gen(function*() {
         const taken = Exit.isSuccess(yield* Effect.exit(decodeSearchRequest({ query })))
         const pattern = Schema.decodeUnknownSync(Schema.String)(queryInDocument["pattern"])
-        assert.strictEqual(new RegExp(pattern).test(query), taken)
-        assert.strictEqual(new RegExp(pattern, "u").test(query), taken)
+        const byPattern = [new RegExp(pattern).test(query), new RegExp(pattern, "u").test(query)]
+        if (query.isWellFormed()) assert.deepStrictEqual(byPattern, [taken, taken])
+        // The document leaves it to the decoder, so that it says nothing the decoder does not hold.
+        else assert.isFalse(taken)
       })
   )
 })

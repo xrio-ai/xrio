@@ -47,14 +47,20 @@ export const maxDiscoveryRuleLength = 500
  * A path pattern's form, as RFC 9309 writes robots.txt's: it starts with `/`,
  * or with `*` as the RFC's examples write, and holds no control character
  * from U+0000 to U+001F, no space, no `#`, which starts a comment there, and
- * no half of a character, which has no UTF-8. The same pattern is the
- * decoder's and the document's, and reads alike whether a validator reads it
- * by code units or, in Unicode mode, by code points, where a lone half is a
- * code point of the range on its own.
+ * no half of a character, which has no UTF-8. It reads alike whether it is
+ * read by code units or, in Unicode mode, by code points, where a lone half is
+ * a code point of the range on its own.
  */
-const pathPatternForm = String.raw`^[/*](?:[^\u0000-\u0020#\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$`
+const pathPatternRegExp = /^[/*](?:[^\u0000-\u0020#\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/
 
-const pathPatternRegExp = new RegExp(pathPatternForm)
+/**
+ * The form as the document gives it: all of it but the check for half of a
+ * character, which the decoder alone holds, since a pattern can name a half
+ * only by its escape, and OpenAI's API refuses a tool whose input schema
+ * holds one, and with it the whole request that lists the tool. On text that
+ * is well formed, it takes what `pathPatternRegExp` takes.
+ */
+const pathPatternInDocument = String.raw`^[/*][^\u0000-\u0020#]*$`
 
 /**
  * An include or exclude rule: a path pattern, written and matched as
@@ -70,7 +76,7 @@ const DiscoveryRule = Schema.String.check(
       pathPatternRegExp.test(rule)
         ? undefined
         : `Expected a path pattern: starting with / or *, with no character from U+0000 to U+0020, no # and no half of a character`,
-    { toJsonSchema: () => ({ pattern: pathPatternForm }) }
+    { toJsonSchema: () => ({ pattern: pathPatternInDocument }) }
   )
 )
 

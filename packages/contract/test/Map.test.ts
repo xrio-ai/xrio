@@ -123,7 +123,7 @@ describe("MapRequest", () => {
     ["a relative URL", { url: "/docs/" }],
     ["a URL of another scheme", { url: "ftp://example.com/" }],
     ["a URL with a user name", { url: "https://user@example.com/" }]
-  ])("refuses %s, which the document leaves to the description", (_, input) =>
+  ])("refuses %s, which the document leaves to the description", ([, input]) =>
     Effect.gen(function*() {
       assert.isFalse(yield* isTaken(input))
     }))
@@ -149,14 +149,21 @@ describe("MapRequest", () => {
     ["a rule with a #", { url: start, include: ["/a#b"] }],
     ["a rule with a control character", { url: start, exclude: ["/a\u0000"] }],
     ["a rule with a line break", { url: start, exclude: ["/a\nb"] }],
-    ["a rule with a lone high half of a character", { url: start, exclude: ["/a\ud83c"] }],
-    ["a rule with a lone low half of a character", { url: start, exclude: ["/\udf0da"] }],
     ["a rule past the greatest length", { url: start, include: [`/${"a".repeat(maxDiscoveryRuleLength)}`] }],
     ["a rule past it in code points of two", { url: start, include: [`/${globe.repeat(maxDiscoveryRuleLength)}`] }]
-  ])("refuses %s, as the document does", (_, input) =>
+  ])("refuses %s, as the document does", ([, input]) =>
     Effect.gen(function*() {
       assert.isFalse(yield* isTaken(input))
       assert.isFalse(documentTakes(input))
+    }))
+
+  it.effect.each([
+    ["a lone high half of a character", { url: start, exclude: ["/a\ud83c"] }],
+    ["a lone low half of a character", { url: start, exclude: ["/\udf0da"] }]
+  ])("refuses a rule with %s, which the document leaves to it", ([, input]) =>
+    Effect.gen(function*() {
+      assert.include(yield* refusal(input), "no half of a character")
+      assert.isTrue(documentTakes(input))
     }))
 
   it.effect("checks a rule's length before its form, and stops there when it is too long", () =>
@@ -263,19 +270,27 @@ describe("MapRequest", () => {
     `/${globe.repeat(maxDiscoveryRuleLength)}`,
     `/${"a".repeat(maxDiscoveryRuleLength - 1)}`,
     `/${"a".repeat(maxDiscoveryRuleLength)}`
-  ])("reads a rule of %j as the document does, by code units and by code points", (rule) =>
-    Effect.gen(function*() {
-      const taken = yield* isTaken({ url: start, include: [rule] })
-      const pattern = Schema.decodeUnknownSync(Schema.String)(ruleInDocument["pattern"])
-      // Code points, as JSON Schema counts a string's length; a lone half of a character is one.
-      const lengthTaken = Array.from(rule).length <= maxDiscoveryRuleLength
-      assert.strictEqual(new RegExp(pattern).test(rule) && lengthTaken, taken)
-      assert.strictEqual(new RegExp(pattern, "u").test(rule) && lengthTaken, taken)
-      assert.strictEqual(documentTakes({ url: start, include: [rule] }), taken)
-    }))
+  ])(
+    "reads a rule of %j as the document does, by code units and by code points, but for half of a character, which the decoder alone refuses",
+    (rule) =>
+      Effect.gen(function*() {
+        const taken = yield* isTaken({ url: start, include: [rule] })
+        const pattern = Schema.decodeUnknownSync(Schema.String)(ruleInDocument["pattern"])
+        // Code points, as JSON Schema counts a string's length; a lone half of a character is one.
+        const lengthTaken = Array.from(rule).length <= maxDiscoveryRuleLength
+        const byDocument = [
+          new RegExp(pattern).test(rule) && lengthTaken,
+          new RegExp(pattern, "u").test(rule) && lengthTaken,
+          documentTakes({ url: start, include: [rule] })
+        ]
+        if (rule.isWellFormed()) assert.deepStrictEqual(byDocument, [taken, taken, taken])
+        // The document leaves it to the decoder, so that it says nothing the decoder does not hold.
+        else assert.isFalse(taken)
+      })
+  )
 
   it.effect.prop(
-    "takes a rule exactly when the document does",
+    "takes a rule exactly when the document does, but one with half of a character, which it refuses",
     [
       Schema.Array(
         Schema.Literals(["/", "*", "$", "a", "%", "#", " ", "\t", "\u0000", "\u007f", "é", globe, "\ud83c", "\udf0d"])
@@ -283,8 +298,9 @@ describe("MapRequest", () => {
     ],
     ([characters]) =>
       Effect.gen(function*() {
-        const input = { url: start, exclude: [characters.join("")] }
-        assert.strictEqual(yield* isTaken(input), documentTakes(input))
+        const rule = characters.join("")
+        const input = { url: start, exclude: [rule] }
+        assert.strictEqual(yield* isTaken(input), rule.isWellFormed() && documentTakes(input))
       })
   )
 })
