@@ -98,7 +98,8 @@ export interface CacheFetch {
 
 /**
  * The results of earlier Fetches, kept for requests that allow a maximum age
- * above 0, for as long as the settings keep them. Each result is a file in
+ * above 0, for as long as the settings keep them, each replaced by a later
+ * fresh read of the same request. Each result is a file in
  * the state directory's `cache` folder, and the index of what is kept, by
  * request, is in Storage.
  */
@@ -106,8 +107,10 @@ export class Cache extends Context.Service<Cache, {
   /**
    * The result of `request`: the one cached for the same request, if the
    * request allows a maximum age and it is no older, and otherwise `live`'s,
-   * which is then cached if the request allows a maximum age and its Verdict
-   * is `ok`. A cached result has `meta.cached` and `meta.ageMs`, this Fetch's
+   * which is then cached if its Verdict is `ok` and the request allows a
+   * maximum age, or, for a request that allows none, a fresh read, in place
+   * of a result cached for the same request (`replaceKept`). A cached result
+   * has `meta.cached` and `meta.ageMs`, this Fetch's
    * id and time, and no cost. A cache that cannot be read or written leaves
    * the result to `live`, with a warning, so that it never fails a Fetch.
    */
@@ -263,13 +266,15 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * its file into place after a later write had: the row's time to be
    * removed is not that file's.
    */
+  // The condition that leaves out, at `now`, a row stored longer ago than this Engine's time to keep results, when it
+  // was given one, which applies at once, before a pass lowers the row's time.
+  const withinOwnTime = (now: number) =>
+    givenRetentionMs === undefined ? sql.literal("") : sql`AND stored_at > ${now - givenRetentionMs}`
+
   const lookup = Effect.fn("Cache.lookup")(function*(key: string, maxAgeMs: number) {
     const now = yield* Clock.currentTimeMillis
-    const withinOwnTime = givenRetentionMs === undefined
-      ? sql.literal("")
-      : sql`AND stored_at > ${now - givenRetentionMs}`
     const rows = yield* sql`SELECT stored_at FROM cache_entries
-      WHERE key = ${key} AND stored_at >= ${now - maxAgeMs} AND expires_at > ${now} ${withinOwnTime}`.pipe(
+      WHERE key = ${key} AND stored_at >= ${now - maxAgeMs} AND expires_at > ${now} ${withinOwnTime(now)}`.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(StoredAt)),
       Effect.mapError(unavailable)
     )
@@ -289,6 +294,18 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     const readAt = yield* Clock.currentTimeMillis
     const ageMs = Math.max(0, readAt - storedAt)
     return ageMs <= maxAgeMs ? Option.some({ response, ageMs }) : Option.none()
+  })
+
+  /**
+   * Whether the index holds a result for `key` that has not expired, by its
+   * own time or this Engine's, as `lookup` reads one, whatever its age: one
+   * a request that allows a maximum age could still take.
+   */
+  const isKept = Effect.fn("Cache.isKept")(function*(key: string) {
+    const now = yield* Clock.currentTimeMillis
+    const rows = yield* sql`SELECT stored_at FROM cache_entries
+      WHERE key = ${key} AND expires_at > ${now} ${withinOwnTime(now)}`.pipe(Effect.mapError(unavailable))
+    return rows.length > 0
   })
 
   // Indexes the result, with the time it is to be removed.
@@ -634,10 +651,28 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     Effect.withSpan("Cache.removeStale")
   )
 
+  /**
+   * Keeps `response`, a fresh read of `request`, one that took no cached
+   * result, in place of the result kept for the same request, when one is
+   * and its Verdict is `ok`: so that the next request that allows a maximum
+   * age takes the newer read, not the one it was asked again to replace.
+   * Where none is kept, it keeps nothing, so that a caller that never allows
+   * a maximum age, as a Search reading its results pages, leaves the cache as
+   * it was. An index that cannot be read says nothing, as for any request
+   * that allows no maximum age; a read that cannot be kept in the place found
+   * says so, since the older result then stays.
+   */
+  const replaceKept = Effect.fn("Cache.replaceKept")(function*(request: FetchRequest, response: FetchResponse) {
+    if (response.meta.verdict !== "ok" || retentionMs === 0) return
+    const key = keyOf(request, settings.partition)
+    const kept = yield* isKept(key).pipe(Effect.catch(() => Effect.succeed(false)))
+    if (kept) yield* store(key, response).pipe(Effect.catch(warn("The fresh read could not replace the cached result")))
+  })
+
   const through = Effect.fn("Cache.through")(
     function*<E, R>(request: FetchRequest, fetch: CacheFetch, live: Effect.Effect<FetchResponse, E, R>) {
       const maxAgeMs = request.maxAgeMs ?? defaultMaxAgeMs
-      if (maxAgeMs === 0) return yield* live
+      if (maxAgeMs === 0) return yield* Effect.tap(live, (response) => replaceKept(request, response))
       const key = keyOf(request, settings.partition)
       const found = yield* lookup(key, maxAgeMs).pipe(
         Effect.catch((error) =>

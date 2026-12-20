@@ -419,7 +419,7 @@ Each setting is read from its flag, or else its `XRIO_*` variable, or else its k
 - `--browser-directory`: Where `xrio browser install` and `xrio browser update` install builds.
 - `--location-database`: The location database, a MaxMind DB file, that places each Session's Exit IP: the Session takes its time zone from it, or keeps the browser's own when it has none, and a Session that presents a Persona takes the languages of the Exit IP's country, from it or else from the echo endpoint's answer.
 - `--state-directory`: Where the Engine keeps its state: what it learned of each Site, cached pages, jobs, its key file, and the release lists it, `xrio browser install` and `xrio browser update` read.
-- `--max-age`: How many seconds old a cached result may be to be returned instead of a live fetch; 0, the default, caches nothing.
+- `--max-age`: How many seconds old a cached result may be to be returned instead of a live fetch; 0, the default, adds nothing to the cache.
 - `--keep-cached-for-ms`: How long a cached result is kept.
 - `--content-workers`: How many worker processes turn pages into Formats.
 - `--max-body-mib`: The longest response body read whole, in MiB, from 1 to 100.

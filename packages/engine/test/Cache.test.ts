@@ -185,6 +185,59 @@ describe("Cache", () => {
       assert.isFalse(unnamed.meta.cached)
     })))
 
+  it.effect("keeps a fresh read in place of the result kept for the same request, so that the next request that allows a maximum age takes it", () =>
+    run(Effect.gen(function*() {
+      const { fetch, loads } = yield* setUp()
+      // A read kept for 10 minutes, as an agent's first read of a page that came back thin.
+      const thin = yield* fetch({ maxAgeMs: 10 * minute })
+      yield* TestClock.adjust(minute)
+      // A fresh read of the same request: live, as before, and now kept in place of the first.
+      const fresh = yield* fetch({ maxAgeMs: 0 })
+      assert.isFalse(fresh.meta.cached)
+      assert.notDeepEqual(fresh.data, thin.data)
+      yield* TestClock.adjust(minute)
+      const plain = yield* fetch({ maxAgeMs: 10 * minute })
+      assert.isTrue(plain.meta.cached)
+      assert.deepStrictEqual(plain.data, fresh.data)
+      assert.strictEqual(plain.meta.ageMs, minute)
+      // A request that names no maximum age, under the Engine's own of 0, is a fresh read too.
+      const unnamed = yield* fetch()
+      assert.isTrue((yield* fetch({ maxAgeMs: 10 * minute })).meta.cached)
+      assert.deepStrictEqual((yield* fetch({ maxAgeMs: 10 * minute })).data, unnamed.data)
+      assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("leaves the result kept for a request as it was after a fresh read that is blocked, fails or reads an empty page", () =>
+    run(Effect.gen(function*() {
+      const { fetch, loads } = yield* setUp()
+      const kept = yield* fetch({ maxAgeMs: 10 * minute })
+      yield* TestClock.adjust(minute)
+      assert.strictEqual((yield* Effect.flip(fetch({ maxAgeMs: 0 }, blocked)))._tag, "Blocked")
+      assert.strictEqual((yield* fetch({ maxAgeMs: 0 }, empty)).meta.verdict, "empty")
+      yield* TestClock.adjust(minute)
+      const after = yield* fetch({ maxAgeMs: 10 * minute })
+      assert.isTrue(after.meta.cached)
+      assert.deepStrictEqual(after.data, kept.data)
+      // Its stored time as it was: two minutes old, not one.
+      assert.strictEqual(after.meta.ageMs, 2 * minute)
+      assert.strictEqual(yield* loads, 3)
+    })))
+
+  it.effect("keeps no fresh read of a request no result is kept for, nor one of a request whose result has expired", () =>
+    run(Effect.gen(function*() {
+      const { directory, fetch, loads } = yield* setUp({ keepCachedForMs: 10 * minute })
+      // As a Search's results pages and a Map's pages are read, each with a maximum age of 0.
+      yield* fetch({ maxAgeMs: 0 })
+      yield* fetch({ maxAgeMs: 0, fullPage: true })
+      assert.deepStrictEqual(yield* keptIn(directory), { files: [], keys: [] })
+      assert.isFalse((yield* fetch({ maxAgeMs: 10 * minute, fullPage: true })).meta.cached)
+      // Kept, then past its time: a fresh read of it keeps nothing, so the next request loads live.
+      yield* TestClock.adjust(10 * minute)
+      yield* fetch({ maxAgeMs: 0, fullPage: true })
+      assert.isFalse((yield* fetch({ maxAgeMs: 20 * minute, fullPage: true })).meta.cached)
+      assert.strictEqual(yield* loads, 5)
+    })))
+
   it.effect("times a cached result's Fetch on the monotonic clock, so that a step of the wall clock leaves it", () =>
     run(Effect.gen(function*() {
       const { fetch } = yield* setUp()
