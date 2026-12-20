@@ -947,12 +947,26 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, check), "challenge")
       // The same words on a site's own page, which leads on into the site, are the site's.
       assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
-      // Such a check headed in Turkish capitals, or in Chinese with part of its words in inline markup.
+      // Such a check headed in Turkish capitals; in Chinese or Korean with part of its words in inline markup; with
+      // "if" in its own instruction; or in its own form, which asks for one answer.
       for (
-        const heading of ["ROBOT OLMADIĞINIZI DOĞRULAYIN", "请确认您<strong>不是机器人</strong>"]
+        const checkPage of [
+          ...[
+            "ROBOT OLMADIĞINIZI DOĞRULAYIN",
+            "请确认您<strong>不是机器人</strong>",
+            "로봇이 <strong>아님</strong>을 확인해 주세요",
+            "Wenn Sie fortfahren möchten, bestätigen Sie bitte, dass Sie kein Roboter sind",
+            "Klicken Sie auf Weiter, wenn Sie kein Roboter sind"
+          ].map((heading) => fixturePage(`<h1>${heading}</h1><button type="button">Weiter</button>`)),
+          fixturePage(
+            "<form><h1>Подтвердите, что вы не робот</h1><label>Сколько будет три плюс пять? " +
+              "<input name=\"answer\"></label><button>Проверить</button></form>",
+            "<title>Проверка безопасности</title>"
+          )
+        ]
       ) {
-        const signals = yield* signalsOf(fixturePage(`<h1>${heading}</h1><button type="button">Continue</button>`))
-        assert.strictEqual(loaded(200, signals), "challenge", heading)
+        const signals = yield* signalsOf(checkPage)
+        assert.strictEqual(loaded(200, signals), "challenge", checkPage)
       }
       // A site's own short pages, each thin and leading nowhere, that say such words outside a title or a heading,
       // in the first person, quoted, in a form to fill in or after "if": a contact form's own checkbox and its
@@ -977,6 +991,10 @@ describe("judge", () => {
           fixturePage(
             "<h1>Aucun résultat pour \u2018l\u2019aide pour vérifier que vous n\u2019êtes pas un robot\u2019</h1>"
           ),
+          fixturePage(
+            "<h1>Aucun résultat pour \u2018l\u2019<em>aide</em> pour vérifier que vous n\u2019êtes pas un robot\u2019</h1>"
+          ),
+          fixturePage("<h1>Нет результатов по запросу \"\"Проверяем, что вы не робот\"\"</h1>"),
           // A contact form's own verification step, headed in the second person, shown or kept hidden by a style.
           fixturePage(
             "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +

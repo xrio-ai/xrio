@@ -1000,6 +1000,13 @@ describe("Content.inspect", () => {
           // Inline markup in Chinese or Japanese, which joins no space between its words.
           `<body><h1>请确认您<strong>不是机器人</strong></h1></body>`,
           `<body><h1><em>ロボット</em>ではないことを確認してください</h1></body>`,
+          `<body><h1>로봇이 <strong>아님</strong>을 확인해 주세요</h1></body>`,
+          // A check whose own form asks for one answer, an arithmetic one, under its heading.
+          `<head><title>Проверка безопасности</title></head><body><form><h1>Подтвердите, что вы не робот</h1>` +
+          `<label>Сколько будет три плюс пять? <input name="answer"></label><button>Проверить</button></form></body>`,
+          // A check's own instruction, which says "if" but asks nothing.
+          `<body><h1>Klicken Sie auf Weiter, wenn Sie kein Roboter sind</h1><button>Weiter</button></body>`,
+          `<body><h1>Wenn Sie fortfahren möchten, bestätigen Sie bitte, dass Sie kein Roboter sind</h1></body>`,
           // "Si", a pronoun in Italian, before the claim.
           `<body><h1>Si prega di confermare di non essere un robot</h1></body>`,
           // A quotation elsewhere in the heading leaves the claim outside it.
@@ -1051,6 +1058,9 @@ describe("Content.inspect", () => {
           `<body><h1>Résultats pour "vous n'êtes pas un robot"</h1></body>`,
           // A quotation whose words hold a typographic apostrophe, which does not close it.
           `<body><h1>Aucun résultat pour ‘l’aide pour vérifier que vous n’êtes pas un robot’</h1></body>`,
+          `<body><h1>Aucun résultat pour ‘l’<em>aide</em> pour vérifier que vous n’êtes pas un robot’</h1></body>`,
+          // A query the visitor quoted, which the search quotes again.
+          `<body><h1>Нет результатов по запросу ""Проверяем, что вы не робот""</h1></body>`,
           // A contact form's own verification step, headed in the second person, shown or kept hidden by a style.
           `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
           `<textarea name="message"></textarea><h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2>` +
@@ -1058,11 +1068,11 @@ describe("Content.inspect", () => {
           `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
           `<textarea name="message"></textarea><section style="display:none">` +
           `<h2>Bitte bestätigen Sie, dass Sie kein Roboter sind</h2></section><button>Senden</button></form></body>`,
-          // A help page's heading that speaks of the visitor who is not a robot after "if".
+          // A help page's heading that asks what to do if the visitor is not a robot.
           `<body><h1>Что делать, если вы не робот?</h1><p>Обновите страницу.</p></body>`,
           `<body><h1>Was tun, wenn Sie kein Roboter sind?</h1></body>`,
           `<body><h1>Que faire si vous n’êtes pas un robot ?</h1></body>`,
-          `<body><h1>如果您不是机器人，请刷新页面</h1></body>`,
+          `<body><h1>如果您不是机器人，该怎么办？</h1></body>`,
           // A heading kept hidden until it is needed.
           `<body><h1 hidden>Проверяем, что вы не робот</h1><p>Добро пожаловать.</p></body>`
         ]
