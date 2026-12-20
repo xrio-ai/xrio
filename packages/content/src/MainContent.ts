@@ -565,22 +565,41 @@ const mainRegions = `main, [role~="main" i]`
 /**
  * The story a top heading, an `<h1>` or `<h2>` a reader sees
  * (`isShownElement`), heads: the nearest element around it that is a main
- * region or holds one (`isMainRegion`), as a story's header block sits
- * beside the main region that holds its text. None for a heading in a
- * dialog, or one whose nearest such element is the whole page. A page marks
- * one main region for its content, so a page that holds a story of its own
- * for each of several main regions holds several pages' content; the parts
- * of one page, as its sections, sit inside its one main region, and a
- * site's name in the page's header heads the element that holds that
- * region, so every story.
+ * region or holds one, of `holders` (`holdersOfMainRegions`), as a story's
+ * header block sits beside the main region that holds its text. None for a
+ * heading in a dialog, or one whose nearest such element is the whole page.
+ * A page marks one main region for its content, so a page that holds a
+ * story of its own for each of several main regions holds several pages'
+ * content; the parts of one page, as its sections, sit inside its one main
+ * region, and a site's name in the page's header heads the element that
+ * holds that region, so every story.
  */
-const storyOf = (heading: Element): Element | undefined => {
+const storyOf = (heading: Element, holders: ReadonlySet<Element>): Element | undefined => {
   if (!isShownElement(heading) || hasAncestor(heading, isDialog)) return undefined
   for (let element = heading.parentElement; element !== null; element = element.parentElement) {
     if (element.localName === "body" || element.localName === "html") return undefined
-    if (element.matches(mainRegions) || element.querySelector(mainRegions) !== null) return element
+    if (holders.has(element)) return element
   }
   return undefined
+}
+
+/**
+ * The main regions of `regions` and every element around them, found once
+ * for a page, so that each heading's story is found by walking up from it
+ * rather than by searching below each element around it.
+ */
+const holdersOfMainRegions = (regions: Iterable<Element>): ReadonlySet<Element> => {
+  const holders = new Set<Element>()
+  for (const region of regions) {
+    for (
+      let element: Element | null = region;
+      element !== null && !holders.has(element);
+      element = element.parentElement
+    ) {
+      holders.add(element)
+    }
+  }
+  return holders
 }
 
 // What separates a title's parts, as a headline from the site's name, as Readability reads them.
@@ -627,10 +646,14 @@ const saysTitle = (title: string, text: string): boolean =>
  * two, which story is the page's is unclear, and nothing goes.
  */
 const removeOtherStories = (document: Document): number => {
+  // Another story holds a main region of its own beside the named story's.
+  const regions = document.querySelectorAll(mainRegions)
+  if (regions.length < 2) return 0
   const titles = titlesOfPage(document)
   if (titles.length === 0) return 0
+  const holders = holdersOfMainRegions(regions)
   const stories = [...document.querySelectorAll("h1, h2")].flatMap((heading) => {
-    const story = storyOf(heading)
+    const story = storyOf(heading, holders)
     const text = collapseWhiteSpace(heading.textContent ?? "")
     return story === undefined ? [] : [{ story, named: titles.some((title) => saysTitle(title, text)) }]
   })
