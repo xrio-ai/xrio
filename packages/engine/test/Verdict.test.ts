@@ -944,21 +944,26 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, check), "challenge")
       // The same words on a site's own page, which leads on into the site, are the site's.
       assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
-      // A site's own short pages that say those words outside a title or a heading, or quote them, each thin and
-      // leading nowhere: a contact form's own checkbox, a help page's sentence on a device, and a search that found
-      // nothing for them.
+      // A site's own short pages, each thin and leading nowhere, that say such words outside a title or a heading,
+      // in the first person, or quoted: a contact form's own checkbox, with its verification step kept hidden by a
+      // style; a help page's sentence on a device; a series' episode; and searches that found nothing for them.
       for (
         const own of [
           fixturePage(
             "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
-              "<label><input type=\"checkbox\"> Ich bin kein Roboter</label><button>Senden</button></form>",
+              "<label><input type=\"checkbox\"> Ich bin kein Roboter</label>" +
+              "<section style=\"display:none\"><h2>Ich bin kein Roboter</h2></section><button>Senden</button></form>",
             "<title>Kontakt</title>"
           ),
           fixturePage(
-            "<h1>Устройства</h1><p>Если это не робот, удалите устройство из списка.</p>",
+            "<h1>Устройства</h1><p>Если вы не робот-пылесос, удалите устройство из списка.</p>",
             "<title>Устройства</title>"
           ),
-          fixturePage("<h1>По запросу «Я не робот» ничего не найдено</h1>", "<title>Поиск: «я не робот»</title>")
+          fixturePage("<h1>Я не робот</h1><p>Сериал, 2022. Серия 1.</p>", "<title>Я не робот — 1 серия</title>"),
+          fixturePage("<h1>Результаты поиска: Я не робот</h1><p>Ничего не найдено.</p>"),
+          fixturePage("<h1>0 результатов для \u2018вы не робот\u2019</h1>"),
+          fixturePage("<h1>По запросу <q>вы не робот</q> ничего не найдено</h1>"),
+          fixturePage("<h1>По запросу «Вы не робот» ничего не найдено</h1>", "<title>Поиск: «вы не робот»</title>")
         ]
       ) {
         const signals = yield* signalsOf(own)
