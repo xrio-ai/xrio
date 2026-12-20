@@ -196,6 +196,12 @@ export interface Describing {
   readonly startedByClient?: boolean | undefined
   /** The level of the log the Engine writes, as `--log-level` names it (`LogFile.levelWord`); none unless given. */
   readonly logLevel?: string | undefined
+  /**
+   * How old a cached result may be for a Fetch an agent asks for that gives
+   * no maximum age, as the MCP server's fetch tool takes it, so that
+   * `xrio fetch` asks the same; none where the Engine's own setting applies.
+   */
+  readonly agentMaxAgeMs?: number | undefined
   readonly settings?: EngineSettings | undefined
   /** Whether `request` is given the settings, and the start warnings. */
   readonly showsSettings: (request: HttpServerRequest.HttpServerRequest) => boolean
@@ -301,6 +307,7 @@ const engineGroup = (describing: Describing, proving: Proving | undefined) =>
                   ...(describing.version === undefined ? {} : { version: describing.version }),
                   ...(describing.startedByClient === undefined ? {} : { startedByClient: describing.startedByClient }),
                   ...(describing.logLevel === undefined ? {} : { logLevel: describing.logLevel }),
+                  ...(describing.agentMaxAgeMs === undefined ? {} : { agentMaxAgeMs: describing.agentMaxAgeMs }),
                   browser,
                   releaseCheck: found,
                   ...(lastBrowserCheck === undefined

@@ -20,6 +20,7 @@ import {
   JobId,
   type JobPart,
   MapRequest,
+  MaxAgeMs,
   maxBatchUrls,
   maxFetchUrls,
   requestDecoder,
@@ -42,6 +43,7 @@ import {
   type ToolName
 } from "./McpParts.ts"
 import { ReadTurn } from "./ReadTurn.ts"
+import { durationInWords } from "./Remembered.ts"
 import { withRequestId } from "./RequestIds.ts"
 import { declaredSearchError } from "./SearchErrors.ts"
 import { webhookSecretUnset } from "./Settings.ts"
@@ -86,13 +88,33 @@ const searchDescription = "Search the web through a coherent, current browser: r
   + `The search runs within this call. ${parts("search")} The later parts are held in the server's memory for `
   + `their cursor, and are gone when it stops. ${urlsNotShown} ${untrusted}`
 
-/** The fetch tool's description. */
-const fetchDescription = "Fetch a web page, or up to "
+/**
+ * What the fetch tool's description says of a result from the cache, for a
+ * fetch tool that takes one up to `maxAgeMs` old for a call that gives no
+ * maxAgeMs, or, with none, that leaves that to the server's own setting: when
+ * a page is given as read earlier, that its header says so, what that means
+ * for a page that changes or a read that came back with little in it, how
+ * to ask for a fresh read, and that a fresh read whose Verdict is ok takes
+ * the earlier read's place for a later call that gives no maxAgeMs.
+ */
+const rememberedNote = (maxAgeMs: number | undefined) => {
+  const taken = maxAgeMs === undefined
+    ? "Without maxAgeMs, the server's own setting says how old a page taken from the cache may be."
+    : `Without maxAgeMs, a page read in the last ${durationInWords(maxAgeMs)} with the same options is given as it `
+      + "was read then, not loaded again."
+  return `${taken} Such a page's header says so, and how long ago it was read; the page may have changed since, `
+    + "and a read that came back with little in it is given again as it was. Give \"maxAgeMs\": 0 for a fresh read. "
+    + "A fresh read whose Verdict is ok is remembered in place of the earlier read, so a later call without maxAgeMs "
+    + "gives the fresh one; one that is blocked, fails or is empty leaves the earlier read as it was."
+}
+
+/** The fetch tool's description, for a tool that takes a cached result up to `maxAgeMs` old by default (`rememberedNote`). */
+const fetchDescription = (maxAgeMs: number | undefined) =>
+  "Fetch a web page, or up to "
   + `${maxFetchUrls} at once, through a coherent, current browser, and answer with each `
   + "page's content as Markdown, after a short header: its URL, its HTTP status, its Verdict (ok, or why it is "
   + "not, as blocked or challenge) and how it was obtained. Give url for one page, or urls for several, with any "
-  + "of the other options. With maxAgeMs 0, a page is loaded live, and a read of it whose Verdict is ok replaces "
-  + `the result cached for the same request, if one is. ${parts("fetch")} ${urlsNotShown} ${untrusted}`
+  + `of the other options. ${rememberedNote(maxAgeMs)} ${parts("fetch")} ${urlsNotShown} ${untrusted}`
 
 /** The map tool's description. */
 const mapDescription = "Map a Site: list the URLs of a web page's Site that its sitemaps list and its pages link "
@@ -105,14 +127,24 @@ const mapDescription = "Map a Site: list the URLs of a web page's Site that its 
   + "The URLs it found, but for the start URL you gave, and the dates it gives come from sitemaps and pages, "
   + `which are a site's text. ${urlsNotShown} ${untrusted}`
 
+/**
+ * What the batch and crawl tools' descriptions say of a page's options: those
+ * fetch takes, but that without maxAgeMs a page is taken from the cache only
+ * as the server's own setting says, which the fetch tool's default does not
+ * change.
+ */
+const jobPageOptions =
+  "each with the options fetch takes but screenshot, though without maxAgeMs only the server's own setting "
+  + "lets a page be taken from the cache"
+
 /** The batch tool's description. */
 const batchDescription = `Start a Batch: fetch up to ${maxBatchUrls.toLocaleString("en-US")} URLs as a job `
-  + "in the background, each as fetch would fetch it, and answer at once with the Batch's id and status. Read its "
+  + `in the background, ${jobPageOptions}, and answer at once with the Batch's id and status. Read its `
   + `pages with the job tool. ${untrusted}`
 
 /** The crawl tool's description. */
 const crawlDescription = "Start a Crawl: fetch a Site's pages found by following links from a URL, as a job in the "
-  + "background, each page as fetch would fetch it, within the rules, depth and limit given and the Site's "
+  + `background, ${jobPageOptions}, within the rules, depth and limit given and the Site's `
   + "robots.txt, and answer at once with the Crawl's id and status. Give url, with any of the other options. Read its "
   + "pages with the job tool. With webhook, the Crawl's events are also posted to its URL as they happen, signed with "
   + `the server's own secret: give a URL only where the Crawl's events should go. ${untrusted}`
@@ -140,6 +172,33 @@ const FetchArguments = Schema.Struct({
   ...fetchOptionFields,
   cursor: cursorField
 })
+
+/**
+ * The fetch tool's arguments, as `FetchArguments`, with `maxAgeMs` described
+ * as the tool takes it when a call gives none: `maxAgeMs`, or, with none, the
+ * server's own setting, as the contract describes it.
+ */
+const fetchArgumentsOf = (maxAgeMs: number | undefined) =>
+  maxAgeMs === undefined ? FetchArguments : Schema.Struct({
+    ...FetchArguments.fields,
+    maxAgeMs: Schema.optionalKey(MaxAgeMs.annotate({
+      description: "How old, in milliseconds, a cached result may be; 0 for a live load, whose ok result replaces one "
+        + `cached for the same request. Without it, ${maxAgeMs} `
+        + `(${durationInWords(maxAgeMs)})`
+    }))
+  })
+
+/**
+ * The fetch tool's arguments, `input`, with the maximum age `maxAgeMs` where
+ * they give none of their own and there is one to give, for the contract's
+ * decoder to read as a caller's: a caller's own, 0 included, is kept, and
+ * arguments that are no object are left as they are, for the decoder to
+ * refuse.
+ */
+const withMaxAge = (input: unknown, maxAgeMs: number | undefined): unknown =>
+  maxAgeMs === undefined || typeof input !== "object" || input === null || Array.isArray(input) || "maxAgeMs" in input
+    ? input
+    : { ...input, maxAgeMs }
 
 /**
  * The search tool's arguments as its input schema gives them: a Search, as
@@ -265,6 +324,12 @@ export interface McpToolsOptions {
    * settings' own; with none, the tool refuses a webhook.
    */
   readonly webhookSecret: Option.Option<WebhookSecret>
+  /**
+   * How old, in milliseconds, a cached result may be for a call of the fetch
+   * tool that gives no maxAgeMs (`Remembered.agentMaxAgeMsOf`); with none,
+   * the Engine's own setting, as for any request.
+   */
+  readonly fetchMaxAgeMs?: number | undefined
 }
 
 /**
@@ -423,7 +488,7 @@ const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
 }
 
 /** Adds the tools to the server, the crawl tool signing with `webhookSecret`, as `layer` says. */
-const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }: McpToolsOptions) {
+const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, webhookSecret }: McpToolsOptions) {
   const server = yield* McpServer.McpServer
   const searcher = yield* Searcher.Searcher
   const fetcher = yield* Fetcher.Fetcher
@@ -499,7 +564,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
     call("fetch", (requestId, token) =>
       Effect.gen(function*() {
         if (namesCursor(input)) return yield* readOn("fetch", input, token)
-        const asked = yield* decodeFetchBody(input)
+        const asked = yield* decodeFetchBody(withMaxAge(input, fetchMaxAgeMs))
         if (asked instanceof FetchUrlsRequest) {
           yield* fetcher.refuseShared(asked)
           return yield* firstOf("fetch", Markdown.fetchedUrls(yield* fetcher.fetchUrls(asked, { requestId }), token))
@@ -568,8 +633,8 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
       tool: toolOf({
         name: "fetch",
         title: "Fetch web pages",
-        description: fetchDescription,
-        schema: FetchArguments,
+        description: fetchDescription(fetchMaxAgeMs),
+        schema: fetchArgumentsOf(fetchMaxAgeMs),
         forms: fetchForms,
         readOnly: false,
         destructive: false
@@ -644,7 +709,9 @@ const registered = Effect.fn("McpTools.registered")(function*({ webhookSecret }:
  * those the REST API answers them with (`declaredSearchError`,
  * `declaredMapError`). A read of a job's pages takes the Engine's one turn
  * to read jobs' results (`ReadTurn`). The crawl tool signs a webhook's
- * deliveries with `options.webhookSecret` (`withServerSecret`).
+ * deliveries with `options.webhookSecret` (`withServerSecret`). The fetch
+ * tool takes a cached result up to `options.fetchMaxAgeMs` old for a call
+ * that gives no maxAgeMs, and its description and input schema say so.
  */
 export const layer = (options: McpToolsOptions): Layer.Layer<
   never,

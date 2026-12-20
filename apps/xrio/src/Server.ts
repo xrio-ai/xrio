@@ -902,7 +902,10 @@ export const serveOptions = { disableLogger: true, routerConfig } as const
  * (`isKeylessRequest`); and its stop,
  * `options.stop`, to a request on loopback made with that key for its process
  * (`RestHandlers.Proving`). The MCP server's crawl tool signs a webhook's
- * deliveries with `options.webhookSecret`, and refuses one without it.
+ * deliveries with `options.webhookSecret`, and refuses one without it; its
+ * fetch tool takes a cached result up to `options.agentMaxAgeMs` old for a
+ * call that gives no maxAgeMs, or, with none, as the Engine's setting says,
+ * and `GET /v1/engine` gives it, for `xrio fetch` to ask the same.
  */
 export const routes = (
   options: Access & {
@@ -914,6 +917,7 @@ export const routes = (
     readonly lastAutoUpdate?: Effect.Effect<Option.Option<AutoUpdateInstall>> | undefined
     readonly startWarnings?: ReadonlyArray<string> | undefined
     readonly webhookSecret?: WebhookSecret | undefined
+    readonly agentMaxAgeMs?: number | undefined
     readonly stop?: Effect.Effect<void>
     readonly instance?: string | undefined
   }
@@ -930,6 +934,7 @@ export const routes = (
               version: options.version,
               startedByClient: options.startedByClient,
               logLevel: options.logLevel,
+              agentMaxAgeMs: options.agentMaxAgeMs,
               settings: options.settings,
               showsSettings: fromThisMachine(options),
               lastAutoUpdate: options.lastAutoUpdate,
@@ -948,7 +953,10 @@ export const routes = (
         ]),
         Layer.provide(recordRoute)
       ),
-      Mcp.layer({ webhookSecret: Option.fromNullishOr(options.webhookSecret) }).pipe(Layer.provide(recordRoute))
+      Mcp.layer({
+        webhookSecret: Option.fromNullishOr(options.webhookSecret),
+        fetchMaxAgeMs: options.agentMaxAgeMs
+      }).pipe(Layer.provide(recordRoute))
     ).pipe(Layer.provide(ReadTurn.layer)),
     authenticate(options),
     effectsServerSpanOff
@@ -1178,6 +1186,13 @@ export type ServerOptions = Access & {
    * deliveries with, the settings' own; with none, the tool refuses a webhook.
    */
   readonly webhookSecret?: WebhookSecret | undefined
+  /**
+   * How old, in milliseconds, a cached result may be for a Fetch an agent
+   * asks for that gives no maxAgeMs, through the MCP server's fetch tool, or
+   * `xrio fetch`, which reads it from `GET /v1/engine`; with none, the
+   * Engine's own setting, as for any request (`Remembered.agentMaxAgeMsOf`).
+   */
+  readonly agentMaxAgeMs?: number | undefined
   /**
    * Stops the Engine, as SIGTERM does, once the answer to a stop it was asked
    * for by request (`POST /v1/engine/stop`) has been written, or its

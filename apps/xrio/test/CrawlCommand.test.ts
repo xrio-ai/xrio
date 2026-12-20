@@ -577,8 +577,9 @@ describe("xrio's commands", () => {
     )
     assert.sameMembers([...taken], [
       ...crawlFlagNames,
-      ..."--screenshot --screenshot-area --in-process --language --backend --sources --urls-file --after --cursor"
+      ..."--screenshot --screenshot-area --fresh --in-process --language --backend --sources --urls-file --after"
         .split(" "),
+      "--cursor",
       ..."--host --port --cdp-port --no-authentication --log-file --tool --project --force".split(" "),
       ..."--check --browser-only".split(" ")
     ])

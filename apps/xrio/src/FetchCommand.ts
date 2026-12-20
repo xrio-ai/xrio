@@ -16,9 +16,9 @@ import {
   toErrorBody,
   XrioError
 } from "xrio-contract"
-import { type ReadErrorBody, ReadFetchResponse, type UnknownError, type XrioClient } from "xrio-sdk/effect"
+import { type ReadErrorBody, ReadFetchResponse, type ReadFetchUrlsResponse, type UnknownError } from "xrio-sdk/effect"
 import { configFlag } from "./ConfigFile.ts"
-import { EngineConnection } from "./EngineConnection.ts"
+import { type Connected, EngineConnection } from "./EngineConnection.ts"
 import { storageLine } from "./EngineLines.ts"
 import { engineUnavailable, exitCodes } from "./ExitCode.ts"
 import {
@@ -36,6 +36,7 @@ import {
   writeScreenshotOf
 } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
+import { agentMaxAgeMs, agentMaxAgeMsOf, durationInWords } from "./Remembered.ts"
 import {
   allowEntryProblem,
   describeSource,
@@ -72,6 +73,14 @@ const fetchFlags = {
       `With --screenshot, viewport, the default, or page for the whole page, cut at ${
         maxScreenshotSize.width.toLocaleString("en-US")
       } by ${maxScreenshotSize.height.toLocaleString("en-US")} of the image's pixels`
+    )
+  ),
+  fresh: Flag.Boolean("fresh").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription(
+      `Read the page live. Without it, where the maxAge setting is left unset, a page read in the last ${
+        durationInWords(agentMaxAgeMs)
+      } with the same options is written as it was read then, not loaded again, and a line on standard error says so: the page may have changed since, and a read that came back with little in it is written again as it was. A read with --fresh whose Verdict is ok is remembered in place of the earlier read, so a later fetch without it writes the fresh one; one that is blocked, fails or is empty leaves the earlier read as it was`
     )
   ),
   json: Flag.Boolean("json").pipe(
@@ -209,44 +218,49 @@ interface Asked {
  * every interface would refuse, or an answer that is written only as JSON
  * without `--json`, or what every page shares and no page could be fetched
  * with (`Fetcher.checkPageOptions`), whichever Engine would run it. A
- * refusal names `requestId`.
+ * refusal names `requestId`. The request takes a cached result up to
+ * `maxAgeMs` old, 0 with `--fresh`, and with neither as the Engine's own
+ * setting says.
  */
-const ask = Effect.fn("xrio.fetch.ask")(function*(input: FetchInput, requestId: string) {
-  const refuse = (error: XrioError) => failWith(error, requestId, input.json)
-  // The request's own refusal, whose lines name its fields and quote none of its values, keeps them.
-  const refuseRequest = (error: XrioError) => failWith(error, requestId, input.json, undefined, true)
-  if (Option.isSome(input.screenshotArea) && Option.isNone(input.screenshot)) {
-    return yield* refuse(new InvalidRequest({ message: "--screenshot-area needs --screenshot <file>" }))
+const ask = Effect.fn("xrio.fetch.ask")(
+  function*(input: FetchInput, requestId: string, maxAgeMs: number | undefined) {
+    const refuse = (error: XrioError) => failWith(error, requestId, input.json)
+    // The request's own refusal, whose lines name its fields and quote none of its values, keeps them.
+    const refuseRequest = (error: XrioError) => failWith(error, requestId, input.json, undefined, true)
+    if (Option.isSome(input.screenshotArea) && Option.isNone(input.screenshot)) {
+      return yield* refuse(new InvalidRequest({ message: "--screenshot-area needs --screenshot <file>" }))
+    }
+    // One file holds one page's Screenshot.
+    if (Option.isSome(input.screenshot) && input.urls.length > 1) {
+      return yield* refuse(new InvalidRequest({ message: "--screenshot writes one page's Screenshot: give one URL" }))
+    }
+    const screenshotFile = Option.getOrUndefined(input.screenshot)
+    // What every page takes, whether one URL is given or several.
+    const pageOptions = {
+      ...yield* pageOptionsOf(input, refuse),
+      ...(input.fresh ? { maxAgeMs: 0 } : maxAgeMs === undefined ? {} : { maxAgeMs }),
+      ...(screenshotFile === undefined
+        ? {}
+        : { screenshot: Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }) })
+    }
+    // One URL is a Fetch of one page, written as it is; several are the pages
+    // of a `FetchUrlsRequest`, written as JSON. Decoded as every interface
+    // decodes a request, so that a field an action does not take is refused.
+    const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
+      ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuseRequest))
+      : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuseRequest))
+    const asked: Asked = { request, format: request.formats[0], screenshotFile }
+    if (asked.request instanceof FetchUrlsRequest && !input.json) {
+      return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
+    }
+    if (asked.request.formats.length > 1 && !input.json) {
+      return yield* refuse(new InvalidRequest({ message: "Several Formats are written only as JSON: add --json" }))
+    }
+    // After the refusals of an answer written only as JSON, which came first on `main` too.
+    yield* Fetcher.checkPageOptions(request).pipe(Effect.catch(refuse))
+    return asked
   }
-  // One file holds one page's Screenshot.
-  if (Option.isSome(input.screenshot) && input.urls.length > 1) {
-    return yield* refuse(new InvalidRequest({ message: "--screenshot writes one page's Screenshot: give one URL" }))
-  }
-  const screenshotFile = Option.getOrUndefined(input.screenshot)
-  // What every page takes, whether one URL is given or several.
-  const pageOptions = {
-    ...yield* pageOptionsOf(input, refuse),
-    ...(screenshotFile === undefined
-      ? {}
-      : { screenshot: Option.match(input.screenshotArea, { onNone: () => ({}), onSome: (area) => ({ area }) }) })
-  }
-  // One URL is a Fetch of one page, written as it is; several are the pages
-  // of a `FetchUrlsRequest`, written as JSON. Decoded as every interface
-  // decodes a request, so that a field an action does not take is refused.
-  const request: FetchRequest | FetchUrlsRequest = input.urls.length === 1
-    ? yield* decodeFetchRequest({ url: input.urls[0], ...pageOptions }).pipe(Effect.catch(refuseRequest))
-    : yield* decodeFetchUrlsRequest({ urls: input.urls, ...pageOptions }).pipe(Effect.catch(refuseRequest))
-  const asked: Asked = { request, format: request.formats[0], screenshotFile }
-  if (asked.request instanceof FetchUrlsRequest && !input.json) {
-    return yield* refuse(new InvalidRequest({ message: "Several URLs are written only as JSON: add --json" }))
-  }
-  if (asked.request.formats.length > 1 && !input.json) {
-    return yield* refuse(new InvalidRequest({ message: "Several Formats are written only as JSON: add --json" }))
-  }
-  // After the refusals of an answer written only as JSON, which came first on `main` too.
-  yield* Fetcher.checkPageOptions(request).pipe(Effect.catch(refuse))
-  return asked
-})
+)
 
 const encodeFetchRequest = (request: FetchRequest) => Effect.orDie(Schema.encodeEffect(FetchRequest)(request))
 const encodeFetchUrlsRequest = (request: FetchUrlsRequest) =>
@@ -276,6 +290,40 @@ const failureMetaFor = (
   return { mode, session, attempts, timingsMs: { total: timingsMs.total }, cost }
 }
 
+/** When a result from the cache, `ageMs` old, was read, in words: "earlier" when its age is not given. */
+const readWhen = (ageMs: number | undefined) => ageMs === undefined ? "earlier" : `${durationInWords(ageMs)} ago`
+
+/**
+ * What `xrio fetch` says on standard error of a result from the cache, read
+ * `ageMs` ago: that it is a read made earlier, how long ago in words, and how
+ * to read the page live.
+ */
+const rememberedLine = (ageMs: number | undefined) =>
+  `This page is from the cache, read ${readWhen(ageMs)} and not loaded again; --fresh reads it live`
+
+/**
+ * Writes the pages of a Fetch of several URLs (`writePages`), after a line on
+ * standard error, when any page is a result from the cache, that says how
+ * many are, when the oldest of them was read, and how to read them live.
+ */
+const writeFetchedPages = Effect.fn("xrio.fetch.writeFetchedPages")(function*(response: ReadFetchUrlsResponse) {
+  const { pages } = response.data
+  // A page of a status a newer Engine gives is none this knows to be from the cache.
+  const cached = pages.flatMap((page) =>
+    page.status === "succeeded" && "data" in page && page.meta.cached ? [page.meta.ageMs] : []
+  )
+  if (cached.length > 0) {
+    const ages = cached.filter((ageMs) => ageMs !== undefined)
+    const oldest = ages.length === cached.length ? Math.max(...ages) : undefined
+    const are = cached.length === 1 ? "is" : "are"
+    yield* warn(
+      `${cached.length} of the ${pages.length} pages ${are} from the cache, the oldest read ${readWhen(oldest)}, and `
+        + "not loaded again; --fresh reads them live"
+    )
+  }
+  return yield* writePages(response)
+})
+
 /**
  * Writes the answer to a Fetch of one URL: its Screenshot to its file, when
  * one is asked for, and then the result (`writeFetched`). A Screenshot that
@@ -301,6 +349,9 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
         })
       )
     }
+    // The content says nothing of when it was read, and `meta` nothing of how to read it again: so a result from the
+    // cache says both beside it, with --json too, whose standard output stays the JSON alone.
+    if (response.meta.cached) yield* warn(rememberedLine(response.meta.ageMs))
     return yield* writeFetched(response, asked.format, json)
   }
 )
@@ -423,7 +474,7 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
         // What every page shares, refused once more as the Engine's REST API refuses it, now that the Engine knows
         // what its browser can do: the checks above ran before it started.
         yield* Engine.answeringOutdated(fetcher.refuseShared(request))
-        return yield* writePages(yield* Engine.answeringOutdated(fetcher.fetchUrls(request, { requestId })))
+        return yield* writeFetchedPages(yield* Engine.answeringOutdated(fetcher.fetchUrls(request, { requestId })))
       }
       const answer = yield* Engine.answeringOutdated(fetcher.fetch(request, { requestId }))
       return yield* writeAnswer(answer, asked, input.json, requestId)
@@ -448,16 +499,29 @@ const inProcess = Effect.fn("xrio.fetch.inProcess")(
  * `xrio` with `engineUnavailable`, and an answer the contract does not
  * describe as an internal failure, each under `requestId`, the id of what
  * `xrio` gives itself; one it gives after a result came, under the result's.
+ * A request that names no maximum age is sent with `defaultMaxAgeMs`, and
+ * with none where that is none, so that the Engine's own setting applies.
  */
 const throughEngine = Effect.fn("xrio.fetch.throughEngine")(
-  function*(client: XrioClient.XrioClient["Service"], asked: Asked, input: FetchInput, requestId: string) {
+  function*(
+    client: Connected["client"],
+    defaultMaxAgeMs: number | undefined,
+    asked: Asked,
+    input: FetchInput,
+    requestId: string
+  ) {
     return yield* Effect.gen(function*() {
-      // Sent as JSON, its defaults filled in: the contract's own, which the Engine would apply.
+      // Sent as JSON, its defaults filled in: the contract's own, which the Engine would apply, and the maximum age
+      // the command asks for a request that names none.
       const { request } = asked
+      const withMaxAge = <A extends object>(encoded: A) =>
+        request.maxAgeMs === undefined && defaultMaxAgeMs !== undefined
+          ? { ...encoded, maxAgeMs: defaultMaxAgeMs }
+          : encoded
       if (request instanceof FetchUrlsRequest) {
-        return yield* writePages(yield* client.fetchUrls(yield* encodeFetchUrlsRequest(request)))
+        return yield* writeFetchedPages(yield* client.fetchUrls(withMaxAge(yield* encodeFetchUrlsRequest(request))))
       }
-      const response = yield* client.fetch(yield* encodeFetchRequest(request))
+      const response = yield* client.fetch(withMaxAge(yield* encodeFetchRequest(request)))
       return yield* writeAnswer(response, asked, input.json, response.meta.requestId)
     }).pipe(
       Effect.catch((error) => {
@@ -485,16 +549,26 @@ const throughEngine = Effect.fn("xrio.fetch.throughEngine")(
  * REST API (`throughEngine`); or ends `xrio` for why it gave none
  * (`failToConnect`). With `--in-process`, or where the caller provides no
  * connection, as tests do, it runs the request in `xrio`'s own process
- * (`inProcess`).
+ * (`inProcess`). A request that names no maximum age takes the one an
+ * agent's Fetch takes. In `xrio`'s own process, that is this command's
+ * settings' (`Remembered.agentMaxAgeMsOf`). Through a running Engine, where
+ * this command leaves `maxAge` unset, it is the Engine's, as the Engine says
+ * it, which follows the Engine's own settings, so that one started with
+ * `maxAge` set is not overridden by a command that leaves it unset; and
+ * where this command sets `maxAge`, 0 among them, it is none, so that the
+ * Engine applies its own setting, which the Engine was found running with
+ * only where it is the command's too (`settingsVerdict`).
  */
 const run = Effect.fn("xrio.fetch")(function*(input: FetchInput, reads: Reads, requestId: string) {
-  const asked = yield* ask(input, requestId)
   const connection = yield* Effect.serviceOption(EngineConnection)
-  if (input.inProcess || Option.isNone(connection)) return yield* inProcess(input, reads, requestId, asked)
-  const client = yield* connection.value.connect(reads, input.config).pipe(
+  const ownProcess = input.inProcess || Option.isNone(connection)
+  const asked = yield* ask(input, requestId, ownProcess ? agentMaxAgeMsOf(reads) : undefined)
+  if (ownProcess || Option.isNone(connection)) return yield* inProcess(input, reads, requestId, asked)
+  const connected = yield* connection.value.connect(reads, input.config).pipe(
     Effect.catch((error) => failToConnect(error, requestId, input.json, true))
   )
-  return yield* throughEngine(client, asked, input, requestId)
+  const defaultMaxAgeMs = agentMaxAgeMsOf(reads) === undefined ? undefined : connected.agentMaxAgeMs
+  return yield* throughEngine(connected.client, defaultMaxAgeMs, asked, input, requestId)
 })
 
 /**
@@ -518,5 +592,9 @@ export const fetchCommand = Command.make("fetch", fetchFlags, (input) =>
       )
     )
   })).pipe(
-    Command.withDescription("Fetch one page, or up to 10, and write their content to standard output")
+    Command.withDescription(
+      `Fetch one page, or up to 10, and write their content to standard output: a page read in the last ${
+        durationInWords(agentMaxAgeMs)
+      } with the same options is written as it was read then, unless the maxAge setting is set; --fresh reads it live`
+    )
   )

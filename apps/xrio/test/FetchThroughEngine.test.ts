@@ -45,6 +45,12 @@ const answering = (status: number, body: unknown) => (_request: IncomingMessage,
 /** A page of several URLs' answer that an Engine fetched, as `fetched`. */
 const succeededPage = (url: string) => ({ url, status: "succeeded", data: fetched.data, meta: fetched.meta })
 
+/** A page of several URLs' answer, as `succeededPage`, from the cache `ageMs` old when given. */
+const pageAged = (url: string, ageMs?: number) => ({
+  ...succeededPage(url),
+  meta: { ...fetched.meta, ...(ageMs === undefined ? {} : { cached: true, ageMs }) }
+})
+
 describe("xrio fetch through an Engine's REST API", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("exits with the code of the Engine's refusal, and writes it as the Engine gave it with --json", () =>
@@ -202,6 +208,104 @@ describe("xrio fetch through an Engine's REST API", () => {
       const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
       assert.strictEqual(json.code, 0, json.stderr)
       assert.deepStrictEqual(JSON.parse(json.stdout), fetched)
+    }))
+
+  it.effect("asks for the maximum age the running Engine says an agent's Fetch takes, 0 with --fresh, and none where it says none or the command sets maxAge", () =>
+    Effect.gen(function*() {
+      const several = {
+        data: { pages: ["https://a.test/", "https://b.test/"].map(succeededPage) },
+        meta: { requestId: "r" }
+      }
+      const cases = [
+        { args: ["https://a.test/"], answer: fetched, agentMaxAgeMs: 600_000, maxAgeMs: 600_000 },
+        { args: ["https://a.test/", "--fresh"], answer: fetched, agentMaxAgeMs: 600_000, maxAgeMs: 0 },
+        {
+          args: ["https://a.test/", "https://b.test/", "--json"],
+          answer: several,
+          agentMaxAgeMs: 600_000,
+          maxAgeMs: 600_000
+        },
+        // An Engine whose maxAge is set says none, and applies its setting to a request that names none: so this
+        // command's own settings, which leave maxAge unset, override nothing of it.
+        { args: ["https://a.test/"], answer: fetched, agentMaxAgeMs: undefined, maxAgeMs: undefined },
+        {
+          args: ["https://a.test/", "https://b.test/", "--json"],
+          answer: several,
+          agentMaxAgeMs: undefined,
+          maxAgeMs: undefined
+        },
+        { args: ["https://a.test/", "--fresh"], answer: fetched, agentMaxAgeMs: undefined, maxAgeMs: 0 },
+        // A command that sets maxAge, 0 among them, runs only on an Engine whose own setting is the same (one with
+        // maxAge unset counts as 0), and that setting applies: so the command asks for none, whatever the Engine says.
+        { args: ["https://a.test/", "--max-age", "0"], answer: fetched, agentMaxAgeMs: 600_000, maxAgeMs: undefined },
+        {
+          args: ["https://a.test/", "https://b.test/", "--json", "--max-age", "0"],
+          answer: several,
+          agentMaxAgeMs: 600_000,
+          maxAgeMs: undefined
+        },
+        {
+          args: ["https://a.test/", "--max-age", "300"],
+          answer: fetched,
+          agentMaxAgeMs: undefined,
+          maxAgeMs: undefined
+        },
+        { args: ["https://a.test/", "--max-age", "0", "--fresh"], answer: fetched, agentMaxAgeMs: 600_000, maxAgeMs: 0 }
+      ]
+      for (const { agentMaxAgeMs, answer, args, maxAgeMs } of cases) {
+        const engine = yield* standIn(answering(200, answer))
+        const ran = yield* xrio(["fetch", ...args], {
+          engine: { url: engine.url, key, ...(agentMaxAgeMs === undefined ? {} : { agentMaxAgeMs }) }
+        })
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const sent: unknown = Reflect.get(Object(engine.taken[0]?.body), "maxAgeMs")
+        assert.strictEqual(sent, maxAgeMs, `${args.join(" ")} ${String(agentMaxAgeMs)}`)
+      }
+    }))
+
+  it.effect("says on standard error that a page is from the cache, how long ago it was read and how to read it live", () =>
+    Effect.gen(function*() {
+      const cached = { ...fetched, meta: { ...fetched.meta, cached: true, ageMs: 150_000 } }
+      const engine = yield* standIn(answering(200, cached))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${fetched.data.markdown}\n`)
+      assert.strictEqual(
+        ran.stderr,
+        "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
+      )
+      // A page loaded now says nothing; with --json, standard output is the JSON alone, and the line is said too.
+      const live = yield* xrio(["fetch", "https://a.test/"], {
+        engine: { url: (yield* standIn(answering(200, fetched))).url, key }
+      })
+      assert.strictEqual(live.stderr, "")
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.strictEqual(json.stderr, ran.stderr)
+      assert.deepStrictEqual(JSON.parse(json.stdout), cached)
+      // Of several pages, how many came from the cache and when the oldest was read.
+      const urls = ["https://a.test/", "https://b.test/", "https://c.test/"]
+      for (
+        const [pages, said] of [
+          [
+            [pageAged(urls[0] ?? "", 30_000), pageAged(urls[1] ?? ""), pageAged(urls[2] ?? "", 200_000)],
+            "2 of the 3 pages are"
+          ],
+          [[pageAged(urls[0] ?? ""), pageAged(urls[1] ?? ""), pageAged(urls[2] ?? "", 200_000)], "1 of the 3 pages is"]
+        ] as const
+      ) {
+        const several = yield* standIn(answering(200, { data: { pages }, meta: { requestId: "r" } }))
+        const ranPages = yield* xrio(["fetch", ...urls, "--json"], { engine: { url: several.url, key } })
+        assert.strictEqual(ranPages.code, 0, ranPages.stderr)
+        assert.strictEqual(
+          ranPages.stderr,
+          `xrio: ${said} from the cache, the oldest read 3 minutes ago, and not loaded again; --fresh reads them live\n`
+        )
+        assert.deepStrictEqual(JSON.parse(ranPages.stdout).data.pages, pages)
+      }
+      const none = yield* standIn(
+        answering(200, { data: { pages: urls.map((url) => pageAged(url)) }, meta: { requestId: "r" } })
+      )
+      assert.strictEqual((yield* xrio(["fetch", ...urls, "--json"], { engine: { url: none.url, key } })).stderr, "")
     }))
 
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>

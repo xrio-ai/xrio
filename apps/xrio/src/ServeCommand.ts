@@ -20,6 +20,7 @@ import * as KeyFile from "./KeyFile.ts"
 import * as LogFile from "./LogFile.ts"
 import { failToStart, valueCut, writeListening } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
+import { agentMaxAgeMsOf } from "./Remembered.ts"
 import { sendingRange } from "./RestHandlers.ts"
 import * as Server from "./Server.ts"
 import {
@@ -369,6 +370,8 @@ const run = Effect.fnUntraced(function*(input: ServeInput, reads: Reads) {
         startWarnings,
         // What the MCP server's crawl tool signs a webhook's deliveries with.
         webhookSecret: Option.getOrUndefined(settings.webhookSecret),
+        // How old a result an agent's Fetch takes when it gives no maxAgeMs: 10 minutes, unless maxAge is set.
+        agentMaxAgeMs: agentMaxAgeMsOf(reads),
         stop: Deferred.succeed(stopAsked, undefined).pipe(Effect.asVoid),
         instance,
         ...(input.noAuthentication

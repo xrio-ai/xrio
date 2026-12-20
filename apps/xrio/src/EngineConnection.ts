@@ -66,18 +66,31 @@ export class SettingsRefused extends Schema.TaggedError<SettingsRefused>()("Sett
   }
 }
 
+/** The running Engine a command reaches: its client, and what it said of itself that a command acts on. */
+export interface Connected {
+  readonly client: XrioClient.XrioClient["Service"]
+  /**
+   * How old a cached result may be for a Fetch an agent asks for that gives
+   * no maximum age, as the Engine says (`EngineDescription.agentMaxAgeMs`),
+   * so that `xrio fetch` asks what the Engine's MCP fetch tool takes; none
+   * where the Engine's own setting applies.
+   */
+  readonly agentMaxAgeMs: number | undefined
+}
+
 /**
  * How a command reaches the Engine it sends its requests to: a client of
  * the Engine that runs on the state directory the settings `reads` name,
- * with those settings and the config file `config` names, if any. A command
- * that runs the Engine in its own process asks for none.
+ * with those settings and the config file `config` names, if any, and what
+ * that Engine said of itself (`Connected`). A command that runs the Engine
+ * in its own process asks for none.
  */
 export class EngineConnection extends Context.Service<EngineConnection, {
   readonly connect: (
     reads: Reads,
     config: Option.Option<string>
   ) => Effect.Effect<
-    XrioClient.XrioClient["Service"],
+    Connected,
     EngineNotReached | EngineOfAnotherRelease | EngineOutdated | SettingsDiffer | SettingsRefused,
     Stdio.Stdio
   >

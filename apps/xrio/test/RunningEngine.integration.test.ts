@@ -348,6 +348,41 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
     180_000
   )
 
+  it.live(
+    "asks the running Engine's own maximum age for an agent's Fetch: 10 minutes where its maxAge is unset, and none where xrio serve or the command was given --max-age 0",
+    () =>
+      Effect.gen(function*() {
+        const allow = ["--allow", "127.0.0.1"]
+        const site = yield* standIn((_request, response) => {
+          response.writeHead(200, { "content-type": "text/html" })
+          response.end("<!DOCTYPE html><title>Rivers</title><p>The river runs to the sea.</p>")
+        })
+        const page = `${site.url}/rivers`
+        // Three Engines, each on a state directory of its own: one as xrio serve starts by default; one given
+        // --max-age 0 on its command line alone, which every command's own settings leave unset and still match; and
+        // one as xrio serve starts by default again, whose commands are given --max-age 0, which matches its unset
+        // setting too.
+        const runs = [
+          [[], [], "This page is from the cache"],
+          [["--max-age", "0"], [], undefined],
+          [[], ["--max-age", "0"], undefined]
+        ] as const
+        for (const [engine, command, said] of runs) {
+          const { note, run, where } = yield* placesWithEngine
+          yield* serve(where, [...allow, ...engine])
+          yield* note
+          const fetchOnce = bounded("a fetch", run(["fetch", "--mode", "http", ...allow, ...command, page]))
+          const [first, second] = [yield* fetchOnce, yield* fetchOnce]
+          for (const ran of [first, second]) assert.strictEqual(ran.code, 0, ran.stderr.slice(-2000))
+          const named = `xrio serve ${engine.join(" ")}, xrio fetch ${command.join(" ")}`
+          assert.notInclude(first.stderr, "from the cache", named)
+          if (said === undefined) assert.notInclude(second.stderr, "from the cache", named)
+          else assert.include(second.stderr, said, second.stderr.slice(-2000))
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    240_000
+  )
+
   // The helper's own case: the Engine a command starts writes to no output, so without what the helper keeps a
   // failure says only that it exited. A shell script stands for the browser.
   it.live.skipIf(process.platform === "win32")(

@@ -159,9 +159,10 @@ const clientOf = Effect.fn("ThroughEngine.clientOf")(
     if (Option.isNone(connection)) {
       return yield* failToStart("No Engine can be reached from this xrio", requestId, json, engineUnavailable)
     }
-    return yield* connection.value.connect(reads, config).pipe(
+    const { client } = yield* connection.value.connect(reads, config).pipe(
       Effect.catch((error) => failToConnect(error, requestId, json, false))
     )
+    return client
   }
 )
 
