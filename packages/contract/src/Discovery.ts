@@ -37,9 +37,9 @@ export const maxDiscoveryRules = 50
 /**
  * The most characters of one include or exclude rule: 500, each Unicode code
  * point counted once, as JSON Schema's `maxLength` counts them, so that the
- * document and the decoder take the same rules. A code point takes at most
- * two of JavaScript's UTF-16 code units, so a rule within the bound is within
- * the 1,000 code units the Engine matches a rule of at most.
+ * document and the decoder hold a rule to the same length. A code point takes
+ * at most two of JavaScript's UTF-16 code units, so a rule within the bound
+ * is within the 1,000 code units the Engine matches a rule of at most.
  */
 export const maxDiscoveryRuleLength = 500
 

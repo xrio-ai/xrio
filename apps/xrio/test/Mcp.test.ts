@@ -402,7 +402,7 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       }
     }))
 
-  it.effect("hold no pattern a model's API refuses, which would lose the agent every tool the server lists", () =>
+  it.effect("name no half of a character by its escape in a pattern, which OpenAI's API refuses with every tool listed beside it", () =>
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(Schema.Struct({

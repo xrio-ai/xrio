@@ -18,11 +18,11 @@ export type SearchBackendName = typeof SearchBackendName.Type
 /**
  * The most characters of a Search's query: 512, each Unicode code point
  * counted once, as JSON Schema's `maxLength` counts them, so that the
- * document and the decoder take the same queries. The query goes into a
- * results page's URL, where a character takes up to four bytes in UTF-8 and
- * three characters for each byte once percent-encoded, so that 512 of them
- * stay within the 8 KiB that many web servers take for a request's first
- * line.
+ * document and the decoder hold a query to the same length. The query goes
+ * into a results page's URL, where a character takes up to four bytes in
+ * UTF-8 and three characters for each byte once percent-encoded, so that 512
+ * of them stay within the 8 KiB that many web servers take for a request's
+ * first line.
  */
 export const maxSearchQueryLength = 512
 
