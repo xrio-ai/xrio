@@ -23,6 +23,7 @@ import {
   linkOnlyNoticePage,
   membersPage,
   noErrorsPage,
+  notARobotCheckPage,
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
@@ -930,6 +931,18 @@ describe("judge", () => {
         assert.isFalse(help.passwordField, page)
         assert.strictEqual(loaded(200, help), "ok", page)
       }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a check served with 200 that says in another language than English that it checks its visitor is not a robot, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      const check = yield* signalsOf(notARobotCheckPage)
+      // Thin and leading nowhere, with no CAPTCHA named: only what it says makes it a block.
+      assert.isBelow(check.words, 100)
+      assert.isBelow(check.links, 10)
+      assert.isFalse(check.captcha)
+      assert.strictEqual(loaded(200, check), "challenge")
+      // The same words on a site's own page, which leads on into the site, are the site's.
+      assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>

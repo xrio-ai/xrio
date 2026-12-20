@@ -100,9 +100,20 @@ export const PageSignals = Schema.Struct({
   links: Schema.Int,
   /**
    * Whether the page's title or text says it is checking its visitor: that
-   * it verifies the visitor is a person, or checks the browser. A check that
-   * asks its visitor to hold a button down says "press", "and" or "&", and
-   * "hold", with a space or an ASCII hyphen between each and the next, as
+   * it verifies the visitor is a person, or checks the browser. In other
+   * languages than English, it reads the claim such a check makes of its
+   * visitor, that it is not a robot or a bot, in common translations, as
+   * "что вы не робот", "dass Sie kein Roboter sind", "vous n'êtes pas un
+   * robot", "no eres un robot" or "我不是机器人" (`checkPhrasesInOtherLanguages`):
+   * a thin page that leads nowhere says so only in place of the page asked
+   * for, in whatever language its site writes. Each stands as words of their
+   * own, with no letter or digit of any script beside them, but for the
+   * Chinese, Japanese and Korean ones, which may have letters beside them. Its
+   * limit: a check that says so in another language, or in other words, as
+   * only "Проверяем браузер", names none.
+   *
+   * A check that asks its visitor to hold a button down says "press", "and"
+   * or "&", and "hold", with a space or an ASCII hyphen between each and the next, as
    * "press and hold", "press & hold" and "press-and-hold". Those words count
    * too, but only when the page's title or text also, anywhere, says "a
    * human", or denies a robot or a bot: "not", then "a" or "an" or neither,
@@ -634,6 +645,40 @@ const checkPhrases = new RegExp(
     "enable javascript and cookies"
   ].join("|") + ")\\b"
 )
+
+// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
+const letterOrDigit = "[\\p{L}\\p{N}]"
+const wordStart = `(?<!${letterOrDigit})`
+const wordEnd = `(?!${letterOrDigit})`
+
+// What a check says of its visitor in other languages than English, in lower
+// case: that it is not a robot or a bot, in common translations, as a check
+// served in place of a site's page says it in the site's own language. Each
+// names a person who is not one, "you are" or "I am", or the article English
+// reads in "not a robot", so that a robot vacuum's help that says "no robot
+// found" in its language names none, as English leaves out "no robot". A
+// general list in several languages, which names no site. Chinese, Japanese
+// and Korean are read with letters beside them, since they set no space
+// between words or join a word to the endings after it.
+const checkPhrasesInOtherLanguages = new RegExp(
+  [
+    "не (?:ро)?бот",
+    "(?:bin|bist|sind) kein (?:roboter|bot)",
+    "kein (?:roboter|bot) (?:bin|bist|sind)",
+    "pas un (?:ro)?bot",
+    "no (?:soy|eres|es|sea|seas) un (?:ro)?bot",
+    "não (?:sou|é|és|seja) um (?:robô|robo|bot)",
+    "non (?:sono|sei|è|sia) un (?:ro)?bot",
+    "nie (?:jestem|jesteś|jest) (?:robotem|botem)",
+    "(?:robot|bot) değil(?:im|siniz)"
+  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+    "(?:不是|并非|並非)(?:机器人|機器人)",
+    "ロボットでは(?:ありません|ない)",
+    "로봇이 아(?:닙니다|님|니)"
+  ]).join("|"),
+  "u"
+)
+
 // A check that asks a person to hold a button down, as a program clicking it
 // would not, often in the site's own words: "press and hold the button
 // below". The words alone say only what to do, as a device's help page says
@@ -803,7 +848,6 @@ const signInWords = [
 // Chinese and Japanese set no space between words, and Korean joins a word
 // to the endings after it, as "로그인하기".
 const signInWordsWithoutSpaces = ["登录", "登入", "登錄", "ログイン", "로그인"].join("|")
-const letterOrDigit = "[\\p{L}\\p{N}]"
 
 // A part of a title that starts or ends with words for signing in, with an
 // exclamation mark or a full stop after them or not. A part that only holds
@@ -865,9 +909,6 @@ const errorPhraseEnds = new RegExp(errorPhraseList.map((phrase) => phrase.slice(
 // runs past it.
 const shortMainContent = 300
 
-// Where a word starts and ends, in any script: `\b` reads ASCII letters alone.
-const wordStart = `(?<!${letterOrDigit})`
-const wordEnd = `(?!${letterOrDigit})`
 // Up to `characters` characters between a verb and what it asks for, within one sentence.
 const withinASentence = (characters: number) => `[^.!?。！？]{0,${characters}}`
 const sameSentence = withinASentence(80)
@@ -1171,7 +1212,8 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text) || (holdPhrase.test(text) && humanOrNoBot.test(text)),
+    namesACheck: checkPhrases.test(text) || checkPhrasesInOtherLanguages.test(text) ||
+      (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
     namesARefusal: refusalPhrases.test(text),

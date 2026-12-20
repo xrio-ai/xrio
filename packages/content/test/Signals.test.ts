@@ -972,6 +972,57 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("notices a page that says, in another language than English, that it checks its visitor is not a robot or a bot", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A check's title and heading in Russian, the heading broken in two as such a page draws it.
+          `<head><title>Проверяем, что вы не робот</title></head><body><h2>Проверяем,<br>что вы не робот</h2></body>`,
+          `<body><p>Подтвердите, что вы не бот.</p></body>`,
+          `<body><p>Bitte bestätigen Sie, dass Sie kein Roboter sind.</p></body>`,
+          `<body><p>Ich bin kein Roboter</p></body>`,
+          `<body><p>Confirmez que vous n'êtes pas un robot.</p></body>`,
+          `<body><p>Demuestra que no eres un robot.</p></body>`,
+          `<body><p>Confirme que você não é um robô.</p></body>`,
+          `<body><p>Verifica che non sei un robot.</p></body>`,
+          `<body><p>Potwierdź, że nie jesteś robotem.</p></body>`,
+          `<body><p>Robot değilim</p></body>`,
+          // Languages written without spaces, or that join a word to its endings, set it against their own letters.
+          `<body><p>请确认您不是机器人。</p></body>`,
+          `<body><p>ロボットではありませんか？</p></body>`,
+          `<body><p>로봇이 아닙니다</p></body>`,
+          // Capitals, as a heading may be written.
+          `<body><h1>ВЫ НЕ РОБОТ?</h1></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+    }))
+
+  it.effect("reads no check in another language in words that only name a robot, or deny finding one", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A robot vacuum's help, which says "no robot found" of the device, as English leaves "no robot" out.
+          `<body><p>Робот не найден. Нажмите кнопку Wi-Fi на три секунды.</p></body>`,
+          `<body><p>Kein Roboter gefunden? Halten Sie die WLAN-Taste drei Sekunden lang gedrückt.</p></body>`,
+          `<body><p>Aucun robot trouvé. Appuyez sur le bouton Wi-Fi.</p></body>`,
+          `<body><p>No se encontró ningún robot.</p></body>`,
+          `<body><p>未找到机器人，请按住 Wi-Fi 按钮。</p></body>`,
+          // A word that only holds the phrase: "не роботизированный", "pas un bottier", "kein Roboterarm sind".
+          `<body><p>Это не роботизированный склад.</p></body>`,
+          `<body><p>Ce n'est pas un bottier.</p></body>`,
+          `<body><p>Die Teile sind kein Roboterarm.</p></body>`,
+          // A product page that names robots, and denies none.
+          `<body><h1>Робот-пылесос</h1><p>Робот убирает квартиру за час.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
   it.effect("notices a page that says a service powers and protects it, which is no check in so many words", () =>
     Effect.gen(function*() {
       const signals = yield* inspect(`<body><div hidden></div><p>Powered and protected by Example Shield</p></body>`)
