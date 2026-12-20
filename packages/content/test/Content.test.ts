@@ -162,6 +162,10 @@ describe("Content.render, the main content", () => {
           "decade</title>",
           "decade | The Coastal News Network</title>"
         ),
+        "the publisher's name after a pipe with no spaces around it": Pages.storyAboveNextStory.replace(
+          "decade</title>",
+          "decade|The Coastal News Network</title>"
+        ),
         "the next story headed one level down": Pages.storyAboveNextStory.replace(
           "<h1>A lighthouse keeper looks back on forty years</h1>",
           "<h2>A lighthouse keeper looks back on forty years</h2>"
@@ -192,6 +196,11 @@ describe("Content.render, the main content", () => {
       }</main></body></html>`
       const { text: eventsText = "" } = yield* render(events, ["text"])
       for (const index of [1, 2, 3]) assert.include(eventsText, `Listing ${index}:`)
+      // The same sections, each listing a component that marks a main region of its own inside the page's.
+      const embedded = events.replaceAll("<article>", `<div role="document"><div role="main"><article>`)
+        .replaceAll("</article>", "</article></div></div>")
+      const { text: embeddedText = "" } = yield* render(embedded, ["text"])
+      for (const index of [1, 2, 3]) assert.include(embeddedText, `Listing ${index}:`)
       // A masthead headed by the page's title, holding a promotion in an article, above a feed of stories.
       const masthead = Pages.storyAboveNextStory
         .replace("<title>Harbor dues rise for the first time in a decade</title>", "<title>Coastal News</title>")
@@ -214,6 +223,33 @@ describe("Content.render, the main content", () => {
       assert.isTrue(text.startsWith("A lighthouse keeper looks back on forty years\n\n"), text.slice(0, 80))
       assert.include(text, "She first climbed the tower")
       assert.notInclude(text, "The harbor board voted")
+    }))
+
+  it.effect("puts the story the page's title names under its own heading, whatever title its metadata gives", () =>
+    Effect.gen(function*() {
+      // Titles that name no story beside the one `<title>` names, and that the search for the main content's title
+      // reads before it: a second sharing title, a sharing title with a subtitle, and a stale title for analytics.
+      const pages = {
+        "two sharing titles": `<meta property="og:title" content="Harbor dues rise for the first time in a decade">` +
+          `<meta property="og:title" content="A lighthouse keeper looks back on forty years">`,
+        "a sharing title with a subtitle":
+          `<meta property="og:title" content="A lighthouse keeper looks back on forty years: Memories from a lifetime on the coast">`,
+        "a stale title for analytics":
+          `<meta name="parsely-title" content="A lighthouse keeper looks back on forty years">`
+      }
+      for (const [shape, meta] of Object.entries(pages)) {
+        const page = Pages.storyAboveNextStory.replace("</title>", `</title>${meta}`)
+        for (const mode of ["http", "headless"] as const) {
+          const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+          const label = `${shape}, in ${mode}`
+          assert.isTrue(markdown.startsWith("# Harbor dues rise for the first time in a decade\n\n"), label)
+          assert.isTrue(text.startsWith("Harbor dues rise for the first time in a decade\n\n"), label)
+          for (const output of [markdown, text]) {
+            assert.include(output, "The harbor board voted", label)
+            assert.notInclude(output, "lighthouse keeper", label)
+          }
+        }
+      }
     }))
 
   it.effect("leaves the stories as they are when only a shorter heading's words are all in the title", () =>
