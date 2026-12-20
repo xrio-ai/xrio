@@ -640,6 +640,9 @@ const titlesOfPage = (document: Document): ReadonlyArray<string> =>
 const saysTitle = (title: string, text: string): boolean =>
   repeatsTitle(title, text) && [title, ...title.split(titleSeparator)].some((part) => repeatsTitle(text, part))
 
+// What `removeOtherStories` gives back when it removes nothing.
+const noOtherStories = { length: 0, heading: undefined }
+
 /**
  * Removes from the copy Readability reads the stories a page holds beside
  * the one its titles name, and returns how much text they showed
@@ -665,12 +668,12 @@ const saysTitle = (title: string, text: string): boolean =>
  * way. A story that links another under a heading repeating the title, as a
  * card for a related story, makes two stories named.
  */
-const removeOtherStories = (document: Document): { readonly length: number; readonly heading?: string } => {
+const removeOtherStories = (document: Document): { readonly length: number; readonly heading: string | undefined } => {
   // Another story holds a main region of its own beside the named story's.
   const regions = mainRegionsOf([...document.querySelectorAll(mainRegions)])
-  if (regions.length < 2) return { length: 0 }
+  if (regions.length < 2) return noOtherStories
   const titles = titlesOfPage(document)
-  if (titles.length === 0) return { length: 0 }
+  if (titles.length === 0) return noOtherStories
   const holders = holdersOfMainRegions(regions)
   const stories = [...document.querySelectorAll("h1, h2")].flatMap((heading) => {
     const story = storyOf(heading, holders)
@@ -679,11 +682,11 @@ const removeOtherStories = (document: Document): { readonly length: number; read
   })
   const named = new Set(stories.filter((story) => story.named).map(({ story }) => story))
   const [titled] = named
-  if (titled === undefined || named.size > 1) return { length: 0 }
+  if (titled === undefined || named.size > 1) return noOtherStories
   const others = new Set(
     stories.map(({ story }) => story).filter((story) => !story.contains(titled) && !titled.contains(story))
   )
-  if (others.size === 0) return { length: 0 }
+  if (others.size === 0) return noOtherStories
   // Each counted once: a story inside another goes with it.
   const outermost = [...others].filter((story) =>
     ![...others].some((other) => other !== story && other.contains(story))
