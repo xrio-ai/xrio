@@ -157,6 +157,14 @@ describe("Content.render, the main content", () => {
         "a story shorter than the share a pick needs beside the next": Pages.storyAboveNextStory.replace(
           /<div class="rest">.*?<\/div>/s,
           ""
+        ),
+        "the publisher's name after the headline in the title": Pages.storyAboveNextStory.replace(
+          "decade</title>",
+          "decade | The Coastal News Network</title>"
+        ),
+        "the next story headed one level down": Pages.storyAboveNextStory.replace(
+          "<h1>A lighthouse keeper looks back on forty years</h1>",
+          "<h2>A lighthouse keeper looks back on forty years</h2>"
         )
       }
       for (const [shape, page] of Object.entries(pages)) {
@@ -170,6 +178,42 @@ describe("Content.render, the main content", () => {
           }
         }
       }
+    }))
+
+  it.effect("leaves a page's parts as they are when they are no stories with main regions of their own", () =>
+    Effect.gen(function*() {
+      // Sections of one page, each headed and holding an article, under the page's one main region.
+      const events = `<!DOCTYPE html><html><head><title>Coastal Events</title></head><body><main>${
+        ["Coastal Events", "Upcoming Events", "Past Events"].map((name, index) =>
+          `<section><header><h1>${name}</h1></header><article>${
+            Pages.paragraph(`Listing ${index + 1}: the harbor fair, the tide walk and the boat parade.`)
+          }${Pages.paragraph(`Listing ${index + 1}: lantern night on the north jetty.`)}</article></section>`
+        ).join("\n")
+      }</main></body></html>`
+      const { text: eventsText = "" } = yield* render(events, ["text"])
+      for (const index of [1, 2, 3]) assert.include(eventsText, `Listing ${index}:`)
+      // A masthead headed by the page's title, holding a promotion in an article, above a feed of stories.
+      const masthead = Pages.storyAboveNextStory
+        .replace("<title>Harbor dues rise for the first time in a decade</title>", "<title>Coastal News</title>")
+        .replace(
+          `<div class="feed">`,
+          `<header><h1>Coastal News</h1><article><a href="/weekend">The weekend edition is out</a></article></header>\n<div class="feed">`
+        )
+      const { text: mastheadText = "" } = yield* render(masthead, ["text"])
+      assert.include(mastheadText, "She first climbed the tower")
+    }))
+
+  it.effect("leaves the stories as they are when the page's titles name different stories", () =>
+    Effect.gen(function*() {
+      // The sharing title names the next story, as a route that changed one title and not the other leaves it.
+      const page = Pages.storyAboveNextStory.replace(
+        "</title>",
+        `</title><meta property="og:title" content="A lighthouse keeper looks back on forty years">`
+      )
+      const { text = "" } = yield* render(page, ["text"])
+      assert.isTrue(text.startsWith("A lighthouse keeper looks back on forty years\n\n"), text.slice(0, 80))
+      assert.include(text, "She first climbed the tower")
+      assert.notInclude(text, "The harbor board voted")
     }))
 
   it.effect("leaves the stories as they are when only a shorter heading's words are all in the title", () =>

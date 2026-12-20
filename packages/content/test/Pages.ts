@@ -2,7 +2,8 @@
 // Pages for the tests, written for them: an article inside the furniture of a
 // typical site, and pages that exercise one rule each.
 
-const paragraph = (sentence: string) =>
+/** A paragraph that opens with `sentence`, long enough for Readability to score. */
+export const paragraph = (sentence: string) =>
   `<p>${sentence} The water rises and falls twice a day along most coasts, and the timing shifts by about fifty minutes from one day to the next, which sailors have tracked for centuries.</p>`
 
 /** An article with navigation, a sidebar, a footer, a cookie banner and scripts around it. */

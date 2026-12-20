@@ -559,58 +559,86 @@ const showBehindModal = (document: Document): boolean => {
   return behind.size > 0
 }
 
-// An article or a main region, by its tag or its role, as `isArticle` and `isMainRegion` read them.
-const storyRegions = `article, main, [role~="article" i], [role~="main" i]`
+// A main region, by its tag or its role, as `isMainRegion` reads it.
+const mainRegions = `main, [role~="main" i]`
 
 /**
- * The story an `<h1>` that a reader sees (`isShownElement`) heads: the
- * nearest element around it that is an article or a main region
- * (`storyRegions`), or that holds one, as a story's header block sits
- * beside its article. None for a heading in a dialog, or one whose nearest
- * such element is the whole page. A site's name in the page's header heads
- * the element that holds the page's main region, so it heads every story.
+ * The story a top heading, an `<h1>` or `<h2>` a reader sees
+ * (`isShownElement`), heads: the nearest element around it that is a main
+ * region or holds one (`isMainRegion`), as a story's header block sits
+ * beside the main region that holds its text. None for a heading in a
+ * dialog, or one whose nearest such element is the whole page. A page marks
+ * one main region for its content, so a page that holds a story of its own
+ * for each of several main regions holds several pages' content; the parts
+ * of one page, as its sections, sit inside its one main region, and a
+ * site's name in the page's header heads the element that holds that
+ * region, so every story.
  */
 const storyOf = (heading: Element): Element | undefined => {
   if (!isShownElement(heading) || hasAncestor(heading, isDialog)) return undefined
   for (let element = heading.parentElement; element !== null; element = element.parentElement) {
     if (element.localName === "body" || element.localName === "html") return undefined
-    if (element.matches(storyRegions) || element.querySelector(storyRegions) !== null) return element
+    if (element.matches(mainRegions) || element.querySelector(mainRegions) !== null) return element
   }
   return undefined
 }
 
+// What separates a title's parts, as a headline from the site's name, as Readability reads them.
+const titleSeparator = / [|\-–—\\/>»] /
+
+/**
+ * The page's titles: its `<title>`, the one `putTitleAloneInHead` put in
+ * the head, and the titles it gives for sharing, `og:title` and
+ * `twitter:title`, whichever it has. Not `document.title`, which in linkedom
+ * fails on a page whose root element a style hid and
+ * `removeUnseenToReadability` removed.
+ */
+const titlesOfPage = (document: Document): ReadonlyArray<string> =>
+  [
+    document.querySelector("head > title")?.textContent,
+    document.querySelector(`meta[property="og:title" i]`)?.getAttribute("content"),
+    document.querySelector(`meta[name="twitter:title" i]`)?.getAttribute("content")
+  ].map((title) => collapseWhiteSpace(title ?? "")).filter((title) => title !== "")
+
+/**
+ * Whether a heading of `text` and `title` say the same: the title repeats
+ * the heading (`repeatsTitle`), and the heading repeats the title, or one of
+ * its parts (`titleSeparator`), as a headline repeats the title it heads
+ * without the site's name after it. Both ways, since a short heading all of
+ * whose words the title holds, as a story headed with the first words of the
+ * title, names it no more than the title names the heading.
+ */
+const saysTitle = (title: string, text: string): boolean =>
+  repeatsTitle(title, text) && [title, ...title.split(titleSeparator)].some((part) => repeatsTitle(text, part))
+
 /**
  * Removes from the copy Readability reads the stories a page holds beside
- * the one its title names, and returns how much text they showed
- * (`shownTextLengthOf`). When exactly one story (`storyOf`) has an `<h1>`
- * that says what the page's title says, each repeating the other
- * (`repeatsTitle`), every other story with an `<h1>` of its own goes,
- * unless it holds that story or lies inside it. A news page can load its
- * next story into the same document as its reader scrolls, each with its
- * own heading beside its own article, and keep its address and title.
- * Readability scores the longer story higher, and the heading that repeats
- * the title is put back above whatever it picked, so the reader would get
- * one story's headline over another's text. With two stories headed so, or
- * none, which story is the page's is unclear, and nothing goes. Both ways,
- * since a short heading all of whose words the title holds, as a story
- * headed with the first words of the title, names it no more than the
- * title names the heading.
+ * the one its titles name, and returns how much text they showed
+ * (`shownTextLengthOf`). A story (`storyOf`) is named by a title when its
+ * top heading says what the title says (`saysTitle`). When every title of
+ * the page (`titlesOfPage`) that names a story names one and the same, and
+ * one does, every other story with a top heading of its own goes, unless it
+ * holds that story or lies inside it. A news page can load its next story
+ * into the same document as its reader scrolls, each with its own heading
+ * beside its own main region, and keep its address and title. Readability
+ * scores the longer story higher, and the heading that repeats the title is
+ * put back above whatever it picked, so the reader would get one story's
+ * headline over another's text. With two stories named, by one title or by
+ * two, which story is the page's is unclear, and nothing goes.
  */
 const removeOtherStories = (document: Document): number => {
-  // The title `putTitleAloneInHead` put there. Not `document.title`, which in linkedom fails on a page whose root
-  // element a style hid and `removeUnseenToReadability` removed.
-  const title = collapseWhiteSpace(document.querySelector("head > title")?.textContent ?? "")
-  if (title === "") return 0
-  const stories = [...document.querySelectorAll("h1")].flatMap((heading) => {
+  const titles = titlesOfPage(document)
+  if (titles.length === 0) return 0
+  const stories = [...document.querySelectorAll("h1, h2")].flatMap((heading) => {
     const story = storyOf(heading)
     const text = collapseWhiteSpace(heading.textContent ?? "")
-    return story === undefined ? [] : [{ story, titled: repeatsTitle(title, text) && repeatsTitle(text, title) }]
+    return story === undefined ? [] : [{ story, named: titles.some((title) => saysTitle(title, text)) }]
   })
-  const titled = stories.filter((story) => story.titled)
-  const named = titled[0]?.story
-  if (named === undefined || titled.some((story) => story.story !== named)) return 0
+  const named = new Set(stories.filter((story) => story.named).map(({ story }) => story))
+  const [titled] = named
+  if (titled === undefined || named.size > 1) return 0
   const others = new Set(
-    stories.map(({ story }) => story).filter((story) => !story.contains(named) && !named.contains(story))
+    stories.map(({ story }) => story).filter((story) => !story.contains(titled) && !titled.contains(story))
   )
   // Each counted once: a story inside another goes with it.
   const outermost = [...others].filter((story) =>
