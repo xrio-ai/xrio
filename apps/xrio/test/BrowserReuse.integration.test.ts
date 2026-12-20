@@ -71,11 +71,13 @@ describe.skipIf(executablePath === undefined)("xrio fetch and the browser of the
           )
         })
         // Headless, so that each call loads its page in the Engine's browser, as `meta.mode` shows: in auto, a call
-        // may be answered over plain HTTP and never use it. Loopback, which the Guard lets through only where the
-        // settings allow it, and the echo endpoint the Engine reads its egress from, on the same site.
+        // may be answered over plain HTTP and never use it. Fresh, so that each call is loaded live: neither takes a
+        // cached page, and neither leaves one. Loopback, which the Guard lets through only where the settings allow it,
+        // and the echo endpoint the Engine reads its egress from, on the same site.
         const fetch = [
           "fetch",
           "--json",
+          "--fresh",
           "--mode",
           "headless",
           "--allow",

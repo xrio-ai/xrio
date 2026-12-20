@@ -29,6 +29,7 @@ import {
 } from "xrio-contract"
 import { maxPartLength } from "./McpParts.ts"
 import { cleanedText, needsNoEscape, onOneLine, printableLine } from "./Output.ts"
+import { durationInWords } from "./Remembered.ts"
 
 // How the MCP server writes what its tools obtained, as Markdown: each page
 // under a short header of what the Engine knows of it, then its content
@@ -232,17 +233,22 @@ const notShown = (url: string, origin: string | undefined, whole: WholeIn) =>
 /** A header's line of a URL, `- <name>: <url>`, the URL as `headerUrl` writes it. */
 const urlItem = (name: string, url: string) => `- ${name}: ${headerUrl(url)}`
 
+/**
+ * What a header says of a result from the cache, `ageMs` old: that it is a
+ * read made earlier, not one made now, how long ago in words, and how to ask
+ * for a fresh read, so that an agent never takes it for the page as it is now
+ * without knowing.
+ */
+const remembered = (ageMs: number | undefined) =>
+  `from the cache, read ${ageMs === undefined ? "earlier" : `${durationInWords(ageMs)} ago`} and not loaded `
+  + `again; for a fresh read, fetch it with "maxAgeMs": 0`
+
 /** What a result's `meta` says of the page, for its header. */
 const resultItems = (asked: string, data: FetchData, meta: Meta): Array<string> => [
   item("HTTP status", String(meta.status)),
   item("Verdict", meta.verdict),
   ...runItems(meta),
-  item(
-    "Obtained",
-    meta.cached
-      ? `from the cache${meta.ageMs === undefined ? "" : `, ${counted(meta.ageMs)} ms old`}`
-      : "loaded, not from the cache"
-  ),
+  item("Obtained", meta.cached ? remembered(meta.ageMs) : "loaded, not from the cache"),
   ...(data.url === asked ? [] : [urlItem("Read at", data.url)]),
   ...(data.screenshot === undefined ? [] : [screenshotItem(data.screenshot)]),
   item("Request id", meta.requestId)

@@ -9,11 +9,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, 
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { afterAll } from "vitest"
-import { EngineSettings, settingsDigestLabel } from "xrio-contract"
+import { EngineDescription, EngineSettings, settingsDigestLabel } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { SettingsDiffer } from "../src/EngineConnection.ts"
 import * as Finder from "../src/Finder.ts"
-import { differingSettings } from "../src/RunningEngine.ts"
+import { differingSettings, releaseVerdict } from "../src/RunningEngine.ts"
 import {
   comparable,
   defaultBuildFile,
@@ -189,6 +189,31 @@ describe("comparable", () => {
 /** The settings `comparable` gives for the command line `args` and the variables `env`. */
 const backendOf = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
   Effect.map(readsFor(args, env), (reads) => comparable(reads, key, Option.none()))
+
+describe("comparable, against what an Engine of the previous release says", () => {
+  // What an Engine of a release before this one, which a client started with maxAge left unset, says in
+  // `GET /v1/engine`: maxAge as 0, and no `agentMaxAgeMs`, a field it does not know. Written out, not made by this
+  // release's code, so that a change in how this release gives an unset maxAge is seen to strand such an Engine.
+  const previousRelease = Schema.decodeUnknownSync(EngineDescription)({
+    version: "0.4.0",
+    startedByClient: true,
+    browser: { product: "HeadlessChrome/156.0.8078.80", version: "156.0.8078.80", xrioBrowser: true },
+    releaseCheck: { state: "current" },
+    settings: { form: 1, values: { maxAge: 0, releaseCheck: true } }
+  })
+
+  it.effect("starts one of this release in its place for a command that leaves maxAge unset, or sets it to 0", () =>
+    Effect.gen(function*() {
+      for (const args of [[], ["--max-age", "0"]]) {
+        const settings = comparable(yield* readsFor(args), key, Option.none())
+        assert.deepStrictEqual(
+          releaseVerdict({ _tag: "Read", description: previousRelease }, "0.5.0", Option.some(settings)),
+          { _tag: "Restart", theirs: "0.4.0", logLevel: undefined },
+          args.join(" ")
+        )
+      }
+    }))
+})
 
 describe("comparable's Search Backend", () => {
   it.effect("tells an Engine of another backend, or of none, from the command's, by a digest that names no backend", () =>

@@ -37,7 +37,8 @@ export type Handler = (request: Request) => Promise<Response>
 /**
  * Runs `use` with a handler of what the Engine serves (`Server.routes`) to
  * `access`, the key `key` alone unless given, with the secret its MCP
- * server's crawl tool signs a webhook with when `access` names one, run with
+ * server's crawl tool signs a webhook with when `access` names one, and the
+ * maximum age an agent's Fetch takes by default when `access` names one, run with
  * the Engine this test provides and with `telemetry`, through the Web's
  * requests and responses, so that nothing listens; the handler is disposed
  * of once `use` has ended, which closes `telemetry`, so that it sends what
@@ -46,7 +47,9 @@ export type Handler = (request: Request) => Promise<Response>
 export const withHandler = <A>(
   use: (handler: Handler) => Promise<A>,
   telemetry: Layer.Layer<never> = Layer.empty,
-  access: Server.Access & { readonly webhookSecret?: WebhookSecret } = { key: Redacted.make(key) }
+  access: Server.Access & { readonly webhookSecret?: WebhookSecret; readonly agentMaxAgeMs?: number } = {
+    key: Redacted.make(key)
+  }
 ) =>
   Effect.gen(function*() {
     const services = yield* Effect.context<Server.EngineServices>()

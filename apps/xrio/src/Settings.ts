@@ -899,7 +899,10 @@ const flaggedSettings = {
     metavar: "integer",
     schema: MaxAgeSeconds,
     description: "How many seconds old a cached result may be to be returned instead of fetching the page live, and "
-      + "whether results are cached: 0, the default, fetches every page live and adds nothing to the cache, a page read so with an ok Verdict replacing only a result already cached for the same request"
+      + "whether results are cached: 0 fetches every page live and adds nothing to the cache, a page read so with an ok "
+      + "Verdict replacing only a result already cached for the same request. Left unset, a Fetch through the "
+      + "REST API or an SDK takes 0, and one through the MCP server's fetch tool or xrio fetch takes a result up to "
+      + "600 seconds old; set, it applies to all of them. A request's own maxAgeMs, or xrio fetch --fresh, wins"
   }, Effect.succeed(0)),
   keepCachedForMs: optional({
     key: ["keepCachedForMs"],

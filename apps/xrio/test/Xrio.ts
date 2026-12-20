@@ -118,7 +118,7 @@ interface XrioOptions {
    * the client sends; without it, `xrio fetch` runs the Engine in its own
    * process.
    */
-  readonly engine?: { readonly url: string; readonly key: string }
+  readonly engine?: { readonly url: string; readonly key: string; readonly agentMaxAgeMs?: number }
   /** A connection of the test's own, given to the commands that reach an Engine, over `engine`. */
   readonly connection?: EngineConnection["Service"]
   /**
@@ -196,12 +196,15 @@ export const scriptedTerminal = (keysFor: (shown: string) => ReadonlyArray<Termi
   })
 
 /** A connection to the Engine at `url`, whose client sends `key`, as a test gives `xrio` one. */
-const connectionTo = ({ key, url }: { readonly url: string; readonly key: string }) =>
+const connectionTo = (
+  { agentMaxAgeMs, key, url }: { readonly url: string; readonly key: string; readonly agentMaxAgeMs?: number }
+) =>
   EngineConnection.of({
     connect: () =>
       XrioClient.make({ url, key }).pipe(
         Effect.provide(FetchHttpClient.layer),
-        Effect.mapError((error) => new EngineNotReached({ reason: error.message }))
+        Effect.mapError((error) => new EngineNotReached({ reason: error.message })),
+        Effect.map((client) => ({ client, agentMaxAgeMs }))
       )
   })
 

@@ -440,10 +440,13 @@ const connectWith = Effect.fn("RunningEngine.connect")(function*(reads: Reads, c
     say: (line) => Effect.ignore(warn(line))
   })
   yield* settingsVerdict(asked, comparable(reads, found.key, Option.some(options)), found.url)
-  return yield* XrioClient.make({ url: found.url, key: found.key }).pipe(
+  const client = yield* XrioClient.make({ url: found.url, key: found.key }).pipe(
     Effect.provide(direct),
     Effect.mapError((error) => new EngineNotReached({ reason: error.message }))
   )
+  // The verdict let only an Engine whose description was read through.
+  const agentMaxAgeMs = asked._tag === "Read" ? asked.description.agentMaxAgeMs : undefined
+  return { client, agentMaxAgeMs }
 })
 
 /** `connectWith`, on Node's file system, which the finder and the browser's look read. */

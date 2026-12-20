@@ -2,6 +2,7 @@
 import { Schema } from "effect"
 import { requestMetaAlone } from "./Common.ts"
 import { cutAt, leftOut } from "./Cut.ts"
+import { MaxAgeMs } from "./Fetch.ts"
 import { described } from "./Field.ts"
 
 /** The form of `EngineSettings` this contract gives: a later one changes it, so that no older client misreads it. */
@@ -270,6 +271,15 @@ export const EngineDescription = Schema.Struct({
       Schema.String,
       "The lowest level of the log lines the Engine writes, as xrio serve's --log-level names it, such as warn, so "
         + "that one a client starts in its place writes the same; absent from an Engine older than this field"
+    )
+  ),
+  agentMaxAgeMs: Schema.optionalKey(
+    described(
+      MaxAgeMs,
+      "How old, in milliseconds, a cached result may be for a Fetch an agent asks for, through the MCP server's fetch "
+        + "tool or xrio fetch, that gives no maxAgeMs; absent where the Engine's own maxAge setting is set, which is then "
+        + "the default for every request that gives no maxAgeMs, through any interface. A request's own maxAgeMs, 0 "
+        + "included, wins over either"
     )
   ),
   browser: described(

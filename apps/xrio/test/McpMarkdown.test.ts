@@ -308,7 +308,7 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual(images, [screenshot])
   })
 
-  it("says a page not from the cache was loaded, and one from it how old it is", () => {
+  it("says a page not from the cache was loaded, and one from it when it was read and how to read it fresh", () => {
     const now = fetched("https://example.com/", loaded({ url: "https://example.com/", markdown: "x" }), token)
     assert.include(now.text, "- Obtained: loaded, not from the cache\n")
     const response = loaded({ url: "https://example.com/", markdown: "x" })
@@ -316,7 +316,24 @@ describe("A tool's result in Markdown", () => {
       ...response,
       meta: { ...response.meta, cached: true, ageMs: 60_000 }
     }, token)
-    assert.include(cached.text, "- Obtained: from the cache, 60,000 ms old\n")
+    const obtained =
+      "- Obtained: from the cache, read 1 minute ago and not loaded again; for a fresh read, fetch it with \"maxAgeMs\": 0\n"
+    assert.include(cached.text, obtained)
+    // The line names no Session, whose id the header gives on a line of its own.
+    assert.notInclude(obtained, response.meta.session?.id ?? "")
+    const ages = [
+      [999, "less than a second"],
+      [59_999, "59 seconds"],
+      [7_200_000, "2 hours"],
+      [172_800_000, "2 days"]
+    ] as const
+    for (const [ageMs, words] of ages) {
+      const text = fetched("https://example.com/", {
+        ...response,
+        meta: { ...response.meta, cached: true, ageMs }
+      }, token).text
+      assert.include(text, `- Obtained: from the cache, read ${words} ago and not loaded again;`)
+    }
   })
 
   it("gives a refused page with its Screenshot, between the marks, under the page's heading", () => {

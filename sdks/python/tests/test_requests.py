@@ -5,6 +5,7 @@ None of it needs an Engine.
 """
 
 import asyncio
+import json
 import pickle
 from array import array
 from pathlib import Path
@@ -106,6 +107,60 @@ def test_refuses_an_option_given_none_at_the_top_of_a_fetch_before_sending(optio
                 await client.fetch_urls([url], **options)
 
     asyncio.run(awaited())
+
+
+def _loaded(url: str) -> dict[str, object]:
+    """A page's result at ``url``, as an Engine answers a Fetch that loaded it."""
+    return {
+        "data": {"url": url, "markdown": "# A page"},
+        "meta": {
+            "requestId": "r",
+            "status": 200,
+            "verdict": "ok",
+            "mode": "http",
+            "session": {"id": "s1", "os": "linux"},
+            "cached": False,
+            "attempts": 1,
+            "timingsMs": {"total": 10},
+            "cost": {"bytes": 10, "browserMs": 0},
+        },
+    }
+
+
+def test_sends_a_maximum_age_only_where_the_caller_gives_one_so_the_engine_reads_live_by_default() -> None:
+    # A Fetch with no maxAgeMs takes the Engine's own setting, which reads every page live unless set: so neither
+    # client adds one of its own, while a caller's own, 0 included, is sent as given.
+    sent: list[dict[str, object]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if "urls" in body:
+            pages = [{"url": url, "status": "succeeded", **_loaded(url)} for url in body["urls"]]
+            return httpx.Response(200, json={"data": {"pages": pages}, "meta": {"requestId": "r"}})
+        return httpx.Response(200, json=_loaded(body["url"]))
+
+    url = "https://example.com/"
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as http,
+        Xrio(NOWHERE, api_key=KEY, http_client=http) as client,
+    ):
+        client.fetch(url)
+        client.fetch_urls([url])
+        client.fetch(url, max_age_ms=0)
+
+    async def awaited() -> None:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http,
+            AsyncXrio(NOWHERE, api_key=KEY, http_client=http) as client,
+        ):
+            await client.fetch(url)
+            await client.fetch_urls([url])
+            await client.fetch(url, max_age_ms=0)
+
+    asyncio.run(awaited())
+    assert [body.get("maxAgeMs") for body in sent] == [None, None, 0] * 2
+    assert ["maxAgeMs" in body for body in sent] == [False, False, True] * 2
 
 
 @pytest.mark.parametrize("option", BATCH_OPTIONS)
