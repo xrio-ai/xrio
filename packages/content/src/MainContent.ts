@@ -72,6 +72,15 @@ export interface MainContent {
    * measured against the page without them.
    */
   readonly otherStoriesLength: number
+  /**
+   * The top heading of the story the page's titles name, when the stories
+   * beside it went (`removeOtherStories`), which Markdown and text put above
+   * the content when it shows no heading of its text, rather than one that
+   * repeats `title`: Readability reads its title from the page's metadata
+   * first, as a sharing title, which can name another story or add a
+   * subtitle.
+   */
+  readonly storyHeading: string | undefined
 }
 
 /**
@@ -602,8 +611,9 @@ const holdersOfMainRegions = (regions: Iterable<Element>): ReadonlySet<Element> 
   return holders
 }
 
-// What separates a title's parts, as a headline from the site's name, as Readability reads them.
-const titleSeparator = / [|\-–—\\/>»] /
+// What separates a title's parts, as a headline from the site's name, as Readability reads them, and a pipe
+// with no spaces around it, which no word holds; a hyphen or a slash without spaces joins the words of one part.
+const titleSeparator = / [|\-–—\\/>»] | ?\| ?/
 
 /**
  * The page's titles: its `<title>`, the one `putTitleAloneInHead` put in
@@ -643,33 +653,44 @@ const saysTitle = (title: string, text: string): boolean =>
  * scores the longer story higher, and the heading that repeats the title is
  * put back above whatever it picked, so the reader would get one story's
  * headline over another's text. With two stories named, by one title or by
- * two, which story is the page's is unclear, and nothing goes.
+ * two, which story is the page's is unclear, and nothing goes. When the
+ * others go, the named story's heading is returned, to be put back above the
+ * content (`storyHeading`).
+ *
+ * The rule acts only where it is sure, and leaves a page as it was
+ * otherwise. Main regions inside another, as a page's components can mark,
+ * are parts of that one's story, as `mainRegionsOf` reads them. Two stories
+ * under one main region, as two `<article>`s inside one `<main>`, are not
+ * told apart, since a page's sections sit inside its main region the same
+ * way. A story that links another under a heading repeating the title, as a
+ * card for a related story, makes two stories named.
  */
-const removeOtherStories = (document: Document): number => {
+const removeOtherStories = (document: Document): { readonly length: number; readonly heading?: string } => {
   // Another story holds a main region of its own beside the named story's.
-  const regions = document.querySelectorAll(mainRegions)
-  if (regions.length < 2) return 0
+  const regions = mainRegionsOf([...document.querySelectorAll(mainRegions)])
+  if (regions.length < 2) return { length: 0 }
   const titles = titlesOfPage(document)
-  if (titles.length === 0) return 0
+  if (titles.length === 0) return { length: 0 }
   const holders = holdersOfMainRegions(regions)
   const stories = [...document.querySelectorAll("h1, h2")].flatMap((heading) => {
     const story = storyOf(heading, holders)
     const text = collapseWhiteSpace(heading.textContent ?? "")
-    return story === undefined ? [] : [{ story, named: titles.some((title) => saysTitle(title, text)) }]
+    return story === undefined ? [] : [{ story, text, named: titles.some((title) => saysTitle(title, text)) }]
   })
   const named = new Set(stories.filter((story) => story.named).map(({ story }) => story))
   const [titled] = named
-  if (titled === undefined || named.size > 1) return 0
+  if (titled === undefined || named.size > 1) return { length: 0 }
   const others = new Set(
     stories.map(({ story }) => story).filter((story) => !story.contains(titled) && !titled.contains(story))
   )
+  if (others.size === 0) return { length: 0 }
   // Each counted once: a story inside another goes with it.
   const outermost = [...others].filter((story) =>
     ![...others].some((other) => other !== story && other.contains(story))
   )
   const length = outermost.reduce((sum, story) => sum + shownTextLengthOf(story), 0)
   for (const story of outermost) story.remove()
-  return length
+  return { length, heading: stories.find((story) => story.named)?.text }
 }
 
 /**
@@ -1205,7 +1226,7 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
-  const otherStoriesLength = removeOtherStories(document)
+  const { length: otherStoriesLength, heading: storyHeading } = removeOtherStories(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
@@ -1229,9 +1250,10 @@ export const mainContentOf = (
     fromDialog,
     fromFooter: mostlyFooter,
     fromFrame: mostlyFrame &&
-      outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
+      outsideFrameLength + restoredHeadingLengthOf(headings, title, storyHeading, content) < pageLength - frameLength,
     outsideMain: hasMain && mostlyOutsideMain,
-    otherStoriesLength
+    otherStoriesLength,
+    storyHeading
   }
 }
 
@@ -1287,22 +1309,29 @@ const headingsOf = (document: Document): ReadonlyArray<PageHeading> =>
       : 0
   }))
 
+/** Whether `content` shows a heading, of any level, of `text`. */
+export const showsHeading = (content: Element, text: string): boolean =>
+  [...content.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+    .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === text)
+
 /**
  * The text outside the page's frame that a heading of `headings` shows, when
- * Readability took it out of `content` for repeating `title`
- * (`removedHeadingOf`) and Markdown and text put it back above it, since
- * `content` shows no heading of its text (`headingFor` in Reading.ts); none
- * otherwise.
+ * Markdown and text put it back above `content`, since `content` shows no
+ * heading of its text (`headingFor` in Reading.ts): the heading of the story
+ * the page's titles name, when the stories beside it went (`storyHeading`),
+ * and otherwise the one Readability took out for repeating `title`
+ * (`removedHeadingOf`); none otherwise.
  */
 const restoredHeadingLengthOf = (
   headings: ReadonlyArray<PageHeading>,
   title: string | undefined,
+  storyHeading: string | undefined,
   content: Element
 ): number => {
-  if (title === undefined) return 0
-  const removed = headings.find((heading) => repeatsTitle(title, heading.text))
-  if (removed === undefined) return 0
-  const shown = [...content.querySelectorAll("h1, h2, h3, h4, h5, h6")]
-    .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed.text)
-  return shown ? 0 : removed.outsideFrameLength
+  const restored = storyHeading !== undefined
+    ? headings.find((heading) => heading.text === storyHeading)
+    : title === undefined
+    ? undefined
+    : headings.find((heading) => repeatsTitle(title, heading.text))
+  return restored === undefined || showsHeading(content, restored.text) ? 0 : restored.outsideFrameLength
 }

@@ -16,6 +16,7 @@ import {
   notContentBecause,
   removedHeadingOf,
   removeFolded,
+  showsHeading,
   shownTextLengthOf
 } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
@@ -23,7 +24,6 @@ import {
   baseOf,
   baseUrlOf,
   childrenOf,
-  collapseWhiteSpace,
   isDocument,
   isElement,
   isWebUrl,
@@ -167,17 +167,20 @@ export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<
 
 /**
  * The heading to put on top of the main content, or undefined when it shows
- * its own. When Readability took out a heading for repeating its title, that
- * heading goes back; otherwise the title goes on top of content without an
- * `<h1>`. `document` is the page before Readability changed it.
+ * its own. When the stories beside the one the page's titles name went, that
+ * story's heading goes back (`storyHeading`), since Readability's title can
+ * be another story's. Otherwise, when Readability took out a heading for
+ * repeating its title, that heading goes back, and failing that the title
+ * goes on top of content without an `<h1>`. `document` is the page before
+ * Readability changed it.
  */
 const headingFor = (document: Document, main: MainContent): string | undefined => {
+  const story = main.storyHeading
+  if (story !== undefined) return showsHeading(main.element, story) ? undefined : story
   if (main.title === undefined) return undefined
   const removed = removedHeadingOf(document, main.title)
   if (removed === undefined) return main.element.querySelector("h1") === null ? main.title : undefined
-  const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
-    .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
-  return shown ? undefined : removed
+  return showsHeading(main.element, removed) ? undefined : removed
 }
 
 /** `body` under `top`, a blank line apart, leaving out whichever is empty. */
