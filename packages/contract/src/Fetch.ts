@@ -779,13 +779,20 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   /**
    * The oldest cached result the request takes, in milliseconds, instead of
    * fetching the page live. Without one, the Engine's own setting, which is 0
-   * unless changed: every page is fetched live, and nothing is cached. A
-   * stale page is a wrong answer, so caching is the caller's choice.
+   * unless changed: every page is fetched live, and nothing is added to the
+   * cache. A stale page is a wrong answer, so caching is the caller's choice.
    *
    * A request with a maximum age above 0 takes the result cached for the
    * same request, one at most, if it is no older, and otherwise fetches the
    * page live and caches the result in its place, if its Verdict is `ok`:
    * never a block, an error or an empty page.
+   *
+   * A request with a maximum age of 0, a fresh read, takes no cached result.
+   * Where a result is cached for the same request, its own result, if its
+   * Verdict is `ok`, is cached in place of it, so that the next request that
+   * allows a maximum age takes the newer read; a fresh read that fails, is
+   * blocked or reads an empty page leaves the cached result as it was. Where
+   * none is cached, it caches nothing.
    *
    * Two requests are the same for the cache when they have the same `url`, as
    * the URL Standard parses it, so that `HTTP://Example.com` and
@@ -810,7 +817,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
   maxAgeMs: Schema.optionalKey(
     described(
       MaxAgeMs,
-      "How old, in milliseconds, a cached result may be; 0 for a live load. Without it, the Engine's own setting, 0 unless changed"
+      "How old, in milliseconds, a cached result may be; 0 for a live load, whose ok result replaces one cached for the same request. Without it, the Engine's own setting, 0 unless changed"
     )
   ),
   /**
