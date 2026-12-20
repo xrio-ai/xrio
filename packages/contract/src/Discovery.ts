@@ -58,10 +58,10 @@ const pathPatternRegExp = new RegExp(
 /**
  * The form as the document gives it: all of it but the check for half of a
  * character, which the decoder alone holds, since a pattern can name a half
- * only by its escape, and OpenAI's API refuses such a pattern as no regular
- * expression it reads, as it refused this form in `map` and `crawl`, and
- * with it the whole request that lists the tool. On text that is well
- * formed, it takes what `pathPatternRegExp` takes.
+ * only by its escape, and OpenAI's API refused this form with those escapes
+ * as no regular expression it reads, in `map` and in `crawl`, and with
+ * either the whole request that listed it. On text that is well formed, it
+ * takes what `pathPatternRegExp` takes.
  */
 const pathPatternInDocument = String.raw`^[/*][^\u0000-\u0020#]*$`
 

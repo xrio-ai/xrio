@@ -59,9 +59,9 @@ export type SearchLanguage = typeof SearchLanguage.Type
  * query; and with a character other than white space, as `\S` reads it. The
  * document gives the last as its pattern, `\S`, which JSON Schema finds
  * anywhere in the query, and not the one before it: a pattern can name a
- * half of a character only by its escape, which OpenAI's API refuses in a
- * pattern as no regular expression it reads, and with it the whole request
- * that lists the tool, as it refused `map`'s and `crawl`'s.
+ * half of a character only by its escape, and OpenAI's API refused the path
+ * rules' form for those escapes, in `map` and in `crawl`, and with either
+ * the whole request that listed it, so that no pattern holds them.
  */
 const SearchQuery = Schema.String.check(
   Schema.isMinLength(1, { message: "Expected a query" }),
