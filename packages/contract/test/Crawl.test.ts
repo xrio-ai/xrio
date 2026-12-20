@@ -149,7 +149,7 @@ describe("decodeCrawlRequest", () => {
     ["more rules than a list takes", { url: start, exclude: Array.from({ length: maxDiscoveryRules + 1 }, () => "/") }],
     ["a misspelled option", { url: start, limits: 10 }],
     ["an unknown field within an option", { url: start, retryRules: { unknown: true } }]
-  ])("refuses %s with invalid_request", (_, input) =>
+  ])("refuses %s with invalid_request", ([, input]) =>
     Effect.gen(function*() {
       const report = yield* refusal(input)
       assert.strictEqual(report.type, "invalid_request")

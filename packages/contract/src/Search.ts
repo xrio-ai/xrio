@@ -18,11 +18,11 @@ export type SearchBackendName = typeof SearchBackendName.Type
 /**
  * The most characters of a Search's query: 512, each Unicode code point
  * counted once, as JSON Schema's `maxLength` counts them, so that the
- * document and the decoder take the same queries. The query goes into a
- * results page's URL, where a character takes up to four bytes in UTF-8 and
- * three characters for each byte once percent-encoded, so that 512 of them
- * stay within the 8 KiB that many web servers take for a request's first
- * line.
+ * document and the decoder hold a query to the same length. The query goes
+ * into a results page's URL, where a character takes up to four bytes in
+ * UTF-8 and three characters for each byte once percent-encoded, so that 512
+ * of them stay within the 8 KiB that many web servers take for a request's
+ * first line.
  */
 export const maxSearchQueryLength = 512
 
@@ -52,32 +52,26 @@ export const SearchLanguage = Schema.String.check(
 export type SearchLanguage = typeof SearchLanguage.Type
 
 /**
- * The query's two checks of its characters as one pattern, which the
- * document gives, since JSON Schema has no check of a string's being well
- * formed: a character other than white space, as `\S` reads it, and no half
- * of a character, each code unit of a surrogate pair's range in a pair. It
- * reads alike whether a validator reads it by code units or, in Unicode mode,
- * by code points, where a lone half is a code point of the range on its own.
- */
-const queryCharacters = String.raw`^(?=[\s\S]*\S)(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$`
-
-/**
  * A query with something to search for, checked in this order, each check
  * after the length's reading no more than it allows: not empty; within
  * `maxSearchQueryLength`; well formed, with no half of a character, which
  * no URL can carry, so that a results page's URL is never made of another
  * query; and with a character other than white space, as `\S` reads it. The
- * document gives the last two as one pattern (`queryCharacters`).
+ * document gives the last as its pattern, `\S`, which JSON Schema finds
+ * anywhere in the query, and not the one before it: a pattern can name a
+ * half of a character only by its escape, and OpenAI's API refused the path
+ * rules' form for those escapes, in `map` and in `crawl`, and with either
+ * the whole request that listed it, so that no pattern holds them.
  */
 const SearchQuery = Schema.String.check(
   Schema.isMinLength(1, { message: "Expected a query" }),
   isAtMostCodePoints(maxSearchQueryLength, `Expected a query of at most ${maxSearchQueryLength} characters`),
-  Schema.makeFilter(
-    (query: string) => query.isWellFormed() ? undefined : "Expected a query with no half of a character",
-    { toJsonSchema: () => ({ pattern: queryCharacters }) }
-  ),
   Schema.makeFilter((query: string) =>
-    /\S/u.test(query) ? undefined : "Expected a query with something other than white space"
+    query.isWellFormed() ? undefined : "Expected a query with no half of a character"
+  ),
+  Schema.makeFilter(
+    (query: string) => /\S/u.test(query) ? undefined : "Expected a query with something other than white space",
+    { toJsonSchema: () => ({ pattern: String.raw`\S` }) }
   )
 )
 
