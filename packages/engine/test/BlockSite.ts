@@ -124,7 +124,7 @@ export const notARobotCheckPage = page(
     "<p class=\"error hidden\">Что-то пошло не так. Повторите попытку позже.</p>" +
     "<p class=\"backlink hidden\"><a class=\"backlink-url\"></a></p>" +
     "<p class=\"legal\"><a class=\"legal-link\" href=\"/check/terms.html\">Условия использования</a></p>" +
-    "<p class=\"trace-id\">tL2gHfKhU9vPXFbAm3OWX7xRiySVZw</p></div>",
+    "<p class=\"trace-id\">a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5</p></div>",
   "<meta charset=\"UTF-8\"><title>Проверяем, что вы не робот</title>"
 )
 
