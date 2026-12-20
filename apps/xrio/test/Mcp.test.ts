@@ -96,13 +96,19 @@ const unreadReferences = (document: JsonSchema.Document<"draft-2020-12">): Array
  * passes the schemas on as served loses every tool: each with a check that
  * finds it in a pattern's text and a pattern that holds it. OpenAI's API
  * refuses a half of a character named by its escape, as `\uD800`, as no
- * regular expression it can read.
+ * regular expression it can read, and, for a function it is asked to call
+ * strictly, a lookahead or a lookbehind.
  */
 const refusedInPatterns = [
   {
     construct: "a half of a character, named by its escape",
     holds: /\\u(?:[Dd][89A-Fa-f]|\{0*[Dd][89A-Fa-f])[0-9A-Fa-f]{2}/u,
     sample: String.raw`^[^\uD800-\uDFFF]*$`
+  },
+  {
+    construct: "a lookahead or a lookbehind",
+    holds: /\(\?<?[=!]/u,
+    sample: String.raw`^(?=[\s\S]*\S)[\s\S]*$`
   }
 ]
 
@@ -402,7 +408,7 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       }
     }))
 
-  it.effect("name no half of a character by its escape in a pattern, which OpenAI's API refuses with every tool listed beside it", () =>
+  it.effect("hold no pattern OpenAI's API refuses, a half of a character by its escape or a lookaround, which loses every tool listed beside it", () =>
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(Schema.Struct({
