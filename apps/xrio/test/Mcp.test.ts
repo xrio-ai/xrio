@@ -91,13 +91,15 @@ const unreadReferences = (document: JsonSchema.Document<"draft-2020-12">): Array
   })
 
 /**
- * What a model's API refuses in a pattern of a tool's input schema, and with
- * it the whole request that lists the tool, so that an agent whose client
- * passes the schemas on as served loses every tool: each with a check that
- * finds it in a pattern's text and a pattern that holds it. OpenAI's API
- * refuses a half of a character named by its escape, as `\uD800`, as no
- * regular expression it can read, and, for a function it is asked to call
- * strictly, a lookahead or a lookbehind.
+ * What OpenAI's API was seen to refuse in a pattern of a tool's input
+ * schema, and with it the whole request that lists the tool, so that an
+ * agent whose client passes the schemas on as served loses every tool: each
+ * with a check that finds it in a pattern's text and a pattern that holds
+ * it. It refused a pattern that names a half of a character by its escape,
+ * as `\uD800`, as no regular expression it reads, and, for a function it is
+ * asked to call strictly, one with a lookahead. Each check reads the text
+ * alone, so it errs toward finding one: the second also finds `(?=` inside a
+ * character class, which is no lookahead.
  */
 const refusedInPatterns = [
   {
@@ -408,7 +410,7 @@ layer(idleEngine)("The MCP server's tools", (it) => {
       }
     }))
 
-  it.effect("hold no pattern OpenAI's API refuses, a half of a character by its escape or a lookaround, which loses every tool listed beside it", () =>
+  it.effect("hold no pattern with what OpenAI's API refused, a half of a character by its escape or a lookaround, which loses every tool listed beside it", () =>
     Effect.gen(function*() {
       const listed = yield* inSession((session) => session.request("tools/list", {}))
       const { tools } = Schema.decodeUnknownSync(Schema.Struct({
