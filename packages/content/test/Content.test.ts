@@ -138,6 +138,59 @@ describe("Content.render, the main content", () => {
       assert.notInclude(text, "The harbor board voted")
     }))
 
+  it.effect("keeps to the story the page's title names whatever shape the stories take", () =>
+    Effect.gen(function*() {
+      const headerBlocks = Pages.storyAboveNextStory.replaceAll(
+        /<div class="story-top">(.*?)<\/div>/g,
+        `<header class="story-top">$1</header>`
+      )
+      const pages = {
+        "headings in each story's own header": headerBlocks,
+        "each story an article with its own header": headerBlocks
+          .replaceAll(`<div class="story-content">`, "<article>")
+          .replaceAll(`<div role="main"><article>`, `<div role="main"><div class="body">`)
+          .replaceAll("</article></div>\n</div>", "</div></div>\n</article>"),
+        "a hidden heading that repeats the title beside the next story's": Pages.storyAboveNextStory.replace(
+          "<h1>A lighthouse keeper looks back on forty years</h1>",
+          "<h1 hidden>Harbor dues rise for the first time in a decade</h1><h1>A lighthouse keeper looks back on forty years</h1>"
+        ),
+        "a story shorter than the share a pick needs beside the next": Pages.storyAboveNextStory.replace(
+          /<div class="rest">.*?<\/div>/s,
+          ""
+        )
+      }
+      for (const [shape, page] of Object.entries(pages)) {
+        for (const mode of ["http", "headless"] as const) {
+          const { text = "" } = yield* render(page, ["text"], { mode })
+          const label = `${shape}, in ${mode}`
+          assert.isTrue(text.startsWith("Harbor dues rise for the first time in a decade\n\n"), label)
+          assert.include(text, "Fishing boats pay a lower rate", label)
+          for (const unwanted of ["lighthouse keeper", "She first climbed the tower", "Weather"]) {
+            assert.notInclude(text, unwanted, label)
+          }
+        }
+      }
+    }))
+
+  it.effect("leaves the stories as they are when only a shorter heading's words are all in the title", () =>
+    Effect.gen(function*() {
+      // The title repeats the start of the next story's longer headline, and holds all the words of the first
+      // story's short one: the title names the next story, which Readability picks by itself.
+      const page = Pages.storyAboveNextStory
+        .replace(
+          "<title>Harbor dues rise for the first time in a decade</title>",
+          "<title>A lighthouse keeper looks back on forty years</title>"
+        )
+        .replace("<h1>Harbor dues rise for the first time in a decade</h1>", "<h1>A lighthouse keeper</h1>")
+        .replace(
+          "<h1>A lighthouse keeper looks back on forty years</h1>",
+          "<h1>A lighthouse keeper looks back on forty years of storms, fog and long nights at the point</h1>"
+        )
+      const { text = "" } = yield* render(page, ["text"])
+      assert.include(text, "She first climbed the tower")
+      assert.notInclude(text, "The harbor board voted")
+    }))
+
   it.effect("shows a title as written, not as Markdown formatting", () =>
     Effect.gen(function*() {
       const { markdown = "" } = yield* render(Pages.articleWith("[Breaking] *Tides* rise", ""), ["markdown"])

@@ -65,6 +65,13 @@ export interface MainContent {
    * content is mostly images and links.
    */
   readonly outsideMain: boolean
+  /**
+   * How much text the page showed in the stories it holds beside the one
+   * its title names, which were left out of the search
+   * (`removeOtherStories`): none on a page of one story. A short story is
+   * measured against the page without them.
+   */
+  readonly otherStoriesLength: number
 }
 
 /**
@@ -556,14 +563,15 @@ const showBehindModal = (document: Document): boolean => {
 const storyRegions = `article, main, [role~="article" i], [role~="main" i]`
 
 /**
- * The story an `<h1>` heads: the nearest element around it that is an
- * article or a main region (`storyRegions`), or that holds one, as a
- * story's header block sits beside its article. None for a heading in the
- * page's frame (`isFrame`) or a dialog, or one whose nearest such element
- * is the whole page.
+ * The story an `<h1>` that a reader sees (`isShownElement`) heads: the
+ * nearest element around it that is an article or a main region
+ * (`storyRegions`), or that holds one, as a story's header block sits
+ * beside its article. None for a heading in a dialog, or one whose nearest
+ * such element is the whole page. A site's name in the page's header heads
+ * the element that holds the page's main region, so it heads every story.
  */
 const storyOf = (heading: Element): Element | undefined => {
-  if (hasAncestor(heading, (element) => isFrame(element) || isDialog(element))) return undefined
+  if (!isShownElement(heading) || hasAncestor(heading, isDialog)) return undefined
   for (let element = heading.parentElement; element !== null; element = element.parentElement) {
     if (element.localName === "body" || element.localName === "html") return undefined
     if (element.matches(storyRegions) || element.querySelector(storyRegions) !== null) return element
@@ -573,34 +581,44 @@ const storyOf = (heading: Element): Element | undefined => {
 
 /**
  * Removes from the copy Readability reads the stories a page holds beside
- * the one its title names: when exactly one story (`storyOf`) has an `<h1>`
- * that repeats the page's title (`repeatsTitle`), every other story with an
- * `<h1>` of its own goes, unless it holds that story or lies inside it. A
- * news page can load its next story into the same document as its reader
- * scrolls, each with its own heading beside its own article, and keep its
- * address and title. Readability scores the longer story higher, and the
- * heading that repeats the title is put back above whatever it picked, so
- * the reader would get one story's headline over another's text. With two
- * stories headed so, or none, which story is the page's is unclear, and
- * nothing goes.
+ * the one its title names, and returns how much text they showed
+ * (`shownTextLengthOf`). When exactly one story (`storyOf`) has an `<h1>`
+ * that says what the page's title says, each repeating the other
+ * (`repeatsTitle`), every other story with an `<h1>` of its own goes,
+ * unless it holds that story or lies inside it. A news page can load its
+ * next story into the same document as its reader scrolls, each with its
+ * own heading beside its own article, and keep its address and title.
+ * Readability scores the longer story higher, and the heading that repeats
+ * the title is put back above whatever it picked, so the reader would get
+ * one story's headline over another's text. With two stories headed so, or
+ * none, which story is the page's is unclear, and nothing goes. Both ways,
+ * since a short heading all of whose words the title holds, as a story
+ * headed with the first words of the title, names it no more than the
+ * title names the heading.
  */
-const removeOtherStories = (document: Document): void => {
+const removeOtherStories = (document: Document): number => {
   // The title `putTitleAloneInHead` put there. Not `document.title`, which in linkedom fails on a page whose root
   // element a style hid and `removeUnseenToReadability` removed.
   const title = collapseWhiteSpace(document.querySelector("head > title")?.textContent ?? "")
-  if (title === "") return
+  if (title === "") return 0
   const stories = [...document.querySelectorAll("h1")].flatMap((heading) => {
     const story = storyOf(heading)
-    return story === undefined
-      ? []
-      : [{ story, titled: repeatsTitle(title, collapseWhiteSpace(heading.textContent ?? "")) }]
+    const text = collapseWhiteSpace(heading.textContent ?? "")
+    return story === undefined ? [] : [{ story, titled: repeatsTitle(title, text) && repeatsTitle(text, title) }]
   })
   const titled = stories.filter((story) => story.titled)
   const named = titled[0]?.story
-  if (named === undefined || titled.some((story) => story.story !== named)) return
-  for (const { story } of stories) {
-    if (!story.contains(named) && !named.contains(story)) story.remove()
-  }
+  if (named === undefined || titled.some((story) => story.story !== named)) return 0
+  const others = new Set(
+    stories.map(({ story }) => story).filter((story) => !story.contains(named) && !named.contains(story))
+  )
+  // Each counted once: a story inside another goes with it.
+  const outermost = [...others].filter((story) =>
+    ![...others].some((other) => other !== story && other.contains(story))
+  )
+  const length = outermost.reduce((sum, story) => sum + shownTextLengthOf(story), 0)
+  for (const story of outermost) story.remove()
+  return length
 }
 
 /**
@@ -1136,7 +1154,7 @@ export const mainContentOf = (
   const shownBehind = showBehindModal(document)
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
-  removeOtherStories(document)
+  const otherStoriesLength = removeOtherStories(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
@@ -1161,7 +1179,8 @@ export const mainContentOf = (
     fromFooter: mostlyFooter,
     fromFrame: mostlyFrame &&
       outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
-    outsideMain: hasMain && mostlyOutsideMain
+    outsideMain: hasMain && mostlyOutsideMain,
+    otherStoriesLength
   }
 }
 

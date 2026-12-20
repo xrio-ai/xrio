@@ -257,8 +257,9 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * mostly a dialog's text or the page's footer's, when it is mostly outside
  * the main region the page marks or the page's frame, its header, menus,
  * side panels and footer, or when it holds too little of the page's,
- * as `leastMainContentCharacters` says. The whole page's text is read only
- * for a pick short enough to be too little.
+ * as `leastMainContentCharacters` says, not counting the stories the page
+ * holds beside the one its title names (`otherStoriesLength`). The whole
+ * page's text is read only for a pick short enough to be too little.
  */
 const coverOf = (main: MainContent | undefined, page: Document) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
@@ -267,7 +268,8 @@ const coverOf = (main: MainContent | undefined, page: Document) => {
   const length = shownTextLengthOf(main.element)
   if (
     length < leastMainContentCharacters &&
-    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
+    length < leastMainContentShare *
+        (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page) - main.otherStoriesLength)
   ) {
     return wholePage("tooLittle")
   }
