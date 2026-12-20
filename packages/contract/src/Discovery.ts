@@ -51,7 +51,9 @@ export const maxDiscoveryRuleLength = 500
  * read by code units or, in Unicode mode, by code points, where a lone half is
  * a code point of the range on its own.
  */
-const pathPatternRegExp = /^[/*](?:[^\u0000-\u0020#\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/
+const pathPatternRegExp = new RegExp(
+  String.raw`^[/*](?:[^\u0000-\u0020#\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$`
+)
 
 /**
  * The form as the document gives it: all of it but the check for half of a
