@@ -972,27 +972,31 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("notices a page that says, in another language than English, that it checks its visitor is not a robot or a bot", () =>
+  it.effect("notices a page whose title or heading says, in another language than English, that it checks its visitor is not a robot or a bot", () =>
     Effect.gen(function*() {
       for (
         const page of [
           // A check's title and heading in Russian, the heading broken in two as such a page draws it.
           `<head><title>Проверяем, что вы не робот</title></head><body><h2>Проверяем,<br>что вы не робот</h2></body>`,
-          `<body><p>Подтвердите, что вы не бот.</p></body>`,
-          `<body><p>Bitte bestätigen Sie, dass Sie kein Roboter sind.</p></body>`,
-          `<body><p>Ich bin kein Roboter</p></body>`,
-          `<body><p>Confirmez que vous n'êtes pas un robot.</p></body>`,
-          `<body><p>Demuestra que no eres un robot.</p></body>`,
-          `<body><p>Confirme que você não é um robô.</p></body>`,
-          `<body><p>Verifica che non sei un robot.</p></body>`,
-          `<body><p>Potwierdź, że nie jesteś robotem.</p></body>`,
-          `<body><p>Robot değilim</p></body>`,
+          // The title alone, or a heading alone, beside text of its own.
+          `<head><title>Подтвердите, что вы не бот</title></head><body><p>Нажмите кнопку.</p></body>`,
+          `<body><h1>Bitte bestätigen Sie, dass Sie kein Roboter sind</h1><button>Weiter</button></body>`,
+          `<body><h2>Ich bin kein Roboter</h2></body>`,
+          `<body><h1>Confirmez que vous n'êtes pas un robot</h1></body>`,
+          `<body><h1>Demuestra que no eres un robot</h1></body>`,
+          `<body><h1>Confirme que você não é um robô</h1></body>`,
+          `<body><h3>Verifica che non sei un robot</h3></body>`,
+          `<body><div role="heading" aria-level="1">Potwierdź, że nie jesteś robotem</div></body>`,
+          `<body><h1>Robot değilim</h1></body>`,
           // Languages written without spaces, or that join a word to its endings, set it against their own letters.
-          `<body><p>请确认您不是机器人。</p></body>`,
-          `<body><p>ロボットではありませんか？</p></body>`,
-          `<body><p>로봇이 아닙니다</p></body>`,
-          // Capitals, as a heading may be written.
-          `<body><h1>ВЫ НЕ РОБОТ?</h1></body>`
+          `<head><title>请确认您不是机器人</title></head><body></body>`,
+          `<body><h1>ロボットではありませんか？</h1></body>`,
+          `<body><h1>로봇이 아닙니다</h1></body>`,
+          // Capitals, as a heading may be written; in Turkish, with the capital dotted I.
+          `<body><h1>ВЫ НЕ РОБОТ?</h1></body>`,
+          `<body><h1>ROBOT DEĞİLİM</h1></body>`,
+          // A quotation elsewhere in the heading leaves the claim outside it.
+          `<body><h1>«Безопасность»: проверяем, что вы не робот</h1></body>`
         ]
       ) {
         const signals = yield* inspect(page)
@@ -1001,22 +1005,35 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("reads no check in another language in words that only name a robot, or deny finding one", () =>
+  it.effect("reads no check in another language in words that only name a robot, deny finding one, or say so outside a title or a heading or inside a quotation", () =>
     Effect.gen(function*() {
       for (
         const page of [
           // A robot vacuum's help, which says "no robot found" of the device, as English leaves "no robot" out.
-          `<body><p>Робот не найден. Нажмите кнопку Wi-Fi на три секунды.</p></body>`,
-          `<body><p>Kein Roboter gefunden? Halten Sie die WLAN-Taste drei Sekunden lang gedrückt.</p></body>`,
-          `<body><p>Aucun robot trouvé. Appuyez sur le bouton Wi-Fi.</p></body>`,
-          `<body><p>No se encontró ningún robot.</p></body>`,
-          `<body><p>未找到机器人，请按住 Wi-Fi 按钮。</p></body>`,
+          `<head><title>Робот не найден</title></head><body><h1>Робот не найден</h1></body>`,
+          `<body><h1>Kein Roboter gefunden?</h1><p>Halten Sie die WLAN-Taste drei Sekunden lang gedrückt.</p></body>`,
+          `<body><h1>Aucun robot trouvé</h1></body>`,
+          `<body><h1>No se encontró ningún robot</h1></body>`,
+          `<body><h1>未找到机器人</h1></body>`,
           // A word that only holds the phrase: "не роботизированный", "pas un bottier", "kein Roboterarm sind".
-          `<body><p>Это не роботизированный склад.</p></body>`,
-          `<body><p>Ce n'est pas un bottier.</p></body>`,
-          `<body><p>Die Teile sind kein Roboterarm.</p></body>`,
+          `<body><h1>Это не роботизированный склад</h1></body>`,
+          `<body><h1>Ce n'est pas un bottier</h1></body>`,
+          `<body><h1>Die Teile sind kein Roboterarm</h1></body>`,
           // A product page that names robots, and denies none.
-          `<body><h1>Робот-пылесос</h1><p>Робот убирает квартиру за час.</p></body>`
+          `<body><h1>Робот-пылесос</h1><p>Робот убирает квартиру за час.</p></body>`,
+          // A form's own checkbox, labeled so, on a short contact page.
+          `<head><title>Kontakt</title></head><body><h1>Kontakt</h1><form><input type="email" name="email">` +
+          `<textarea name="message"></textarea><label><input type="checkbox"> Ich bin kein Roboter</label>` +
+          `<button>Senden</button></form></body>`,
+          // A help page's sentence on a device that is not a robot.
+          `<head><title>Устройства</title></head><body><h1>Устройства</h1>` +
+          `<p>Если это не робот, удалите устройство из списка.</p></body>`,
+          // A search that found nothing for the words, which it quotes in its title and its heading.
+          `<head><title>Поиск: «я не робот»</title></head><body><h1>По запросу «Я не робот» ничего не найдено</h1></body>`,
+          `<body><h1>Keine Ergebnisse für „ich bin kein Roboter“</h1></body>`,
+          `<body><h1>Résultats pour "je ne suis pas un robot"</h1></body>`,
+          // A heading kept hidden until it is needed.
+          `<body><h1 hidden>Проверяем, что вы не робот</h1><p>Добро пожаловать.</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)

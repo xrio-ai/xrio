@@ -24,6 +24,7 @@ import {
   membersPage,
   noErrorsPage,
   notARobotCheckPage,
+  page as fixturePage,
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
@@ -943,6 +944,28 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, check), "challenge")
       // The same words on a site's own page, which leads on into the site, are the site's.
       assert.strictEqual(loaded(200, { ...check, links: many }), "ok")
+      // A site's own short pages that say those words outside a title or a heading, or quote them, each thin and
+      // leading nowhere: a contact form's own checkbox, a help page's sentence on a device, and a search that found
+      // nothing for them.
+      for (
+        const own of [
+          fixturePage(
+            "<h1>Kontakt</h1><form><input type=\"email\" name=\"email\"><textarea name=\"message\"></textarea>" +
+              "<label><input type=\"checkbox\"> Ich bin kein Roboter</label><button>Senden</button></form>",
+            "<title>Kontakt</title>"
+          ),
+          fixturePage(
+            "<h1>Устройства</h1><p>Если это не робот, удалите устройство из списка.</p>",
+            "<title>Устройства</title>"
+          ),
+          fixturePage("<h1>По запросу «Я не робот» ничего не найдено</h1>", "<title>Поиск: «я не робот»</title>")
+        ]
+      ) {
+        const signals = yield* signalsOf(own)
+        assert.isBelow(signals.words, 100, own)
+        assert.isBelow(signals.links, 10, own)
+        assert.strictEqual(loaded(200, signals), "ok", own)
+      }
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>

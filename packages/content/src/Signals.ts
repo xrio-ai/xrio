@@ -100,17 +100,26 @@ export const PageSignals = Schema.Struct({
   links: Schema.Int,
   /**
    * Whether the page's title or text says it is checking its visitor: that
-   * it verifies the visitor is a person, or checks the browser. In other
-   * languages than English, it reads the claim such a check makes of its
-   * visitor, that it is not a robot or a bot, in common translations, as
-   * "что вы не робот", "dass Sie kein Roboter sind", "vous n'êtes pas un
-   * robot", "no eres un robot" or "我不是机器人" (`checkPhrasesInOtherLanguages`):
-   * a thin page that leads nowhere says so only in place of the page asked
-   * for, in whatever language its site writes. Each stands as words of their
-   * own, with no letter or digit of any script beside them, but for the
-   * Chinese, Japanese and Korean ones, which may have letters beside them. Its
-   * limit: a check that says so in another language, or in other words, as
-   * only "Проверяем браузер", names none.
+   * it verifies the visitor is a person, or checks the browser.
+   *
+   * In other languages than English, it reads the claim such a check makes
+   * of its visitor, that it is not a robot or a bot, in common translations,
+   * as "что вы не робот", "dass Sie kein Roboter sind", "vous n'êtes pas un
+   * robot", "no eres un robot" or "我不是机器人"
+   * (`checkPhrasesInOtherLanguages`), where a check names itself: in the
+   * page's title, or in a heading (`<h1>` to `<h6>`, or an element whose
+   * `role` attribute holds the word `heading`, in any case) outside elements
+   * with the `hidden` attribute; and outside a quotation in it, between «»,
+   * “”, „“, "", 「」 or 『』, as a search that found nothing for those
+   * words quotes them. A form's own checkbox labeled "Ich bin kein Roboter",
+   * and a help page's sentence on a device that is not a robot, are in no
+   * heading. Each stands as words of their own, with no letter or digit of
+   * any script beside them, but for the Chinese, Japanese and Korean ones,
+   * which may have letters beside them; and a capital dotted I, as Turkish
+   * writes "DEĞİLİM", reads as "i". Its limits: a check that says so only in
+   * its text, or in another language, or in other words, as only "Проверяем
+   * браузер", names none; and a site's own thin page that leads nowhere
+   * and is titled or headed so, outside quotation marks, names one.
    *
    * A check that asks its visitor to hold a button down says "press", "and"
    * or "&", and "hold", with a space or an ASCII hyphen between each and the next, as
@@ -632,8 +641,9 @@ export const fewLinks = 10
 
 // What a page served in place of a site's says of itself, in the words such
 // pages use. Each phrase is general: none names a site or a vendor, and each
-// is the plain way to say what the page does. English only, for now: a page in
-// another language names neither.
+// is the plain way to say what the page does. English only: a check in another
+// language is read by what it says of its visitor (`checkPhrasesInOtherLanguages`),
+// and a refusal in another language names none.
 const checkPhrases = new RegExp(
   "\\b(?:" + [
     "not a (?:ro)?bot",
@@ -678,6 +688,42 @@ const checkPhrasesInOtherLanguages = new RegExp(
   ]).join("|"),
   "u"
 )
+
+// A quotation, between the marks the languages above quote with, as a search
+// that found nothing for some words quotes them: "По запросу «я не робот»
+// ничего не найдено".
+const quotation = /«[^»]*»|“[^”]*”|„[^“”]*[“”]|"[^"]*"|「[^」]*」|『[^』]*』/gu
+
+/**
+ * Whether `text`, read as `statedTextOf` reads a page's, says outside its
+ * quotations that its visitor is not a robot or a bot in another language
+ * than English (`checkPhrasesInOtherLanguages`). A capital dotted I, which
+ * JavaScript writes in lower case as "i" and a combining dot, reads as "i",
+ * so that a Turkish heading in capitals, "ROBOT DEĞİLİM", says it too.
+ */
+const claimsNotARobotIn = (text: string): boolean =>
+  checkPhrasesInOtherLanguages.test(text.replaceAll("i\u0307", "i").replaceAll(quotation, " "))
+
+/**
+ * Whether a page, whose shown elements are `elements` and whose title's text
+ * nodes are `title`, names itself a check in another language than English,
+ * as `PageSignals.namesACheck` reads it: its title, or a heading outside
+ * elements with the `hidden` attribute, says outside its quotations that its
+ * visitor is not a robot or a bot. `text` is the page's whole text, which
+ * holds every heading's and the title's, so a page whose text says no such
+ * thing is read no further.
+ */
+const namesACheckInOtherLanguages = (
+  text: string,
+  elements: ReadonlyArray<Element>,
+  title: ReadonlyArray<Text>
+): boolean =>
+  claimsNotARobotIn(text) &&
+  (claimsNotARobotIn(statedTextOf(title)) ||
+    elements.some((element) =>
+      element.matches(headingSelector) && element.closest("[hidden]") === null &&
+      claimsNotARobotIn(statedTextOf(unhiddenTextsUnder(element)))
+    ))
 
 // A check that asks a person to hold a button down, as a program clicking it
 // would not, often in the site's own words: "press and hold the button
@@ -1212,7 +1258,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text) || checkPhrasesInOtherLanguages.test(text) ||
+    namesACheck: checkPhrases.test(text) || namesACheckInOtherLanguages(text, elements, title) ||
       (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
