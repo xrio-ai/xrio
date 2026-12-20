@@ -91,7 +91,8 @@ const fetchDescription = "Fetch a web page, or up to "
   + `${maxFetchUrls} at once, through a coherent, current browser, and answer with each `
   + "page's content as Markdown, after a short header: its URL, its HTTP status, its Verdict (ok, or why it is "
   + "not, as blocked or challenge) and how it was obtained. Give url for one page, or urls for several, with any "
-  + `of the other options. ${parts("fetch")} ${urlsNotShown} ${untrusted}`
+  + "of the other options. With maxAgeMs 0, a page is loaded live, and a read of it whose Verdict is ok replaces "
+  + `the result cached for the same request, if one is. ${parts("fetch")} ${urlsNotShown} ${untrusted}`
 
 /** The map tool's description. */
 const mapDescription = "Map a Site: list the URLs of a web page's Site that its sitemaps list and its pages link "

@@ -317,12 +317,16 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
     return Option.isSome(found) ? Option.some(row) : Option.none()
   })
 
-  // Puts back a row as it was before a replacement whose file could not be written, which indexed its own time first,
-  // so that the file still there is read as its row's again (`lookup`), with its own times to be stored and removed.
-  const restoreRow = (key: string, row: typeof Stored.Type[number]) =>
-    sql`UPDATE cache_entries SET stored_at = ${row.stored_at}, expires_at = ${row.expires_at} WHERE key = ${key}`.pipe(
-      Effect.mapError(unavailable)
-    )
+  // Puts back a row as it was before a replacement stored at `replacedAt` whose file was not written, which indexed its
+  // own time first, so that the file still there is read as its row's again (`lookup`), with its own times to be
+  // stored and removed. Only while the row is still that replacement's: one another Fetch has indexed since names that
+  // Fetch's result, which is kept.
+  const restoreRow = Effect.fn("Cache.restoreRow")(
+    function*(key: string, row: typeof Stored.Type[number], replacedAt: number) {
+      yield* sql`UPDATE cache_entries SET stored_at = ${row.stored_at}, expires_at = ${row.expires_at}
+        WHERE key = ${key} AND stored_at = ${replacedAt}`.pipe(Effect.mapError(unavailable))
+    }
+  )
 
   // Indexes the result, with the time it is to be removed.
   const indexEntry = (key: string, storedAt: number) =>
@@ -401,10 +405,9 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * row names, which a later pass removes (`removeStrays`), as it does the
    * unfinished file of a killed write. Its file is written in full under a
    * name of its own and then renamed, so that a reader never sees part of
-   * it.
+   * it. Its time to be stored is `storedAt`.
    */
-  const store = Effect.fn("Cache.store")(function*(key: string, response: FetchResponse) {
-    const storedAt = yield* Clock.currentTimeMillis
+  const store = Effect.fn("Cache.store")(function*(key: string, response: FetchResponse, storedAt: number) {
     const text = yield* Schema.encodeEffect(EntryJson)({ storedAt, response }).pipe(
       Effect.mapError((error) => new CacheUnavailable({ reason: `The result cannot be kept: ${error.message}` }))
     )
@@ -673,25 +676,28 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
    * and its Verdict is `ok`: so that the next request that allows a maximum
    * age takes the newer read, not the one it was asked again to replace.
    * Where none is kept, it keeps nothing, so that a caller that never allows
-   * a maximum age, as a Search reading its results pages, leaves the cache as
-   * it was, and so does one whose result's file is gone, as after its folder
-   * was removed to empty it (`keptRow`). A cache that cannot be read says
+   * a maximum age, as a Search reading its results pages, adds nothing to the
+   * cache, though its `ok` read replaces one kept for the same request, and
+   * one whose result's file is gone, as after its folder was removed to
+   * empty it, keeps nothing either (`keptRow`). A cache that cannot be read says
    * nothing, as for any request that allows no maximum age. A read that
-   * cannot be kept in the place found leaves the older result as it was,
-   * its row put back (`restoreRow`), and says so.
+   * cannot be kept in the place found, or whose write is interrupted, as
+   * when its client goes away, leaves the older result as it was, its row
+   * put back (`restoreRow`), and one that cannot be kept says so.
    */
   const replaceKept = Effect.fn("Cache.replaceKept")(function*(request: FetchRequest, response: FetchResponse) {
     if (response.meta.verdict !== "ok" || retentionMs === 0) return
     const key = keyOf(request, settings.partition)
     const kept = yield* keptRow(key).pipe(Effect.catch(() => Effect.succeedNone))
     if (Option.isNone(kept)) return
-    yield* store(key, response).pipe(
-      Effect.catch((error) =>
-        restoreRow(key, kept.value).pipe(
-          Effect.catch(warn("The cached result could not be put back after a fresh read failed to replace it")),
-          Effect.andThen(warn("The fresh read could not replace the cached result")(error))
+    const storedAt = yield* Clock.currentTimeMillis
+    yield* store(key, response, storedAt).pipe(
+      Effect.onError(() =>
+        restoreRow(key, kept.value, storedAt).pipe(
+          Effect.catch(warn("The cached result could not be put back after a fresh read failed to replace it"))
         )
-      )
+      ),
+      Effect.catch(warn("The fresh read could not replace the cached result"))
     )
   })
 
@@ -723,7 +729,9 @@ export const make = Effect.fn("Cache.make")(function*(directory: string, setting
       const response = yield* live
       // A result kept for no time could never be taken.
       if (response.meta.verdict === "ok" && retentionMs > 0) {
-        yield* store(key, response).pipe(Effect.catch(warn("The result could not be cached")))
+        yield* store(key, response, yield* Clock.currentTimeMillis).pipe(
+          Effect.catch(warn("The result could not be cached"))
+        )
       }
       return response
     }

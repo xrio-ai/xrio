@@ -269,6 +269,83 @@ describe("Cache", () => {
       assert.strictEqual(yield* loads, 2)
     })))
 
+  it.effect("leaves the result kept as it was, with its age, when a fresh read is interrupted while its file is written", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* newStateDirectory
+      const renaming = yield* Deferred.make<void>()
+      let pausing = false
+      // A rename that waits for good once the fresh read starts it: its Fetch is interrupted there, as when the
+      // client that asked for it goes away, after its row was indexed and before its file is in place.
+      const changed = yield* changedFileSystem((real) => ({
+        rename: (from, to) =>
+          pausing ? Deferred.succeed(renaming, undefined).pipe(Effect.andThen(Effect.never)) : real.rename(from, to)
+      }))
+      const cache = yield* open(directory).pipe(Effect.provideService(FileSystem.FileSystem, changed))
+      const { fetch, loads } = yield* fetchingThrough(cache)
+      const kept = yield* fetch({ maxAgeMs: 10 * minute })
+      yield* TestClock.adjust(minute)
+      pausing = true
+      const fresh = yield* Effect.forkChild(fetch({ maxAgeMs: 0 }))
+      yield* Deferred.await(renaming)
+      yield* Fiber.interrupt(fresh)
+      pausing = false
+      yield* TestClock.adjust(minute)
+      const after = yield* fetch({ maxAgeMs: 10 * minute })
+      assert.isTrue(after.meta.cached)
+      assert.deepStrictEqual(after.data, kept.data)
+      assert.strictEqual(after.meta.ageMs, 2 * minute)
+      assert.strictEqual(yield* loads, 2)
+    })))
+
+  it.effect("keeps the result another Fetch kept while a fresh read's write was under way, when that write then fails", () =>
+    run(Effect.gen(function*() {
+      const directory = yield* newStateDirectory
+      const renaming = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      let pausing = false
+      // The fresh read's rename waits until the other Fetch has kept its result, and then fails.
+      const changed = yield* changedFileSystem((real) => ({
+        rename: (from, to) => {
+          if (!pausing) return real.rename(from, to)
+          pausing = false
+          return Deferred.succeed(renaming, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.andThen(Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "rename",
+                pathOrDescriptor: to
+              })
+            ))
+          )
+        }
+      }))
+      const cache = yield* open(directory, { keepCachedForMs: 10 * minute }).pipe(
+        Effect.provideService(FileSystem.FileSystem, changed)
+      )
+      const { fetch } = yield* fetchingThrough(cache)
+      yield* fetch({ maxAgeMs: hour })
+      yield* TestClock.adjust(minute)
+      pausing = true
+      const fresh = yield* Effect.forkChild(logging(fetch({ maxAgeMs: 0 })))
+      yield* Deferred.await(renaming)
+      // A minute later, another Fetch finds the fresh read's row with the older file, loads the page and keeps it.
+      yield* TestClock.adjust(minute)
+      const other = yield* fetch({ maxAgeMs: hour })
+      assert.isFalse(other.meta.cached)
+      yield* Deferred.succeed(resume, undefined)
+      assert.deepStrictEqual((yield* Fiber.join(fresh)).messages, [
+        "The fresh read could not replace the cached result"
+      ])
+      // Nine minutes after the other Fetch kept its result, within its 10, and past the first result's.
+      yield* TestClock.adjust(9 * minute)
+      const after = yield* fetch({ maxAgeMs: hour })
+      assert.isTrue(after.meta.cached)
+      assert.deepStrictEqual(after.data, other.data)
+      assert.strictEqual(after.meta.ageMs, 9 * minute)
+    })))
+
   it.effect("keeps no fresh read of a request no result is kept for, nor one of a request whose result has expired", () =>
     run(Effect.gen(function*() {
       const { directory, fetch, loads } = yield* setUp({ keepCachedForMs: 10 * minute })
