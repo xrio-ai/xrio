@@ -252,6 +252,18 @@ const markdownOf = (root: Element, top: string | undefined, scripting: boolean):
 /** `root`'s text, under `top`. */
 const textFor = (root: Element, top: string | undefined): string => withHeading(textOf(root), top)
 
+/**
+ * Whether `main`, a pick of `page`, is too little of the page to be taken, so
+ * that Markdown and text give the whole page: shorter than
+ * `leastMainContentCharacters` and than `leastMainContentShare` of what the
+ * page shows, the page's text read only for a pick that short.
+ */
+const isTooLittle = (main: MainContent, page: Document): boolean => {
+  const length = shownTextLengthOf(main.element)
+  return length < leastMainContentCharacters &&
+    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
+}
+
 /** `text` with each run of white space made one space, and none at its ends. */
 const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim()
 
@@ -376,10 +388,7 @@ const coverOf = (
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const length = shownTextLengthOf(main.element)
-  // Read only for a pick short enough to be too little.
-  const tooLittle = length < leastMainContentCharacters &&
-    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
+  const tooLittle = isTooLittle(main, page)
   // A pick too little to be taken gives the whole page, as it did before, and no region of the heading.
   const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
   const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut)
@@ -447,8 +456,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * What `coverOf` gives for Readability's pick in `copy`, read without the
  * places of its parts; undefined, when places can be had (`withPlaces`),
  * for a pick that the region of the page's own heading may replace
- * (`mayTakeHeadingRegion`), which needs them, on a page of no more than
- * `mostElements` elements. A function of its own, so that nothing
+ * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
+ * page to be taken (`isTooLittle`), which gives the whole page, on a page of
+ * no more than `mostElements` elements. A function of its own, so that nothing
  * holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
@@ -461,7 +471,7 @@ const searchedWithoutPlaces = (
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
   return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-      mayTakeHeadingRegion(main, page) && !holdsMoreElementsThan(page, mostElements)
+      mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
     ? undefined
     : coverOf(main, page, [], base)
 }
