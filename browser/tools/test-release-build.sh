@@ -561,6 +561,14 @@ if [[ $platform == linux-x64 ]]; then
   for target in mac linux Win win64 ""; do
     refused "--target-os takes win alone" "the target system '$target'" --target-os "$target" "$src" "$work/other"
   done
+  # And generated ones: any other word is refused, whatever its letters.
+  letters=(a b c d e f g h i j k l m n o p q r s t u v w x y z A W N 0 1 6 4 . _ -)
+  for ((case = 0; case < 40; case++)); do
+    target=
+    for ((length = 1 + RANDOM % 8; length > 0; length--)); do target+=${letters[RANDOM % ${#letters[@]}]}; done
+    [[ $target != win ]] || continue
+    refused "--target-os takes win alone" "the generated target system '$target'" --target-os "$target" "$src" "$work/other"
+  done
   mkdir -p "$windows_work/home"
   # shellcheck source=fixtures/windows-toolchain.sh
   source "$here/fixtures/windows-toolchain.sh"
@@ -617,6 +625,23 @@ PYTHON
   [[ $(tar -xJOf "$work/windows/$windows_name.tar.xz" xrio-build.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).inputs)') == \
     "$(bash "$work/infra/ci-runner/browser-inputs.sh" "$work" release win)" ]] ||
     die "the Windows archive does not give a Windows build's inputs"
+  # With --location-database given before or after --target-os win, a
+  # Windows run downloads the database as a Linux run does: DB-IP's file in
+  # FOLDER, named by the record, and the database unpacked beside FOLDER.
+  number=0
+  for options in "--location-database --target-os win" "--target-os win --location-database"; do
+    number=$((number + 1))
+    rm -f "$XRIO_TEST_SERVED"
+    # shellcheck disable=SC2086 # The options, a word each.
+    HOME=$windows_work/home XRIO_WIN_TOOLCHAIN=$toolchain XRIO_BUILD_UNIT=windows-database-$number \
+      built "a Windows release given $options" $options "$src" "$work/windows-database-$number"
+    folder_given=$work/windows-database-$number
+    cmp -s "$XRIO_TEST_SERVED" "$folder_given/dbip-city-lite.mmdb.gz" ||
+      die "a Windows run given $options did not keep DB-IP's file in the release's folder"
+    [[ $(field "$folder_given/$windows_name.record.json" locationDatabase) == "$(sha256sum <"$folder_given/dbip-city-lite.mmdb.gz" | cut -d' ' -f1)" ]] ||
+      die "the record of a Windows run given $options does not name the database it downloaded"
+    [[ $(<"$folder_given.mmdb") == database ]] || die "a Windows run given $options wrote no database beside the release's folder"
+  done
 fi
 
 # A run the build wrapper starts again in the same scope, as when the memory

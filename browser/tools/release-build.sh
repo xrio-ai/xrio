@@ -61,9 +61,10 @@
 # for the release's checks, which name it in XRIO_LOCATION_DATABASE. FOLDER
 # must hold no database before it, and FOLDER.mmdb, where it exists, must be
 # a regular file, which the database replaces. On the build server, FOLDER
-# is the release's own, ~/xrio/ci/releases/<tag>; a macOS build's run names
-# a folder of the Mac's and takes no database, and its archive and record
-# are copied into the release's folder.
+# is the release's own, ~/xrio/ci/releases/<tag>, for a Linux and a Windows
+# build alike, each from the commit the release is made from; a macOS
+# build's run names a folder of the Mac's and takes no database, and its
+# archive and record are copied into the release's folder.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
