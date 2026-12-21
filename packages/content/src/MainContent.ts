@@ -1320,7 +1320,8 @@ const regionKeptMark = "data-xrio-region-kept"
  * makes its pick, with the images a `<noscript>` holds recovered
  * (`recoverNoscriptImages`) and those a page loads lazily given their real
  * address (`loadLazyImages`); without what a reader does not see
- * (`isUnseen`, `isFolded`), `<noscript>`, dialogs, the page's own
+ * (`isUnseen`, `isFolded`), `<noscript>`, dialogs but one that is a part of
+ * the pick, of `kept`, the page's own
  * `<title>`s, put back with its `<noscript>`s, and the parts of the page's
  * own frame (`isPageFrame`) but those that hold one of `kept`, the heading and the pick's
  * parts, so that none of them goes with the frame around it, and the side
@@ -1343,7 +1344,9 @@ const regionCopyOf = (
     const holdsKept = part.hasAttribute(regionKeptMark) || part.querySelector(`[${regionKeptMark}]`) !== null
     const frame = isPageFrame(part) && !holdsKept && (!isSidePanel(part) || isBoxOfLinks(part))
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
-    if (isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) part.remove()
+    // A dialog the pick holds, as a note left open beside the seat map, is the pick's own.
+    const dialog = isDialog(part) && !part.hasAttribute(regionKeptMark)
+    if (isUnseen(part) || isNoscript(part) || dialog || title || frame) part.remove()
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node)) node.parentNode?.removeChild(node)
@@ -1491,7 +1494,26 @@ const isPageFrame = (element: Element): boolean =>
     hasAncestor(element, isArticle))
 
 /** Whether an element is part of the page's own frame or inside it (`isPageFrame`), which is not its content. */
+
 const inFrame = (element: Element): boolean => isPageFrame(element) || hasAncestor(element, isPageFrame)
+
+// The fewest characters of a paragraph Readability scores.
+const leastScoredParagraphCharacters = 25
+
+/**
+ * Whether most of the text `region` shows is in paragraphs Readability
+ * scores, `<p>`s of `leastScoredParagraphCharacters` or more, as the prose
+ * of a page's introduction: Readability read it and took another part of the
+ * page for its pick. A view of short list items and table cells, which it
+ * scores none of, is what the heading rule is for.
+ */
+const isMostlyParagraphs = (region: Element): boolean => {
+  const inParagraphs = [...region.querySelectorAll("p")].reduce((sum, paragraph) => {
+    const length = shownTextLengthOf(paragraph)
+    return length >= leastScoredParagraphCharacters ? sum + length : sum
+  }, 0)
+  return inParagraphs * 2 > shownTextLengthOf(region)
+}
 
 /**
  * What `headingRegionOf` reads of a pick and its page before the places of
@@ -1513,8 +1535,10 @@ type HeadingCase =
  * heading is inside a main region, or the page marks none; or, for a heading
  * outside them, where that heading is in the page's own frame (`inFrame`), as a banner with
  * its introduction beside the main region however it is wrapped, or its
- * region is the page's body or shows less than twice the pick's text, which
- * its copy (`regionCopyOf`) can only lessen.
+ * region is the page's body, is mostly paragraphs Readability scores
+ * (`isMostlyParagraphs`), as an introduction it read and passed over for
+ * the pick, or shows less than twice the pick's text, which its copy
+ * (`regionCopyOf`) can only lessen.
  */
 const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
   const title = main.title
@@ -1536,7 +1560,7 @@ const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefin
     region = parent
   }
   return region.localName === "body" || region.localName === "html" || inFrame(heading) ||
-      !showsTwice(region, pickLength)
+      isMostlyParagraphs(region) || !showsTwice(region, pickLength)
     ? undefined
     : { _tag: "HeadingOutsideMain", heading, mains, pickLength, region }
 }

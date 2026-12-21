@@ -2044,6 +2044,40 @@ describe("Content.render, the region of the page's own heading", () => {
       }
     }))
 
+  it.effect("keeps a pick in the main region beside an introduction under the page's heading, of paragraphs", () =>
+    Effect.gen(function*() {
+      // The banner a plain `<div>`, which is no frame: its paragraphs are text Readability scores, and passed over.
+      const hero = Pages.timetableUnderBanner.replace("<header>", `<div class="hero">`).replace("</header>", "</div>")
+      const layouts = {
+        "in a hero": hero,
+        "in two linked cards": hero.replace("</h1>", `</h1><a class="card" href="/plan">`).replace(
+          "<p>Tickets are sold",
+          `</a><a class="card" href="/tickets"><p>Tickets are sold`
+        ).replace(`</div>\n<main>`, `</a></div>\n<main>`)
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a dialog the pick holds open in the region around the page's heading", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "</p></section>",
+        "</p><dialog open><p>Tickets at the east entrance require a printed pass.</p></dialog></section>"
+      )
+      yield* eventLayouts(html, "with an open dialog in the block")
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Tickets at the east entrance require a printed pass.", format)
+      }
+    }))
+
   it.effect("keeps a pick that holds a heading that repeats the title, beside a masthead that says more of it", () =>
     Effect.gen(function*() {
       // A site's name longer than the article's heading.
