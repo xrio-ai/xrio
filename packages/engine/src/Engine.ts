@@ -376,7 +376,9 @@ export interface EngineOptions {
    * as its body has arrived, and reads the page's DOM at fixed moments after
    * that: at 0, 250, 500, 1,000 and 2,000 ms, each read followed by a layout
    * snapshot, and once more when nothing it waits for is pending after the
-   * 1,000 ms read. A score fitted on pairs of reads of real pages
+   * 1,000 ms read, unless that moment is close to one of those or leaves no
+   * time for the read before the next. A score fitted on pairs of reads of
+   * real pages
    * (`completeReadScore`) says how sure the Engine is that the read in hand
    * holds the page, from the document, its requests and, at 1,000 and 2,000
    * ms, the DOM; a read judged `ok` is returned at the first of those moments
