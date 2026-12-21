@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Duration, Effect, Fiber, Scope } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { type SchedulePage, startSchedule } from "../src/CompleteReadSchedule.ts"
 import * as Monotonic from "../src/Monotonic.ts"
@@ -126,7 +126,7 @@ describe("CompleteReadSchedule", () => {
       const schedule = yield* startSchedule(page, bodyEndedAt).pipe(Scope.provide(scope))
       yield* TestClock.adjust(Duration.millis(600))
       const waiting = yield* Effect.forkChild(schedule.at(1_000))
-      yield* Scope.close(scope, Effect.void)
+      yield* Scope.close(scope, Exit.void)
       yield* TestClock.adjust(Duration.seconds(3))
       assert.isUndefined(yield* Fiber.join(waiting))
       assert.strictEqual(starts.length, 3)

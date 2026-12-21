@@ -18,14 +18,18 @@
  * a shorter schedule would score each page at earlier moments than its
  * inputs were measured at.
  */
+import type { Protocol } from "@xrio-ai/driver"
 import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect"
 import * as Monotonic from "./Monotonic.ts"
 
 /** The moments of the schedule, in milliseconds after the body's end. */
-export const scheduleMoments = [0, 250, 500, 1_000, 2_000] as const
+const scheduleMoments = [0, 250, 500, 1_000, 2_000] as const
 
-/** The moments whose reads are scored. */
-export type ScoredMoment = 1_000 | 2_000
+/** The moments whose reads are scored, in order. */
+export const scoredMoments = [1_000, 2_000] as const
+
+/** A moment whose read is scored. */
+export type ScoredMoment = typeof scoredMoments[number]
 
 /** The moment after whose read the extra read waits for nothing to be pending. */
 const watchedFrom = 1_000
@@ -154,3 +158,47 @@ export const startSchedule = Effect.fn("CompleteReadSchedule.startSchedule")(fun
     at: (moment: ScoredMoment): Effect.Effect<ScheduledRead | undefined> => Deferred.await(scored[moment])
   }
 })
+
+/** The parameters of the layout snapshot after each read: the one computed style `laidOutTextOf` reads. */
+export const snapshotParameters = {
+  computedStyles: ["visibility"]
+} satisfies Protocol.DOMSnapshot.CaptureSnapshotParams
+
+/**
+ * The text the browser laid out in a layout snapshot's first document, the
+ * page's own: each text box with a size, of a layout object whose
+ * `visibility` is `visible`, in layout order, the boxes of one object joined
+ * as laid out, a space where a line break took one, and each object on a
+ * line of its own. Each read on the schedule takes it as the score's inputs
+ * were measured with, for its time: the text itself is not scored.
+ */
+export const laidOutTextOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult): string => {
+  const document = snapshot.documents[0]
+  if (document === undefined) return ""
+  const { layout, textBoxes } = document
+  const lines: Array<string> = []
+  let current = -1
+  let line = ""
+  // Where the last box of the current object ended: a later box that starts
+  // past it, as after a line break that took a space, is a word apart.
+  let end = 0
+  for (let box = 0; box < textBoxes.layoutIndex.length; box++) {
+    const index = textBoxes.layoutIndex[box] ?? -1
+    const bounds = textBoxes.bounds[box] ?? []
+    if ((bounds[2] ?? 0) <= 0 || (bounds[3] ?? 0) <= 0) continue
+    const visibility = snapshot.strings[layout.styles[index]?.[0] ?? -1]
+    if (visibility !== undefined && visibility !== "visible") continue
+    const whole = snapshot.strings[layout.text[index] ?? -1] ?? ""
+    const start = textBoxes.start[box] ?? 0
+    const piece = whole.slice(start, start + (textBoxes.length[box] ?? 0))
+    if (index !== current) {
+      if (line.trim() !== "") lines.push(line.trim())
+      line = ""
+      current = index
+    } else if (start > end) line += " "
+    line += piece
+    end = start + piece.length
+  }
+  if (line.trim() !== "") lines.push(line.trim())
+  return lines.join("\n")
+}

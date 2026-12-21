@@ -9,6 +9,7 @@ import { Context, Duration, Effect, FileSystem, Layer, Logger, References, Schem
 import { createServer } from "node:http"
 import { FetchRequest, type FetchResponse, maxFormatsLength, Screenshot } from "xrio-contract"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
+import type { CompleteReadScore } from "../src/CompleteReadScore.ts"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
@@ -761,6 +762,7 @@ export const engineLayer = (options: {
   readonly startTimeout?: Duration.Input
   readonly directExitIpMaxAgeMs?: number
   readonly completeReadsInAuto?: boolean
+  readonly completeReadScore?: CompleteReadScore
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     return Engine.layer({
@@ -783,7 +785,8 @@ export const engineLayer = (options: {
       ...(options.maxBodyMiB === undefined ? {} : { maxBodyMiB: options.maxBodyMiB }),
       ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits }),
       ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs }),
-      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto })
+      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto }),
+      ...(options.completeReadScore === undefined ? {} : { completeReadScore: options.completeReadScore })
     })
   }))
 

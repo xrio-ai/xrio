@@ -3,39 +3,38 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Schema } from "effect"
 import { readFileSync } from "node:fs"
-import {
-  CompleteReadScore,
-  readScore,
-  returnsAt,
-  type ScoreMoment,
-  scoreOf,
-  valuesOf
-} from "../src/CompleteReadScore.ts"
+import { CompleteReadScore, readScore, returnsAt, scoreOf, valuesOf } from "../src/CompleteReadScore.ts"
 import { completeReadScoreFile } from "../src/Files.ts"
 
-interface Case {
-  readonly inputs: Readonly<Record<string, number>>
-  readonly scores: Readonly<Record<ScoreMoment, number>>
-  readonly returns: Readonly<Record<ScoreMoment, boolean>>
-}
+const Moments = { bodyEnd: Schema.Number, "1000": Schema.Number }
 
 /**
  * Two small models the trainer fitted on made-up numbers, one recognizing a
  * missing value as NaN and one as zero, and made-up inputs, some exactly at a
  * split's threshold, each with the score the trainer gives it at each moment.
  */
-const fixture = JSON.parse(readFileSync(new URL("./CompleteReadScore.fixture.json", import.meta.url), "utf8")) as {
-  readonly score: unknown
-  readonly cases: ReadonlyArray<Case>
-}
-const score = Schema.decodeUnknownSync(CompleteReadScore)(fixture.score)
+const Fixture = Schema.Struct({
+  score: CompleteReadScore,
+  cases: Schema.Array(Schema.Struct({
+    inputs: Schema.Record(Schema.String, Schema.Number),
+    scores: Schema.Struct(Moments),
+    returns: Schema.Struct({ bodyEnd: Schema.Boolean, "1000": Schema.Boolean })
+  }))
+})
+const fixture = Schema.decodeUnknownSync(Schema.fromJsonString(Fixture))(
+  readFileSync(new URL("./CompleteReadScore.fixture.json", import.meta.url), "utf8")
+)
+const { score } = fixture
 
 describe("CompleteReadScore", () => {
   it("gives the trainer's score for every input and moment", () => {
     for (const testCase of fixture.cases) {
       for (const model of score.models) {
         assert.isAtMost(
-          Math.abs(scoreOf(model, valuesOf(score, testCase.inputs)) - testCase.scores[model.moment]),
+          Math.abs(
+            scoreOf(model, valuesOf(score, testCase.inputs)) -
+              testCase.scores[model.moment === "bodyEnd" ? "bodyEnd" : "1000"]
+          ),
           1e-9
         )
       }
@@ -74,8 +73,12 @@ describe("CompleteReadScore", () => {
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const folder = yield* fs.makeTempDirectoryScoped()
-      const broken = structuredClone(fixture.score) as { models: Array<{ trees: Array<{ feature: Array<number> }> }> }
-      broken.models[0]!.trees[0]!.feature[0] = 99
+      const [first, ...others] = score.models
+      const [tree, ...trees] = first!.trees
+      const broken = {
+        ...score,
+        models: [{ ...first!, trees: [{ ...tree!, feature: [99, ...tree!.feature.slice(1)] }, ...trees] }, ...others]
+      }
       const file = `${folder}/score.json`
       yield* fs.writeFileString(file, JSON.stringify(broken))
       const error = yield* Effect.flip(readScore(file))

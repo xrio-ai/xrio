@@ -134,6 +134,24 @@ export class RequestLog {
   private mainFrame: string | undefined
   private pageSite: string | undefined
   private bodyEnd: number | undefined
+  private readonly endListeners: Array<() => void> = []
+
+  /** Tells `listener`, from now on, after each request's end, finished or failed, is recorded. */
+  onEnd(listener: () => void): void {
+    this.endListeners.push(listener)
+  }
+
+  /**
+   * How many documents, scripts and fetches are pending now, as the safe
+   * gate counts them: sent, in any frame, with no end seen yet.
+   */
+  contentPending(): number {
+    let count = 0
+    for (const logged of this.order) {
+      if (contentTypes.has(logged.type ?? "") && logged.end === undefined) count++
+    }
+    return count
+  }
 
   /** Records one event. */
   add(event: RequestEvent): void {
@@ -175,6 +193,7 @@ export class RequestLog {
         logged.end = timestamp
         logged.encodedBytes = event.params.encodedDataLength
         if (requestId === this.mainRequest) this.bodyEnd ??= timestamp
+        for (const listener of this.endListeners) listener()
         return
       }
       case "Network.loadingFailed": {
@@ -183,6 +202,7 @@ export class RequestLog {
         logged.end = timestamp
         logged.failed = event.params.canceled === true ? "canceled" : event.params.errorText
         if (requestId === this.mainRequest) this.bodyEnd ??= timestamp
+        for (const listener of this.endListeners) listener()
       }
     }
   }

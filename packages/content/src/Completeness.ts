@@ -703,10 +703,10 @@ const readOf = Effect.fn("Content.readOf")(function*(source: Source, rendered: C
         kept,
         (text) => `- ${escapeMarkdown(text)}`
       )
-      const text = rendered.text === undefined
+      const leftOutText = rendered.text === undefined
         ? {}
         : { text: withLeftOut(rendered.text, leftOutHeading, kept, (line) => line) }
-      const withTheLeftOut = { ...rendered, markdown, ...text }
+      const withTheLeftOut = { ...rendered, markdown, ...leftOutText }
       // The Markdown counts only what a reader running the page's scripts is shown.
       const bodyLength = bodyLengthOf(rendered.markdown)
       const unshown = unshownLengthIn(pageTexts, inMarkdown)

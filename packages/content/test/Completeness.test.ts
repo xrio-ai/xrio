@@ -704,17 +704,17 @@ describe("Content.checkCompleteness, for any markup", () => {
   )
 })
 
-describe("Content.measureRead", () => {
-  /** The page's `http` read as `measureRead` gives it, and as `checkCompleteness` does, with `layer`'s Content service. */
-  const measured = (html: string, layer: Layer.Layer<Content.Content> = Content.layer) =>
-    Effect.gen(function*() {
-      const content = yield* Content.Content
-      const rendered = yield* render(html)
-      const measuredRead = yield* content.measureRead({ html, url: pageUrl }, rendered)
-      const completeness = yield* content.checkCompleteness({ html, url: pageUrl }, rendered)
-      return { rendered, measuredRead, completeness }
-    }).pipe(Effect.provide(layer))
+/** The page's `http` read as `measureRead` gives it, and as `checkCompleteness` does, with `layer`'s Content service. */
+const measured = (html: string, layer: Layer.Layer<Content.Content> = Content.layer) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const rendered = yield* render(html)
+    const measuredRead = yield* content.measureRead({ html, url: pageUrl }, rendered)
+    const completeness = yield* content.checkCompleteness({ html, url: pageUrl }, rendered)
+    return { rendered, measuredRead, completeness }
+  }).pipe(Effect.provide(layer))
 
+describe("Content.measureRead", () => {
   it.effect("decides as the check does, and gives the complete read's Formats and the lengths it held", () =>
     Effect.gen(function*() {
       const html = pageOf(

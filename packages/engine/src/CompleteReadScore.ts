@@ -29,7 +29,7 @@ import { Effect, FileSystem, Schema } from "effect"
  * when at least 0, and otherwise the leaf `~n`. A tree with no internal node
  * is its one leaf.
  */
-export const ScoreTree = Schema.Struct({
+const ScoreTree = Schema.Struct({
   feature: Schema.Array(Schema.Int),
   threshold: Schema.Array(Schema.Finite),
   defaultLeft: Schema.Array(Schema.Literals([0, 1])),
@@ -38,7 +38,7 @@ export const ScoreTree = Schema.Struct({
   right: Schema.Array(Schema.Int),
   leaf: Schema.Array(Schema.Finite)
 })
-export type ScoreTree = typeof ScoreTree.Type
+type ScoreTree = typeof ScoreTree.Type
 
 /**
  * The moments a read may be returned at, in order: the main document's body
@@ -81,7 +81,7 @@ const zero = 1.0000000180025095e-35
  * value takes the split's default side; any other value goes left when it is
  * at most the threshold.
  */
-export const leafOf = (tree: ScoreTree, values: Float64Array): number => {
+const leafOf = (tree: ScoreTree, values: Float64Array): number => {
   if (tree.feature.length === 0) return tree.leaf[0]!
   let node = 0
   for (;;) {

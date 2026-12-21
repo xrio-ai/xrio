@@ -70,6 +70,9 @@ import {
 } from "xrio-contract"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
+import * as CompleteReadInputs from "./CompleteReadInputs.ts"
+import * as CompleteReadSchedule from "./CompleteReadSchedule.ts"
+import { type CompleteReadScore, returnsAt } from "./CompleteReadScore.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { defaultMaxBodyMiB } from "./EngineSettings.ts"
@@ -2930,11 +2933,27 @@ export const learnedOnce = <A, E>(
   }
 }
 
-/** A read at a body's end that is not returned, and why (`completeReadFrom`). */
+/** A read that is not returned early, and why (`scoredReadFrom`). */
 const incompleteRead = (why: string) => ({ _tag: "Incomplete" as const, why })
 
-/** The Formats a read's completeness is checked on, whatever the request asks for. */
-const checkedFormats: ReadonlyArray<Format> = ["markdown", "metadata"]
+/** A read Content could not make, as a read apart that gives why and holds no parse (`scoredReadFrom`). */
+const unreadApart = (error: { readonly _tag: string }) =>
+  Effect.succeed({ value: error._tag, kept: Effect.void, released: Effect.void })
+
+/**
+ * The Formats a read that may be returned early is rendered in, whatever the
+ * request asks for: the score reads its Markdown and its text, and the
+ * completeness check its Markdown and its metadata.
+ */
+const scoredFormats: ReadonlyArray<Format> = ["markdown", "metadata", "text"]
+
+/** The `Network` events the score's inputs are counted from (`CompleteReadInputs.RequestLog`). */
+const requestEvents = [
+  "Network.requestWillBeSent",
+  "Network.responseReceived",
+  "Network.loadingFinished",
+  "Network.loadingFailed"
+] as const
 
 /**
  * A judged page's content in the request's Formats, as a result's `data` and
@@ -4300,18 +4319,25 @@ export interface FetcherOptions {
    */
   readonly maxBodyBytes?: number
   /**
-   * Whether a Fetch in `auto` may return its page as soon as the body of the
-   * page's main document has arrived, in its `headless` attempt, read as
-   * `http` Mode reads a body: when that read is judged `ok` and passes
-   * `Content.checkCompleteness`, which reads the served markup alone, its
-   * Markdown and text then ending with the drawn text its main content left
-   * out. The
-   * browser's navigation is the same one, which goes on to the browser's
-   * read of the page when the read does not pass, or when the browser's read
-   * ends first (`readsCompleteAtBodyEnd` says which requests may take it).
-   * Off unless given.
+   * Whether a Fetch in `auto` may return its page before the browser's read
+   * of it, in its `headless` attempt, on a direct Route: as soon as the body
+   * of the page's main document has arrived, read as `http` Mode reads a
+   * body, or at the reads of the page's DOM about 1,000 and 2,000 ms after
+   * that, each read as `http` Mode reads a body too. A read is returned only
+   * when it is judged `ok` and `completeReadScore` is confident enough that
+   * it holds the page, its Markdown and text ending with the drawn text its
+   * main content left out. The browser's navigation is the same one, which
+   * goes on to the browser's read of the page otherwise, or when the
+   * browser's read ends first (`readsCompleteAtBodyEnd` says which requests
+   * may take it). Off unless given, and with no score, nothing is returned
+   * early.
    */
   readonly completeReadsInAuto?: boolean
+  /**
+   * The score `completeReadsInAuto` decides by (`CompleteReadScore`): the
+   * Engine gives its own.
+   */
+  readonly completeReadScore?: CompleteReadScore
 }
 
 /**
@@ -4369,7 +4395,12 @@ const seenByNone = (): Effect.Effect<void> => Effect.void
  * Fetch.
  */
 export const make = Effect.fn("Fetcher.make")(function*(
-  { completeReadsInAuto = false, maxBodyBytes: given = defaultMaxBodyMiB * mebibyte, rates = {} }: FetcherOptions = {}
+  {
+    completeReadsInAuto = false,
+    completeReadScore,
+    maxBodyBytes: given = defaultMaxBodyMiB * mebibyte,
+    rates = {}
+  }: FetcherOptions = {}
 ) {
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
@@ -5682,46 +5713,58 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
-   * Whether a page of the request's, in an attempt of `auto` in `mode`, may
-   * be returned as a complete read of its main document at its body's end
-   * (`FetcherOptions.completeReadsInAuto`): only in `headless`, the Mode
-   * `auto` starts in, and never for a request with a wait condition, actions
-   * or a Screenshot, which need the browser's page, nor for one that asks for
-   * the whole page (`fullPage`), whose Markdown would hide a main content
-   * that is a sliver of the page from the completeness check.
+   * The score by which a page of the request's, in an attempt of `auto` in
+   * `mode`, may be returned as a complete read before the browser's read of
+   * it (`FetcherOptions.completeReadsInAuto`), or none when it may not: only
+   * in `headless`, the Mode `auto` starts in, and only on a direct Route, the
+   * only one the score was measured on; never for a request with a wait
+   * condition, actions or a Screenshot, which need the browser's page, nor
+   * for one that asks for the whole page (`fullPage`), whose Markdown would
+   * hide a main content that is a sliver of the page.
    */
-  const readsCompleteAtBodyEnd = (request: FetchRequest, mode: ResolvedMode) =>
-    completeReadsInAuto && request.mode === "auto" && mode === "headless" && request.waitFor === undefined &&
-    request.actions === undefined && request.screenshot === undefined && !request.fullPage
+  const readsCompleteAtBodyEnd = (request: FetchRequest, mode: ResolvedMode): CompleteReadScore | undefined =>
+    completeReadsInAuto && pool.direct && request.mode === "auto" && mode === "headless" &&
+      request.waitFor === undefined && request.actions === undefined && request.screenshot === undefined &&
+      !request.fullPage
+      ? completeReadScore
+      : undefined
 
   /**
    * Reads the body of the main document `page` goes on to as it arrives
-   * (`Page.streamDocument`), from now on, and once it has ended, reads it as
-   * `http` Mode reads a body and says whether that read is complete
-   * (`completeReadFrom`), and so whether the page should return it: only
-   * while the page still shows that document, `snapshot` says, with no
-   * navigation to another under way. Gives the wait for that decision, which
-   * never fails: the read to return, or none; `abandon`, which an attempt
-   * that returns the browser's read of the page runs, as the calling scope's
-   * close also does; and the attempt's Content turn, which the decision takes
-   * its steps in, for the browser's reads of the page to take theirs in
+   * (`Page.streamDocument`), from now on, and decides by `score` whether the
+   * page should return a read of it before the browser's: once the body has
+   * ended, the document read as `http` Mode reads a body; and at the reads
+   * of the page's DOM about 1,000 and 2,000 ms after that
+   * (`CompleteReadSchedule`), the longer of that read and the DOM's, read the
+   * same way (`scoredReadFrom`); each only while the page still shows that
+   * document, `snapshot` says, with no navigation to another under way. The
+   * page's requests are watched from now on, for the score's inputs. Gives
+   * the wait for that decision, which never fails: the read to return, or
+   * none; `abandon`, which an attempt that returns the browser's read of the
+   * page runs, as the calling scope's close also does, and which stops the
+   * DOM's reads; and the attempt's Content turn, which the decision takes its
+   * steps in, for the browser's reads of the page to take theirs in
    * (`makeContentTurn`). Its Content work is never cut short, which would end
    * the Content worker it runs in, and the parses that worker holds of other
    * pages: abandoned, it is let end, in the Fetcher's own scope, and takes no
-   * next step, and the parse of its read, held apart from the attempt's other
-   * reads (`KeepRead.apart`), is let go, unless the read's `kept` has made it
-   * the Fetch's latest first. None when the browser refuses to stream the
-   * document, which leaves the page to its browser read. Its log line says
-   * what was decided, and when the body's load ended and the read was
+   * next step, and the parses of its reads, held apart from the attempt's
+   * other reads (`KeepRead.apart`), are let go, unless the read's `kept` has
+   * made it the Fetch's latest first. None when the browser refuses to stream
+   * the document, which leaves the page to its browser read. Its log line
+   * says what was decided, and when the body's load ended and the read was
    * decided, from now.
    */
   const completeReadOf = Effect.fn("Fetcher.completeReadOf")(function*(
     page: Page.Page,
     snapshot: () => Effect.Effect<ShownDocument, unknown>,
     request: FetchRequest,
-    keep: KeepRead
+    keep: KeepRead,
+    score: CompleteReadScore,
+    loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
+    const requests = new CompleteReadInputs.RequestLog()
+    yield* page.observe(requestEvents, (event) => requests.add(event))
     const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
     if (Option.isNone(streaming)) {
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})
@@ -5731,26 +5774,44 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const turn = yield* makeContentTurn()
     const decided = yield* Deferred.make<CompleteRead | undefined>()
     const abandoned = yield* Deferred.make<void>()
+    // The DOM's reads, closed once nothing can be returned early any more.
+    const reads = yield* Scope.make()
+    const stopReads = Scope.close(reads, Exit.void)
     // The parse of a complete read until it is kept or let go.
     let held: Effect.Effect<void> = Effect.void
     const wanted = () => !Deferred.isDoneUnsafe(abandoned)
     const abandon = Effect.suspend(() => {
       const release = held
       held = Effect.void
-      return Effect.andThen(Deferred.succeed(abandoned, undefined), release)
+      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release)
     })
     yield* Effect.addFinalizer(() => abandon)
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
-        const outcome = yield* completeReadFrom(document, request, keep, {
+        const bodyEndedAt = yield* Monotonic.nowExact
+        const schedule = yield* CompleteReadSchedule.startSchedule({
+          html: Page.content(page),
+          snapshot: Effect.map(
+            page.send("DOMSnapshot.captureSnapshot", CompleteReadSchedule.snapshotParameters),
+            CompleteReadSchedule.laidOutTextOf
+          ),
+          pending: () => requests.contentPending(),
+          onRequestEnd: (listener) => requests.onEnd(listener),
+          ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
+          hasEnded: () => page.hasEnded()
+        }, bodyEndedAt).pipe(Scope.provide(reads))
+        const outcome = yield* scoredReadFrom(document, request, keep, score, {
           inTurn: (step) => turn.step(wanted, step),
-          // Asked once the read is found complete, so that a page that has gone on to another document since is not
+          // Asked once a read is to be returned, so that a page that has gone on to another document since is not
           // stopped.
-          serving: turn.serve(wanted, stillShown(snapshot, document.requestId))
-        })
+          serving: turn.serve(wanted, stillShown(snapshot, document.requestId)),
+          requests: () => requests.records(),
+          scheduled: schedule.at,
+          bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt)
+        }).pipe(Effect.ensuring(stopReads))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
-          ...(outcome._tag !== "Complete" ? { why: outcome.why } : {}),
+          ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),
           bodyEndedAfterMs: Math.round(document.endedAt - startedAt),
           decidedAfterMs: Math.round((yield* Monotonic.now) - startedAt)
         })
@@ -5781,29 +5842,75 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
-   * A main document `Page.streamDocument` read, as `http` Mode reads a body,
-   * with its Verdict, and, for one judged `ok`, in the request's Formats and
-   * Markdown and metadata, rendered once, so that its completeness is checked
-   * (`Content.checkCompleteness`) and the answer made from the same render.
-   * Each step of its Content work is taken `inTurn`, which gives none for a
-   * read no longer wanted as its turn comes; and a read the check finds
-   * complete is then `serving`, which says whether it is served, or why not.
-   * `Complete` with the read when it is complete and served, its parse held
-   * apart (`KeepRead.apart`); otherwise `Incomplete`, with why, its parse let
-   * go: the document's load failed or its body could not be read, as one
-   * past `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by
-   * that Verdict; the check found it incomplete, by the check's reason; the
-   * page no longer shows its document (`replaced`); Content could not read
-   * it, by its error; or it was no longer wanted as a step's turn came, which
-   * takes no step, or as it was to be served (`abandoned`).
+   * A read as `http` Mode reads `source`, a page's main document or its DOM,
+   * with its Verdict, rendered once in the request's Formats and those the
+   * score reads, and measured as `Content.measureRead` measures it: its
+   * Formats with the left-out text, and the lengths the completeness check
+   * holds a read to. Each Content step is taken `inTurn`; none, as
+   * `abandoned`, for a read no longer wanted as its turn comes. Its parse is
+   * held apart (`KeepRead.apart`), for it to be returned.
    */
-  const completeReadFrom = Effect.fn("Fetcher.completeReadFrom")(function*(
+  const measuredRead = (
+    source: Content.Source,
+    askedFor: string | undefined,
+    response: Pick<Protocol.Network.Response, "status" | "headers">,
+    request: FetchRequest,
+    keep: KeepRead,
+    inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
+  ) =>
+    keep.apart(Effect.gen(function*() {
+      const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", []))
+      if (Option.isNone(judgedRead)) return "abandoned" as const
+      const { inspected, verdict } = judgedRead.value
+      const renderedRead = yield* inTurn(inspected.render({
+        formats: Arr.union(request.formats, scoredFormats),
+        fullPage: request.fullPage
+      }))
+      if (Option.isNone(renderedRead)) return "abandoned" as const
+      const rendered = renderedRead.value
+      const { markdown, metadata } = rendered
+      if (markdown === undefined || metadata === undefined) return "notRendered" as const
+      const measured = yield* inTurn(content.measureRead(source, { ...rendered, markdown, metadata }))
+      if (Option.isNone(measured)) return "abandoned" as const
+      return { inspected, verdict, measured: measured.value }
+    }))
+
+  /**
+   * Whether a page should return a read before the browser's, by `score`,
+   * and which. At the body's end of its main document, `document`, read as
+   * `http` Mode reads a body (`measuredRead`), it is returned when it is
+   * judged `ok` and the score at the body's end reaches its threshold. If not,
+   * the DOM's reads about 1,000 and 2,000 ms after the body's end are taken
+   * as `scheduled` gives them, each read the same way, and at each the
+   * longer of the document's read and the DOM's, in 5-word runs, is returned
+   * when the score there reaches its threshold, the DOM's read is judged
+   * `ok`, and no document, script or fetch is pending in any frame but those
+   * to analytics, advertising and monitoring hosts
+   * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
+   * `requests` as they stood as each read ended. A read to be returned is
+   * then `serving`, which says whether it is, or why not. `Complete` with the
+   * read and the moment it was returned at, its parse held apart
+   * (`KeepRead.apart`); otherwise `Incomplete`, with why: the document's load
+   * failed or its body could not be read, as one past `maxBodyBytes`; it is
+   * no page; it was judged otherwise than `ok`, by that Verdict; the score
+   * did not return it at any moment (`notConfident`); the page no longer
+   * shows its document (`replaced`); Content could not read it, by its
+   * error; or it was no longer wanted as a step's turn came (`abandoned`).
+   * Every parse not returned is let go.
+   */
+  const scoredReadFrom = Effect.fn("Fetcher.scoredReadFrom")(function*(
     document: Page.StreamedDocument,
     request: FetchRequest,
     keep: KeepRead,
-    { inTurn, serving }: {
+    score: CompleteReadScore,
+    { bodyAfterFetchMs, inTurn, requests, scheduled, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: Effect.Effect<"served" | "replaced" | "abandoned">
+      readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
+      readonly scheduled: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
+        CompleteReadSchedule.ScheduledRead | undefined
+      >
+      readonly bodyAfterFetchMs: number
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -5823,46 +5930,96 @@ export const make = Effect.fn("Fetcher.make")(function*(
       ? { html: served.html, url, rawHtml: served.text }
       : { html: served.html, url }
     const { status } = response
-    const read = yield* keep.apart(Effect.gen(function*() {
-      const judgedRead = yield* inTurn(inspect(
-        source,
-        askedForAPage(served.mediaType, request.url),
-        { status, headers: response.headers },
-        "http",
-        []
-      ))
-      if (Option.isNone(judgedRead)) return "abandoned" as const
-      const { inspected, verdict } = judgedRead.value
+    const asked = askedForAPage(served.mediaType, request.url)
+    const read = yield* measuredRead(source, asked, { status, headers: response.headers }, request, keep, inTurn).pipe(
+      Effect.catch(unreadApart)
+    )
+    // Every parse held apart and not returned is let go once the decision is made.
+    const releases: Array<Effect.Effect<void>> = [read.released]
+    // The read `chosen`, to be returned at `at` once it is served, its parse `held` then kept from the releases.
+    const complete = (
+      at: "bodyEnd" | CompleteReadSchedule.ScoredMoment,
+      chosen: { readonly inspected: Content.Inspected; readonly measured: Content.MeasuredRead },
+      held: ReadApart<unknown>
+    ) =>
+      Effect.gen(function*() {
+        const whether = yield* serving
+        if (whether !== "served") return whether
+        releases.splice(releases.indexOf(held.released), 1)
+        const value: Omit<CompleteRead, "kept" | "startedAt"> = {
+          url,
+          status,
+          inspected: chosen.inspected,
+          rendered: Struct.pick(chosen.measured.rendered, request.formats),
+          ...(served.shownAsText ? { shownAsText: true as const } : {})
+        }
+        return { at, read: { value, kept: held.kept, released: held.released } }
+      })
+    const decision = yield* Effect.gen(function*() {
+      if (typeof read.value === "string") return read.value
+      const { inspected, verdict, measured } = read.value
       if (verdict !== "ok") return verdict
-      const renderedRead = yield* inTurn(inspected.render({
-        formats: Arr.union(request.formats, checkedFormats),
-        fullPage: request.fullPage
-      }))
-      if (Option.isNone(renderedRead)) return "abandoned" as const
-      const rendered = renderedRead.value
-      const { markdown, metadata } = rendered
-      if (markdown === undefined || metadata === undefined) return "notRendered" as const
-      const checked = yield* inTurn(content.checkCompleteness(source, { ...rendered, markdown, metadata }))
-      if (Option.isNone(checked)) return "abandoned" as const
-      const completeness = checked.value
-      if (completeness._tag === "Incomplete") return completeness.reason
-      const whether = yield* serving
-      if (whether !== "served") return whether
-      const complete: Omit<CompleteRead, "kept" | "startedAt"> = {
-        url,
-        status,
-        inspected,
-        rendered: Struct.pick(completeness.rendered, request.formats),
-        ...(served.shownAsText ? { shownAsText: true as const } : {})
+      const { completeness, tooLong } = measured
+      const { inputs: documentInputs, context } = CompleteReadInputs.documentInputs({
+        body,
+        headers: response.headers,
+        // A read the check finds complete whose Formats one result cannot hold is not complete: it cannot be returned.
+        completeness: completeness._tag === "Complete" && tooLong ? undefined : completeness,
+        markdown: measured.rendered.markdown ?? "",
+        lengths: measured.length,
+        records: requests(),
+        bodyAfterFetchMs
+      })
+      if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
+        return yield* complete("bodyEnd", { inspected, measured }, read)
       }
-      return complete
-    })).pipe(Effect.catch((error) => Effect.succeed(incompleteRead(error._tag))))
-    if ("_tag" in read) return read
-    if (typeof read.value === "string") {
-      yield* read.released
-      return incompleteRead(read.value)
-    }
-    return { _tag: "Complete" as const, read: { ...read, value: read.value } }
+      const inputs = { ...documentInputs }
+      let previousRuns = context.runs
+      for (const moment of CompleteReadSchedule.scoredMoments) {
+        const dom = yield* scheduled(moment)
+        if (dom === undefined) break
+        if (dom.html === undefined) continue
+        const domRead = yield* measuredRead(
+          { html: dom.html, url },
+          asked,
+          { status, headers: response.headers },
+          request,
+          keep,
+          inTurn
+        ).pipe(Effect.catch(unreadApart))
+        releases.push(domRead.released)
+        if (typeof domRead.value === "string") {
+          if (domRead.value === "abandoned") return domRead.value
+          continue
+        }
+        const records = requests()
+        const mark = CompleteReadInputs.markInputs(moment === 1_000 ? "1000" : "2000", {
+          t: dom.endedMs,
+          started: dom.startedMs,
+          html: dom.html,
+          markdown: domRead.value.measured.rendered.markdown ?? "",
+          lengths: domRead.value.measured.length,
+          previousRuns,
+          document: context,
+          records
+        })
+        previousRuns = mark.runs
+        Object.assign(inputs, mark.inputs)
+        if (
+          !CompleteReadInputs.widestGateOpen(records, dom.endedMs) || domRead.value.verdict !== "ok" ||
+          !returnsAt(score, moment === 1_000 ? "1000" : "2000", inputs)
+        ) continue
+        // The longer of the two reads, as the score was measured on.
+        const domLonger = mark.runs.size >= context.runs.size
+        const returned = domLonger ? domRead : read
+        if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
+        return yield* complete(moment, returned.value, returned)
+      }
+      return "notConfident" as const
+    })
+    yield* Effect.forEach(releases, (release) => release, { discard: true })
+    if (typeof decision === "string") return incompleteRead(decision)
+    return { _tag: "Complete" as const, at: decision.at, read: decision.read }
   })
 
   /**
@@ -5896,14 +6053,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
       plan: AttemptPlan,
       mode: ResolvedMode,
       keep: KeepRead,
-      refused: (refusal: Refused) => void
+      refused: (refusal: Refused) => void,
+      loadStartedAt: Monotonic.Moment
     ) {
       yield* checkTimeLeft(request, turn)
       const page = yield* session.openPage
       const snapshot = yield* Page.observeDocument(page)
-      const completeRead = readsCompleteAtBodyEnd(request, mode)
-        ? yield* completeReadOf(page, snapshot, request, keep)
-        : undefined
+      const score = readsCompleteAtBodyEnd(request, mode)
+      const completeRead = score === undefined
+        ? undefined
+        : yield* completeReadOf(page, snapshot, request, keep, score, loadStartedAt)
       // All that follows, raced with the browser's failure of the page.
       return yield* Effect.raceFirst(
         Effect.gen(function*() {
@@ -6770,7 +6929,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     deadline: Monotonic.Moment,
     keep: KeepRead,
     mode: "headless" | "headed",
-    refused: (refusal: Refused) => void
+    refused: (refusal: Refused) => void,
+    loadStartedAt: Monotonic.Moment
   ) =>
     Effect.fn("Fetcher.loadedPage")(function*(session: Session, turn: Turn, plan: AttemptPlan) {
       let beforeInput: Learned | undefined
@@ -6811,7 +6971,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       })
       const navigated = yield* whileSetUp(
         session,
-        navigateIn(request, session, turn, deadline, plan, mode, keep, refused)
+        navigateIn(request, session, turn, deadline, plan, mode, keep, refused, loadStartedAt)
       )
       if ("served" in navigated) return yield* servedComplete(navigated.served)
       const loaded = navigated
@@ -7148,7 +7308,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             plan: AttemptPlan
           ) => Effect.Effect<Fetched, AttemptError, Scope.Scope> = mode === "http"
             ? heldPage(request, deadline, keep, refuse)
-            : loadedPage(request, deadline, keep, mode, refuse)
+            : loadedPage(request, deadline, keep, mode, refuse, loadStartedAt)
           const refused = (refusal: Refusal | undefined) =>
             settle(
               refusal === undefined
