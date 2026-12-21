@@ -9,7 +9,9 @@
 # with it: a source map, a source file, a test or a fixture among its files,
 # nested or not; the third-party notices, a worker script, the character
 # maps' license, the README, LICENSE or NOTICE, one Persona or the whole library
-# missing, or a file beside a Persona named like one; the NOTICE without its
+# missing, or a file beside a Persona named like one; the score of complete
+# reads missing, cut short, or beside a file of its folder named like it;
+# the NOTICE without its
 # text, the third-party notices cut to their heading, or without each
 # package's `License:` line, or with no text under each license or notice
 # file's heading; the character maps' license without its text, or with
@@ -195,6 +197,9 @@ cases=(
   "persona-missing||the package lacks package/personas/$persona|rm personas/$persona"
   "persona-lookalike||the package holds a file it may not: package/personas/${persona%.json}-json|touch personas/${persona%.json}-json"
   "personas-missing||the package lacks package/personas/$persona|rm -r personas"
+  'score-missing||the package lacks package/score/complete-read.json|rm score/complete-read.json'
+  "score-cut||the package's score/complete-read.json is not|head -c 100 score/complete-read.json > cut && mv cut score/complete-read.json"
+  'score-lookalike||the package holds a file it may not: package/score/complete-read.test.json|touch score/complete-read.test.json'
   'dependency|manifest.dependencies = { effect: "4.1.4" }|the package declares dependencies: effect|'
   'peer-dependency|manifest.peerDependencies = { effect: "4.1.4" }|the package declares peerDependencies: effect|'
   'optional-dependency|manifest.optionalDependencies = { "@napi-rs/canvas": "1.0.13" }|the package declares optionalDependencies: @napi-rs/canvas|'
