@@ -140,6 +140,7 @@ jobs:
       - run: node infra/ci-runner/test-windows-workflow.mjs
       - run: node infra/ci-runner/test-writing-jobs.mjs
       - run: node infra/release/test-release-workflow.mjs
+      - run: python3 -B infra/release/test-take-windows-files.py
       - run: bash infra/release/test-sign-mac.sh
       - run: bash infra/release/test-sign-mac-scripts.sh
       - run: bash infra/release/test-sign-mac-modes.sh

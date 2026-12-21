@@ -12,9 +12,10 @@
 // 4. secrets reach the step that fetches the check alone, and the head's SHA
 //    the step that fetches it into a bare repository alone, each of the two
 //    steps named once in the workflow's one job, on a GitHub-hosted runner;
-//    and the sole environment allowed in other workflows is the literal
-//    package-publishing environment in the package publishing job. Reusable
-//    workflow calls stay within this repository;
+//    and the sole environments allowed in other workflows are the literal
+//    package-publishing environment in the package publishing job and the
+//    literal windows-signing environment in the release's Windows signing
+//    job. Reusable workflow calls stay within this repository;
 // 5. the check's exit status decides the job's result: the step that runs it
 //    is named once, the workflow's top level, its one job and each step hold
 //    only the keys listed below, each step's env only the names listed below
@@ -66,7 +67,7 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 // ls-files -s .github/workflows`). A file changed, made executable, added or
 // removed fails the test until its line here changes in the same pull request.
 const expectedEntries = new Map([
-  ["ci.yml", "100644 1e3e47c8fc0424ec630b767f01916508446e3be5"],
+  ["ci.yml", "100644 ee0d91bb6808ce8ffdf0cf2792b7c3d65e817e2c"],
   ["image.yml", "100644 2dc11932dbb5e94014dcf6bcc6ba659b0a2bb709"],
   ["package-release.yml", "100644 c250acbbfa702d64d559d87da8b2c06621f7c489"],
   ["publish-packages.yml", "100644 1b2c69e94d5eb6e1aa961c15641d008d82085667"],
@@ -74,7 +75,7 @@ const expectedEntries = new Map([
   ["release-list.yml", "100644 97f7ece9fae340e528582c9da0cf86fec9ff680c"],
   ["release-note.yml", "100644 b0fd07b4111b27b352917528d30905a3e6b003c6"],
   ["release-pr.yml", "100644 3f2db6827094160277a4b861b3c80f455a5aea85"],
-  ["release.yml", "100644 94c29103ce5b91e2125d54922c34288ef3506635"],
+  ["release.yml", "100644 af572aa77ff16f2c9677d3ff4d7b4797ee042f3b"],
   ["windows-signing-test.yml", "100644 3fcd88bc7e108bc6c3ff6d3ad3b97a959fee0e91"],
   ["windows.yml", "100644 b29834e1af28eab063c2881ba3a2102f3eb976f9"]
 ])
@@ -598,8 +599,13 @@ const run = (root, ...args) => execFileSync("git", ["-C", root, ...args], { stdi
 
 // A job can read an environment's secrets by declaring that environment, and
 // a job in an external reusable workflow could declare one on main. The only
-// environment allowed here is the publishing job's literal, separate name.
-// Local reusable workflows are checked alongside their callers.
+// environments allowed here are the publishing job's and the Windows signing
+// job's, each by its literal, separate name in that one job. Local reusable
+// workflows are checked alongside their callers.
+const allowedEnvironments = [
+  { file: "publish-packages.yml", job: "publish", environment: "package-publishing" },
+  { file: "release.yml", job: "windows", environment: "windows-signing" }
+]
 const otherProblems = (file, text) => {
   let workflow
   try {
@@ -612,9 +618,9 @@ const otherProblems = (file, text) => {
     if (value === null || typeof value !== "object") return
     for (const [key, inner] of Object.entries(value)) {
       if (key === "environment") {
-        const publishing = file === "publish-packages.yml" && at.length === 2 && at[0] === "jobs" && at[1] === "publish"
-          && inner === "package-publishing"
-        if (!publishing) {
+        const allowed = at.length === 2 && at[0] === "jobs"
+          && allowedEnvironments.some((each) => each.file === file && each.job === at[1] && each.environment === inner)
+        if (!allowed) {
           found.push(`environment: ${file} has an environment key at ${[...at, key].join(".")}; ${why}`)
         }
       }
@@ -876,6 +882,33 @@ const otherEdits = [
     file: "publish-packages.yml",
     from: "jobs:\n",
     to: "jobs:\n  other:\n    runs-on: ubuntu-24.04\n    environment: package-publishing\n",
+    problem: "environment"
+  },
+  {
+    name: "the Windows signing job takes the public text environment",
+    file: "release.yml",
+    from: "    environment: windows-signing\n",
+    to: "    environment: public-text\n",
+    problem: "environment"
+  },
+  {
+    name: "the Windows signing job takes its environment by name and URL",
+    file: "release.yml",
+    from: "    environment: windows-signing\n",
+    to: "    environment:\n      name: windows-signing\n      url: https://example.com\n",
+    problem: "environment"
+  },
+  {
+    name: "another release job takes the Windows signing environment",
+    file: "release.yml",
+    from: "  list:\n",
+    to: "  list:\n    environment: windows-signing\n",
+    problem: "environment"
+  },
+  {
+    name: "the Windows signing environment in ci.yml",
+    from: "    runs-on:",
+    to: "    environment: windows-signing\n    runs-on:",
     problem: "environment"
   }
 ]

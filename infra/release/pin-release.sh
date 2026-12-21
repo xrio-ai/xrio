@@ -106,7 +106,12 @@ github --fail-with-body "$api/repos/$repository/actions/runs/$run_id/attempts/$r
     const attestation = "an attestation of each archive"
     const upload = "the signed list, uploaded to the draft release"
     // The jobs of a platform, skipped when the release holds no archive of it.
-    const platformed = ["the macOS app, signed", "the Windows files, signed", "the Windows archive, verified on Windows"]
+    const platformed = [
+      "the macOS app, signed",
+      "the Windows files, signed",
+      "the Windows archive, verified on Windows",
+      "the approval of the Windows signing, waited for a bounded time"
+    ]
     const maySkip = (name) => platformed.includes(name) || (name === attestation && visibility !== "public")
     if (jobs.some((job) => job.name === upload && job.conclusion === "success")
       && jobs.some((job) => job.name === attestation)

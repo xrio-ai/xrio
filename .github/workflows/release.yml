@@ -41,6 +41,47 @@ name: Release
 # however they ended. A stated limit: they are downloadable for the minutes
 # between each one's upload and that job.
 #
+# A Windows archive's executables and libraries are signed with the
+# release's certificate. The job files takes them from the archive, found by
+# their header, and refuses an archive whose PE files are not exactly those
+# infra/release/windows/signed-files.txt lists, or are signed already. The
+# job windows signs them on a runner GitHub hosts, in the environment
+# windows-signing, which gives it the signing account's sign-in and
+# one-time-code link only on a tag of its rule and once its reviewer has
+# approved the run. No pull request starts this workflow. Two walls keep
+# the signing to release tags. This workflow's own tag patterns above alone
+# decide which tags start it, and so check a version's form. The
+# environment's rule, browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*, is a wildcard
+# filter, whose * takes any characters but /: it refuses a tag that does
+# not start with browser- and a digit, or lacks three more dots each with a
+# digit after it, as a signing trial's tag or a branch's name. The files
+# pass between the jobs as the run's artifacts windows-unsigned and
+# windows-signed. GitHub asks the approval of the job that names the
+# environment, so it comes after files has uploaded its artifacts, and the
+# job windows-approval bounds the wait: when windows has not started within
+# the window that job names, 60 minutes, it deletes the five artifacts that
+# hold the release's files, then asks for the run's cancel, so that the
+# files stop being downloadable whether or not GitHub takes the cancel. A
+# windows approved after that finds no files to download, fails, and signs
+# nothing; and remove-artifacts deletes the artifacts again however the
+# run ends. The release is then run again for the same
+# tag, with "Re-run all jobs", which gathers the same build from its folder,
+# builds nothing, and asks for the approval again. A stated limit: while the
+# approval waits, for up to that window, the unsigned Windows files and the
+# signed macOS app of a release in progress, which is about to be
+# published, can be downloaded by any signed-in GitHub user. Two cases are
+# not covered, each needing GitHub's API to refuse every retry: when GitHub
+# refuses every cancel windows-approval asks for while macos is still
+# signing, macos uploads macos-signed after the deletion; and when it
+# refuses deletions and cancels alike for longer than the deletion's minute
+# of retries, an artifact is left. Either stays downloadable until a person
+# cancels the run, which lets remove-artifacts delete it, or until its day
+# of retention ends; the job's log says what was not done and what to do.
+# Until the job
+# list puts the signed files in place of the archive's own, it refuses a
+# release that holds a Windows archive, so that no draft holds one
+# unsigned.
+#
 # No job that can write the repository, or holds a secret, installs
 # dependencies, restores a cache or runs on our own runners, which keep what
 # a job leaves for the next one and on which every pull request's install
@@ -107,6 +148,8 @@ jobs:
       sums: ${{ steps.gather.outputs.sums }}
       macos: ${{ steps.macos.outputs.name }}
       macos-sha256: ${{ steps.macos.outputs.sha256 }}
+      windows: ${{ steps.windows.outputs.name }}
+      windows-manifest: ${{ steps.windows.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,6 +192,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
+      # The PE files of the archive of the platform win32-<processor>, taken
+      # by take-windows-files.py, which refuses them unless they are exactly
+      # those signed-files.txt lists and none is signed, with the manifest of
+      # their SHA-256s; and the archive's name and the manifest's SHA-256, or
+      # none.
+      - name: Take the files of the Windows archive to sign
+        id: windows
+        run: |
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/release/xrio-browser-*-win32-*.tar.xz)
+          ((${#archives[@]} <= 1)) || {
+            echo "::error::The release holds ${#archives[@]} Windows archives; the job windows signs one."
+            exit 1
+          }
+          if ((${#archives[@]} == 1)); then
+            python3 -I infra/release/take-windows-files.py "${archives[0]}" infra/release/windows/signed-files.txt \
+              "$RUNNER_TEMP/windows-unsigned"
+            sum=$(sha256sum "$RUNNER_TEMP/windows-unsigned/manifest.txt")
+            echo "name=${archives[0]##*/}" >>"$GITHUB_OUTPUT"
+            echo "manifest=${sum%% *}" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Give the Windows files to the job windows
+        if: steps.windows.outputs.name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned
+          path: ${{ runner.temp }}/windows-unsigned
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   # The macOS archive's app signed, on a runner GitHub hosts and discards
   # after the job, never on our own runners, which keep what a job leaves
@@ -162,7 +235,10 @@ jobs:
   # certificate and the notary key are named in one step, which runs only
   # while the repository is public; before then, a rehearsal signs ad hoc
   # and sends nothing to Apple. Apple's answer and its log are kept as the
-  # run's artifact whatever the answer. The job's token reads the
+  # run's artifact whatever the answer, and after a cancel too, as when
+  # windows-approval's window ends while Apple has the app; a submission cut
+  # off before Apple answered leaves nothing of it in the run, and is in the
+  # notary account's history alone. The job's token reads the
   # repository, to check out those three files, and writes nothing.
   macos:
     name: the macOS app, signed
@@ -220,7 +296,7 @@ jobs:
         if: github.event.repository.visibility != 'public'
         run: bash infra/release/sign-mac.sh ad-hoc "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
       - name: Keep Apple's answer and log
-        if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+        if: ${{ always() && github.event.repository.visibility == 'public' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-notarization
@@ -245,9 +321,216 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  # The Windows archive's executables and libraries signed with the
+  # release's certificate, on a runner GitHub hosts and discards after the
+  # job, never on our own runners. The job is in the environment
+  # windows-signing, which holds the signing account's sign-in and its
+  # one-time-code link and gives them to a job only on a tag its rule takes,
+  # once its reviewer has approved the run; the job names them in one step,
+  # the sign-in's, and sign-in.ps1 removes both from its environment before
+  # it starts any program. It takes the files from the run's artifact,
+  # checks their manifest against the SHA-256 files gave, and runs nothing of
+  # the repository's but the scripts of infra/release/windows/:
+  # install-client.ps1, which installs the signing vendor's client once its
+  # pinned SHA-256 and signature check; sign-in.ps1; sign-files.ps1, which
+  # signs exactly the listed files, each as it was handed over, time stamps
+  # them and checks each signature; show-windows.ps1, on a failure alone; and
+  # sign-out.ps1, which ends the client's session whatever happened before
+  # it. The job's token reads the repository, to check out those scripts,
+  # and writes nothing.
+  windows:
+    name: the Windows files, signed
+    needs: files
+    if: needs.files.outputs.windows != ''
+    runs-on: windows-2025
+    environment: windows-signing
+    timeout-minutes: 60
+    permissions:
+      # To check out the signing scripts.
+      contents: read
+    outputs:
+      sha256: ${{ steps.give.outputs.sha256 }}
+    # Windows PowerShell, with no profile and never waiting for input, so
+    # that a script that would ask for a value fails instead of hanging.
+    defaults:
+      run:
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    # Each step has a time limit, so that one that waits on a window ends as
+    # a failure of its own, and the sign-out still runs.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/windows
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - name: Check the files' manifest against the SHA-256 files gave
+        timeout-minutes: 3
+        env:
+          SHA256: ${{ needs.files.outputs.windows-manifest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "The files job gave no SHA-256 of the Windows files' manifest." }
+          $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\unsigned\manifest.txt").Hash.ToLowerInvariant()
+          if ($sum -cne $env:SHA256) { throw "The Windows files' manifest has the SHA-256 $sum, not the $env:SHA256 the files job gave." }
+      - name: Install the signing client
+        timeout-minutes: 5
+        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      # The one step given the account's sign-in and one-time-code link, each
+      # by its own name.
+      - name: Sign the account in
+        timeout-minutes: 3
+        env:
+          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}
+          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}
+        run: infra/release/windows/sign-in.ps1
+      - name: Sign, time stamp and check the files
+        timeout-minutes: 15
+        run: infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\unsigned\files" -Manifest "$env:RUNNER_TEMP\unsigned\manifest.txt"
+      # The texts of the desktop's windows, never a field's, so that a
+      # sign-in the client refused says why.
+      - name: Show the desktop's windows
+        timeout-minutes: 3
+        if: failure()
+        run: infra/release/windows/show-windows.ps1
+      - name: Sign out and uninstall the client
+        timeout-minutes: 5
+        if: always()
+        run: infra/release/windows/sign-out.ps1
+      # As a tar file, with its SHA-256 as the job's output.
+      - name: Give the signed files to the job list
+        id: give
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\tar.exe" -cf "$env:RUNNER_TEMP\windows-signed.tar" -C "$env:RUNNER_TEMP\unsigned\files" .
+          if ($LASTEXITCODE -ne 0) { throw "tar ended with status $LASTEXITCODE" }
+          $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\windows-signed.tar").Hash.ToLowerInvariant()
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sha256=$sum`n")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: ${{ runner.temp }}/windows-signed.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # The wait for windows' approval, bounded: windows starts only once the
+  # environment's reviewer approves it, while the artifacts files uploaded,
+  # and the macOS ones, wait for it, downloadable, and expire after a day.
+  # This job reads the run's jobs at its start and once a minute after,
+  # each read cut at 20 seconds, until the window's end: a deadline on the
+  # clock, the window's minutes after files ended, when GitHub asks the
+  # approval, so that neither a runner slow to start this job nor slow reads
+  # move it. Each read gives windows' state and files' end. Until a read
+  # gives that end as a time no later than this job's start, the window
+  # runs from this job's own start, and the log says so. Once windows has started, or ended, as when it was rejected,
+  # this job ends. A windows the read at the window's end finds started is
+  # let run, since the run then takes its ordinary path and remove-artifacts
+  # deletes the artifacts when it ends, and deleting them under a windows
+  # already taking them would fail a signing the reviewer approved; one
+  # approved but still queued then is not. When windows has not started by
+  # the window's end, the job deletes the artifacts that hold
+  # the release's files, by remove-artifacts.sh, so that they stop being
+  # downloadable whatever happens next: a windows approved after that finds
+  # no files, fails at their download and signs nothing. Then it asks for
+  # the run's cancel, asked again when GitHub refuses it, ten times in all,
+  # so that windows is cancelled and remove-artifacts runs; a cancel never
+  # taken is said in the run's errors, with what a maintainer does: cancel
+  # the run by hand, and delete any of the artifacts still listed, as
+  # macos-signed, which a macos still signing uploads after the deletion;
+  # and it fails. Its time limit holds the window, a last minute's sleep and
+  # read, the deletions with their minute of reading back, and the ten
+  # cancels. It runs on a runner GitHub hosts, with no secret and no
+  # environment, checks out remove-artifacts.sh alone, and runs one step,
+  # whose calls that change anything delete this run's artifacts and cancel
+  # this run.
+  windows-approval:
+    name: the approval of the Windows signing, waited for a bounded time
+    needs: files
+    if: needs.files.outputs.windows != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      # To read the run's jobs, delete its artifacts and cancel it.
+      actions: write
+      # To check out remove-artifacts.sh while the repository is private.
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/remove-artifacts.sh
+          sparse-checkout-cone-mode: false
+      - name: Delete the artifacts and cancel the run when windows has not started within the window
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          window=60
+          job="the Windows files, signed"
+          files="the release's files, gathered and checked"
+          # The window runs from when files ended, when GitHub asked windows'
+          # approval; until a read gives that time, from this job's start.
+          # files ended before this job started, so a later time is not read.
+          start=$(date +%s)
+          deadline=$((start + window * 60))
+          anchored=""
+          # One read of the run's jobs, cut at 20 seconds: windows' state, and
+          # files' end, which sets the deadline the first time it reads as a
+          # time no later than this job's start. Whether windows has started
+          # or ended.
+          started() {
+            local jobs name status ended asked
+            jobs=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name == \"$job\" or .name == \"$files\") | [.name, .status, .completed_at // \"\"] | @tsv") ||
+              jobs=""
+            state=""
+            while IFS=$'\t' read -r name status ended; do
+              if [[ $name == "$job" ]]; then
+                state=$status
+              elif [[ $name == "$files" && -z $anchored && $ended =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+                asked=$(date -d "$ended" +%s) && ((asked <= start)); then
+                anchored=$ended
+                deadline=$((asked + window * 60))
+                echo "The window is $window minutes from $ended, when the job \"$files\" ended and the approval was asked."
+              fi
+            done <<<"$jobs"
+            [[ $state == in_progress || $state == completed ]]
+          }
+          until started; do
+            if [[ -z $anchored && -z ${warned:-} ]]; then
+              warned=1
+              echo "::warning::The time the job \"$files\" ended could not be read: the window runs from this job's start until a read gives it."
+            fi
+            if (($(date +%s) >= deadline)); then
+              echo "::error::The job \"$job\" has not started within $window minutes of its approval being asked: deleting the release's artifacts, then asking GitHub to cancel the run."
+              if bash infra/release/remove-artifacts.sh; then
+                echo "No artifact that holds the release's files is listed any more."
+              else
+                echo "::error::Not every artifact that holds the release's files could be deleted; remove-artifacts tries again once the run is cancelled."
+              fi
+              # Asked again when GitHub refuses it, as for a passing failure
+              # of its API, every 30 seconds, ten times in all.
+              for _ in $(seq 10); do
+                if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"; then
+                  echo "::error::GitHub took the cancel of the run. Run the release again with Re-run all jobs, which asks for the approval again."
+                  exit 1
+                fi
+                sleep 30
+              done
+              echo "::error::GitHub refused the cancel of the run ten times, so the run is not cancelled. Cancel it by hand now, so that remove-artifacts runs. An artifact uploaded after the deletion above, as macos-signed by a macos still signing, stays downloadable until then: if remove-artifacts does not run, delete by hand each of macos-unsigned, macos-signed, windows-unsigned, windows-signed and release-files still listed among the run's artifacts. Then run the release again with Re-run all jobs, which asks for the approval again."
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "The job \"$job\" is $state: the wait for its approval is over."
+
   # The release's files, with SHA256SUMS and the release list, made ready
-  # for the draft, once the macOS app is signed, or at once when the release
-  # holds no macOS archive. It runs on our own runner, which mounts the
+  # for the draft, once the macOS app and the Windows files are signed, or
+  # at once when the release holds no archive of either. It runs on our own runner, which mounts the
   # folder the build was packed into, and gathers the files from it again,
   # checked against the SHA-256s files gave. Its token reads alone, and goes
   # to earlier-list.sh, in its env, and to actions/checkout through its
@@ -256,8 +539,8 @@ jobs:
   # earlier release's tag and list's id as its output earlier.
   list:
     name: the release's files and list, made for the draft
-    needs: [files, macos]
-    if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
+    needs: [files, macos, windows]
+    if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: [self-hosted, linux, x64, xrio-bench]
     timeout-minutes: 30
     permissions:
@@ -273,6 +556,13 @@ jobs:
           persist-credentials: false
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
+      # Until this job puts the signed Windows files in place of the
+      # archive's own, no draft holds a Windows archive.
+      - name: Refuse a Windows archive, whose signed files are not put in place yet
+        if: needs.files.outputs.windows != ''
+        run: |
+          echo "::error::The release holds a Windows archive, and this workflow does not put its signed files in place yet."
+          exit 1
       - run: pnpm install --frozen-lockfile
       - name: Gather the release's files
         id: gather
@@ -469,8 +759,8 @@ jobs:
   # still a draft, so that it is not published. This job, sign and
   # upload-list each name the jobs they wait for in their condition: GitHub
   # skips a job by default when any job before it in the chain was skipped,
-  # so with no macOS archive the skipped job macos would otherwise skip them
-  # too, though draft passed.
+  # so with no macOS or Windows archive the skipped job macos or windows
+  # would otherwise skip them too, though draft passed.
   attest:
     name: an attestation of each archive
     needs: draft
@@ -581,61 +871,34 @@ jobs:
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"
 
-  # The artifacts that hold the release's archives deleted, the macOS
-  # archive's two and release-files, once the jobs that upload and take them
-  # have ended, whatever they did, so that none stays downloadable before
-  # the release is checked and published. It runs on a runner GitHub hosts,
-  # with no checkout and no secret, and its token can delete the run's
-  # artifacts and do nothing else. A failed deletion fails the run, so that
-  # check-draft.sh refuses the draft.
+  # The artifacts that hold the release's archives or their files deleted,
+  # the macOS archive's two, the Windows files' two and release-files, by
+  # remove-artifacts.sh, once the jobs that upload and take them have ended,
+  # whatever they did, so that none stays downloadable before the release is
+  # checked and published. It runs on a runner GitHub hosts, with no secret,
+  # checks out that script alone, and its token can delete the run's
+  # artifacts, read the repository, and do nothing else. An artifact still
+  # listed a minute after the deletions, which the script deletes again
+  # while it is listed, fails the run, so that check-draft.sh refuses the
+  # draft.
   remove-artifacts:
     name: the release's artifacts, deleted
-    needs: [files, macos, list, draft]
+    needs: [files, macos, windows, list, draft]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       # To delete the run's artifacts.
       actions: write
+      # To check out remove-artifacts.sh while the repository is private.
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/remove-artifacts.sh
+          sparse-checkout-cone-mode: false
       - name: Delete the artifacts that hold the release's archives
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        # Each listing and deletion is tried, whatever the one before it did,
-        # so that a failure to delete the first leaves the others deleted;
-        # any failure fails the job. GitHub served an artifact deleted seconds
-        # before, by its id, on 2026-12-07, and no longer did 20 seconds
-        # later; so, against a listing that lags the same way, each name is
-        # then listed again, every 10 seconds for a minute, until none of it
-        # is listed.
-        run: |
-          failed=0
-          names=(macos-unsigned macos-signed release-files)
-          ids_of() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1" --jq '.artifacts[].id'; }
-          for name in "${names[@]}"; do
-            if ! ids=$(ids_of "$name"); then
-              echo "::error::The run's artifacts named $name could not be listed."
-              failed=1
-              continue
-            fi
-            for id in $ids; do
-              if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
-                echo "Deleted the artifact $name ($id)."
-              else
-                echo "::error::The artifact $name ($id) could not be deleted."
-                failed=1
-              fi
-            done
-          done
-          for name in "${names[@]}"; do
-            for try in 1 2 3 4 5 6 7; do
-              if ids=$(ids_of "$name") && [[ -z $ids ]]; then
-                echo "No artifact named $name is listed."
-                continue 2
-              fi
-              ((try == 7)) || sleep 10
-            done
-            echo "::error::An artifact named $name is still listed, or cannot be listed, a minute after the deletions."
-            failed=1
-          done
-          exit "$failed"
+        run: bash infra/release/remove-artifacts.sh
