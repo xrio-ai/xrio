@@ -1953,6 +1953,51 @@ describe("Content.render, the region of the page's own heading", () => {
       "with hidden words in the heading"
     ))
 
+  it.effect("reads the page's heading with a line break in it as the words it shows", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        "<h1>Harbor<br>Lights Quartet</h1>"
+      ),
+      "with a line break in the heading"
+    ))
+
+  it.effect("reads the page's heading against its title in any script", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+        "<title>Квартет Северное Сияние | Билеты Фернвейла</title>"
+      ).replace("<h1>Harbor Lights Quartet</h1>", "<h1>Квартет Северное Сияние</h1>"),
+      "with a Cyrillic title"
+    ))
+
+  it.effect("gives no title of the page's in the region of its body", () =>
+    Effect.gen(function*() {
+      const page = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<div id="app">`, "")
+        .replace("</div>\n</div></body>", "</div></body>")
+      // The page's title written at the start of its body, where an early end of its head leaves it.
+      const html = page.replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title></head><body>",
+        "</head><body><title>Harbor Lights Quartet | Fernvale Tickets</title>"
+      )
+      yield* eventLayouts(html, "with its title in the body")
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.notInclude(rendered[format], "Fernvale Tickets", format)
+      }
+    }))
+
+  it.effect("gives an image a page loads lazily its real address in the region, made absolute", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><img class="lazyload" src="/images/blank.gif" data-src="/maps/hall.png" alt="The hall seats">`
+      )
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "12 Pier Street, Fernvale")
+      assert.include(rendered.markdown, "![The hall seats](https://example.com/maps/hall.png)")
+    }))
+
   it.effect("gives the image a <noscript> holds in place of its placeholder, in the region", () =>
     Effect.gen(function*() {
       const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
@@ -1977,11 +2022,42 @@ describe("Content.render, the region of the page's own heading", () => {
 
   it.effect("keeps a pick in the main region beside a banner with the page's heading, which is the page's frame", () =>
     Effect.gen(function*() {
-      const rendered = yield* render(Pages.timetableUnderBanner, ["markdown", "text"])
-      for (const format of ["markdown", "text"] as const) {
-        for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
-          assert.include(rendered[format], expected, format)
+      const layouts = {
+        "as it is": Pages.timetableUnderBanner,
+        // The banner wrapped in a section, or a plain `<div>`, beside the main region.
+        "in a section": Pages.timetableUnderBanner.replace("<header>", "<section><header>").replace(
+          "</header>",
+          "</header></section>"
+        ),
+        "in a div": Pages.timetableUnderBanner.replace("<header>", "<div><header>").replace(
+          "</header>",
+          "</header></div>"
+        )
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
         }
+      }
+    }))
+
+  it.effect("keeps a pick that holds a heading that repeats the title, beside a masthead that says more of it", () =>
+    Effect.gen(function*() {
+      // A site's name longer than the article's heading.
+      const html = Pages.articleUnderMasthead.replace(
+        "<title>Morning Coffee Rally | Fernvale News</title>",
+        "<title>Coffee Rally | The Fernvale County News</title>"
+      ).replace("<h1>Fernvale News</h1>", "<h1>The Fernvale County News</h1>").replace(
+        "<h1>Morning Coffee Rally</h1>",
+        "<h1>Coffee Rally</h1>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
       }
     }))
 

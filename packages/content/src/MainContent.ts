@@ -21,6 +21,7 @@ import {
   childrenOf,
   collapseWhiteSpace,
   descendantsOf,
+  isAPageTitle,
   isElement,
   isHtmlElement,
   isText,
@@ -1319,7 +1320,8 @@ const regionKeptMark = "data-xrio-region-kept"
  * makes its pick, with the images a `<noscript>` holds recovered
  * (`recoverNoscriptImages`) and those a page loads lazily given their real
  * address (`loadLazyImages`); without what a reader does not see
- * (`isUnseen`, `isFolded`), `<noscript>`, dialogs, and the frame's parts
+ * (`isUnseen`, `isFolded`), `<noscript>`, dialogs, the page's own
+ * `<title>`s, put back with its `<noscript>`s, and the frame's parts
  * (`isFrame`) but those that hold one of `kept`, the heading and the pick's
  * parts, so that none of them goes with the frame around it, and the side
  * panels that are no box of links (`isSidePanel`, `isBoxOfLinks`), as a note
@@ -1340,7 +1342,8 @@ const regionCopyOf = (
     if (!copied.contains(part)) continue
     const holdsKept = part.hasAttribute(regionKeptMark) || part.querySelector(`[${regionKeptMark}]`) !== null
     const frame = isFrame(part) && !holdsKept && (!isSidePanel(part) || isBoxOfLinks(part))
-    if (isUnseen(part) || isNoscript(part) || isDialog(part) || frame) part.remove()
+    const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
+    if (isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) part.remove()
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node)) node.parentNode?.removeChild(node)
@@ -1360,28 +1363,59 @@ const isSidePanel = (element: Element): boolean => element.localName === "aside"
 /** Whether a region shows at least twice the text a pick of `pickLength` shows, as `headingRegionOf` asks. */
 const showsTwice = (region: Element, pickLength: number): boolean => shownTextLengthOf(region) >= 2 * pickLength
 
-/** The text a reader sees of `element`, its white space collapsed (`shownTextsUnder`). */
+/**
+ * The text a reader sees of `element` (`shownTextsUnder`), its text nodes a
+ * space apart, so that a line break between two words keeps them two, and
+ * its white space collapsed.
+ */
 const shownTextOf = (element: Element): string =>
-  collapseWhiteSpace(shownTextsUnder(element).map((text) => text.data).join(""))
+  collapseWhiteSpace(shownTextsUnder(element).map((text) => text.data).join(" "))
+
+const wordSegmenter = new Intl.Segmenter("und", { granularity: "word" })
+
+/** The words of `text`, lowercased, in any script, as `Intl.Segmenter` finds them. */
+const wordsOf = (text: string): Array<string> =>
+  [...wordSegmenter.segment(text.toLowerCase())].filter((part) => part.isWordLike).map((part) => part.segment)
+
+/**
+ * How much of `text` the words of `source` say: the share of its words, by
+ * length, that `source` has too, as `coverage` measures it, with words read
+ * in any script, where Readability's own measure reads ASCII words alone and
+ * finds none in a Cyrillic or Chinese title.
+ */
+const sharedWords = (source: string, text: string): number => {
+  const known = new Set(wordsOf(source))
+  const words = wordsOf(text)
+  if (known.size === 0 || words.length === 0) return 0
+  const unmatched = words.filter((word) => !known.has(word))
+  return 1 - unmatched.join(" ").length / words.join(" ").length
+}
+
+/** Whether a heading's text repeats `title`, at the share Readability takes one to (`repeatsTitle`), in any script. */
+const headingRepeats = (title: string, text: string): boolean => text !== "" && sharedWords(title, text) > 0.75
 
 /**
  * The page's own heading, given its title: of its `<h1>`s that a reader
- * sees, in no dialog, whose text repeats the title (`repeatsTitle`), the one
- * that says the most of the title, the first of those that say as much. A
- * site's name in its masthead repeats a title that ends with that name, and
- * says less of it than the article's own heading.
+ * sees, in no dialog, whose shown text repeats the title (`headingRepeats`),
+ * the one that says the most of the title, the first of those that say as
+ * much. A site's name in its masthead repeats a title that ends with that
+ * name, and most often says less of it than the article's own heading.
  */
 const pageHeadingOf = (page: Document, title: string): Element | undefined => {
   let best: { readonly heading: Element; readonly says: number } | undefined
   for (const heading of page.querySelectorAll("h1")) {
     if (!isShownElement(heading) || hasAncestor(heading, isDialog)) continue
     const text = shownTextOf(heading)
-    if (!repeatsTitle(title, text)) continue
-    const says = coverage(text, title)
+    if (!headingRepeats(title, text)) continue
+    const says = sharedWords(text, title)
     if (best === undefined || says > best.says) best = { heading, says }
   }
   return best?.heading
 }
+
+/** Whether `content` holds an `<h1>` whose shown text repeats `title` (`headingRepeats`). */
+const holdsHeadingOf = (content: Element, title: string): boolean =>
+  [...content.querySelectorAll("h1")].some((heading) => headingRepeats(title, shownTextOf(heading)))
 
 /** Whether an element is part of the page's frame or inside it (`isFrame`), which is not its content. */
 const inFrame = (element: Element): boolean => isFrame(element) || hasAncestor(element, isFrame)
@@ -1400,14 +1434,19 @@ type HeadingCase =
  * What `headingRegionOf` reads of `main` before the places of its parts
  * (`HeadingCase`), the page's own heading as `pageHeadingOf` finds it.
  * Undefined for a pick no region of its heading can replace: on a page with
- * no such heading; of `leastMainContentCharacters` or more while the heading
- * is inside a main region, or the page marks none; or whose region around a
- * heading outside them is the page's body, is part of its frame, or shows
- * less than twice the pick's text, which its copy (`regionCopyOf`) can only
- * lessen.
+ * no such heading, or whose pick holds an `<h1>` that repeats the title,
+ * the page's own heading where it shows it, as an article under a masthead
+ * that names the site; of `leastMainContentCharacters` or more while the
+ * heading is inside a main region, or the page marks none; or, for a heading
+ * outside them, where that heading is in the page's frame, as a banner with
+ * its introduction beside the main region however it is wrapped, or its
+ * region is the page's body or shows less than twice the pick's text, which
+ * its copy (`regionCopyOf`) can only lessen.
  */
 const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
-  const heading = main.title === undefined ? undefined : pageHeadingOf(page, main.title)
+  const title = main.title
+  if (title === undefined || holdsHeadingOf(main.element, title)) return undefined
+  const heading = pageHeadingOf(page, title)
   if (heading === undefined) return undefined
   // Only these can be main regions (`isMainRegion`).
   const mains = mainRegionsOf([...page.querySelectorAll("main, [role]")])
@@ -1423,7 +1462,7 @@ const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefin
   ) {
     region = parent
   }
-  return region.localName === "body" || region.localName === "html" || inFrame(region) ||
+  return region.localName === "body" || region.localName === "html" || inFrame(heading) ||
       !showsTwice(region, pickLength)
     ? undefined
     : { _tag: "HeadingOutsideMain", heading, mains, pickLength, region }
@@ -1462,7 +1501,7 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * the page's heading and an introduction beside the main region, is not
  * taken. Its copy is made by `copy`, which gives a copy of a part of the
  * page with its `<noscript>`s, ready to be read as Readability makes its
- * pick, without the frame's parts but those that hold the heading or the
+ * pick, its URLs made absolute against `base` as the pick's are, without the frame's parts but those that hold the heading or the
  * pick's parts (`regionCopyOf`); and is taken only when it shows at least
  * twice the text the pick shows (`shownTextLengthOf`): a pick that is most
  * of the region is the content, the heading Markdown and text put back
@@ -1473,7 +1512,8 @@ export const headingRegionOf = (
   main: MainContent,
   page: Document,
   places: Places,
-  copy: (element: Element) => Node
+  copy: (element: Element) => Node,
+  base: URL
 ): Element | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
@@ -1492,6 +1532,7 @@ export const headingRegionOf = (
   if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)
+  absolutizeUrls(content, base)
   return content
 }
 

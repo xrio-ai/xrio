@@ -263,7 +263,8 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * dialog's text or the page's footer's, when it is mostly outside the main
  * region the page marks or the page's frame, its header, menus, side panels
  * and footer; the region of the page's own heading, when the pick holds none
- * of it and is a part of that region (`headingRegionOf`), which holds that
+ * of it and is a part of that region (`headingRegionOf`), copied by
+ * `copyPart` with its URLs made absolute against `base`, which holds that
  * heading, so that none is put above it (`holdsHeading`); or else the whole
  * page when the pick holds too little of the page's, as
  * `leastMainContentCharacters` says. The whole page's text is read only for
@@ -273,12 +274,13 @@ const coverOf = (
   main: MainContent | undefined,
   page: Document,
   places: Places,
+  base: URL,
   copyPart: (element: Element) => Node = (element) => element.cloneNode(true)
 ) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const region = headingRegionOf(main, page, places, copyPart)
+  const region = headingRegionOf(main, page, places, copyPart, base)
   if (places.length > 0) unmarkPlaces(main.element)
   // The region holds the page's own heading where the page shows it, so no heading is put above it.
   if (region !== undefined) {
@@ -327,9 +329,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       if (searched !== undefined) return searched
       // Left to this search only where `copyAgain` is given.
       const copy = copyAgain?.(page)
-      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [])
+      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base)
       const places = markPlaces(copy, page)
-      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, copyAgain)
+      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, copyAgain)
     },
     catch: unreadable
   })
@@ -357,7 +359,7 @@ const searchedWithoutPlaces = (
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
   return withPlaces && main !== undefined && notContentBecause(main) === undefined && mayTakeHeadingRegion(main, page)
     ? undefined
-    : coverOf(main, page, [])
+    : coverOf(main, page, [], base)
 }
 
 /**
