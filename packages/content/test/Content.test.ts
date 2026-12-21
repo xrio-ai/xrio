@@ -2357,10 +2357,34 @@ const eventWithNotes = (count: number) =>
 const textBlocksOf = (text: string): Array<string> =>
   text.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
 
-/** Asserts that every block of `pick`'s text (`textBlocksOf`) is in `result`'s text. */
+/** A text's words, in lower case. */
+const wordsOf = (text: string): Array<string> => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+
+/**
+ * Whether `words` are in `within`, in their order, from one place on, others
+ * between them allowed: a block of the pick inside the region of the page's
+ * heading is the page's own, which can hold what Readability took out of it.
+ */
+const holdsInOrder = (within: ReadonlyArray<string>, words: ReadonlyArray<string>): boolean => {
+  const first = words[0]
+  if (first === undefined) return true
+  return within.some((word, start) => {
+    if (word !== first) return false
+    let at = start
+    return words.every((each) => {
+      const found = within.indexOf(each, at)
+      at = found + 1
+      return found !== -1
+    })
+  })
+}
+
+/** Asserts that every block of `pick`'s text (`textBlocksOf`) is in `result`'s text, its words in their order. */
 const assertHoldsBlocks = (result: string | undefined, pick: string | undefined, message: string): void => {
-  const within = (result ?? "").replace(/\s+/g, " ")
-  for (const block of textBlocksOf(pick ?? "")) assert.include(within, block, message)
+  const within = wordsOf(result ?? "")
+  for (const block of textBlocksOf(pick ?? "")) {
+    assert.isTrue(holdsInOrder(within, wordsOf(block)), `${message}: ${block}`)
+  }
 }
 
 // How many times `effect` copies a whole document, through linkedom's
