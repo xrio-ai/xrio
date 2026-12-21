@@ -1452,22 +1452,28 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
 /**
  * The page's own heading, given its title: of its `<h1>`s that a reader
  * sees, in no dialog, that name the page (`namesThePage`), the one that says
- * the most of its own name; none where two say as much, since the rule
- * cannot tell which of them is the page's. A heading that says only the
- * site's name, as a masthead's, or a heading over a list that the site's
- * name ends the title with, is never it.
+ * the most of its own name, the first where the page shows it twice, as
+ * one for wide screens and one for narrow; none where another that says as
+ * much says it otherwise, since the rule cannot tell which of them is the
+ * page's. A heading that says only the site's name, as a masthead's, or a
+ * heading over a list that the site's name ends the title with, is never it.
  */
 const pageHeadingOf = (page: Document, title: string): Element | undefined => {
-  let best: { readonly heading: Element | undefined; readonly says: number } = { heading: undefined, says: 0 }
+  let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
+  let tied = false
   for (const heading of page.querySelectorAll("h1")) {
     if (!isShownElement(heading) || hasAncestor(heading, isDialog)) continue
     const text = shownTextOf(heading)
     if (!namesThePage(title, text)) continue
     const says = saysOfOwnName(title, text)
-    if (says > best.says) best = { heading, says }
-    else if (says === best.says) best = { heading: undefined, says }
+    if (best === undefined || says > best.says) {
+      best = { heading, text, says }
+      tied = false
+    } else if (says === best.says && text !== best.text) {
+      tied = true
+    }
   }
-  return best.heading
+  return tied ? undefined : best?.heading
 }
 
 /** Whether `content` holds an `<h1>` or `<h2>` that names the page (`namesThePage`), the page's own heading where it shows it. */

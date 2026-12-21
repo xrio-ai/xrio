@@ -2134,6 +2134,28 @@ describe("Content.render, the region of the page's own heading", () => {
       )
     }))
 
+  it.effect("reads the page's heading shown twice, once for each width of screen, as one", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<header><h1>Harbor Lights Quartet</h1>",
+        `<header><h1 class="narrow">Harbor Lights Quartet</h1><h1 class="wide">Harbor Lights Quartet</h1>`
+      ),
+      "with the heading twice"
+    ))
+
+  it.effect("keeps the pick where two headings say as much of the title, each otherwise", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<header><h1>Harbor Lights Quartet</h1>",
+        "<header><h1>Harbor Lights Quartet</h1><h1>Quartet Harbor Lights</h1>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "is sold at the box office", format)
+        assert.notInclude(rendered[format], "12 Pier Street, Fernvale", format)
+      }
+    }))
+
   it.effect("reads a curly apostrophe in the page's heading as a straight one in its title", () =>
     eventLayouts(
       Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
