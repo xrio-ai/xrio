@@ -242,6 +242,17 @@ jobs:
             CI='' node infra/ci-runner/pytest-except.mjs "$python" || status=1
           done
           exit "$status"
+      # The runner has no build of Xrio Browser, so a Session starts from
+      # Chrome for Testing for Windows at its Chromium version, the same
+      # Chromium as a release's Windows build, as an install lays a build out
+      # in the browser directory. Named for this step alone, so that the steps
+      # before it run without a browser.
+      - name: Test a Session from the browser directory's build
+        if: ${{ !cancelled() }}
+        run: |
+          browser=$(packages/engine/tools/fetch-chrome-for-testing.sh)
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          XRIO_BROWSER_PATH=$(cygpath -w "$browser") node infra/ci-runner/vitest-except.mjs --project integration apps/xrio/test/WindowsBrowser.integration.test.ts
       - name: Stop the listener watch
         if: always()
         shell: pwsh

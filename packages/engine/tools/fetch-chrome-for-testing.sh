@@ -33,7 +33,7 @@ die() {
 }
 
 (($# == 0)) || die "usage: fetch-chrome-for-testing.sh"
-for tool in curl sha256sum unzip; do
+for tool in curl sha256sum; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 # So that `cd` takes a relative folder from the working directory, and prints
@@ -59,6 +59,18 @@ case $platform in
   mac*) executable="chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
   win*) executable=chrome-$platform/chrome.exe ;;
 esac
+# Unpacks the zip $1 into the folder $2: on Windows with Windows' own tar, a
+# bsdtar that reads zips, since some Git for Windows installs have no unzip
+# and Git's own tar reads no zip; it is named by its full path, so that Git's
+# is never the one run.
+if [[ $platform == win* ]]; then
+  windows_tar=$(cygpath -u 'C:\Windows\System32\tar.exe')
+  [[ -f $windows_tar ]] || die "Windows' tar is missing at $windows_tar"
+  unpack() { "$windows_tar" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$2")"; }
+else
+  command -v unzip >/dev/null || die "unzip not found"
+  unpack() { unzip -q "$1" -d "$2"; }
+fi
 
 sha256=$(awk -v version="$version" -v platform="$platform" '$1 == version && $2 == platform { print $3 }' "$checksums")
 if [[ -z $sha256 ]]; then
@@ -92,7 +104,7 @@ curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 
   --output "$archive" "$url" || die "could not download $url"
 [[ $(sha256sum <"$archive" | cut -d' ' -f1) == "$sha256" ]] ||
   die "the download from $url does not have the SHA-256 that $checksums gives"
-unzip -q "$archive" -d "$unpacked" || die "could not unpack the download from $url"
+unpack "$archive" "$unpacked" || die "could not unpack the download from $url"
 [[ -x $unpacked/$executable ]] || die "the download from $url has no executable $executable"
 # Another run may have finished first while this one downloaded; its browser
 # came from the same archive, so it is kept. The check and the move are two

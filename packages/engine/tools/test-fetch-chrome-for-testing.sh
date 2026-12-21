@@ -61,7 +61,27 @@ if [[ -n ${XRIO_TEST_CUT:-} ]]; then
 fi
 cp "$source" "$output"
 EOF
-chmod +x "$work/bin/uname" "$work/bin/curl"
+# Git for Windows' cygpath, which gives Windows' tar at the place
+# XRIO_TEST_WINDOWS_TAR names and every other path as it is; Windows' tar,
+# which unpacks a zip as its bsdtar does; and unzip, which fails on Windows,
+# where the script must not need it.
+cat >"$work/bin/cygpath" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == -u && $2 == 'C:\Windows\System32\tar.exe' ]]; then echo "$XRIO_TEST_WINDOWS_TAR"; else echo "$2"; fi
+EOF
+cat >"$work/windows-tar" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == -xf && $3 == -C ]] || exit 2
+exec "$XRIO_TEST_UNZIP" -q "$2" -d "$4"
+EOF
+cat >"$work/bin/unzip" <<'EOF'
+#!/usr/bin/env bash
+[[ $XRIO_TEST_SYSTEM != MINGW* ]] || { echo "unzip ran on Windows" >&2; exit 1; }
+exec "$XRIO_TEST_UNZIP" "$@"
+EOF
+XRIO_TEST_UNZIP=$(command -v unzip) || fail "unzip not found"
+chmod +x "$work/bin/uname" "$work/bin/curl" "$work/bin/cygpath" "$work/windows-tar" "$work/bin/unzip"
+export XRIO_TEST_UNZIP XRIO_TEST_WINDOWS_TAR=$work/windows-tar
 export PATH="$work/bin:$PATH" XRIO_TEST_STORAGE=$work/storage XRIO_TEST_DOWNLOADS=$work/downloads
 export XDG_CACHE_HOME=$work/cache
 : >"$XRIO_TEST_DOWNLOADS"
@@ -163,6 +183,8 @@ refused Linux x86_64 "a version without a checksum" \
 [[ $(downloads) == 4 ]] || fail "the script downloaded an archive without a checksum"
 [[ ! -e $XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.5 ]] || fail "a refused version got a directory"
 refused FreeBSD amd64 "a platform without archives" "Chrome for Testing has no archive for FreeBSD on amd64"
+XRIO_TEST_WINDOWS_TAR=$work/missing-tar refused MINGW64_NT-10.0-26100 x86_64 "Windows without its own tar" \
+  "Windows' tar is missing at $work/missing-tar"
 echo 1.2.3.5 linux64 not-a-checksum >>"$checksums"
 refused Linux x86_64 "a malformed checksum" "has a malformed line for Chrome for Testing 1.2.3.5 on linux64"
 echo 1.2.3.4 >"$work/repo/browser/chromium_version.txt"
