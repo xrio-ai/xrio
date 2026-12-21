@@ -38,7 +38,10 @@ esac
 (($(id -u) != 0)) || die "runs as a user other than root, who could write into a read-only folder"
 
 work=$(mktemp -d)
-trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+# The Windows build's stand-in toolchain, apart from the checkout and the
+# repository, as a Windows build requires.
+windows_work=$(mktemp -d)
+trap 'chmod -R u+w "$work"; rm -rf "$work" "$windows_work"' EXIT
 # A copy of the repository with what a build and its packing read, its
 # browser/ without patches to dependencies, which the fixture checkout does
 # not pin, and with a series of no patch, since the checkout's branch is the
@@ -64,10 +67,20 @@ version=$(<"$repo/browser/chromium_version.txt")
 name=xrio-browser-$version-$platform
 
 # A checkout of the pinned version made with gclient, with Chromium's Linux
-# installer module as a stand-in, committed, since pack.py reads it from the
-# revision the build compiled, and the profiles' fetchers.
+# installer module and its Windows installer list as stand-ins, committed,
+# since pack.py reads them from the revision the build compiled, and the
+# profiles' fetchers.
 src=$work/chromium/src
-mkdir -p "$src/chrome/installer/linux/common"
+mkdir -p "$src/chrome/installer/linux/common" "$src/chrome/installer/mini_installer"
+cat >"$src/chrome/installer/mini_installer/chrome.release" <<'EOF'
+[GENERAL]
+chrome.exe: %(ChromeDir)s\
+chrome.dll: %(VersionDir)s\
+chrome_elf.dll: %(VersionDir)s\
+icudtl.dat: %(VersionDir)s\
+resources.pak: %(VersionDir)s\
+locales\*.pak: %(VersionDir)s\Locales
+EOF
 : >"$work/chromium/.gclient"
 IFS=. read -r major minor build patch <<<"$version"
 printf 'MAJOR=%s\nMINOR=%s\nBUILD=%s\nPATCH=%s\n' "$major" "$minor" "$build" "$patch" >"$src/chrome/VERSION"
@@ -90,10 +103,11 @@ cat >"$src/third_party/siso/cipd/siso" <<'EOF'
 case "$1 $2" in
   'version -online=false') echo 'siso v1.6.3' ;;
   'query inputs') printf '%s\n' chrome ../../chrome/VERSION ../../xrio/common/new_source.cc ;;
-  'query targets') printf '%s: target\n' chrome chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak ;;
+  'query targets') printf '%s: target\n' chrome chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak \
+    chrome.exe chrome.dll chrome_elf.dll ;;
   'query graph')
     printf '%s\n' '{"output":"chrome","rule":"link","inputs":["../../chrome/VERSION","../../xrio/common/new_source.cc"]}'
-    for output in chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak; do
+    for output in chrome_crashpad_handler libffmpeg.so resources.pak icudtl.dat locales/en-US.pak chrome.exe chrome.dll chrome_elf.dll; do
       printf '{"output":"%s","rule":"copy"}\n' "$output"
     done
     ;;
@@ -124,7 +138,11 @@ EOF
 # autoninja: writes what Chromium's installer installs, binaries as ELF files
 # with a symbol table, the files of bash, which build.sh runs as chrome; and
 # records the folder and the targets. With XRIO_TEST_FAIL_BUILD, it writes
-# them and fails, as a build the memory limit ended.
+# them and fails, as a build the memory limit ended. For a Windows build, it
+# writes what the stand-in installer list names, binaries told by their first
+# bytes alone, which no one runs here, and what gn gen writes that pack.py
+# reads for one: the installer's archive step in toolchain.ninja and chrome's
+# runtime dependencies.
 cat >"$work/bin/autoninja" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -133,6 +151,24 @@ out=$2
 shift 2
 echo "$out $*" >>"$XRIO_TEST_BUILDS"
 [[ -s xrio/common/new_source.cc ]] || { echo "the build lacks its new source file" >&2; exit 1; }
+if grep -qxF 'target_os = "win"' "$out/args.gn"; then
+  mkdir -p "$out/locales" "$out/gen"
+  for binary in chrome.exe chrome.dll chrome_elf.dll; do printf 'MZ %s\n' "$binary" >"$out/$binary"; done
+  printf resources >"$out/resources.pak"
+  printf icu >"$out/icudtl.dat"
+  printf en >"$out/locales/en-US.pak"
+  python3 "$XRIO_TEST_LICENSE_FIXTURE" "$out"
+  printf '%s\n' 'rule __chrome_installer_mini_installer_mini_installer_archive__rule' \
+    '  command = ../../third_party/cpython3/host/bin/python3 ../../chrome/tools/build/win/create_installer_archive.py --build_dir . --input_file ../../chrome/installer/mini_installer/chrome.release --target_arch=x64 --output_dir . --chrome_runtime_deps gen/chrome_component.runtime_deps --distribution=_chromium --depfile gen/chrome/installer/mini_installer/archive.d' \
+    >"$out/toolchain.ninja"
+  printf '%s\n' ./chrome.exe ./chrome.dll ./chrome_elf.dll resources.pak icudtl.dat locales/en-US.pak ../../chrome/VERSION \
+    >"$out/gen/chrome_component.runtime_deps"
+  # The static C runtime's libraries, which the linker reads from the
+  # toolchain into a release build's binaries, as gn names its inputs.
+  printf 'build.ninja.stamp: ../../chrome/VERSION %s\n' "$XRIO_TEST_WINDOWS_RUNTIME" >"$out/build.ninja.d"
+  printf '{"filegroups":{}}\n' >"$out/.siso_filegroups"
+  exit 0
+fi
 mkdir -p "$out/locales"
 for binary in chrome chrome_crashpad_handler chrome_management_service chrome_sandbox libffmpeg.so; do
   objcopy --add-symbol xrio_test=.text:0 "$(readlink -f "$(command -v bash)")" "$out/$binary"
@@ -502,30 +538,85 @@ refused "usage: release-build.sh" "--target-os without its system" --target-os
 [[ ! -e $work/other ]] || die "a refused run made its folder"
 
 # A Windows release, on Linux x64: its archive and record are named for
-# win32-x64, as the release list names a Windows download, and are refused
-# as any platform's are when FOLDER holds them already; and the run builds
-# with build.sh --target-os win, which refuses before it compiles in a
-# checkout that has none of Chromium's tools for a Windows build, as the
-# fixture's. How build.sh builds and records a Windows build, and
-# how pack.py packs one, are test-build-targets.sh's and test-pack.py's.
+# win32-x64, the platform Node names Windows x64 as, and are refused as any
+# platform's are when FOLDER holds them already, with the two options in
+# either order. Then a run in the checkout given Chromium's Windows tools and
+# a toolchain, both stood in for (fixtures/windows-toolchain.sh): it builds
+# chrome for Windows with build.sh --target-os win in the output directory it
+# makes, packs that build and records it, with the build's source captured
+# for Windows. How build.sh sets up the toolchain, and what pack.py takes from
+# a Windows build, are test-build-targets.sh's and test-pack.py's.
 if [[ $platform == linux-x64 ]]; then
   windows_name=xrio-browser-$version-win32-x64
-  for file in "$windows_name.tar.xz" "$windows_name.record.json"; do
-    mkdir -p "$work/other"
-    touch "$work/other/$file"
-    refused "$work/other/$file exists already" "a folder that holds the Windows $file" \
-      --location-database --target-os win "$src" "$work/other"
-    rm -r "$work/other"
+  for options in "--location-database --target-os win" "--target-os win --location-database"; do
+    for file in "$windows_name.tar.xz" "$windows_name.record.json"; do
+      mkdir -p "$work/other"
+      touch "$work/other/$file"
+      # shellcheck disable=SC2086 # The options, a word each.
+      refused "$work/other/$file exists already" "a folder that holds the Windows $file, given $options" \
+        $options "$src" "$work/other"
+      rm -r "$work/other"
+    done
   done
-  XRIO_BUILD_UNIT=windows-release release_build --target-os win "$src" "$work/windows" &&
-    die "a Windows run in a checkout without Chromium's Windows tools passed"
-  grep -qF "has none of Chromium's tools for a Windows build" "$work/log" || {
-    cat "$work/log" >&2
-    die "a Windows run did not build with build.sh --target-os win"
-  }
-  [[ ! -e $XRIO_TEST_BUILDS ]] || die "a Windows run in a checkout without Chromium's Windows tools compiled"
-  [[ -d $src/out/release-windows-release && ! -e $work/windows/$windows_name.tar.xz ]] ||
-    die "a Windows run did not build in its own output directory, or packed with no build"
+  for target in mac linux Win win64 ""; do
+    refused "--target-os takes win alone" "the target system '$target'" --target-os "$target" "$src" "$work/other"
+  done
+  mkdir -p "$windows_work/home"
+  # shellcheck source=fixtures/windows-toolchain.sh
+  source "$here/fixtures/windows-toolchain.sh"
+  windows_toolchain_stand_ins "$src" "$work/bin" "$windows_work"
+  # A release build is no component build, so its binaries link Microsoft's
+  # C runtime statically, and the packer needs the evidence of the three
+  # libraries the build read from the toolchain, as a finding reviewed in
+  # the platform's inventory. The test's inventory reviews the stand-ins'.
+  root=$toolchain/vs_files/0123456789
+  runtime=("VC/Tools/MSVC/14.50.35717/lib/x64/libcmt.lib" "VC/Tools/MSVC/14.50.35717/lib/x64/libvcruntime.lib"
+    "Windows Kits/10/Lib/10.0.26100.0/ucrt/x64/libucrt.lib")
+  runtime_paths=()
+  for library in "${runtime[@]}"; do
+    mkdir -p "$root/${library%/*}"
+    printf 'stand-in %s\n' "${library##*/}" >"$root/$library"
+    runtime_paths+=("$(printf %q "$root/$library")")
+  done
+  export XRIO_TEST_WINDOWS_RUNTIME="${runtime_paths[*]}"
+  python3 - "$root" "$work/browser/license-inventory/win-x64.json" "${runtime[@]}" <<'PYTHON'
+import hashlib, json, pathlib, sys
+
+root, inventory, *libraries = sys.argv[1:]
+digests = {name: hashlib.sha256((pathlib.Path(root) / name).read_bytes()).hexdigest() for name in libraries}
+evidence = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+finding = {"component": "Microsoft C runtime", "license": "Microsoft redistribution terms", "evidence": evidence,
+           "proposal": "permission", "status": "pending-counsel", "counselEntry": "windows-static-microsoft-runtime"}
+pathlib.Path(inventory).write_text(json.dumps({"platform": "win-x64", "findings": [finding], "declarations": []}))
+PYTHON
+  HOME=$windows_work/home XRIO_WIN_TOOLCHAIN=$toolchain XRIO_BUILD_UNIT=windows-release \
+    built "a Windows release" --target-os win "$src" "$work/windows"
+  output=out/release-windows-release
+  [[ $(<"$XRIO_TEST_BUILDS") == "$output chrome" ]] ||
+    die "a Windows run did not build chrome alone in the folder named after its run: $(<"$XRIO_TEST_BUILDS")"
+  grep -qxF 'target_os = "win"' "$src/$output/args.gn" || die "a Windows run did not build for Windows"
+  grep -qxF "target_os win" "$src/$output/XRIO_CHROME_BUILD.txt" || die "a Windows run's build record is not a Windows build's"
+  [[ ! -s $mounts ]] || die "a Windows run left the toolchain mounted"
+  [[ $(LC_ALL=C ls -A "$work/windows") == "$windows_name.record.json"$'\n'"$windows_name.tar.xz" ]] ||
+    die "a Windows run left the release's folder holding $(LC_ALL=C ls -A "$work/windows")"
+  record=$work/windows/$windows_name.record.json
+  [[ $(field "$record" archive) == "$windows_name.tar.xz" ]] || die "the Windows record names another archive"
+  [[ $(field "$record" sha256) == "$(sha256sum <"$work/windows/$windows_name.tar.xz" | cut -d' ' -f1)" ]] ||
+    die "the Windows record gives another SHA-256 than the archive's"
+  [[ $(field "$record" run) == windows-release ]] || die "the Windows record names another run"
+  [[ -z $(field "$record" locationDatabase) ]] || die "the Windows record names a database the run did not download"
+  [[ $(field "$record" chromeBuild) == "$(<"$src/$output/XRIO_CHROME_BUILD.txt")" ]] ||
+    die "the Windows record does not hold build.sh's record of the build"
+  [[ $(field "$src/$output/xrio-source-manifest.json" target) == win ]] ||
+    die "the Windows build's source was not captured for Windows"
+  [[ $(field "$src/$output/xrio-source-manifest.json" chromeBuild) == "$(sha256sum <"$src/$output/XRIO_CHROME_BUILD.txt" | cut -d' ' -f1)" ]] ||
+    die "the source manifest does not identify the Windows build"
+  tar -tJf "$work/windows/$windows_name.tar.xz" >"$work/windows-listing.txt"
+  [[ $(grep -cxE '(\./)?chrome\.(exe|dll)' "$work/windows-listing.txt") == 2 ]] ||
+    die "the Windows archive does not hold chrome.exe and chrome.dll: $(<"$work/windows-listing.txt")"
+  [[ $(tar -xJOf "$work/windows/$windows_name.tar.xz" xrio-build.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).inputs)') == \
+    "$(bash "$work/infra/ci-runner/browser-inputs.sh" "$work" release win)" ]] ||
+    die "the Windows archive does not give a Windows build's inputs"
 fi
 
 # A run the build wrapper starts again in the same scope, as when the memory

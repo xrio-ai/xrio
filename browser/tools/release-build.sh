@@ -12,14 +12,15 @@
 # with what build.sh and pack.py need on PATH. With --target-os win, it
 # builds for Windows x64 instead, cross-compiled on Linux x64 alone, as
 # build.sh --target-os win is, with Microsoft's toolchain in the folder
-# XRIO_WIN_TOOLCHAIN names; its platform is win32-x64, as Node names it. It
+# XRIO_WIN_TOOLCHAIN names; its platform is win32-x64, as Node names
+# Windows x64, which an Engine on Windows looks for in the release list. It
 # builds chrome of the release variant with build.sh --out into
 # CHROMIUM_SRC/out/release-<run>, a folder it makes, packs it with pack.py
 # in that folder, so that a pack ended halfway leaves nothing in FOLDER,
 # moves the archive into FOLDER, which it makes if it does not exist, as
 # xrio-browser-<version>-<platform>.tar.xz, and writes beside the archive its
-# record, xrio-browser-<version>-<platform>.record.json, by which
-# infra/release/release-files.sh takes the archive into a release:
+# record, xrio-browser-<version>-<platform>.record.json, which
+# infra/release/release-files.sh reads as it gathers a release's files:
 # - archive and sha256: the archive's name and SHA-256;
 # - run: the run, after which its output directory is named;
 # - outputMade, buildStarted, buildEnded, packStarted and packEnded: when it
