@@ -504,8 +504,9 @@ refused "usage: release-build.sh" "--target-os without its system" --target-os
 # A Windows release, on Linux x64: its archive and record are named for
 # win32-x64, as the release list names a Windows download, and are refused
 # as any platform's are when FOLDER holds them already; and the run builds
-# with build.sh --target-os win, which refuses before it compiles when no
-# toolchain is named. How build.sh builds and records a Windows build, and
+# with build.sh --target-os win, which refuses before it compiles in a
+# checkout that has none of Chromium's tools for a Windows build, as the
+# fixture's. How build.sh builds and records a Windows build, and
 # how pack.py packs one, are test-build-targets.sh's and test-pack.py's.
 if [[ $platform == linux-x64 ]]; then
   windows_name=xrio-browser-$version-win32-x64
@@ -517,12 +518,12 @@ if [[ $platform == linux-x64 ]]; then
     rm -r "$work/other"
   done
   XRIO_BUILD_UNIT=windows-release release_build --target-os win "$src" "$work/windows" &&
-    die "a Windows run with no toolchain named passed"
-  grep -qF "a Windows build needs XRIO_WIN_TOOLCHAIN" "$work/log" || {
+    die "a Windows run in a checkout without Chromium's Windows tools passed"
+  grep -qF "has none of Chromium's tools for a Windows build" "$work/log" || {
     cat "$work/log" >&2
     die "a Windows run did not build with build.sh --target-os win"
   }
-  [[ ! -e $XRIO_TEST_BUILDS ]] || die "a Windows run with no toolchain named compiled"
+  [[ ! -e $XRIO_TEST_BUILDS ]] || die "a Windows run in a checkout without Chromium's Windows tools compiled"
   [[ -d $src/out/release-windows-release && ! -e $work/windows/$windows_name.tar.xz ]] ||
     die "a Windows run did not build in its own output directory, or packed with no build"
 fi
