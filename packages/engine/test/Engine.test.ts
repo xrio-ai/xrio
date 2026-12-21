@@ -146,6 +146,25 @@ describe("Engine.layer", () => {
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
     }))
 
+  it.effect("refuses a setting at the body's end alone at a level its score has no threshold for", () =>
+    Effect.gen(function*() {
+      const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+      const error = yield* startWith({}, {}, undefined, undefined, {
+        ...atStrict,
+        completeReadScore: { inputs: [], models: [], levels: { high: 1, balanced: 1, eager: 1 } }
+      })
+      assert.strictEqual(error._tag, "UnreadableScore")
+      assert.include(error._tag === "UnreadableScore" ? error.reason : "", "strict")
+      // With a threshold at that level, and the Engine's own score, the state directory, a file, is what stops it.
+      for (
+        const others of [
+          { ...atStrict, completeReadScore: { inputs: [], models: [], levels: { strict: 1 } } },
+          atStrict,
+          { completeReadsInAuto: { at: "bodyEnd", level: "eager" } }
+        ] as const
+      ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
   it("gives the Fetcher no score but one checked, which a score given straight to it must be", () => {
     // The Fetcher takes only a score `checkScore` or `readScore` gave (`CheckedScore`), so that no path that builds
     // it can skip the check the Engine makes as it starts: its type refuses a score never checked, as the one above.
@@ -424,6 +443,19 @@ describe("cachePartition", () => {
     const base = Engine.cachePartition(options())
     assert.notStrictEqual(Engine.cachePartition(options({ completeReadsInAuto: true })), base)
     assert.strictEqual(Engine.cachePartition(options({ completeReadsInAuto: false })), base)
+  })
+
+  it("parts the results of each setting of complete reads in auto from every other's", () => {
+    const keys = [
+      options(),
+      options({ completeReadsInAuto: true }),
+      ...(["strict", "high", "balanced", "eager"] as const).map((level) =>
+        options({ completeReadsInAuto: { at: "bodyEnd", level } })
+      )
+    ].map(Engine.cachePartition)
+    assert.strictEqual(new Set(keys).size, keys.length)
+    // The three moments keep the key they had before there were levels.
+    assert.include(keys[1], `"completeReadsInAuto":true`)
   })
 
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {

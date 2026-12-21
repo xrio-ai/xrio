@@ -13,7 +13,7 @@ import {
   checkScore,
   type CompleteReadScore,
   readScore,
-  type UnreadableScore
+  UnreadableScore
 } from "./CompleteReadScore.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
@@ -411,9 +411,22 @@ export interface EngineOptions {
    * `headless` read gives it. Any other page is read by the
    * browser in the same navigation, as without this, and so is every page
    * through a Proxy Source, a request with a wait condition, actions, a
-   * Screenshot or `fullPage`, and an attempt in `headed`. Off unless given.
+   * Screenshot or `fullPage`, and an attempt in `headed`.
+   *
+   * Given as `{ at: "bodyEnd", level }` (`Fetcher.CompleteReadsAtBodyEnd`),
+   * the Engine decides at the main document's body end alone: it reads that
+   * document as `http` Mode reads a body, scores it once, and returns it when
+   * the body-end score reaches the threshold of `level`, `strict`, `high`,
+   * `balanced` or `eager`, strictest first. Nothing of the page is read after
+   * that: no DOM read, no layout snapshot, no score, and a page not returned
+   * then is the browser's to read, as with this off. A stricter level returns
+   * fewer pages early, and of those more that hold the page. TO BE MEASURED:
+   * each level's share of early reads that held at least half of a browser's
+   * read, with its interval, its share of reads and its date.
+   *
+   * Off unless given.
    */
-  readonly completeReadsInAuto?: boolean
+  readonly completeReadsInAuto?: boolean | Fetcher.CompleteReadsAtBodyEnd
   /**
    * The score `completeReadsInAuto` decides by: the Engine's own
    * (`completeReadScoreFile`) unless given.
@@ -642,6 +655,19 @@ const webhookPost = (settings: WebhookSettings = {}) => WebhookPost.layer({ allo
 const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSender.layer))
 
 /**
+ * `score`, refused when `setting` decides at the body's end alone at a
+ * level it holds no threshold for, so that the Engine never starts with a
+ * setting under which no page could be returned early.
+ */
+const scoreAtLevel = (
+  score: CheckedScore,
+  setting: boolean | Fetcher.CompleteReadsAtBodyEnd | undefined
+): Effect.Effect<CheckedScore, UnreadableScore> =>
+  typeof setting === "object" && score.levels?.[setting.level] === undefined
+    ? Effect.fail(new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` }))
+    : Effect.succeed(score)
+
+/**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
  * state directory, the Playbooks, the cache, the Fetcher, which teaches the
@@ -731,7 +757,10 @@ export const layer = (
     Fetcher.layer({
       rates,
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
-      ...(completeReadScore === undefined ? {} : { completeReadsInAuto: true, completeReadScore })
+      ...(completeReadScore === undefined || options.completeReadsInAuto === undefined ? {} : {
+        completeReadsInAuto: options.completeReadsInAuto,
+        completeReadScore
+      })
     }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
@@ -765,11 +794,13 @@ export const layer = (
       ),
       // Read only with the switch on, so that an Engine without it reads nothing more as it starts; a score given
       // is checked as the file is.
-      options.completeReadsInAuto !== true
+      options.completeReadsInAuto === undefined || options.completeReadsInAuto === false
         ? Effect.succeed(undefined)
-        : options.completeReadScore === undefined
-        ? readScore(completeReadScoreFile)
-        : checkScore(options.completeReadScore, "completeReadScore")
+        : (options.completeReadScore === undefined
+          ? readScore(completeReadScoreFile)
+          : checkScore(options.completeReadScore, "completeReadScore")).pipe(
+            Effect.flatMap((score) => scoreAtLevel(score, options.completeReadsInAuto))
+          )
     ]).pipe(
       Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReadScore]) =>
         Layer.unwrap(Effect.gen(function*() {

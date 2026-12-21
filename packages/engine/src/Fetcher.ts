@@ -75,7 +75,13 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as CompleteReadInputs from "./CompleteReadInputs.ts"
 import * as CompleteReadSchedule from "./CompleteReadSchedule.ts"
-import { type CheckedScore, type CompleteReadScore, returnsAt } from "./CompleteReadScore.ts"
+import {
+  type BodyEndLevel,
+  type CheckedScore,
+  type CompleteReadScore,
+  returnsAt,
+  returnsAtBodyEndAt
+} from "./CompleteReadScore.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import * as DrawnPage from "./DrawnPage.ts"
@@ -4877,6 +4883,19 @@ export class InvalidMaxBodyBytes extends Schema.TaggedError<InvalidMaxBodyBytes>
  */
 const maxSnapshotAnswerBytes = Connection.MessageBytes.make(256 * mebibyte)
 
+/**
+ * The setting of `completeReadsInAuto` that decides at the body's end of a
+ * page's main document alone, by the body-end model's threshold at `level`
+ * (`returnsAtBodyEndAt`): the browser's DOM is never read for the decision,
+ * no layout snapshot is taken, and a read that is not returned then is left
+ * to the browser at once, at the cost of reading and scoring that one
+ * document.
+ */
+export interface CompleteReadsAtBodyEnd {
+  readonly at: "bodyEnd"
+  readonly level: BodyEndLevel
+}
+
 /** How to build the Fetcher. */
 export interface FetcherOptions {
   /**
@@ -4908,9 +4927,11 @@ export interface FetcherOptions {
    * reads one, none of its scripts having run, and its `meta.mode` is `http`;
    * a read of the DOM, which the page's scripts built, is returned in the
    * attempt's Mode, `headless`, its `rawHtml` the DOM's HTML at that read.
+   * As `CompleteReadsAtBodyEnd`, a read is returned only at the body's end,
+   * and nothing of the page is read or scored after it.
    * Off unless given, and with no score, nothing is returned early.
    */
-  readonly completeReadsInAuto?: boolean
+  readonly completeReadsInAuto?: boolean | CompleteReadsAtBodyEnd
   /**
    * The score `completeReadsInAuto` decides by (`CompleteReadScore`), as
    * `readScore` or `checkScore` has checked it (`CheckedScore`): the Engine
@@ -4993,6 +5014,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
   )
+  // The level a read is returned at when the body's end is the only moment decided at, none for every moment.
+  const bodyEndLevel = typeof completeReadsInAuto === "object" ? completeReadsInAuto.level : undefined
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
@@ -6385,7 +6408,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * hide a main content that is a sliver of the page.
    */
   const readsCompleteAtBodyEnd = (request: FetchRequest, mode: ResolvedMode): CompleteReadScore | undefined =>
-    completeReadsInAuto && pool.direct && request.mode === "auto" && mode === "headless" &&
+    completeReadsInAuto !== false && pool.direct && request.mode === "auto" && mode === "headless" &&
       request.waitFor === undefined && request.actions === undefined && request.screenshot === undefined &&
       !request.fullPage
       ? completeReadScore
@@ -6398,7 +6421,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * ended, the document read as `http` Mode reads a body; and at the reads
    * of the page's DOM about 1,000 and 2,000 ms after that
    * (`CompleteReadSchedule`), the longer of that read and the DOM's, read the
-   * same way (`scoredReadFrom`); each only while the page still shows that
+   * same way (`scoredReadFrom`), unless the body's end alone is decided at
+   * (`CompleteReadsAtBodyEnd`), when the schedule never starts; each only
+   * while the page still shows that
    * document at its address, with no navigation to another under way, as
    * `snapshot` says (`stillShown`). The page's requests are watched from now
    * on, for the score's inputs. Gives the wait for that decision, which
@@ -6455,7 +6480,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
-        const schedule = yield* CompleteReadSchedule.startSchedule({
+        // At the body's end alone, nothing of the page is read after it.
+        const schedule = bodyEndLevel !== undefined ? undefined : yield* CompleteReadSchedule.startSchedule({
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
           // that fails gives none.
           html: Page.contentWithin(page, maxHtmlAnswerBytes),
@@ -6486,7 +6512,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               gated ? () => CompleteReadInputs.widestGateOpen(requests.records(), Number.POSITIVE_INFINITY) : undefined
             ),
           requests: () => requests.records(),
-          scheduled: schedule.at,
+          ...(schedule === undefined ? {} : { scheduled: schedule.at }),
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
           // The requests' times count from the body's end as the browser timed it, which the Engine may receive
           // hundreds of milliseconds later, and the schedule's from when the Engine had the body, later still by the
@@ -6571,9 +6597,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Whether a page should return a read before the browser's, by `score`,
    * and which. At the body's end of its main document, `document`, read as
    * `http` Mode reads a body (`measuredRead`), it is returned when it is
-   * judged `ok` and the score at the body's end reaches its threshold. If not,
-   * the DOM's reads about 1,000 and 2,000 ms after the body's end are taken
-   * as `scheduled` gives them, each read the same way, and at each the
+   * judged `ok` and the score at the body's end reaches its threshold, the
+   * threshold of the level the body's end alone is decided at
+   * (`CompleteReadsAtBodyEnd`) when that is set. Without `scheduled`, as at
+   * such a level, nothing more is read, and a read not returned then is not
+   * returned at all (`notConfident`). With it, the DOM's reads about 1,000
+   * and 2,000 ms after the body's end are taken next, as `scheduled` gives
+   * them, each read the same way, and at each the
    * longer of the document's read and the DOM's, in 5-word runs, is returned
    * when the score there reaches its threshold, the DOM's read is judged
    * `ok`, and no document, script or fetch is pending but those to
@@ -6583,14 +6613,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
    * `requests` as they stood as each read ended. A read that would be
    * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a
-   * request that gate counts was pending as the DOM's read ended, on the
-   * requests' clock, which counts from the body's end as the browser timed
-   * it, `requestsAheadMs` before the schedule's, read with the requests the
-   * gate reads, though it may have
-   * ended since: the gate, at its moment as the score was measured, can leave
-   * out a request that started after that moment and before the DOM was read
-   * when the body was read only after its load ended, and whose answer the
-   * DOM read may not hold (`pending`). A read to
+   * request that gate counts was pending at any moment of the DOM's read,
+   * on the requests' clock, which counts from the body's end as the browser
+   * timed it, `requestsAheadMs` before the schedule's, read with the requests
+   * the gate reads, though it may have ended since
+   * (`CompleteReadInputs.widestGateOpenThroughRead`): the gate, at its
+   * moment as the score was measured, can leave out a request that started
+   * after that moment and before the DOM was read when the body was read
+   * only after its load ended, and whose answer the DOM read may not hold
+   * (`pending`). A read to
    * be returned is then `serving`, told whether the gate holds it, as it
    * does at 1,000 and 2,000 ms, which says whether it is, or why not: a
    * request the gate counts pending as it is served holds it (`pending`).
@@ -6613,7 +6644,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
-      readonly scheduled: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
+      readonly scheduled?: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
         CompleteReadSchedule.ScheduledRead | undefined
       >
       readonly bodyAfterFetchMs: number
@@ -6699,9 +6730,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
-      if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
+      const confident = bodyEndLevel === undefined
+        ? returnsAt(score, "bodyEnd", documentInputs)
+        : returnsAtBodyEndAt(score, bodyEndLevel, documentInputs)
+      if (!measured.tooLong && confident) {
         return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
       }
+      if (scheduled === undefined) return "notConfident" as const
       const inputs = { ...documentInputs }
       // The Markdown of the read the next DOM read sets itself against, none while that is the document's.
       let previousMarkdown: string | undefined

@@ -173,8 +173,8 @@ const pageVariable = (name: string) =>
  * that a page read there under a pin is never returned to a request in `auto`
  * without `httpInAuto` once the pin is gone; and whether a request in `auto`
  * takes a complete read of a page's main document at its body's end
- * (`completeReadsInAuto`), so that such a page is never returned once it is
- * off. A change to any of them keeps
+ * (`completeReadsInAuto`), and at which moments and level, so that such a
+ * page is never returned once it is off, nor under another setting of it. A change to any of them keeps
  * apart the results of every Site.
  *
  * `xrio` gives the browser as a path, a browser named alone as the file its
@@ -220,9 +220,15 @@ export const cachePartition = (options: EngineOptions): string => {
       .flatMap(([site, mode]) => mode === "http" ? [site] : [])
       .toSorted(),
     // Whether a request in `auto` takes a complete read of a page's main
-    // document at its body's end, as `http` Mode reads a body: such a page is
-    // never returned once it is off. Left out while it is, so that the key
-    // results were kept under before there was one is the same.
-    ...(options.completeReadsInAuto === true ? { completeReadsInAuto: true } : {})
+    // document at its body's end, as `http` Mode reads a body, and at which
+    // moments and level: such a page is never returned once it is off, nor
+    // under another setting of it, which returns other pages early. Left out
+    // while it is off, so that the key results were kept under before there
+    // was one is the same.
+    ...(options.completeReadsInAuto === true
+      ? { completeReadsInAuto: true }
+      : typeof options.completeReadsInAuto === "object"
+      ? { completeReadsInAuto: { at: "bodyEnd", level: options.completeReadsInAuto.level } }
+      : {})
   })
 }

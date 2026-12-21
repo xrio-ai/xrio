@@ -51,6 +51,9 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
   }))
 })
 
+/** The setting that decides at the body's end alone, at the strictest level. */
+const atStrict = { at: "bodyEnd", level: "strict" } as const
+
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
 
@@ -303,7 +306,7 @@ const fetchLogged = (
  * judged `ok` at its body's end, beside `completeSite`.
  */
 const engineBeside = (
-  completeReadsInAuto: boolean | undefined,
+  completeReadsInAuto: Fetcher.FetcherOptions["completeReadsInAuto"],
   { score = scoreReturningAt("bodyEnd"), ...options }: {
     readonly playbooks?: PlaybookSettingsInput
     readonly browser?: string
@@ -562,6 +565,61 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, why])
             assert.isUndefined(returned)
           }
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "at the body's end alone, returns the document's read when the body-end score reaches the level's threshold",
+      () =>
+        Effect.gen(function*() {
+          // The body-end model's own threshold, the three moments', returns nothing; the level's returns the read.
+          const { engine, origin, pictureEnded } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 0 } }
+          })
+          const { read, result, returned } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.isFalse(pictureEnded())
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["http", "ok", 1])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "bodyEnd"])
+          assert.isDefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "at the body's end alone, reads nothing of the page after it, and leaves the page to the browser at once",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks each layout snapshot of the page's DOM the Engine asks for, which only its scheduled reads take.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].snapshot") if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          // A score that returns the DOM's read at 1,000 ms, and the document's at no level.
+          const score = { ...scoreReturningAt("1000"), levels: { strict: 1 } }
+          const atBodyEnd = yield* engineBeside(atStrict, { browser, score })
+          const { read, result, returned } = yield* fetchLogged(atBodyEnd.origin, "/short").pipe(
+            Effect.provide(atBodyEnd.engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // The text the page's script wrote, which the browser's read holds.
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isUndefined(returned)
+          // Decided at the body's end, before the first DOM read the three moments would wait for, with no snapshot.
+          assert.isBelow(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 1_000 * timeScale)
+          assert.isFalse(yield* fileSystem.exists(`${marker}.snapshot`))
+          // The three moments, through the same browser, read the page's DOM and return it at 1,000 ms.
+          const atMoments = yield* engineBeside(true, { browser, score })
+          const moments = yield* fetchLogged(atMoments.origin, "/short").pipe(Effect.provide(atMoments.engine))
+          assert.deepStrictEqual([moments.read?.["complete"], moments.read?.["returnedAt"]], [true, 1_000])
+          assert.isTrue(yield* fileSystem.exists(`${marker}.snapshot`))
         }),
       60_000 * timeScale
     )

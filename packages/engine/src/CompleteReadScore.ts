@@ -59,10 +59,26 @@ export const ScoreModel = Schema.Struct({
 })
 export type ScoreModel = typeof ScoreModel.Type
 
-/** The whole score: the names of the inputs its trees read, in order, and a model for each moment, in order. */
+/**
+ * How sure the score must be for a read of a page's main document to be
+ * returned at its body's end, when that is the only moment it decides at
+ * (`FetcherOptions.completeReadsInAuto`), strictest first: each a threshold
+ * of the body-end model of its own, the stricter returning fewer reads, and
+ * of those more that hold the page.
+ */
+export const BodyEndLevel = Schema.Literals(["strict", "high", "balanced", "eager"])
+export type BodyEndLevel = typeof BodyEndLevel.Type
+
+/**
+ * The whole score: the names of the inputs its trees read, in order, a
+ * model for each moment, in order, and the body-end model's threshold at
+ * each level it has (`BodyEndLevel`), for a score that decides at the
+ * body's end alone.
+ */
 export const CompleteReadScore = Schema.Struct({
   inputs: Schema.Array(Schema.String),
-  models: Schema.Array(ScoreModel)
+  models: Schema.Array(ScoreModel),
+  levels: Schema.optionalKey(Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite)))
 })
 export type CompleteReadScore = typeof CompleteReadScore.Type
 
@@ -121,6 +137,22 @@ export const returnsAt = (
 ): boolean => {
   const model = score.models.find((each) => each.moment === moment)
   return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
+}
+
+/**
+ * Whether the read of a page's main document may be returned at its body's
+ * end at `level`: the body-end model's score on `inputs` reaches the
+ * level's threshold. A score with no body-end model, or no threshold at that
+ * level, returns nothing.
+ */
+export const returnsAtBodyEndAt = (
+  score: CompleteReadScore,
+  level: BodyEndLevel,
+  inputs: Readonly<Record<string, number>>
+): boolean => {
+  const model = score.models.find((each) => each.moment === "bodyEnd")
+  const threshold = score.levels?.[level]
+  return model !== undefined && threshold !== undefined && scoreOf(model, valuesOf(score, inputs)) >= threshold
 }
 
 /**

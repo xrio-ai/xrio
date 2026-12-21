@@ -8,6 +8,7 @@ import {
   CompleteReadScore,
   readScore,
   returnsAt,
+  returnsAtBodyEndAt,
   ScoreMoment,
   scoreOf,
   valuesOf
@@ -108,6 +109,42 @@ describe("CompleteReadScore", () => {
     assert.isTrue(returned.includes(false))
   })
 
+  it("returns a read at the body's end at a level only when the body-end score reaches that level's threshold", () => {
+    const bodyEnd = score.models.find((model) => model.moment === "bodyEnd")!
+    const scores = fixture.cases.map((testCase) => scoreOf(bodyEnd, valuesOf(score, testCase.inputs)))
+    // Between the lowest and the highest score, so that each level returns some reads and leaves others.
+    const middle = (Math.min(...scores) + Math.max(...scores)) / 2
+    const leveled = {
+      ...score,
+      levels: { strict: Math.max(...scores), high: middle, eager: -Infinity }
+    }
+    for (const [index, testCase] of fixture.cases.entries()) {
+      assert.strictEqual(returnsAtBodyEndAt(leveled, "strict", testCase.inputs), scores[index]! >= Math.max(...scores))
+      assert.strictEqual(returnsAtBodyEndAt(leveled, "high", testCase.inputs), scores[index]! >= middle)
+      assert.isTrue(returnsAtBodyEndAt(leveled, "eager", testCase.inputs))
+      // The body-end model's own threshold decides the three moments' setting alone.
+      assert.strictEqual(returnsAt(leveled, "bodyEnd", testCase.inputs), testCase.returns.bodyEnd)
+    }
+    assert.sameMembers([
+      ...new Set(fixture.cases.map((testCase) => returnsAtBodyEndAt(leveled, "high", testCase.inputs)))
+    ], [true, false])
+  })
+
+  it("returns nothing at the body's end at a level the score has no threshold for, nor without a body-end model", () => {
+    const leveledElsewhere = { ...score, levels: { strict: -Infinity } }
+    const noBodyEnd = {
+      ...score,
+      models: score.models.filter((model) => model.moment !== "bodyEnd"),
+      levels: { strict: -Infinity, high: -Infinity, balanced: -Infinity, eager: -Infinity }
+    }
+    for (const testCase of fixture.cases) {
+      assert.isTrue(returnsAtBodyEndAt(leveledElsewhere, "strict", testCase.inputs))
+      assert.isFalse(returnsAtBodyEndAt(leveledElsewhere, "eager", testCase.inputs))
+      assert.isFalse(returnsAtBodyEndAt(score, "strict", testCase.inputs))
+      assert.isFalse(returnsAtBodyEndAt(noBodyEnd, "eager", testCase.inputs))
+    }
+  })
+
   it("returns nothing at a moment the score has no model for", () => {
     for (const testCase of fixture.cases) assert.isFalse(returnsAt(score, "2000", testCase.inputs))
   })
@@ -118,6 +155,9 @@ describe("CompleteReadScore", () => {
       assert.deepStrictEqual(shipped.models.map((model) => model.moment), ["bodyEnd", "1000", "2000"])
       assert.deepStrictEqual(shipped.models.map((model) => model.trees.length), [200, 200, 200])
       assert.strictEqual(new Set(shipped.inputs).size, shipped.inputs.length)
+      // A threshold at each level, strictest first, the strictest the three moments' own at the body's end.
+      assert.deepStrictEqual(shipped.levels, { strict: 3.446, high: 2.931, balanced: 2.521, eager: 1.756 })
+      assert.strictEqual(shipped.levels?.strict, shipped.models[0]!.threshold)
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("decides on real reads as the score was measured to, by their inputs at each moment", () =>
