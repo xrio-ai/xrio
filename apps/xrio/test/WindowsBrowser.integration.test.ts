@@ -2,17 +2,18 @@
 // Imported by path: the package index also loads its Redis module, which needs
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
+import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { AccessList, SessionPool } from "@xrio-ai/engine"
 import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
 import { Effect, Option, Schema } from "effect"
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, win32 } from "node:path"
 import { ErrorBody, FetchResponse } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
+import { ownLocalAppData } from "./OwnLocalAppData.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
@@ -31,7 +32,7 @@ const library = Option.getOrThrow(
 /**
  * A page and the echo endpoint's answer, on 127.0.0.1, until the scope
  * closes: the Session reads the one, and the Engine's Exit IP lookup the
- * other, so that nothing leaves the machine.
+ * other, so that neither request leaves the machine.
  */
 const site = Effect.acquireRelease(
   Effect.callback<{ readonly origin: string; readonly close: () => void }>((resume) => {
@@ -62,21 +63,18 @@ const site = Effect.acquireRelease(
 // On Windows alone, with Chrome for Testing named, which the Windows CI job fetches: the build's install and update
 // are tested in BrowserCommand.test.ts with a stand-in, which no Session can start from.
 describe.runIf(process.platform === "win32" && executablePath !== undefined)("a Session on Windows", () => {
+  beforeEach(ownLocalAppData)
+
   it.live(
     "starts from the build the browser directory's default names, where no setting names a browser",
     ({ onTestFinished }) =>
       Effect.gen(function*() {
-        // A LOCALAPPDATA of the case's own: each browser launch makes its folder in its Temp, and sweeps the ones
-        // abandoned there, which on a developer's machine could be a real Session's.
-        const previous = process.env["LOCALAPPDATA"]
+        // Named whole, as the Windows job names it, so that an empty or relative path fails here, before its folder,
+        // which would be the working directory, is copied.
+        const browser = executablePath ?? assert.fail("no browser named")
+        assert.isTrue(win32.isAbsolute(browser), `XRIO_BROWSER_PATH, ${JSON.stringify(browser)}, is no whole path`)
         const scratch = mkdtempSync(join(tmpdir(), "xrio-windows-session-"))
-        mkdirSync(join(scratch, "local", "Temp"), { recursive: true })
-        process.env["LOCALAPPDATA"] = join(scratch, "local")
-        onTestFinished(() => {
-          if (previous === undefined) delete process.env["LOCALAPPDATA"]
-          else process.env["LOCALAPPDATA"] = previous
-          rmSync(scratch, { recursive: true, force: true })
-        })
+        onTestFinished(() => rmSync(scratch, { recursive: true, force: true }))
         const { origin } = yield* site
         const directory = join(scratch, "browsers")
         const fetch = xrio([
@@ -103,9 +101,7 @@ describe.runIf(process.platform === "win32" && executablePath !== undefined)("a 
         assert.include(refused.error.message, nameTheBrowser)
         // The build as an install leaves it: its files in a folder named by its version, which inherits the
         // directory's access list, and the default file naming its executable.
-        cpSync(dirname(executablePath ?? assert.fail("no browser named")), join(directory, library), {
-          recursive: true
-        })
+        cpSync(dirname(browser), join(directory, library), { recursive: true })
         const defaultFile = BrowserBuilds.currentName(yield* SessionPool.runnableBuilds())
           ?? assert.fail("this release is made for no version")
         writeFileSync(join(directory, defaultFile), JSON.stringify({ version: library, executable: "chrome.exe" }))

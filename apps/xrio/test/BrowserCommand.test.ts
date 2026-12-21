@@ -68,6 +68,7 @@ import type * as PinnedBuild from "../src/PinnedBuild.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { handClock } from "./LateClock.ts"
 import { logged } from "./Logged.ts"
+import { ownLocalAppData } from "./OwnLocalAppData.ts"
 import { withVariable } from "./ProcessVariable.ts"
 import {
   archiveOf,
@@ -314,26 +315,6 @@ const releasesHere = (builds: Parameters<typeof releases>[0], signed?: Parameter
 /** Where `directory`'s folder `folder` holds the build's `executable`, as the install gives it, the folder resolved. */
 const installedAt = (directory: string, folder: string, executable: string = executableName) =>
   join(realpathSync.native(directory), folder, executable)
-
-/**
- * On Windows, gives the case a `LOCALAPPDATA` of its own, with its `Temp`
- * folder, and puts the one there before back once it has finished, as
- * `autoUpdate`'s cases do: each browser launch makes its directory in
- * `LOCALAPPDATA`'s `Temp` folder and sweeps the ones abandoned there, which
- * on a developer's machine could be a real Session's. Elsewhere, nothing.
- */
-const ownLocalAppData = ({ onTestFinished }: { readonly onTestFinished: (end: () => void) => void }) => {
-  if (!onWindows) return
-  const previous = process.env["LOCALAPPDATA"]
-  const own = mkdtempSync(join(tmpdir(), "xrio-local-"))
-  mkdirSync(join(own, "Temp"))
-  process.env["LOCALAPPDATA"] = own
-  onTestFinished(() => {
-    if (previous === undefined) delete process.env["LOCALAPPDATA"]
-    else process.env["LOCALAPPDATA"] = previous
-    rmSync(own, { recursive: true, force: true })
-  })
-}
 
 /** `text` as a regular expression matches it, each character the syntax reads escaped. */
 const asPattern = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")

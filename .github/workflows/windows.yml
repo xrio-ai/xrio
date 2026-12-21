@@ -30,7 +30,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The tests that run on Windows without a browser, on GitHub-hosted Windows
-# runners, since no runner of ours runs Windows. They are not a part of
+# runners, since no runner of ours runs Windows, and, last in the CLI's job,
+# one that starts a Session from Chrome for Testing, which that step fetches,
+# as the runners have no build of Xrio Browser. They are not a part of
 # ci.yml's check, so the repository's rules do not require them. As ci.yml's
 # parts, they never run for a draft or for a pull request from a fork. The
 # Engine's tests take about as long as all the others, so they run in a job of
@@ -250,9 +252,11 @@ jobs:
       - name: Test a Session from the browser directory's build
         if: ${{ !cancelled() }}
         run: |
+          # Each on a line of its own, so that a failure ends the step.
           browser=$(packages/engine/tools/fetch-chrome-for-testing.sh)
+          browser=$(cygpath -w "$browser")
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          XRIO_BROWSER_PATH=$(cygpath -w "$browser") node infra/ci-runner/vitest-except.mjs --project integration apps/xrio/test/WindowsBrowser.integration.test.ts
+          XRIO_BROWSER_PATH=$browser node infra/ci-runner/vitest-except.mjs --project integration apps/xrio/test/WindowsBrowser.integration.test.ts
       - name: Stop the listener watch
         if: always()
         shell: pwsh
