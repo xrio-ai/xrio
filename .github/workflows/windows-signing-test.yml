@@ -7,12 +7,16 @@ name: Windows signing test
 # signature are checked, and starts it with no account to locate its sign-in
 # window, filling nothing; the sign-in itself is tested against a stand-in
 # window, and the signing with a certificate made in the job and trusted on
-# this runner alone, against the vendor's real time stamp server. It holds no
-# secret and names no environment, so a fork's pull request may run it.
+# this runner alone, against the vendor's real time stamp server. A job of
+# its own packs a Windows archive again from files signtool signed so, with
+# browser/tools/pack.py --signed, as the release's list job does, and checks
+# which signer it takes. It holds no secret and names no environment, so a
+# fork's pull request may run it.
 on:
   pull_request:
     paths:
       - .github/workflows/windows-signing-test.yml
+      - browser/tools/pack.py
       - infra/release/windows/**
 
 permissions:
@@ -95,3 +99,49 @@ jobs:
         timeout-minutes: 5
         if: always()
         run: infra/release/windows/sign-out.ps1
+
+  # The signed archive packed from stand-ins signed here by two certificates
+  # made for this run, with no signing client: the release's own record must
+  # refuse both, and the record of the one that signed take its files alone.
+  signed-archive:
+    name: The signed Windows archive, packed from files signed here
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            browser/tools/pack.py
+            infra/release/windows
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Make two certificates for this run alone
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
+          $null = infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal, another' -Record "$env:RUNNER_TEMP\other.txt"
+      - name: Make stand-ins for the listed files, and two copies to sign
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          infra/release/windows/make-stand-ins.ps1 -Folder "$env:RUNNER_TEMP\unsigned" -Manifest "$env:RUNNER_TEMP\manifest.txt"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\unsigned" -Destination "$env:RUNNER_TEMP\signed" -Recurse
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\unsigned" -Destination "$env:RUNNER_TEMP\other" -Recurse
+      - name: Sign one copy with each certificate
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+          infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\signed" -Manifest "$env:RUNNER_TEMP\manifest.txt" -Certificate "$env:RUNNER_TEMP\certificate.txt"
+          infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\other" -Manifest "$env:RUNNER_TEMP\manifest.txt" -Certificate "$env:RUNNER_TEMP\other.txt"
+      - name: Test the signed archive's packing
+        timeout-minutes: 10
+        run: |
+          python -I infra/release/windows/test-signed-archive.py "$env:RUNNER_TEMP\unsigned" "$env:RUNNER_TEMP\signed" "$env:RUNNER_TEMP\other" "$env:RUNNER_TEMP\certificate.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
