@@ -6441,14 +6441,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * reports on a session of its own, each with when it was received, which
    * sets the browser's clock against the Engine's; and the body of the main
    * document it goes on to as it arrives (`Page.streamDocument`), with the
-   * Network buffers that stream sets. Both in one scope, so that what ends the one
-   * ends the other. None when the browser refuses to stream the document.
+   * Network buffers that stream sets. Both in one scope, so that what ends the
+   * one ends the other. None when the browser refuses to stream the document.
    */
-  const watchForDecision = Effect.fnUntraced(function*(page: Page.Page, requests: CompleteReadInputs.RequestLog) {
-    const clock = yield* Clock.Clock
-    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
-    return yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
-  })
+  const watchForDecision = Effect.fn("Fetcher.watchForDecision")(
+    function*(page: Page.Page, requests: CompleteReadInputs.RequestLog) {
+      const clock = yield* Clock.Clock
+      yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
+      return yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
+    }
+  )
 
   /**
    * Reads the body of the main document `page` goes on to as it arrives

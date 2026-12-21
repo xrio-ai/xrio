@@ -495,20 +495,36 @@ describe("cachePartition", () => {
     assert.include(keys[1], `"completeReadsInAuto":true`)
   })
 
-  it("parts the results of complete reads by a score given in place of the Engine's own", () => {
+  it("parts the results of complete reads at a level by a score given in place of the Engine's own", () => {
     const atStrict = { at: "bodyEnd", level: "strict" } as const
     const keyOf = (others: Partial<Engine.EngineOptions>) => Engine.cachePartition(options(others))
-    // Two scores at the same level, and the same score at it or at every moment, keep apart; the Engine's own stays.
+    // Two scores at the same level keep apart, and from the Engine's own; the same score keeps its key.
     const keys = [
       keyOf({ completeReadsInAuto: atStrict }),
       keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(0) }),
-      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) }),
-      keyOf({ completeReadsInAuto: true, completeReadScore: scoreAt(0) })
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) })
     ]
     assert.strictEqual(new Set(keys).size, keys.length)
     assert.strictEqual(keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) }), keys[2])
+    // By what the score's fields hold, whatever its value says of itself as JSON.
+    const claimingZero = (strict: number) => Object.assign(scoreAt(strict), { toJSON: () => scoreAt(0) })
+    assert.notStrictEqual(
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: claimingZero(0) }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: claimingZero(1) })
+    )
     // A score given with the switch off reads nothing, and parts nothing.
     assert.strictEqual(keyOf({ completeReadScore: scoreAt(0) }), Engine.cachePartition(options()))
+  })
+
+  it("keeps the key of complete reads at every moment, with a score given or not", () => {
+    const base = Engine.cachePartition(options({ completeReadsInAuto: true }))
+    assert.strictEqual(
+      Engine.cachePartition(options({ completeReadsInAuto: true, completeReadScore: scoreAt(0) })),
+      base
+    )
+    const key: unknown = JSON.parse(base)
+    assert.deepInclude(key, { completeReadsInAuto: true })
+    assert.notProperty(key, "completeReadScore")
   })
 
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {

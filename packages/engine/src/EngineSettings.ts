@@ -6,9 +6,10 @@
  * which re-export them, so that reading settings loads none of the browser's
  * driver, the content package or the Fetcher.
  */
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { defaultJobMaxStoredBytes, defaultJobRetentionMs } from "xrio-contract"
+import { CompleteReadScore } from "./CompleteReadScore.ts"
 import type { EngineOptions } from "./Engine.ts"
 
 /** The longest body the Fetcher reads of one response unless told otherwise, and at most, in MiB. */
@@ -156,6 +157,19 @@ const pageVariable = (name: string) =>
   ["LANG", "LANGUAGE", "TZ"].includes(name.toUpperCase()) || /^(LC_|FONTCONFIG_)/i.test(name)
 
 /**
+ * The digest of `score` as its Schema encodes it, its fields alone, or of
+ * nothing for a value that is no score, which the Engine refuses as it
+ * starts.
+ */
+const scoreDigest = (score: CompleteReadScore): string =>
+  createHash("sha256").update(
+    Option.match(Schema.encodeOption(CompleteReadScore)(score), {
+      onNone: () => "",
+      onSome: (encoded) => JSON.stringify(encoded)
+    })
+  ).digest("hex")
+
+/**
  * The Engine's settings that change what a Fetch returns, which keep its
  * cached results apart from those of other settings: the browser, by the
  * file it launches (`browser.executablePath`), and its screen, which decide
@@ -174,9 +188,10 @@ const pageVariable = (name: string) =>
  * that a page read there under a pin is never returned to a request in `auto`
  * without `httpInAuto` once the pin is gone; and whether a request in `auto`
  * takes a complete read of a page's main document at its body's end
- * (`completeReadsInAuto`), and at which moments and level, and by a score
- * given in place of the Engine's own, so that such a page is never returned
- * once it is off, nor under another setting of it or another score. A change to any of them keeps
+ * (`completeReadsInAuto`), and at which moments and level, and at the body's
+ * end alone by a score given in place of the Engine's own, so that such a
+ * page is never returned once it is off, nor under another setting of it or
+ * another score at a level. A change to any of them keeps
  * apart the results of every Site.
  *
  * `xrio` gives the browser as a path, a browser named alone as the file its
@@ -232,11 +247,12 @@ export const cachePartition = (options: EngineOptions): string => {
       : typeof options.completeReadsInAuto === "object"
       ? { completeReadsInAuto: { at: options.completeReadsInAuto.at, level: options.completeReadsInAuto.level } }
       : {}),
-    // A score given in place of the Engine's own, by its digest: a read one score returned is never returned under
-    // another, which might not return it. Left out for the Engine's own, so that the keys above stay as they were.
-    ...(options.completeReadsInAuto !== undefined && options.completeReadsInAuto !== false &&
-        options.completeReadScore !== undefined
-      ? { completeReadScore: createHash("sha256").update(JSON.stringify(options.completeReadScore)).digest("hex") }
+    // At the body's end alone, a score given in place of the Engine's own, by the digest of what its fields hold, as
+    // the score's Schema encodes them, whatever else the value carries: a read one score returned is never returned
+    // under another, which might not return it. Left out for the Engine's own, and for `true`, whose key stays as it
+    // was before there were levels.
+    ...(typeof options.completeReadsInAuto === "object" && options.completeReadScore !== undefined
+      ? { completeReadScore: scoreDigest(options.completeReadScore) }
       : {})
   })
 }

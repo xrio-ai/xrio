@@ -10,9 +10,13 @@
  * minute. Each moment at which a read may be returned has a model of its own,
  * a sum of trees over named inputs (`CompleteReadInputs`), and a threshold. A
  * read is returned at a moment only when its model's score there is at least
- * that threshold, which was set so that, of the reads returned early, at
- * least 99% held at least half of the browser's read. Below it, the browser
- * reads on.
+ * that threshold. Below it, the browser reads on. The three moments'
+ * thresholds were set for at least 99% of the reads returned early to hold at
+ * least half of the browser's read: measured on 2026-12-21 on 3,402 pages of
+ * sites the score was not fitted on, 99.28% of the reads they decided to
+ * return early did (1,101 of 1,109; 95% interval 98.58% to 99.63%). The
+ * body-end model's thresholds at each level (`BodyEndLevel`) are set for
+ * other shares, each measured apart.
  *
  * The trees are data, in the file `completeReadScoreFile` names, read once
  * when the Engine starts with the switch on. They are walked here as the
