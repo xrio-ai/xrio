@@ -87,17 +87,17 @@ describe("a shell test under pipefail", () => {
 
   it("is found piping into head, grep told to stop at a match, or sed told to quit", () => {
     const lines = [
-      'input=$(find "$folder" -type f | LC_ALL=C sort | head -n 1)',
-      'calls | grep -qxE -- "$2" || fail "no call"',
-      'first=$(grep -v "^#" "$series" | grep -m1 .)',
-      'if codesign --display "$part" 2>&1 | grep -q "^Timestamp="; then',
-      'printf "%s\\n" "$@" |& grep --quiet x',
+      "input=$(find \"$folder\" -type f | LC_ALL=C sort | head -n 1)",
+      "calls | grep -qxE -- \"$2\" || fail \"no call\"",
+      "first=$(grep -v \"^#\" \"$series\" | grep -m1 .)",
+      "if codesign --display \"$part\" 2>&1 | grep -q \"^Timestamp=\"; then",
+      "printf \"%s\\n\" \"$@\" |& grep --quiet x",
       "git log | grep -l x",
       "git log | sed 1q",
-      'check "kept" bash -c "git log -2 | grep -qxF \'[Persona] A subject\'"',
-      'tr "\\n" " " <"$log" |',
-      '  grep -qF -- "$archive" || fail "not uploaded"',
-      'tr "\\n" " " <"$log" | \\',
+      "check \"kept\" bash -c \"git log -2 | grep -qxF '[Persona] A subject'\"",
+      "tr \"\\n\" \" \" <\"$log\" |",
+      "  grep -qF -- \"$archive\" || fail \"not uploaded\"",
+      "tr \"\\n\" \" \" <\"$log\" | \\",
       "  head -c 10"
     ]
     assert.deepStrictEqual(earlyReaders(lines.join("\n")), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11])
@@ -105,15 +105,15 @@ describe("a shell test under pipefail", () => {
 
   it("is not found reading a file, a captured output, or the whole of a pipe", () => {
     const lines = [
-      'grep -qF "x" "$work/log"',
-      'grep -qxE -- "$2" <<<"$(calls)"',
-      'grep -v -m1 "^#" "$series"',
-      'inputs=$(find "$folder" -type f | LC_ALL=C sort)',
-      'count=$(calls | grep -cF -- "$password")',
-      'version=$(git show "$ref" | node -p "x")',
-      'test -s "$file" || grep -q x "$other"',
+      "grep -qF \"x\" \"$work/log\"",
+      "grep -qxE -- \"$2\" <<<\"$(calls)\"",
+      "grep -v -m1 \"^#\" \"$series\"",
+      "inputs=$(find \"$folder\" -type f | LC_ALL=C sort)",
+      "count=$(calls | grep -cF -- \"$password\")",
+      "version=$(git show \"$ref\" | node -p \"x\")",
+      "test -s \"$file\" || grep -q x \"$other\"",
       "# A comment: git log | head -n 1",
-      'git log | sed -n "s/quick/slow/p"',
+      "git log | sed -n \"s/quick/slow/p\"",
       "git log | tail -n 1"
     ]
     assert.deepStrictEqual(earlyReaders(lines.join("\n")), [])
