@@ -79,6 +79,7 @@ import {
   heldOrLost,
   heldOrNoTurn,
   idleBoundsFrom,
+  InvalidCompleteReadsInAuto,
   InvalidMaxBodyBytes,
   judgedAfterWait,
   judgingInTurn,
@@ -2640,6 +2641,17 @@ const madeWith = (maxBodyBytes: number) =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   Effect.exit(make({ maxBodyBytes }) as unknown as Effect.Effect<unknown, InvalidMaxBodyBytes>)
 
+// The same, with a setting of complete reads given as a program reading its options from JSON can give it, which the
+// option's type rules out.
+const madeReadingCompletely = (completeReadsInAuto: unknown) =>
+  Effect.exit(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    make(Object.fromEntries([["completeReadsInAuto", completeReadsInAuto]])) as unknown as Effect.Effect<
+      unknown,
+      InvalidCompleteReadsInAuto
+    >
+  )
+
 /**
  * A page's bodies as `endAttempt` reads them, a response being failed from
  * the start, which the test then says the browser refused or took.
@@ -3104,6 +3116,24 @@ describe("endAttempt", () => {
 })
 
 describe("Fetcher.make", () => {
+  it.effect("refuses with InvalidCompleteReadsInAuto a setting of complete reads that is none", () =>
+    Effect.gen(function*() {
+      for (
+        const setting of [{ at: "bodyStart", level: "strict" }, { at: "bodyEnd", level: "strictest" }, null, "true"]
+      ) {
+        const exit = yield* madeReadingCompletely(setting)
+        assert.isTrue(
+          Exit.isFailure(exit) &&
+            Cause.findErrorOption(exit.cause).pipe(Option.exists((e) => e instanceof InvalidCompleteReadsInAuto)),
+          JSON.stringify(setting)
+        )
+      }
+      for (const setting of [true, false, { at: "bodyEnd", level: "eager" }]) {
+        const exit = yield* madeReadingCompletely(setting)
+        assert.isTrue(Exit.isFailure(exit) && Exit.hasDies(exit), JSON.stringify(setting))
+      }
+    }))
+
   it.effect("refuses with InvalidMaxBodyBytes a longest body that is no whole number of bytes from 1 to 100 MiB", () =>
     Effect.gen(function*() {
       for (const bytes of [0, 1.5, 100 * mebibyte + 1, 103 * mebibyte, Number.POSITIVE_INFINITY, Number.NaN]) {

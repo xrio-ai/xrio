@@ -71,6 +71,13 @@ const looping: CompleteReadScore.CompleteReadScore = {
   }]
 }
 
+/** A score of one body-end model with no tree, returning at `strict` when it is 0 or less. */
+const scoreAt = (strict: number): CompleteReadScore.CompleteReadScore => ({
+  inputs: [],
+  models: [{ moment: "bodyEnd", threshold: 0, trees: [] }],
+  levels: { strict }
+})
+
 describe("Engine.layer", () => {
   it.effect("refuses job settings it cannot use before it starts anything", () =>
     Effect.gen(function*() {
@@ -486,6 +493,22 @@ describe("cachePartition", () => {
     assert.strictEqual(new Set(keys).size, keys.length)
     // The three moments keep the key they had before there were levels.
     assert.include(keys[1], `"completeReadsInAuto":true`)
+  })
+
+  it("parts the results of complete reads by a score given in place of the Engine's own", () => {
+    const atStrict = { at: "bodyEnd", level: "strict" } as const
+    const keyOf = (others: Partial<Engine.EngineOptions>) => Engine.cachePartition(options(others))
+    // Two scores at the same level, and the same score at it or at every moment, keep apart; the Engine's own stays.
+    const keys = [
+      keyOf({ completeReadsInAuto: atStrict }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(0) }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) }),
+      keyOf({ completeReadsInAuto: true, completeReadScore: scoreAt(0) })
+    ]
+    assert.strictEqual(new Set(keys).size, keys.length)
+    assert.strictEqual(keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) }), keys[2])
+    // A score given with the switch off reads nothing, and parts nothing.
+    assert.strictEqual(keyOf({ completeReadScore: scoreAt(0) }), Engine.cachePartition(options()))
   })
 
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {

@@ -7,6 +7,7 @@
  * driver, the content package or the Fetcher.
  */
 import { Effect, Schema } from "effect"
+import { createHash } from "node:crypto"
 import { defaultJobMaxStoredBytes, defaultJobRetentionMs } from "xrio-contract"
 import type { EngineOptions } from "./Engine.ts"
 
@@ -173,8 +174,9 @@ const pageVariable = (name: string) =>
  * that a page read there under a pin is never returned to a request in `auto`
  * without `httpInAuto` once the pin is gone; and whether a request in `auto`
  * takes a complete read of a page's main document at its body's end
- * (`completeReadsInAuto`), and at which moments and level, so that such a
- * page is never returned once it is off, nor under another setting of it. A change to any of them keeps
+ * (`completeReadsInAuto`), and at which moments and level, and by a score
+ * given in place of the Engine's own, so that such a page is never returned
+ * once it is off, nor under another setting of it or another score. A change to any of them keeps
  * apart the results of every Site.
  *
  * `xrio` gives the browser as a path, a browser named alone as the file its
@@ -229,6 +231,12 @@ export const cachePartition = (options: EngineOptions): string => {
       ? { completeReadsInAuto: true }
       : typeof options.completeReadsInAuto === "object"
       ? { completeReadsInAuto: { at: options.completeReadsInAuto.at, level: options.completeReadsInAuto.level } }
+      : {}),
+    // A score given in place of the Engine's own, by its digest: a read one score returned is never returned under
+    // another, which might not return it. Left out for the Engine's own, so that the keys above stay as they were.
+    ...(options.completeReadsInAuto !== undefined && options.completeReadsInAuto !== false &&
+        options.completeReadScore !== undefined
+      ? { completeReadScore: createHash("sha256").update(JSON.stringify(options.completeReadScore)).digest("hex") }
       : {})
   })
 }

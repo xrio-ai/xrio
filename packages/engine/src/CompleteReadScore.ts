@@ -62,7 +62,8 @@ export type ScoreModel = typeof ScoreModel.Type
 /**
  * How sure the score must be for a read of a page's main document to be
  * returned at its body's end, when that is the only moment it decides at
- * (`FetcherOptions.completeReadsInAuto`), strictest first: each a threshold
+ * (`FetcherOptions.completeReadsInAuto`), strictest first in the Engine's
+ * own score, which a score given in its place need not keep: each a threshold
  * of the body-end model of its own. A stricter level's threshold is higher,
  * so it returns a part of the reads a looser one returns, those the score is
  * surer of.

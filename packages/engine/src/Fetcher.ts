@@ -4901,6 +4901,13 @@ export type CompleteReadsAtBodyEnd = typeof CompleteReadsAtBodyEnd.Type
 export const CompleteReadsInAuto = Schema.Union([Schema.Boolean, CompleteReadsAtBodyEnd])
 export type CompleteReadsInAuto = typeof CompleteReadsInAuto.Type
 
+/** `completeReadsInAuto` cannot be used: it is neither a boolean nor a body-end setting at a known level. */
+export class InvalidCompleteReadsInAuto
+  extends Schema.TaggedError<InvalidCompleteReadsInAuto>()("InvalidCompleteReadsInAuto", {
+    reason: Schema.String
+  })
+{}
+
 /** How to build the Fetcher. */
 export interface FetcherOptions {
   /**
@@ -5002,12 +5009,13 @@ const seenByNone = (): Effect.Effect<void> => Effect.void
 
 /**
  * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
- * cannot keep, before it asks for any service, once, rather than on each
- * Fetch.
+ * cannot keep, and with `InvalidCompleteReadsInAuto` for a setting of
+ * complete reads that is none, before it asks for any service, once, rather
+ * than on each Fetch.
  */
 export const make = Effect.fn("Fetcher.make")(function*(
   {
-    completeReadsInAuto = false,
+    completeReadsInAuto: givenCompleteReads = false,
     completeReadScore,
     maxBodyBytes: given = defaultMaxBodyMiB * mebibyte,
     maxSnapshotAnswerBytes: maxSnapshotBytes = maxSnapshotAnswerBytes,
@@ -5018,6 +5026,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const drawnBytes = Connection.MessageBytes.make(Math.min(maxSnapshotBytes, DrawnPage.maxDrawnBytes))
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
+  )
+  // Checked as the Engine checks it, for a Fetcher built with options read from elsewhere.
+  const completeReadsInAuto = yield* Schema.decodeUnknownEffect(CompleteReadsInAuto, { onExcessProperty: "error" })(
+    givenCompleteReads
+  ).pipe(
+    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` }))
   )
   // The level a read is returned at when the body's end is the only moment decided at, none for every moment.
   const bodyEndLevel = typeof completeReadsInAuto === "object" ? completeReadsInAuto.level : undefined
@@ -6420,6 +6434,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
       : undefined
 
   /**
+   * Watches `page` for a complete read's decision, as long as the calling
+   * scope lasts: its requests, into `requests`, as the page's own DevTools
+   * session reports them, its frames' that run in its process and none of a
+   * frame that runs in a process of its own, as a cross-site frame can, which
+   * reports on a session of its own, each with when it was received, which
+   * sets the browser's clock against the Engine's; and the body of the main
+   * document it goes on to as it arrives (`Page.streamDocument`), with the
+   * Network buffers that stream sets. Both in one scope, so that what ends the one
+   * ends the other. None when the browser refuses to stream the document.
+   */
+  const watchForDecision = Effect.fnUntraced(function*(page: Page.Page, requests: CompleteReadInputs.RequestLog) {
+    const clock = yield* Clock.Clock
+    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
+    return yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
+  })
+
+  /**
    * Reads the body of the main document `page` goes on to as it arrives
    * (`Page.streamDocument`), from now on, and decides by `score` whether the
    * page should return a read of it before the browser's: once the body has
@@ -6456,7 +6487,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
     loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
-    const clock = yield* Clock.Clock
     const requests = new CompleteReadInputs.RequestLog()
     // What watches the page for the decision, its requests and its main document's stream with the Network buffers
     // that stream sets, closed once the decision is made or abandoned, so that a page left to the browser is watched
@@ -6464,13 +6494,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const watching = yield* Scope.make()
     const stopWatching = Scope.close(watching, Exit.void)
     yield* Effect.addFinalizer(() => stopWatching)
-    // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
-    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own. Each with when
-    // it was received, which sets the browser's clock against the Engine's.
-    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock))).pipe(
-      Scope.provide(watching)
-    )
-    const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes })).pipe(Scope.provide(watching))
+    const streaming = yield* watchForDecision(page, requests).pipe(Scope.provide(watching))
     if (Option.isNone(streaming)) {
       yield* stopWatching
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})

@@ -169,13 +169,6 @@ const contentLayer = (workers: number | undefined) =>
     return Content.layerWorkers({ size, heapMb: plan.heapMb })
   }))
 
-/** `completeReadsInAuto` cannot be used: it is neither a boolean nor a body-end setting at a known level. */
-export class InvalidCompleteReadsInAuto
-  extends Schema.TaggedError<InvalidCompleteReadsInAuto>()("InvalidCompleteReadsInAuto", {
-    reason: Schema.String
-  })
-{}
-
 /** The longest body cannot be used. */
 export class InvalidMaxBodyMiB extends Schema.TaggedError<InvalidMaxBodyMiB>()("InvalidMaxBodyMiB", {
   reason: Schema.String
@@ -424,7 +417,7 @@ export interface EngineOptions {
    * the Engine decides at the main document's body end alone: it reads that
    * document as `http` Mode reads a body, scores it once, and returns it when
    * the body-end score reaches the threshold of `level`, `strict`, `high`,
-   * `balanced` or `eager`, strictest first. Nothing of the page is read after
+   * `balanced` or `eager`, strictest first in the Engine's own score. Nothing of the page is read after
    * that: no DOM read, no layout snapshot, no score, and a page not returned
    * then is the browser's to read, as with this off. A stricter level returns
    * a part of the pages a looser one returns, those the score is surer of.
@@ -533,7 +526,7 @@ export type EngineUnavailable =
   | InvalidContentWorkers
   | InvalidMaxBodyMiB
   | Fetcher.InvalidMaxBodyBytes
-  | InvalidCompleteReadsInAuto
+  | Fetcher.InvalidCompleteReadsInAuto
   | UnreadableScore
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
@@ -819,7 +812,7 @@ export const layer = (
       Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
         options.completeReadsInAuto
       ).pipe(
-        Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: error.message })),
+        Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })),
         Effect.flatMap((setting) =>
           setting === undefined || setting === false
             ? Effect.succeed(undefined)
