@@ -547,7 +547,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
-          assert.isBelow(lateMs, 250 * timeScale)
+          assert.isBelow(lateMs, 100 * timeScale)
         }),
       90_000 * timeScale
     )
