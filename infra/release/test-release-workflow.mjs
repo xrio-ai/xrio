@@ -6,33 +6,38 @@
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
 // 2. the workflow gives no permission, and each job names its own: files,
-//    list, sign and macos read contents alone; draft writes contents alone, to
-//    make the draft and upload to it; attest holds id-token and attestations
-//    alone, and no other job holds either; upload-list writes contents
-//    alone; remove-artifacts writes actions alone, and no other job holds
-//    it;
+//    list, sign, macos and windows read contents alone; draft writes
+//    contents alone, to make the draft and upload to it; attest holds
+//    id-token and attestations alone, and no other job holds either;
+//    upload-list writes contents alone; remove-artifacts writes actions
+//    alone, and no other job holds it;
 // 3. attest runs only when the repository is public, after draft, once draft
 //    has passed, whether macos ran or was skipped, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
 //    writes SHA256SUMS from draft's output and the attesting action; while
 //    the repository is private, draft says why no attestation is made;
 // 4. every action is pinned by its commit;
-// 5. two steps alone are given secrets, each only while the repository is
-//    public, so that neither the release's key nor the Developer ID signs
-//    anything, and nothing is sent to Apple, while it is private: sign's
-//    step that signs the list, given the release's signing key as
-//    RELEASE_LIST_SIGNING_KEY in its env, which runs sign-list.mjs alone and
-//    first signs the list of the first release made once the repository is
-//    public, while that release is still a draft; and macos's step that
-//    signs the app with the Developer ID, given the five secrets of the
-//    certificate and the notary key, each in its env by its own name, which
-//    runs sign-mac.sh developer-id alone; no other step, job or the
-//    workflow names a secret; and of the steps that name the job's token,
-//    the four that call GitHub's API alone do, as GITHUB_TOKEN in their
-//    env, never in a command's text or the workflow's or a job's env. The
-//    actions get it through their own inputs, which default to it: no test
-//    of this file can see that, and actions/checkout's
-//    persist-credentials: false keeps it out of Git's settings;
+// 5. three steps alone are given secrets: sign's step that signs the list,
+//    given the release's signing key as RELEASE_LIST_SIGNING_KEY in its env,
+//    which runs sign-list.mjs alone and first signs the list of the first
+//    release made once the repository is public, while that release is
+//    still a draft; macos's step that signs the app with the Developer ID,
+//    given the five secrets of the certificate and the notary key, each in
+//    its env by its own name, which runs sign-mac.sh developer-id alone;
+//    each of these two only while the repository is public, so that neither
+//    the release's key nor the Developer ID signs anything, and nothing is
+//    sent to Apple, while it is private; and windows's step that signs the
+//    signing account in, given its two secrets, WINDOWS_SIGNING_LOGIN and
+//    WINDOWS_SIGNING_OTP_SECRET, each in its env by its own name, which runs
+//    sign-in.ps1 alone, with no condition of its own: the environment's tag
+//    rule and its reviewer's approval are what release its secrets. No
+//    other step, job or the workflow names a secret; and of the steps that
+//    name the job's token, the four that call GitHub's API alone do, as
+//    GITHUB_TOKEN in their env, never in a command's text or the workflow's
+//    or a job's env. The actions get it through their own inputs, which
+//    default to it: no test of this file can see that, and
+//    actions/checkout's persist-credentials: false keeps it out of Git's
+//    settings;
 // 6. files checks that public tags are on main before gathering.
 //    A private rehearsal may use a scratch branch.
 //    files and list each gather the files by one step that runs
@@ -66,13 +71,14 @@
 //    through upload-signed-list.sh, with that SHA-256, to the draft the job
 //    draft made, named by the id upload-draft.sh printed, draft's output
 //    draft;
-// 10. no other workflow of the repository names one of the six secrets,
-//    passes every secret to a workflow it calls (secrets: inherit), or reads
-//    every secret at once (toJSON(secrets)), each in any letter case, in its
-//    text or as YAML reads it, quotes and escapes undone, so that
-//    release.yml's two steps stay the only places a run reaches them. It
-//    guards against a slip: anyone who can write a workflow can still name a
-//    secret, as by an expression that builds its name;
+// 10. no other workflow of the repository names one of the eight secrets or
+//    the environment windows-signing, passes every secret to a workflow it
+//    calls (secrets: inherit), or reads every secret at once
+//    (toJSON(secrets)), each in any letter case, in its text or as YAML
+//    reads it, quotes and escapes undone, so that release.yml's three steps
+//    stay the only places a run reaches them. It guards against a slip:
+//    anyone who can write a workflow can still name a secret, as by an
+//    expression that builds its name;
 // 11. macos, named as check-draft.sh reads it, which lets that job alone be
 //    skipped, runs after files, only when files names a macOS archive, on a
 //    macOS runner GitHub hosts, uses no action but checkout, of sign-mac.sh,
@@ -87,19 +93,21 @@
 // 12. the macOS archive goes from files to macos as the artifact
 //    macos-unsigned, with its name and SHA-256 as files' outputs macos and
 //    macos-sha256, and the signed app from macos to list as macos-signed,
-//    with its SHA-256 as macos's output sha256; list runs after both, once
-//    files has passed and macos has passed or been skipped, gathers the
+//    with its SHA-256 as macos's output sha256; list runs after files,
+//    macos and windows, once files has passed and each of the other two has
+//    passed or been skipped, gathers the
 //    files again and refuses archives other than those files gathered, by
 //    their SHA256SUMS, takes the signed app only when files names a macOS
 //    archive, checks it against macos's SHA-256, and puts a macOS archive in
 //    place only from it, by place-signed-mac.sh, given the gathered files,
 //    the name files gave and the checked app.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos,
-//    list and draft, whatever they did, and runs one step, no action and so
-//    no checkout, which deletes the run's three artifacts that hold the
-//    release's archives, the two macOS ones and release-files, then lists
-//    each name again until none is listed: run here against a stand-in for
-//    gh, it deletes all three; when listing or deleting one fails, still
+//    windows, list and draft, whatever they did, and runs one step, no
+//    action and so no checkout, which deletes the run's five artifacts that
+//    hold the release's archives or their files, the two macOS ones, the two
+//    Windows ones and release-files, then lists each name again until none
+//    is listed: run here against a stand-in for gh, it deletes all five;
+//    when listing or deleting one fails, still
 //    deletes the others, and ends in failure; passes when a deleted artifact
 //    is still listed for a while; and fails when one is listed after every
 //    read;
@@ -121,7 +129,44 @@
 //    file it names that is missing, and a SHA-256 of another manifest, or
 //    none; and refuses a manifest that names a path outside the artifact
 //    before sha256sum reads any path the manifest names.
-// Rules 1 to 9 and 11 to 14 each fail here when an edit below breaks them,
+// 15. windows, named as check-draft.sh reads it, which lets that job alone be
+//    skipped with macos, runs after files, only when files names a Windows
+//    archive, on a Windows runner GitHub hosts, in the environment
+//    windows-signing, named by its literal name, as no other job of the
+//    workflow names one; in Windows PowerShell with no profile and never
+//    waiting for input; uses no action but checkout, of
+//    infra/release/windows/ alone, and the two that move artifacts; and
+//    runs, in this order and nothing else: the check of the files' manifest,
+//    install-client.ps1, sign-in.ps1, sign-files.ps1, show-windows.ps1 on a
+//    failure alone, sign-out.ps1 whatever happened before it, and the step
+//    that gives the signed files on; each step that runs something has a
+//    time limit, so that one that waits on a window fails on its own and the
+//    sign-out still runs;
+// 16. every tag the workflow starts on is a tag the environment
+//    windows-signing's one tag rule takes, as GitHub matches the rule,
+//    written below as it was set on 2026-12-21: read over the sample tags of
+//    rule 1, those it takes and those it leaves, so that a pattern added to
+//    the workflow that the rule does not take fails here. The rule itself
+//    is GitHub's setting, not the repository's: this test holds it to take
+//    every tag of rule 1's two forms and none of the signing trials' or any
+//    tag but a browser version's, and docs say who checks the setting
+//    against it;
+// 17. the Windows files go from files to windows as the artifact
+//    windows-unsigned: files takes them from the one Windows archive the
+//    release holds with take-windows-files.py, given signed-files.txt, and
+//    gives the archive's name and the SHA-256 of the files' manifest as its
+//    outputs windows and windows-manifest, uploading the artifact only then;
+//    windows takes the artifact, checks the manifest against that SHA-256
+//    before anything else runs, signs the files it took, by that manifest,
+//    and gives them to list as the artifact windows-signed, a tar file with
+//    its SHA-256 as windows's output sha256; and list refuses a release that
+//    holds a Windows archive, by a step before it installs anything, until
+//    it puts the signed files in place. Run here, files' step takes nothing
+//    and gives nothing from a release without a Windows archive, takes the
+//    listed files of one and gives its name and its manifest's SHA-256, and
+//    fails, giving nothing, for two Windows archives or for one whose PE
+//    files are not the list.
+// Rules 1 to 9 and 11 to 17 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -172,13 +217,34 @@ const macosSecrets = [
 const developerIdRun = "bash infra/release/sign-mac.sh developer-id \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
 const adHocRun = "bash infra/release/sign-mac.sh ad-hoc \"$RUNNER_TEMP/unsigned\" \"$RUNNER_TEMP/signed\""
 const hasMacos = "needs.files.outputs.macos != ''"
+// The two secrets of the Windows signing account, and what windows runs.
+const windowsSecrets = ["WINDOWS_SIGNING_LOGIN", "WINDOWS_SIGNING_OTP_SECRET"]
+const hasWindows = "needs.files.outputs.windows != ''"
+const windowsShell = "powershell -NoLogo -NoProfile -NonInteractive -Command \". '{0}'\""
+const windowsRuns = [
+  {
+    name: "the manifest's check",
+    starts: "$ErrorActionPreference = 'Stop'\nif ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$')"
+  },
+  { name: "install-client.ps1", is: "infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"" },
+  { name: "sign-in.ps1", is: "infra/release/windows/sign-in.ps1" },
+  {
+    name: "sign-files.ps1",
+    is: "infra/release/windows/sign-files.ps1 -Folder \"$env:RUNNER_TEMP\\unsigned\\files\" "
+      + "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\""
+  },
+  { name: "show-windows.ps1", is: "infra/release/windows/show-windows.ps1", if: "failure()" },
+  { name: "sign-out.ps1", is: "infra/release/windows/sign-out.ps1", if: "always()" },
+  { name: "the hand-off", starts: "$ErrorActionPreference = 'Stop'\n& \"$env:SystemRoot\\System32\\tar.exe\" -cf" }
+]
 // The conditions of the jobs after draft, which run past a skipped macos.
 const afterDraft = "!cancelled() && needs.draft.result == 'success'"
 const attestCondition = `\${{ ${afterDraft} && ${isPublic} }}`
 const signCondition = `\${{ ${afterDraft} }}`
 const uploadListCondition = `\${{ ${afterDraft} && needs.sign.result == 'success' }}`
-const listCondition =
-  "${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}"
+const listCondition = "${{ !cancelled() && needs.files.result == 'success' && "
+  + "(needs.macos.result == 'success' || needs.macos.result == 'skipped') && "
+  + "(needs.windows.result == 'success' || needs.windows.result == 'skipped') }}"
 const draftCondition = "${{ !cancelled() && needs.list.result == 'success' }}"
 
 // A tag filter pattern as GitHub reads one, matched against the whole tag,
@@ -204,7 +270,7 @@ const tagPattern = (pattern) => {
   }
   return new RegExp(`^${expression}$`, "u")
 }
-const tagsTaken = ["browser-150.0.7800.12", "browser-1.2.3.4-2", "browser-150.0.7800.12-10"]
+const tagsTaken = ["browser-150.0.7800.12", "browser-1.2.3.4-2", "browser-150.0.7800.12-10", "browser-159.0.8154.112"]
 const retiredBrowserTag = "browser-150.0.7800.12-next.20261208"
 const retiredBrowserPattern = "browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-next." + "[0-9]".repeat(8)
 const tagsLeft = [
@@ -216,8 +282,48 @@ const tagsLeft = [
   "browser-",
   "browser-x",
   "v150.0.7800.12",
-  "browser-150.0.7800.12-"
+  "browser-150.0.7800.12-",
+  "browser-signing-trial-1",
+  "release-150.0.7800.12"
 ]
+
+// The environment windows-signing's one tag rule, as set on GitHub on
+// 2026-12-21, and the tags it must not take: the signing trials' and any
+// that is not a browser version's.
+const environmentRule = "browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*"
+const environmentLeaves = [
+  "browser-signing-trial-1",
+  "browser-signing-trial-12",
+  "browser-",
+  "browser-x",
+  "browser-150.0.7800",
+  "browser-150a0.7800.12",
+  "v150.0.7800.12",
+  "release-150.0.7800.12",
+  "browser-150.0.7800.12/x"
+]
+// A rule as GitHub matches a deployment's tag against one, fnmatch's way:
+// * as any run of characters but /, ? as one, a class in brackets, and
+// every other character as itself, against the whole tag.
+const environmentPattern = (rule) => {
+  let expression = ""
+  for (let i = 0; i < rule.length; i++) {
+    const character = rule[i]
+    if (character === "[") {
+      const end = rule.indexOf("]", i)
+      if (end === -1) throw new Error(`an unclosed class in ${rule}`)
+      expression += rule.slice(i, end + 1)
+      i = end
+    } else if (character === "*") {
+      expression += "[^/]*"
+    } else if (character === "?") {
+      expression += "[^/]"
+    } else {
+      expression += character.replace(/[.\\^$|(){}+]/u, "\\$&")
+    }
+  }
+  return new RegExp(`^${expression}$`, "u")
+}
 
 // An env that gives each secret of <names> by its own name.
 const secretsEnv = (names) => Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`]))
@@ -238,7 +344,8 @@ const artifact = (job, action, name) =>
 // A stand-in for gh, for the step of remove-artifacts, which answers the
 // exact calls alone, of the run o/r's run 7, and fails any other: each
 // artifact's name lists one id of this run's, 1 for macos-unsigned, 2 for
-// macos-signed and 3 for release-files, until it is deleted; a deletion
+// macos-signed, 3 for release-files, 4 for windows-unsigned and 5 for
+// windows-signed, until it is deleted; a deletion
 // records its id, but for an id matching FAKE_STAYS, which stays listed; a
 // deleted id is still listed the first two times its name is listed again
 // when FAKE_LATE is set; and a call whose arguments match FAKE_FAILS fails.
@@ -260,7 +367,9 @@ writeFileSync(
     "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-unsigned --jq .artifacts[].id\") listed 1 ;;",
     "  \"api repos/o/r/actions/runs/7/artifacts?name=macos-signed --jq .artifacts[].id\") listed 2 ;;",
     "  \"api repos/o/r/actions/runs/7/artifacts?name=release-files --jq .artifacts[].id\") listed 3 ;;",
-    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[123])",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=windows-unsigned --jq .artifacts[].id\") listed 4 ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=windows-signed --jq .artifacts[].id\") listed 5 ;;",
+    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12345])",
     "    last=${!#} && id=${last##*/}",
     "    if [[ -z $FAKE_STAYS || ! $id =~ $FAKE_STAYS ]]; then echo \"$id\" >>\"$FAKE_DELETED\"; fi",
     "    ;;",
@@ -307,14 +416,16 @@ const freshDeletionRun = (run, fake) => {
 }
 // Each case of the step: the stand-in's settings, the ids then deleted, and its status.
 const deletions = [
-  { fake: {}, deleted: "1,2,3", status: 0 },
-  { fake: { fails: "artifacts/1$" }, deleted: "2,3", status: 1 },
-  { fake: { fails: "name=macos-unsigned" }, deleted: "2,3", status: 1 },
-  { fake: { fails: "artifacts/2$" }, deleted: "1,3", status: 1 },
-  { fake: { fails: "artifacts/3$" }, deleted: "1,2", status: 1 },
-  { fake: { fails: "name=release-files" }, deleted: "1,2", status: 1 },
-  { fake: { late: true }, deleted: "1,2,3", status: 0 },
-  { fake: { stays: "^3$" }, deleted: "1,2", status: 1 }
+  { fake: {}, deleted: "1,2,4,5,3", status: 0 },
+  { fake: { fails: "artifacts/1$" }, deleted: "2,4,5,3", status: 1 },
+  { fake: { fails: "name=macos-unsigned" }, deleted: "2,4,5,3", status: 1 },
+  { fake: { fails: "artifacts/2$" }, deleted: "1,4,5,3", status: 1 },
+  { fake: { fails: "artifacts/4$" }, deleted: "1,2,5,3", status: 1 },
+  { fake: { fails: "name=windows-signed" }, deleted: "1,2,4,3", status: 1 },
+  { fake: { fails: "artifacts/3$" }, deleted: "1,2,4,5", status: 1 },
+  { fake: { fails: "name=release-files" }, deleted: "1,2,4,5", status: 1 },
+  { fake: { late: true }, deleted: "1,2,4,5,3", status: 0 },
+  { fake: { stays: "^5$" }, deleted: "1,2,4,3", status: 1 }
 ]
 
 // A run of a step's script <run> under bash -e, as GitHub runs it, with
@@ -433,6 +544,71 @@ const freshHandOffProblems = (write, check) => {
   return found
 }
 
+// Rule 17's cases of files' step that takes the Windows archive's files, run
+// as GitHub runs it from the repository's root, each with the archives the
+// release holds: what it must give, as GITHUB_OUTPUT's lines, or that it
+// fails and gives nothing. The archives are written by the fixture of
+// test-take-windows-files.py, one unsigned PE file for each name of a list.
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const signedFiles = join(root, "infra/release/windows/signed-files.txt")
+const windowsArchive = (archive, list) =>
+  execFileSync("python3", ["-I", join(root, "infra/release/fixtures/windows_archive.py"), archive, list])
+const windowsTakeRuns = new Map()
+const windowsTakeProblems = (run) => {
+  if (!windowsTakeRuns.has(run)) windowsTakeRuns.set(run, freshWindowsTakeProblems(run))
+  return windowsTakeRuns.get(run)
+}
+const freshWindowsTakeProblems = (run) => {
+  const found = []
+  const name = "xrio-browser-1.2.3.4-win32-x64.tar.xz"
+  const shortList = join(standIns, "short-list.txt")
+  writeFileSync(shortList, readFileSync(signedFiles, "utf8").replace(/^chrome\.exe\n/mu, ""))
+  const cases = [
+    { what: "a release without a Windows archive", archives: [] },
+    { what: "a release with a Windows archive of the listed files", archives: [[name, signedFiles]], takes: true },
+    {
+      what: "a release with two Windows archives",
+      archives: [[name, signedFiles], ["xrio-browser-1.2.3.4-win32-arm64.tar.xz", signedFiles]],
+      fails: true
+    },
+    { what: "a Windows archive without a listed file", archives: [[name, shortList]], fails: true }
+  ]
+  for (const { what, archives, takes = false, fails = false } of cases) {
+    const temp = mkdtempSync(join(standIns, "windows-"))
+    mkdirSync(join(temp, "release"))
+    writeFileSync(join(temp, "release", "xrio-browser-1.2.3.4-linux-x64.tar.xz"), "linux\n")
+    for (const [archive, list] of archives) windowsArchive(join(temp, "release", archive), list)
+    const output = join(temp, "github-output")
+    const ran = spawnSync("bash", ["-e", "-c", run], {
+      cwd: root,
+      env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_OUTPUT: output },
+      encoding: "utf8"
+    })
+    let written = ""
+    try {
+      written = readFileSync(output, "utf8")
+    } catch {
+      written = ""
+    }
+    let expected = ""
+    if (takes) {
+      try {
+        const manifest = readFileSync(join(temp, "windows-unsigned", "manifest.txt"))
+        const lines = manifest.toString().trim().split("\n")
+        if (lines.length === 12) {
+          expected = `name=${name}\nmanifest=${createHash("sha256").update(manifest).digest("hex")}\n`
+        }
+      } catch {
+        expected = "a manifest"
+      }
+    }
+    if ((ran.status !== 0) !== fails || written !== expected) {
+      found.push(`17: files' Windows step, for ${what}, ended ${ran.status} and gave ${JSON.stringify(written)}`)
+    }
+  }
+  return found
+}
+
 const problems = (text) => {
   const found = []
   const workflow = parse(text)
@@ -453,6 +629,12 @@ const problems = (text) => {
       const taken = (tag) => patterns.some((pattern) => pattern.test(tag))
       for (const tag of tagsTaken) if (!taken(tag)) found.push(`1: the tag ${tag} does not start it`)
       for (const tag of tagsLeft) if (taken(tag)) found.push(`1: the tag ${tag} starts it`)
+      const ruled = environmentPattern(environmentRule)
+      for (const tag of [...tagsTaken, ...tagsLeft]) {
+        if (taken(tag) && !ruled.test(tag)) {
+          found.push(`16: the tag ${tag} starts it, and the environment's rule does not take it`)
+        }
+      }
     } catch (error) {
       found.push(`1: ${error instanceof Error ? error.message : "a pattern cannot be read"}`)
     }
@@ -467,7 +649,7 @@ const problems = (text) => {
   // 2. Permissions.
   if (JSON.stringify(workflow.permissions) !== "{}") found.push("2: the workflow gives a permission")
   const permissions = (name) => JSON.stringify(jobs[name]?.permissions ?? null)
-  for (const name of ["files", "list", "sign", "macos"]) {
+  for (const name of ["files", "list", "sign", "macos", "windows"]) {
     if (permissions(name) !== JSON.stringify({ "contents": "read" })) found.push(`2: ${name} holds other permissions`)
   }
   if (permissions("draft") !== JSON.stringify({ "contents": "write" })) found.push("2: draft holds other permissions")
@@ -524,6 +706,7 @@ const problems = (text) => {
   // Each step given secrets, as its job, its env, its condition and what it runs.
   const expectedSecretSteps = [
     { name: "macos", env: secretsEnv(macosSecrets), if: isPublic, run: developerIdRun },
+    { name: "windows", env: secretsEnv(windowsSecrets), if: null, run: "infra/release/windows/sign-in.ps1" },
     { name: "sign", env: secretsEnv(["RELEASE_LIST_SIGNING_KEY"]), if: isPublic, run: signRun }
   ]
   const actualSecretSteps = secretSteps.map(({ name, step }) => ({
@@ -533,10 +716,12 @@ const problems = (text) => {
     run: (step.run ?? "").trim()
   }))
   if (JSON.stringify(actualSecretSteps) !== JSON.stringify(expectedSecretSteps)) {
-    found.push("5: a secret reaches another step than sign's that signs the list and macos's that signs the app")
+    found.push(
+      "5: a secret reaches another step than sign's that signs the list, macos's that signs the app and windows's sign-in"
+    )
   }
   // GitHub reads a context's name in any case, and as secrets[...] or toJSON(secrets) as well as secrets.<name>.
-  const secretsGiven = macosSecrets.length + 1
+  const secretsGiven = macosSecrets.length + 1 + windowsSecrets.length
   if (secretsNamed(text) !== secretsGiven || secretsNamed(stringsOf(workflow).join("\n")) !== secretsGiven) {
     found.push("5: a secret is named outside those steps' env")
   }
@@ -829,11 +1014,13 @@ const problems = (text) => {
   const listSteps = list.steps ?? []
   const gather = listSteps.find((step) => step.id === "gather") ?? {}
   if (
-    JSON.stringify(list.needs) !== JSON.stringify(["files", "macos"]) || list.if !== listCondition
+    JSON.stringify(list.needs) !== JSON.stringify(["files", "macos", "windows"]) || list.if !== listCondition
     || gather.env?.GATHERED !== "${{ needs.files.outputs.sums }}"
     || !(gather.run ?? "").includes("\n[[ $(<\"$RUNNER_TEMP/release/SHA256SUMS\") == \"$GATHERED\" ]] || {\n")
   ) {
-    found.push("12: list does not wait for files and macos, or hands on archives other than those files gathered")
+    found.push(
+      "12: list does not wait for files, macos and windows, or hands on archives other than those files gathered"
+    )
   }
   const taken = artifact(list, "download", "macos-signed")
   const checked = listSteps.find((step) => (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict"))
@@ -854,11 +1041,11 @@ const problems = (text) => {
   const remove = jobs["remove-artifacts"] ?? {}
   const removeSteps = remove.steps ?? []
   if (
-    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "list", "draft"])
+    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "windows", "list", "draft"])
     || remove.if !== "always()"
   ) {
     found.push(
-      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos, list and draft, "
+      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos, windows, list and draft, "
         + "whatever they did"
     )
   }
@@ -932,6 +1119,119 @@ const problems = (text) => {
     }
   }
   found.push(...handOffProblems(manifestStep.run ?? "", handOffCheck.run ?? ""))
+
+  // 15. The Windows job.
+  const windows = jobs.windows ?? {}
+  const windowsSteps = windows.steps ?? []
+  if (windows["runs-on"] !== "windows-2025") {
+    found.push("15: windows runs on another runner than a Windows one GitHub hosts")
+  }
+  // check-draft.sh lets the job of this name be skipped, when the draft holds no Windows archive.
+  if (windows.name !== "the Windows files, signed") found.push("15: windows is not named as check-draft.sh reads it")
+  if (windows.needs !== "files" || windows.if !== hasWindows) {
+    found.push("15: windows runs other than after files, when files names a Windows archive")
+  }
+  if (windows.environment !== "windows-signing") found.push("15: windows is not in the environment windows-signing")
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name !== "windows" && "environment" in job) found.push(`15: ${name} names an environment`)
+  }
+  if (JSON.stringify(windows.defaults) !== JSON.stringify({ run: { shell: windowsShell } })) {
+    found.push("15: windows does not run Windows PowerShell with no profile and never waiting for input")
+  }
+  const windowsUses = windowsSteps.filter((step) => step.uses).map((step) => step.uses.split("@")[0])
+  if (
+    JSON.stringify(windowsUses)
+      !== JSON.stringify(["actions/checkout", "actions/download-artifact", "actions/upload-artifact"])
+  ) {
+    found.push(`15: windows uses other actions than checkout and the artifacts': ${windowsUses.join(", ")}`)
+  }
+  const windowsCheckout = windowsSteps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with ?? {}
+  if (
+    JSON.stringify(windowsCheckout) !== JSON.stringify({
+      "persist-credentials": false,
+      "sparse-checkout": "infra/release/windows",
+      "sparse-checkout-cone-mode": false
+    })
+  ) {
+    found.push("15: windows checks out more than infra/release/windows, or keeps the token in Git's settings")
+  }
+  // What windows runs, in order, each with its condition and a time limit.
+  const windowsRunSteps = windowsSteps.filter((step) => step.run !== undefined)
+  const runsAsHeld = windowsRunSteps.length === windowsRuns.length
+    && windowsRuns.every((held, at) => {
+      const step = windowsRunSteps[at]
+      const run = step.run.trim()
+      return (held.is === undefined ? run.startsWith(held.starts) : run === held.is) && step.if === held.if
+    })
+  if (!runsAsHeld) {
+    found.push(`15: windows runs other than ${windowsRuns.map((held) => held.name).join(", ")}, in this order`)
+  }
+  for (const step of windowsRunSteps) {
+    if (!(Number.isInteger(step["timeout-minutes"]) && step["timeout-minutes"] > 0)) {
+      found.push(`15: windows's step "${step.name ?? step.run}" has no time limit`)
+    }
+  }
+  if (!(Number.isInteger(windows["timeout-minutes"]) && windows["timeout-minutes"] > 0)) {
+    found.push("15: windows has no time limit")
+  }
+
+  // 17. The Windows files' hand-off.
+  const takeStep = fileSteps.find((step) => step.id === "windows") ?? {}
+  const takeRun = takeStep.run ?? ""
+  const unsignedFiles = artifact(files, "upload", "windows-unsigned")
+  if (
+    files.outputs?.windows !== "${{ steps.windows.outputs.name }}"
+    || files.outputs?.["windows-manifest"] !== "${{ steps.windows.outputs.manifest }}"
+    || "if" in takeStep || fileSteps.indexOf(takeStep) <= fileSteps.indexOf(gatherStep)
+    || !takeRun.includes("archives=(\"$RUNNER_TEMP\"/release/xrio-browser-*-win32-*.tar.xz)\n")
+    || !takeRun.includes(
+      "python3 -I infra/release/take-windows-files.py \"${archives[0]}\" infra/release/windows/signed-files.txt \\\n"
+        + "    \"$RUNNER_TEMP/windows-unsigned\"\n"
+    )
+    || unsignedFiles.length !== 1 || unsignedFiles[0].if !== "steps.windows.outputs.name != ''"
+    || unsignedFiles[0].with.path !== "${{ runner.temp }}/windows-unsigned"
+    || fileSteps.indexOf(unsignedFiles[0]) !== fileSteps.indexOf(takeStep) + 1
+  ) {
+    found.push("17: files does not give windows the listed files of the Windows archive, by its name and manifest")
+  }
+  found.push(...windowsTakeProblems(takeRun))
+  const takenFiles = artifact(windows, "download", "windows-unsigned")
+  const manifestCheck = windowsRunSteps[0] ?? {}
+  if (
+    takenFiles.length !== 1 || takenFiles[0].with.path !== "${{ runner.temp }}/unsigned"
+    || windowsSteps.indexOf(takenFiles[0]) !== 1 || windowsSteps.indexOf(manifestCheck) !== 2
+    || manifestCheck.env?.SHA256 !== "${{ needs.files.outputs.windows-manifest }}"
+    || !(manifestCheck.run ?? "").includes(
+      "$sum = (Get-FileHash -Algorithm SHA256 -LiteralPath \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\").Hash.ToLowerInvariant()\n"
+        + "if ($sum -cne $env:SHA256) { throw"
+    )
+  ) {
+    found.push("17: windows does not take windows-unsigned and check its manifest, against files' SHA-256, first")
+  }
+  const windowsGive = windowsRunSteps.at(-1) ?? {}
+  const signedFilesGiven = artifact(windows, "upload", "windows-signed")
+  if (
+    windowsGive.id !== "give" || windows.outputs?.sha256 !== "${{ steps.give.outputs.sha256 }}"
+    || !(windowsGive.run ?? "").includes(
+      "-cf \"$env:RUNNER_TEMP\\windows-signed.tar\" -C \"$env:RUNNER_TEMP\\unsigned\\files\" .\n"
+    )
+    || !(windowsGive.run ?? "").includes(
+      "(Get-FileHash -Algorithm SHA256 -LiteralPath \"$env:RUNNER_TEMP\\windows-signed.tar\").Hash.ToLowerInvariant()\n"
+        + "[System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, \"sha256=$sum`n\")"
+    )
+    || signedFilesGiven.length !== 1 || signedFilesGiven[0].with.path !== "${{ runner.temp }}/windows-signed.tar"
+    || windowsSteps.indexOf(signedFilesGiven[0]) !== windowsSteps.indexOf(windowsGive) + 1
+  ) {
+    found.push("17: windows does not give list the files it signed as windows-signed, with its SHA-256")
+  }
+  const refusal = listSteps.find((step) => step.if === hasWindows && step.name?.startsWith("Refuse a Windows archive"))
+  const installedAt = listSteps.findIndex((step) => (step.run ?? "").includes("pnpm install"))
+  if (
+    refusal === undefined || !refusal.run.trim().endsWith("\nexit 1") || listSteps.indexOf(refusal) > installedAt
+    || artifact(list, "download", "windows-signed").length !== 0
+  ) {
+    found.push("17: list does not refuse a release that holds a Windows archive before it installs anything")
+  }
   return found
 }
 
@@ -940,7 +1240,12 @@ const problems = (text) => {
 // it, so that a quote or an escape hides nothing: the key's name, and every
 // secret read at once.
 const keyForms = [
-  ...["RELEASE_LIST_SIGNING_KEY", ...macosSecrets].map((name) => [new RegExp(name, "iu"), `names ${name}`]),
+  ...["RELEASE_LIST_SIGNING_KEY", ...macosSecrets, ...windowsSecrets].map((name) => [
+    new RegExp(name, "iu"),
+    `names ${name}`
+  ]),
+  // As a whole name: windows-signing-test.yml's name holds it as a part.
+  [/(?<![\w-])windows-signing(?![\w-])/iu, "names the environment windows-signing"],
   [/toJSON\s*\(\s*secrets\s*\)/iu, "reads every secret with toJSON(secrets)"]
 ]
 // Whether a job of the parsed <workflow> passes every secret on, by a key
@@ -1224,16 +1529,20 @@ const edits = [
     "      - name: Delete the artifacts that hold the release's archives\n",
     "      - name: Delete the artifacts that hold the release's archives\n        if: always()\n      - name: Also\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n        run: echo\n      - name: Delete it\n"
   ],
-  ["13", "    needs: [files, macos, list, draft]\n    if: always()\n", "    needs: [files, macos, list, draft]\n"],
   [
     "13",
-    "    needs: [files, macos, list, draft]\n    if: always()\n",
-    "    needs: [files, macos, draft]\n    if: always()\n"
+    "    needs: [files, macos, windows, list, draft]\n    if: always()\n",
+    "    needs: [files, macos, windows, list, draft]\n"
   ],
   [
     "13",
-    "          names=(macos-unsigned macos-signed release-files)",
-    "          names=(macos-unsigned macos-signed)"
+    "    needs: [files, macos, windows, list, draft]\n    if: always()\n",
+    "    needs: [files, macos, list, draft]\n    if: always()\n"
+  ],
+  [
+    "13",
+    "          names=(macos-unsigned macos-signed windows-unsigned windows-signed release-files)",
+    "          names=(macos-unsigned macos-signed release-files)"
   ],
   ["13", "              ((try == 7)) || sleep 10\n", "              break\n"],
   ["13", "                continue 2\n", "                break\n"],
@@ -1373,12 +1682,12 @@ const edits = [
     "          SHA256: ${{ needs.files.outputs.sums }}\n"
   ],
   ["12", "      sha256: ${{ steps.give.outputs.sha256 }}\n", ""],
-  ["12", "    needs: [files, macos]\n", "    needs: files\n"],
+  ["12", "    needs: [files, macos, windows]\n", "    needs: [files, windows]\n"],
   ["12", "    if: ${{ !cancelled() && needs.files.result == 'success' && (", "    if: ${{ !cancelled() && ("],
   [
     "12",
-    " || needs.macos.result == 'skipped') }}",
-    " || needs.macos.result == 'skipped' || needs.macos.result == 'failure') }}"
+    " || needs.macos.result == 'skipped') &&",
+    " || needs.macos.result == 'skipped' || needs.macos.result == 'failure') &&"
   ],
   [
     "12",
@@ -1413,7 +1722,147 @@ const edits = [
     "      - name: Give the SHA-256s of the archives uploaded\n        id: sums\n",
     "      - name: Give the SHA-256s of the archives uploaded\n        if: needs.files.outputs.macos != ''\n        id: sums\n"
   ],
-  ["6", "            cat \"$RUNNER_TEMP/handed/release/SHA256SUMS\"\n", "            echo \"$GATHERED\"\n"]
+  ["6", "            cat \"$RUNNER_TEMP/handed/release/SHA256SUMS\"\n", "            echo \"$GATHERED\"\n"],
+  ["2", "      # To check out the signing scripts.\n      contents: read", "      contents: write"],
+  [
+    "2",
+    "      # To check out the signing scripts.\n      contents: read",
+    "      contents: read\n      actions: write"
+  ],
+  ["5", "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n", ""],
+  [
+    "5",
+    "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n",
+    "          LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+  ],
+  ["5", "  windows:\n", "  windows:\n    env:\n      WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"],
+  [
+    "5",
+    "        run: infra/release/windows/sign-in.ps1\n",
+    "        run: infra/release/windows/sign-in.ps1; infra/x.ps1\n"
+  ],
+  [
+    "5",
+    "          SHA256: ${{ needs.files.outputs.windows-manifest }}\n",
+    "          SHA256: ${{ needs.files.outputs.windows-manifest }}\n          KEY: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+  ],
+  [
+    "5",
+    "        timeout-minutes: 3\n        if: failure()\n",
+    "        timeout-minutes: 3\n        if: failure()\n        env:\n          LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+  ],
+  ["8", "      - name: Sign the account in\n", "      - name: Sign the account in\n        continue-on-error: true\n"],
+  ["8", "  windows:\n", "  windows:\n    continue-on-error: true\n"],
+  ["15", "    runs-on: windows-2025\n", "    runs-on: [self-hosted, windows, x64]\n"],
+  ["15", "    name: the Windows files, signed\n", "    name: the Windows files\n"],
+  ["15", `    if: ${hasWindows}\n    runs-on: windows-2025`, "    runs-on: windows-2025"],
+  [
+    "15",
+    "  windows:\n    name: the Windows files, signed\n    needs: files\n",
+    "  windows:\n    name: the Windows files, signed\n"
+  ],
+  ["15", "    environment: windows-signing\n", ""],
+  ["15", "    environment: windows-signing\n", "    environment: windows-signing-other\n"],
+  ["15", "    environment: windows-signing\n", "    environment:\n      name: ${{ vars.ENVIRONMENT }}\n"],
+  ["15", "  list:\n    name:", "  list:\n    environment: windows-signing\n    name:"],
+  [
+    "15",
+    "        shell: powershell -NoLogo -NoProfile -NonInteractive -Command \". '{0}'\"\n",
+    "        shell: powershell -NoLogo -Command \". '{0}'\"\n"
+  ],
+  ["15", "          sparse-checkout: infra/release/windows\n", "          sparse-checkout: infra/release\n"],
+  [
+    "15",
+    "          sparse-checkout: infra/release/windows\n          sparse-checkout-cone-mode: false\n",
+    "          sparse-checkout: infra/release/windows\n"
+  ],
+  [
+    "15",
+    "      - name: Install the signing client\n",
+    "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020\n      - name: Install the signing client\n"
+  ],
+  [
+    "15",
+    "install-client.ps1 \"$env:RUNNER_TEMP\\client\"",
+    "install-client.ps1 \"$env:RUNNER_TEMP\\client\" -Pin other.txt"
+  ],
+  [
+    "15",
+    "        if: failure()\n        run: infra/release/windows/show-windows.ps1",
+    "        run: infra/release/windows/show-windows.ps1"
+  ],
+  [
+    "15",
+    "        if: always()\n        run: infra/release/windows/sign-out.ps1",
+    "        run: infra/release/windows/sign-out.ps1"
+  ],
+  [
+    "15",
+    "        if: always()\n        run: infra/release/windows/sign-out.ps1",
+    "        if: success()\n        run: infra/release/windows/sign-out.ps1"
+  ],
+  [
+    "15",
+    "        timeout-minutes: 3\n        env:\n          WINDOWS_SIGNING_LOGIN",
+    "        env:\n          WINDOWS_SIGNING_LOGIN"
+  ],
+  ["15", "    environment: windows-signing\n    timeout-minutes: 60\n", "    environment: windows-signing\n"],
+  [
+    "15",
+    "      - name: Sign, time stamp and check the files\n",
+    "      - name: Something more\n        timeout-minutes: 3\n        run: infra/release/windows/make-stand-ins.ps1\n      - name: Sign, time stamp and check the files\n"
+  ],
+  ["16", "    tags:\n", "    tags:\n      - \"release-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n"],
+  ["17", "      windows: ${{ steps.windows.outputs.name }}\n", ""],
+  ["17", "      windows-manifest: ${{ steps.windows.outputs.manifest }}\n", ""],
+  [
+    "17",
+    "          archives=(\"$RUNNER_TEMP\"/release/xrio-browser-*-win32-*.tar.xz)\n",
+    "          archives=(/opt/xrio/releases/\"$GITHUB_REF_NAME\"/xrio-browser-*-win32-*.tar.xz)\n"
+  ],
+  ["17", "infra/release/windows/signed-files.txt \\\n", "\"$RUNNER_TEMP/list.txt\" \\\n"],
+  [
+    "17",
+    "            echo \"manifest=${sum%% *}\" >>\"$GITHUB_OUTPUT\"\n",
+    "            echo \"manifest=0000\" >>\"$GITHUB_OUTPUT\"\n"
+  ],
+  [
+    "17",
+    "          ((${#archives[@]} <= 1)) || {\n            echo \"::error::The release holds ${#archives[@]} Windows",
+    "          ((1)) || {\n            echo \"::error::The release holds ${#archives[@]} Windows"
+  ],
+  ["17", "        if: steps.windows.outputs.name != ''\n", "        if: always()\n"],
+  ["17", "          path: ${{ runner.temp }}/windows-unsigned\n", "          path: ${{ runner.temp }}/release\n"],
+  [
+    "17",
+    "          SHA256: ${{ needs.files.outputs.windows-manifest }}\n",
+    "          SHA256: ${{ needs.files.outputs.sums }}\n"
+  ],
+  ["17", "          if ($sum -cne $env:SHA256) {", "          if ($false) {"],
+  [
+    "17",
+    "          name: windows-unsigned\n          path: ${{ runner.temp }}/unsigned\n",
+    "          name: windows-unsigned\n          path: ${{ runner.temp }}/other\n"
+  ],
+  ["17", "      sha256: ${{ steps.give.outputs.sha256 }}\n    # Windows PowerShell", "    # Windows PowerShell"],
+  [
+    "17",
+    "          name: windows-signed\n          path: ${{ runner.temp }}/windows-signed.tar\n",
+    "          name: windows-signed\n          path: ${{ runner.temp }}/unsigned\n"
+  ],
+  ["17", "-C \"$env:RUNNER_TEMP\\unsigned\\files\" .", "-C \"$env:RUNNER_TEMP\\unsigned\" ."],
+  ["12", "    needs: [files, macos, windows]\n", "    needs: [files, macos]\n"],
+  ["12", " && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}", " }}"],
+  [
+    "17",
+    "        if: needs.files.outputs.windows != ''\n        run: |\n          echo \"::error::The release holds a Windows archive",
+    "        if: false\n        run: |\n          echo \"::error::The release holds a Windows archive"
+  ],
+  [
+    "17",
+    "          exit 1\n      - run: pnpm install --frozen-lockfile",
+    "          exit 0\n      - run: pnpm install --frozen-lockfile"
+  ]
 ]
 
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
@@ -1463,6 +1912,15 @@ for (const name of others) {
     ...otherProblems(name, readFileSync(join(folder, name), "utf8")).map((problem) => `${name}: ${problem}`)
   )
 }
+// 16. The environment's rule takes every tag of the workflow's two forms, and
+// none of the trials' or any that is not a browser version's.
+const ruled = environmentPattern(environmentRule)
+for (const tag of tagsTaken) {
+  if (!ruled.test(tag)) failures.push(`16: the environment's rule does not take ${tag}, which starts the workflow`)
+}
+for (const tag of environmentLeaves) {
+  if (ruled.test(tag)) failures.push(`16: the environment's rule takes ${tag}`)
+}
 // A workflow that calls another and runs a step, with <job> among the
 // calling job's keys and <variable> in the step's env.
 const workflowWith = ({ job = "", variable = "          KEY: plain" }) =>
@@ -1483,7 +1941,11 @@ const workflowWith = ({ job = "", variable = "          KEY: plain" }) =>
 // Each slip fails rule 10; another secret, and none, pass it.
 const slips = [
   { variable: "          KEY: ${{ secrets.RELEASE_LIST_SIGNING_KEY }}" },
-  ...macosSecrets.map((name) => ({ variable: `          KEY: \${{ secrets.${name} }}` })),
+  ...[...macosSecrets, ...windowsSecrets].map((name) => ({ variable: `          KEY: \${{ secrets.${name} }}` })),
+  { variable: "          KEY: ${{ secrets['windows_signing_otp_secret'] }}" },
+  { job: "    environment: windows-signing" },
+  { job: "    environment:\n      name: Windows-Signing" },
+  { job: "    \"environment\": \"windows-\\x73igning\"" },
   { variable: "          KEY: ${{ secrets['notary_api_key'] }}" },
   { variable: "          KEY: ${{ secrets['release_list_signing_key'] }}" },
   { variable: "          KEY: \"${{ secrets.RELEASE_LIST_\\x53IGNING_KEY }}\"" },
@@ -1500,7 +1962,13 @@ for (const slip of slips) {
     failures.push(`10: a workflow with ${JSON.stringify(slip)} passes`)
   }
 }
-for (const fine of [{}, { variable: "          KEY: ${{ secrets.ANOTHER_KEY }}" }]) {
+for (
+  const fine of [
+    {},
+    { variable: "          KEY: ${{ secrets.ANOTHER_KEY }}" },
+    { variable: "          GROUP: windows-signing-test-${{ github.ref }}" }
+  ]
+) {
   const found = otherProblems("a workflow", workflowWith(fine))
   if (found.length > 0) failures.push(`10: a workflow with ${JSON.stringify(fine)} fails: ${found.join(", ")}`)
 }
@@ -1510,6 +1978,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its fourteen rules, and each of ${edits.length} edits breaks the one it is written to; `
-    + `no other of ${others.length} workflows reaches one of its six secrets, and each of ${slips.length} slips is found\n`
+  `release.yml holds its seventeen rules, and each of ${edits.length} edits breaks the one it is written to; `
+    + `no other of ${others.length} workflows reaches one of its eight secrets or the environment windows-signing, `
+    + `and each of ${slips.length} slips is found\n`
 )

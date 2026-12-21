@@ -50,11 +50,11 @@
 // runs them, so a Node or Python script that starts an install through
 // another file is not seen.
 //
-// It also holds that release.yml's macos, which names the signing secrets,
-// and draft and upload-list, which write contents, are among the jobs it
-// reads, so that it cannot pass by reading none. Each edit below breaks one
-// rule in one job and must fail it, and each of the edits after them,
-// which keep to the rules, must pass.
+// It also holds that release.yml's macos and windows, which name the signing
+// secrets, and draft and upload-list, which write contents, are among the
+// jobs it reads, so that it cannot pass by reading none. Each edit below
+// breaks one rule in one job and must fail it, and each of the edits after
+// them, which keep to the rules, must pass.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -479,7 +479,7 @@ const fine = [
 const failures = []
 const { held, found } = problems()
 failures.push(...found.map((problem) => `rule ${problem}`))
-for (const job of ["release.yml: macos", "release.yml: draft", "release.yml: upload-list"]) {
+for (const job of ["release.yml: macos", "release.yml: windows", "release.yml: draft", "release.yml: upload-list"]) {
   if (!held.includes(job)) failures.push(`${job} is not among the jobs read, though it can write or names a secret`)
 }
 // A wrapper that a write job runs from infra/image, as its working

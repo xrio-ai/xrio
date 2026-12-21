@@ -41,6 +41,20 @@ name: Release
 # however they ended. A stated limit: they are downloadable for the minutes
 # between each one's upload and that job.
 #
+# A Windows archive's executables and libraries are signed with the
+# release's certificate. The job files takes them from the archive, found by
+# their header, and refuses an archive whose PE files are not exactly those
+# infra/release/windows/signed-files.txt lists, or are signed already. The
+# job windows signs them on a runner GitHub hosts, in the environment
+# windows-signing, which gives it the signing account's sign-in and
+# one-time-code link only on a tag of its rule and once its reviewer has
+# approved the run: no pull request, and no tag of another form, reaches
+# them. The files pass between the jobs as the run's artifacts
+# windows-unsigned and windows-signed, which remove-artifacts deletes with
+# the others. Until the job list puts the signed files in place of the
+# archive's own, it refuses a release that holds a Windows archive, so that
+# no draft holds one unsigned.
+#
 # No job that can write the repository, or holds a secret, installs
 # dependencies, restores a cache or runs on our own runners, which keep what
 # a job leaves for the next one and on which every pull request's install
@@ -107,6 +121,8 @@ jobs:
       sums: ${{ steps.gather.outputs.sums }}
       macos: ${{ steps.macos.outputs.name }}
       macos-sha256: ${{ steps.macos.outputs.sha256 }}
+      windows: ${{ steps.windows.outputs.name }}
+      windows-manifest: ${{ steps.windows.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,6 +162,36 @@ jobs:
         with:
           name: macos-unsigned
           path: ${{ runner.temp }}/release/${{ steps.macos.outputs.name }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      # The PE files of the archive of the platform win32-<processor>, taken
+      # by take-windows-files.py, which refuses them unless they are exactly
+      # those signed-files.txt lists and none is signed, with the manifest of
+      # their SHA-256s; and the archive's name and the manifest's SHA-256, or
+      # none.
+      - name: Take the files of the Windows archive to sign
+        id: windows
+        run: |
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/release/xrio-browser-*-win32-*.tar.xz)
+          ((${#archives[@]} <= 1)) || {
+            echo "::error::The release holds ${#archives[@]} Windows archives; the job windows signs one."
+            exit 1
+          }
+          if ((${#archives[@]} == 1)); then
+            python3 -I infra/release/take-windows-files.py "${archives[0]}" infra/release/windows/signed-files.txt \
+              "$RUNNER_TEMP/windows-unsigned"
+            sum=$(sha256sum "$RUNNER_TEMP/windows-unsigned/manifest.txt")
+            echo "name=${archives[0]##*/}" >>"$GITHUB_OUTPUT"
+            echo "manifest=${sum%% *}" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Give the Windows files to the job windows
+        if: steps.windows.outputs.name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned
+          path: ${{ runner.temp }}/windows-unsigned
           if-no-files-found: error
           retention-days: 1
           overwrite: true
@@ -245,9 +291,106 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  # The Windows archive's executables and libraries signed with the
+  # release's certificate, on a runner GitHub hosts and discards after the
+  # job, never on our own runners. The job is in the environment
+  # windows-signing, which holds the signing account's sign-in and its
+  # one-time-code link and gives them to a job only on a tag its rule takes,
+  # once its reviewer has approved the run; the job names them in one step,
+  # the sign-in's, and sign-in.ps1 removes both from its environment before
+  # it starts any program. It takes the files from the run's artifact,
+  # checks their manifest against the SHA-256 files gave, and runs nothing of
+  # the repository's but the scripts of infra/release/windows/:
+  # install-client.ps1, which installs the signing vendor's client once its
+  # pinned SHA-256 and signature check; sign-in.ps1; sign-files.ps1, which
+  # signs exactly the listed files, each as it was handed over, time stamps
+  # them and checks each signature; show-windows.ps1, on a failure alone; and
+  # sign-out.ps1, which ends the client's session whatever happened before
+  # it. The job's token reads the repository, to check out those scripts,
+  # and writes nothing.
+  windows:
+    name: the Windows files, signed
+    needs: files
+    if: needs.files.outputs.windows != ''
+    runs-on: windows-2025
+    environment: windows-signing
+    timeout-minutes: 60
+    permissions:
+      # To check out the signing scripts.
+      contents: read
+    outputs:
+      sha256: ${{ steps.give.outputs.sha256 }}
+    # Windows PowerShell, with no profile and never waiting for input, so
+    # that a script that would ask for a value fails instead of hanging.
+    defaults:
+      run:
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    # Each step has a time limit, so that one that waits on a window ends as
+    # a failure of its own, and the sign-out still runs.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/windows
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - name: Check the files' manifest against the SHA-256 files gave
+        timeout-minutes: 3
+        env:
+          SHA256: ${{ needs.files.outputs.windows-manifest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "The files job gave no SHA-256 of the Windows files' manifest." }
+          $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\unsigned\manifest.txt").Hash.ToLowerInvariant()
+          if ($sum -cne $env:SHA256) { throw "The Windows files' manifest has the SHA-256 $sum, not the $env:SHA256 the files job gave." }
+      - name: Install the signing client
+        timeout-minutes: 5
+        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      # The one step given the account's sign-in and one-time-code link, each
+      # by its own name.
+      - name: Sign the account in
+        timeout-minutes: 3
+        env:
+          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}
+          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}
+        run: infra/release/windows/sign-in.ps1
+      - name: Sign, time stamp and check the files
+        timeout-minutes: 15
+        run: infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\unsigned\files" -Manifest "$env:RUNNER_TEMP\unsigned\manifest.txt"
+      # The texts of the desktop's windows, never a field's, so that a
+      # sign-in the client refused says why.
+      - name: Show the desktop's windows
+        timeout-minutes: 3
+        if: failure()
+        run: infra/release/windows/show-windows.ps1
+      - name: Sign out and uninstall the client
+        timeout-minutes: 5
+        if: always()
+        run: infra/release/windows/sign-out.ps1
+      # As a tar file, with its SHA-256 as the job's output.
+      - name: Give the signed files to the job list
+        id: give
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\tar.exe" -cf "$env:RUNNER_TEMP\windows-signed.tar" -C "$env:RUNNER_TEMP\unsigned\files" .
+          if ($LASTEXITCODE -ne 0) { throw "tar ended with status $LASTEXITCODE" }
+          $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\windows-signed.tar").Hash.ToLowerInvariant()
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sha256=$sum`n")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: ${{ runner.temp }}/windows-signed.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   # The release's files, with SHA256SUMS and the release list, made ready
-  # for the draft, once the macOS app is signed, or at once when the release
-  # holds no macOS archive. It runs on our own runner, which mounts the
+  # for the draft, once the macOS app and the Windows files are signed, or
+  # at once when the release holds no archive of either. It runs on our own runner, which mounts the
   # folder the build was packed into, and gathers the files from it again,
   # checked against the SHA-256s files gave. Its token reads alone, and goes
   # to earlier-list.sh, in its env, and to actions/checkout through its
@@ -256,8 +399,8 @@ jobs:
   # earlier release's tag and list's id as its output earlier.
   list:
     name: the release's files and list, made for the draft
-    needs: [files, macos]
-    if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
+    needs: [files, macos, windows]
+    if: ${{ !cancelled() && needs.files.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped') && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: [self-hosted, linux, x64, xrio-bench]
     timeout-minutes: 30
     permissions:
@@ -273,6 +416,13 @@ jobs:
           persist-credentials: false
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
+      # Until this job puts the signed Windows files in place of the
+      # archive's own, no draft holds a Windows archive.
+      - name: Refuse a Windows archive, whose signed files are not put in place yet
+        if: needs.files.outputs.windows != ''
+        run: |
+          echo "::error::The release holds a Windows archive, and this workflow does not put its signed files in place yet."
+          exit 1
       - run: pnpm install --frozen-lockfile
       - name: Gather the release's files
         id: gather
@@ -469,8 +619,8 @@ jobs:
   # still a draft, so that it is not published. This job, sign and
   # upload-list each name the jobs they wait for in their condition: GitHub
   # skips a job by default when any job before it in the chain was skipped,
-  # so with no macOS archive the skipped job macos would otherwise skip them
-  # too, though draft passed.
+  # so with no macOS or Windows archive the skipped job macos or windows
+  # would otherwise skip them too, though draft passed.
   attest:
     name: an attestation of each archive
     needs: draft
@@ -581,8 +731,8 @@ jobs:
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"
 
-  # The artifacts that hold the release's archives deleted, the macOS
-  # archive's two and release-files, once the jobs that upload and take them
+  # The artifacts that hold the release's archives or their files deleted,
+  # the macOS archive's two, the Windows files' two and release-files, once the jobs that upload and take them
   # have ended, whatever they did, so that none stays downloadable before
   # the release is checked and published. It runs on a runner GitHub hosts,
   # with no checkout and no secret, and its token can delete the run's
@@ -590,7 +740,7 @@ jobs:
   # check-draft.sh refuses the draft.
   remove-artifacts:
     name: the release's artifacts, deleted
-    needs: [files, macos, list, draft]
+    needs: [files, macos, windows, list, draft]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -610,7 +760,7 @@ jobs:
         # is listed.
         run: |
           failed=0
-          names=(macos-unsigned macos-signed release-files)
+          names=(macos-unsigned macos-signed windows-unsigned windows-signed release-files)
           ids_of() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1" --jq '.artifacts[].id'; }
           for name in "${names[@]}"; do
             if ! ids=$(ids_of "$name"); then
