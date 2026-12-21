@@ -63,8 +63,9 @@ export type ScoreModel = typeof ScoreModel.Type
  * How sure the score must be for a read of a page's main document to be
  * returned at its body's end, when that is the only moment it decides at
  * (`FetcherOptions.completeReadsInAuto`), strictest first: each a threshold
- * of the body-end model of its own, the stricter returning fewer reads, and
- * of those more that hold the page.
+ * of the body-end model of its own. A stricter level's threshold is higher,
+ * so it returns a part of the reads a looser one returns, those the score is
+ * surer of.
  */
 export const BodyEndLevel = Schema.Literals(["strict", "high", "balanced", "eager"])
 export type BodyEndLevel = typeof BodyEndLevel.Type
@@ -134,10 +135,7 @@ export const returnsAt = (
   score: CompleteReadScore,
   moment: ScoreMoment,
   inputs: Readonly<Record<string, number>>
-): boolean => {
-  const model = score.models.find((each) => each.moment === moment)
-  return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
-}
+): boolean => scoreReaches(score, moment, (model) => model.threshold, inputs)
 
 /**
  * Whether the read of a page's main document may be returned at its body's
@@ -149,9 +147,20 @@ export const returnsAtBodyEndAt = (
   score: CompleteReadScore,
   level: BodyEndLevel,
   inputs: Readonly<Record<string, number>>
+): boolean => scoreReaches(score, "bodyEnd", () => score.levels?.[level], inputs)
+
+/**
+ * Whether the score of `moment`'s model on `inputs` reaches the threshold
+ * `thresholdOf` gives it; never with no model there, or no threshold.
+ */
+const scoreReaches = (
+  score: CompleteReadScore,
+  moment: ScoreMoment,
+  thresholdOf: (model: ScoreModel) => number | undefined,
+  inputs: Readonly<Record<string, number>>
 ): boolean => {
-  const model = score.models.find((each) => each.moment === "bodyEnd")
-  const threshold = score.levels?.[level]
+  const model = score.models.find((each) => each.moment === moment)
+  const threshold = model === undefined ? undefined : thresholdOf(model)
   return model !== undefined && threshold !== undefined && scoreOf(model, valuesOf(score, inputs)) >= threshold
 }
 

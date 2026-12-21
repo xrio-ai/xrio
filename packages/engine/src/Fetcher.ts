@@ -76,7 +76,7 @@ import { Cache } from "./Cache.ts"
 import * as CompleteReadInputs from "./CompleteReadInputs.ts"
 import * as CompleteReadSchedule from "./CompleteReadSchedule.ts"
 import {
-  type BodyEndLevel,
+  BodyEndLevel,
   type CheckedScore,
   type CompleteReadScore,
   returnsAt,
@@ -4891,10 +4891,15 @@ const maxSnapshotAnswerBytes = Connection.MessageBytes.make(256 * mebibyte)
  * to the browser at once, at the cost of reading and scoring that one
  * document.
  */
-export interface CompleteReadsAtBodyEnd {
-  readonly at: "bodyEnd"
-  readonly level: BodyEndLevel
-}
+export const CompleteReadsAtBodyEnd = Schema.Struct({ at: Schema.Literal("bodyEnd"), level: BodyEndLevel })
+export type CompleteReadsAtBodyEnd = typeof CompleteReadsAtBodyEnd.Type
+
+/**
+ * The settings of `completeReadsInAuto`: off or on, at every moment, as
+ * booleans, or at the body's end alone, at a level (`CompleteReadsAtBodyEnd`).
+ */
+export const CompleteReadsInAuto = Schema.Union([Schema.Boolean, CompleteReadsAtBodyEnd])
+export type CompleteReadsInAuto = typeof CompleteReadsInAuto.Type
 
 /** How to build the Fetcher. */
 export interface FetcherOptions {
@@ -4931,7 +4936,7 @@ export interface FetcherOptions {
    * and nothing of the page is read or scored after it.
    * Off unless given, and with no score, nothing is returned early.
    */
-  readonly completeReadsInAuto?: boolean | CompleteReadsAtBodyEnd
+  readonly completeReadsInAuto?: CompleteReadsInAuto
   /**
    * The score `completeReadsInAuto` decides by (`CompleteReadScore`), as
    * `readScore` or `checkScore` has checked it (`CheckedScore`): the Engine
@@ -6426,7 +6431,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * while the page still shows that
    * document at its address, with no navigation to another under way, as
    * `snapshot` says (`stillShown`). The page's requests are watched from now
-   * on, for the score's inputs. Gives the wait for that decision, which
+   * on, for the score's inputs, until the decision is made or abandoned, as
+   * the document's stream is. Gives the wait for that decision, which
    * never fails: the read to return, or none; `abandon`, which an attempt
    * that returns the browser's read of the page runs, as the calling scope's
    * close also does, and which stops the DOM's reads; and the attempt's
@@ -6452,12 +6458,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const startedAt = yield* Monotonic.now
     const clock = yield* Clock.Clock
     const requests = new CompleteReadInputs.RequestLog()
+    // What watches the page for the decision, its requests and its main document's stream with the Network buffers
+    // that stream sets, closed once the decision is made or abandoned, so that a page left to the browser is watched
+    // no longer, as it loads on.
+    const watching = yield* Scope.make()
+    const stopWatching = Scope.close(watching, Exit.void)
+    yield* Effect.addFinalizer(() => stopWatching)
     // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
     // runs in a process of its own, as a cross-site frame can, which reports on a session of its own. Each with when
     // it was received, which sets the browser's clock against the Engine's.
-    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
-    const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
+    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock))).pipe(
+      Scope.provide(watching)
+    )
+    const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes })).pipe(Scope.provide(watching))
     if (Option.isNone(streaming)) {
+      yield* stopWatching
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})
       return undefined
     }
@@ -6474,7 +6489,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const abandon = Effect.suspend(() => {
       const release = held
       held = Effect.void
-      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release)
+      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release).pipe(
+        Effect.andThen(stopWatching)
+      )
     })
     yield* Effect.addFinalizer(() => abandon)
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
@@ -6519,7 +6536,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // time it took to read a body the stream did not carry. Read with the records the gate reads, so that it
           // sets the two clocks by every event they hold.
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
-        }).pipe(Effect.ensuring(stopReads))
+        }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
           ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),

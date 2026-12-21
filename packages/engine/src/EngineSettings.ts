@@ -228,7 +228,7 @@ export const cachePartition = (options: EngineOptions): string => {
     ...(options.completeReadsInAuto === true
       ? { completeReadsInAuto: true }
       : typeof options.completeReadsInAuto === "object"
-      ? { completeReadsInAuto: { at: "bodyEnd", level: options.completeReadsInAuto.level } }
+      ? { completeReadsInAuto: { at: options.completeReadsInAuto.at, level: options.completeReadsInAuto.level } }
       : {})
   })
 }

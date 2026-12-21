@@ -169,6 +169,13 @@ const contentLayer = (workers: number | undefined) =>
     return Content.layerWorkers({ size, heapMb: plan.heapMb })
   }))
 
+/** `completeReadsInAuto` cannot be used: it is neither a boolean nor a body-end setting at a known level. */
+export class InvalidCompleteReadsInAuto
+  extends Schema.TaggedError<InvalidCompleteReadsInAuto>()("InvalidCompleteReadsInAuto", {
+    reason: Schema.String
+  })
+{}
+
 /** The longest body cannot be used. */
 export class InvalidMaxBodyMiB extends Schema.TaggedError<InvalidMaxBodyMiB>()("InvalidMaxBodyMiB", {
   reason: Schema.String
@@ -420,13 +427,14 @@ export interface EngineOptions {
    * `balanced` or `eager`, strictest first. Nothing of the page is read after
    * that: no DOM read, no layout snapshot, no score, and a page not returned
    * then is the browser's to read, as with this off. A stricter level returns
-   * fewer pages early, and of those more that hold the page. TO BE MEASURED:
+   * a part of the pages a looser one returns, those the score is surer of.
+   * TO BE MEASURED:
    * each level's share of early reads that held at least half of a browser's
    * read, with its interval, its share of reads and its date.
    *
    * Off unless given.
    */
-  readonly completeReadsInAuto?: boolean | Fetcher.CompleteReadsAtBodyEnd
+  readonly completeReadsInAuto?: Fetcher.CompleteReadsInAuto
   /**
    * The score `completeReadsInAuto` decides by: the Engine's own
    * (`completeReadScoreFile`) unless given.
@@ -525,6 +533,7 @@ export type EngineUnavailable =
   | InvalidContentWorkers
   | InvalidMaxBodyMiB
   | Fetcher.InvalidMaxBodyBytes
+  | InvalidCompleteReadsInAuto
   | UnreadableScore
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
@@ -654,18 +663,31 @@ const webhookPost = (settings: WebhookSettings = {}) => WebhookPost.layer({ allo
 /** Sends Crawls' deliveries in the background, on the outbox, the post and the Crawler, until the Engine closes. */
 const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSender.layer))
 
+/** The complete reads' setting with the score it decides by, when the switch is on. */
+interface CompleteReads {
+  readonly setting: true | Fetcher.CompleteReadsAtBodyEnd
+  readonly score: CheckedScore
+}
+
 /**
- * `score`, refused when `setting` decides at the body's end alone at a
- * level it holds no threshold for, so that the Engine never starts with a
- * setting under which no page could be returned early.
+ * `score`, refused when `setting` decides at the body's end alone and the
+ * score has no body-end model or no threshold at its level, so that the
+ * Engine never starts with a setting under which no page could be returned
+ * early.
  */
-const scoreAtLevel = (
+const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   score: CheckedScore,
-  setting: boolean | Fetcher.CompleteReadsAtBodyEnd | undefined
-): Effect.Effect<CheckedScore, UnreadableScore> =>
-  typeof setting === "object" && score.levels?.[setting.level] === undefined
-    ? Effect.fail(new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` }))
-    : Effect.succeed(score)
+  setting: true | Fetcher.CompleteReadsAtBodyEnd
+) {
+  if (setting === true) return score
+  if (!score.models.some((model) => model.moment === "bodyEnd")) {
+    return yield* new UnreadableScore({ reason: "the score has no body-end model" })
+  }
+  if (score.levels?.[setting.level] === undefined) {
+    return yield* new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` })
+  }
+  return score
+})
 
 /**
  * The Engine: its Guard, its Relay, the location database, the Session
@@ -752,14 +774,14 @@ export const layer = (
     rates: Cost.Rates,
     maxBodyMiB: number,
     floor: Storage.Floor | undefined,
-    completeReadScore: CheckedScore | undefined
+    completeReads: CompleteReads | undefined
   ) =>
     Fetcher.layer({
       rates,
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
-      ...(completeReadScore === undefined || options.completeReadsInAuto === undefined ? {} : {
-        completeReadsInAuto: options.completeReadsInAuto,
-        completeReadScore
+      ...(completeReads === undefined ? {} : {
+        completeReadsInAuto: completeReads.setting,
+        completeReadScore: completeReads.score
       })
     }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
@@ -792,17 +814,25 @@ export const layer = (
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
       ),
-      // Read only with the switch on, so that an Engine without it reads nothing more as it starts; a score given
-      // is checked as the file is.
-      options.completeReadsInAuto === undefined || options.completeReadsInAuto === false
-        ? Effect.succeed(undefined)
-        : (options.completeReadScore === undefined
-          ? readScore(completeReadScoreFile)
-          : checkScore(options.completeReadScore, "completeReadScore")).pipe(
-            Effect.flatMap((score) => scoreAtLevel(score, options.completeReadsInAuto))
-          )
+      // The switch, then its score, read only with it on, so that an Engine without it reads nothing more as it
+      // starts; a score given is checked as the file is.
+      Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
+        options.completeReadsInAuto
+      ).pipe(
+        Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: error.message })),
+        Effect.flatMap((setting) =>
+          setting === undefined || setting === false
+            ? Effect.succeed(undefined)
+            : (options.completeReadScore === undefined
+              ? readScore(completeReadScoreFile)
+              : checkScore(options.completeReadScore, "completeReadScore")).pipe(
+                Effect.flatMap((score) => scoreAtLevel(score, setting)),
+                Effect.map((score): CompleteReads => ({ setting, score }))
+              )
+        )
+      )
     ]).pipe(
-      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReadScore]) =>
+      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReads]) =>
         Layer.unwrap(Effect.gen(function*() {
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
@@ -819,7 +849,7 @@ export const layer = (
             Searcher.layer(options.search, rates).pipe(Layer.provide(Layer.merge(guard, relay))),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
-            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReadScore)),
+            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReads)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
           // On the Fetcher's own pool, which the build shares, so that it

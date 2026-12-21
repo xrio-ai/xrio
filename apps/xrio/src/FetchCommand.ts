@@ -192,6 +192,9 @@ export const startProblem = (
       return `The rates cannot be used: ${error.reason}`
     case "InvalidMinFreeBytes":
       return `The free space to keep (minFreeBytes) cannot be used: ${error.reason}`
+    // No setting of the command's gives it: only a program that starts the Engine itself does.
+    case "InvalidCompleteReadsInAuto":
+      return `completeReadsInAuto cannot be used: ${error.reason}`
     // The score ships in the package and is read only with completeReadsInAuto on: no setting but that one changes it.
     case "UnreadableScore":
       return `The score that completeReadsInAuto decides by cannot be read, so the package is incomplete: ${error.reason}`

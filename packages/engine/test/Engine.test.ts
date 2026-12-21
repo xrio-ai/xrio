@@ -149,20 +149,50 @@ describe("Engine.layer", () => {
   it.effect("refuses a setting at the body's end alone at a level its score has no threshold for", () =>
     Effect.gen(function*() {
       const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
-      const error = yield* startWith({}, {}, undefined, undefined, {
-        ...atStrict,
-        completeReadScore: { inputs: [], models: [], levels: { high: 1, balanced: 1, eager: 1 } }
-      })
-      assert.strictEqual(error._tag, "UnreadableScore")
-      assert.include(error._tag === "UnreadableScore" ? error.reason : "", "strict")
-      // With a threshold at that level, and the Engine's own score, the state directory, a file, is what stops it.
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      for (
+        const [completeReadScore, why] of [
+          [{ inputs: [], models: [bodyEnd], levels: { high: 1, balanced: 1, eager: 1 } }, "strict"],
+          [{ inputs: [], models: [], levels: { strict: 1 } }, "body-end model"]
+        ] as const
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, { ...atStrict, completeReadScore })
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error._tag === "UnreadableScore" ? error.reason : "", why)
+      }
+      // With a body-end model and a threshold at that level, and the Engine's own score, the state directory, a
+      // file, is what stops it.
       for (
         const others of [
-          { ...atStrict, completeReadScore: { inputs: [], models: [], levels: { strict: 1 } } },
+          { ...atStrict, completeReadScore: { inputs: [], models: [bodyEnd], levels: { strict: 1 } } },
           atStrict,
           { completeReadsInAuto: { at: "bodyEnd", level: "eager" } }
         ] as const
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
+    Effect.gen(function*() {
+      for (
+        const completeReadsInAuto of [
+          { at: "bodyStart", level: "strict" },
+          { at: "bodyEnd", level: "strictest" },
+          { at: "bodyEnd", level: "strict", moments: 3 },
+          { at: "bodyEnd" },
+          null,
+          "true"
+        ]
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, {
+          // As a program that reads its settings from JSON can give it, which the option's type rules out.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          completeReadsInAuto: completeReadsInAuto as unknown as NonNullable<
+            Engine.EngineOptions["completeReadsInAuto"]
+          >,
+          completeReadScore: looping
+        })
+        assert.strictEqual(error._tag, "InvalidCompleteReadsInAuto", JSON.stringify(completeReadsInAuto))
+      }
     }))
 
   it("gives the Fetcher no score but one checked, which a score given straight to it must be", () => {

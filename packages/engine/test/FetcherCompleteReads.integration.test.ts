@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
-import { Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { Context, Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
@@ -608,8 +608,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             Effect.provide(atBodyEnd.engine)
           )
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
-          // The text the page's script wrote, which the browser's read holds.
-          assert.include(result.data.markdown ?? "", "old stone bridges")
+          // The browser's read, which holds the article the page's script wrote beside the served paragraph.
+          assert.isAbove(
+            result.data.markdown?.split("old stone bridges").length ?? 0,
+            paragraph.split("old stone bridges").length
+          )
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
           assert.isUndefined(returned)
           // Decided at the body's end, before the first DOM read the three moments would wait for, with no snapshot.
@@ -620,6 +623,47 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const moments = yield* fetchLogged(atMoments.origin, "/short").pipe(Effect.provide(atMoments.engine))
           assert.deepStrictEqual([moments.read?.["complete"], moments.read?.["returnedAt"]], [true, 1_000])
           assert.isTrue(yield* fileSystem.exists(`${marker}.snapshot`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "at the body's end alone, stops watching the page once it has decided, while the page loads on",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks the Engine's setting of the page's Network buffers back to none once its document's stream has set
+          // them, which the close of what watches the page for the decision does.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $streaming = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  $streaming = 1 if $message =~ /"method":"Network\.enable"/ && $message =~ /"maxTotalBufferSize":100000000/;`,
+            String
+              .raw`  mark("$ARGV[0].unset") if $streaming && $message =~ /"method":"Network\.enable"/ && $message =~ /"maxTotalBufferSize":0[,}]/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin, pictureEnded } = yield* engineBeside(atStrict, {
+            browser,
+            score: { ...scoreReturningAt(), levels: { strict: 1 } }
+          })
+          const fetching = yield* Effect.forkChild(fetchLogged(origin, "/complete").pipe(Effect.provide(engine)))
+          // Whether the picture the site holds, and so the page's load, had ended once the buffers were set back.
+          let endedAsUnset: boolean | undefined
+          while (endedAsUnset === undefined && fetching.pollUnsafe() === undefined) {
+            if (yield* fileSystem.exists(`${marker}.unset`)) endedAsUnset = pictureEnded()
+            else yield* Effect.sleep("20 millis")
+          }
+          const { read, result } = yield* Fiber.join(fetching)
+          assert.deepStrictEqual([result.meta.mode, read?.["complete"], read?.["why"]], [
+            "headless",
+            false,
+            "notConfident"
+          ])
+          assert.isFalse(endedAsUnset)
         }),
       60_000 * timeScale
     )
