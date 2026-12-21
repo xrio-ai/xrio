@@ -201,10 +201,13 @@ export const configFor = (threads: number, startedWith: ReadonlyArray<string>) =
         {
           test: {
             // Tests that bound a ratio of two processor times, each guarding a
-            // fix whose code was several times slower. They run after the unit
-            // tests, in a group of their own after the parity and Persona
-            // projects' groups and before the integration project's, one file at
-            // a time, so that nothing of the suite runs beside them; Vitest still
+            // fix whose code was several times slower, and pages too large to
+            // read beside the unit tests, as those at Content's bound on the
+            // elements of a second search (`ElementBound.ratio.test.ts`). They
+            // run after the unit tests, in a group of their own after the
+            // parity and Persona projects' groups and before the integration
+            // project's, one file at a time, so that nothing of the suite runs
+            // beside them; Vitest still
             // takes the reference and leak projects, whose files run one at a
             // time, after every group. In the suite, the cache's look once took
             // about five times its usual processor time, where alone, quiet or

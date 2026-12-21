@@ -2,21 +2,26 @@
 import { htmlToMarkdown } from "@mdream/js"
 import { Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
-import { clean, removeNoscript, removeTitles, unwrapNoscript } from "./Cleaning.ts"
+import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
+  headingRegionOf,
   leastMainContentCharacters,
   leastMainContentShare,
   type MainContent,
   mainContentOf,
+  markPlaces,
+  mayTakeHeadingRegion,
   modalTextLengthOf,
   notContentBecause,
+  type Places,
   removedHeadingOf,
   removeFolded,
-  shownTextLengthOf
+  shownTextLengthOf,
+  unmarkPlaces
 } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
@@ -139,6 +144,41 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
 
+// Pages with more elements than this, counted in the cleaned page, without
+// its `<noscript>`s and `<title>`s, are not searched a second time for the
+// region of their own heading (`mayTakeHeadingRegion`), and keep
+// Readability's pick: the second search's copy, marked with its elements'
+// places, costs memory with each element, and a Content worker that runs out
+// of its heap fails the read. Measured on pages of the rule's shape, the
+// smallest worker heap that reads one with the second search grows 5.0 to
+// 5.2 MB a thousand elements, on those measured: 951 to 1,025 MB at 200,000
+// elements, as one-letter `<b>`s or table rows of two-digit cells, filled to
+// 5 MB or not, and 1,452 to 1,536 MB at 300,000, against the 2,048 MB a
+// worker has. At this bound such a page takes 1,200 to 1,280 MB, under two
+// thirds of the heap. A table of 4.75 MiB of such cells, 470,000 elements,
+// took 2,145 MB with the second search and 1,714 MB without it. The pages
+// the rule is for hold far fewer: of the saved pages it reads again, the
+// largest holds 5,035.
+export const mostElementsForPlaces = 250_000
+
+/**
+ * Whether `root` holds more than `most` elements, counted without recursion
+ * and stopped at the first past it.
+ */
+const holdsMoreElementsThan = (root: Node, most: number): boolean => {
+  let count = 0
+  const pending: Array<Node> = [root]
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    for (const child of childrenOf(node)) {
+      if (!isElement(child)) continue
+      count++
+      if (count > most) return true
+      pending.push(child)
+    }
+  }
+  return false
+}
+
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
 const wholePage = (
   outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog" | "footer" | "outsideMain" | "frame"
@@ -166,18 +206,91 @@ const unreadable = (error: unknown) =>
 export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<>]/g, "\\$&")
 
 /**
- * The heading to put on top of the main content, or undefined when it shows
- * its own. When Readability took out a heading for repeating its title, that
- * heading goes back; otherwise the title goes on top of content without an
- * `<h1>`. `document` is the page before Readability changed it.
+ * The heading to put on top of the main content, and where it comes from,
+ * or undefined when it shows its own. When Readability took out a heading for
+ * repeating its title, that heading goes back (`takenOut`); otherwise a
+ * heading made from the page's title as Readability reads it, from its
+ * `<title>` or its metadata, goes on top of content without an `<h1>`
+ * (`title`). `document` is the
+ * page before Readability changed it.
  */
-const headingFor = (document: Document, main: MainContent): string | undefined => {
+const headingOf = (
+  document: Document,
+  main: MainContent
+): { readonly text: string; readonly from: "takenOut" | "title" } | undefined => {
   if (main.title === undefined) return undefined
   const removed = removedHeadingOf(document, main.title)
-  if (removed === undefined) return main.element.querySelector("h1") === null ? main.title : undefined
+  if (removed === undefined) {
+    return main.element.querySelector("h1") === null ? { text: main.title, from: "title" } : undefined
+  }
   const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
     .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
-  return shown ? undefined : removed
+  return shown ? undefined : { text: removed, from: "takenOut" }
+}
+
+/** The heading to put on top of the main content, as `headingOf` gives it, or undefined. */
+const headingFor = (document: Document, main: MainContent): string | undefined => headingOf(document, main)?.text
+
+/**
+ * The heading Readability took out of `main`, its pick, which Markdown and
+ * text put back above it (`headingOf`), known by where it came from, never
+ * by its text; undefined when it took none out, or the pick shows it.
+ */
+const takenOutHeadingOf = (document: Document, main: MainContent): string | undefined => {
+  const heading = headingOf(document, main)
+  return heading?.from === "takenOut" ? heading.text : undefined
+}
+
+/** `root`'s Markdown, under `top` as a heading; undefined when its HTML is too long to write out. */
+const markdownOf = (root: Element, top: string | undefined, scripting: boolean): string | undefined => {
+  const html = serializeWithin(root, { scripting }, maxFormatsLength)
+  return html === undefined
+    ? undefined
+    : withHeading(htmlToMarkdown(html).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
+}
+
+/** `root`'s text, under `top`. */
+const textFor = (root: Element, top: string | undefined): string => withHeading(textOf(root), top)
+
+/**
+ * Whether `main`, a pick of `page`, is too little of the page to be taken, so
+ * that Markdown and text give the whole page: shorter than
+ * `leastMainContentCharacters` and than `leastMainContentShare` of what the
+ * page shows, the page's text read only for a pick that short.
+ */
+const isTooLittle = (main: MainContent, page: Document): boolean => {
+  const length = shownTextLengthOf(main.element)
+  return length < leastMainContentCharacters &&
+    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
+}
+
+/** `text` with each run of white space made one space, and none at its ends. */
+const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim()
+
+/** `text`'s blocks, what blank lines part, each `collapsed`, the empty ones left out. */
+const blocksOf = (text: string): Array<string> => text.split(/\n{2,}/).map(collapsed).filter((block) => block !== "")
+
+/**
+ * `result`, Markdown or text, with each block of `given` that is no block of
+ * it added at its end, in `given`'s order, where `given` is the same Format
+ * as it was given before the region of the page's own heading, made by the
+ * same functions: the step that holds that the region is given together with
+ * what was given before, whatever placed its parts. A block is what blank
+ * lines part, its runs of white space made one space, and is in `result` only
+ * as a block of it, as often as `given` has it.
+ */
+const withBlocksOf = (result: string, given: string): string => {
+  const left = new Map<string, number>()
+  for (const block of blocksOf(result)) left.set(block, (left.get(block) ?? 0) + 1)
+  const missing: Array<string> = []
+  for (const block of given.split(/\n{2,}/)) {
+    const wanted = collapsed(block)
+    if (wanted === "") continue
+    const count = left.get(wanted) ?? 0
+    if (count > 0) left.set(wanted, count - 1)
+    else missing.push(block.trim())
+  }
+  return missing.length === 0 ? result : [result, ...missing].join("\n\n")
 }
 
 /** `body` under `top`, a blank line apart, leaving out whichever is empty. */
@@ -253,41 +366,83 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
 
 /**
  * What Markdown and text of `page` cover, given Readability's pick in it,
- * `main`: the pick, or the whole page when there is none, when the pick is
- * mostly a dialog's text or the page's footer's, when it is mostly outside
- * the main region the page marks or the page's frame, its header, menus,
- * side panels and footer, or when it holds too little of the page's,
- * as `leastMainContentCharacters` says. The whole page's text is read only
- * for a pick short enough to be too little.
+ * `main`, whose parts' places in `page` `places` gives (`markPlaces`): the
+ * pick, or the whole page when there is none, when the pick is mostly a
+ * dialog's text or the page's footer's, when it is mostly outside the main
+ * region the page marks or the page's frame, its header, menus, side panels
+ * and footer; the region of the page's own heading, when the pick holds none
+ * of it and is a part of that region (`headingRegionOf`), copied by
+ * `copyPart` with its URLs made absolute against `base`, which holds that
+ * heading, so that none is put above it (`holdsHeading`); or else the whole
+ * page when the pick holds too little of the page's, as
+ * `leastMainContentCharacters` says. The whole page's text is read only for
+ * a pick short enough to be too little.
  */
-const coverOf = (main: MainContent | undefined, page: Document) => {
+const coverOf = (
+  main: MainContent | undefined,
+  page: Document,
+  places: Places,
+  base: URL,
+  copyPart: (element: Element) => Node = (element) => element.cloneNode(true)
+) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const length = shownTextLengthOf(main.element)
-  if (
-    length < leastMainContentCharacters &&
-    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
-  ) {
-    return wholePage("tooLittle")
+  const tooLittle = isTooLittle(main, page)
+  // A pick too little to be taken gives the whole page, as it did before, and no region of the heading.
+  const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
+  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut)
+  if (places.length > 0) unmarkPlaces(main.element)
+  // The region holds the page's own heading where the page shows it, so no heading is put above it.
+  if (region !== undefined) {
+    return {
+      main: { ...main, element: region },
+      outcome: { _tag: "Outcome", outcome: "found" } as const,
+      holdsHeading: true,
+      // What was given before, Readability's pick under the heading Readability took out of it, but for a heading
+      // made from the page's title as Readability reads it, put above a pick with no `<h1>` where it took none
+      // out, whose place the region's own heading takes.
+      before: { element: main.element, heading: takenOut }
+    } as const
   }
-  return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
+  return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
 }
 
 /**
- * The main content of a cleaned page, `page`, found in `copy`, or undefined
- * when there is none to take, with how it went, as `coverOf` says.
- * `renderPage` searches no page larger than `largestPageForMainContent`
- * characters, or with an element deeper than `deepestPageForMainContent`.
+ * The main content of a cleaned page, `page`, or undefined when there is
+ * none to take, with how it went, as `coverOf` says, found in the copy
+ * `takeCopy` gives, which it gives once. A pick that the region of the
+ * page's own heading may replace (`mayTakeHeadingRegion`), which only the
+ * places of its parts in `page` can say, is searched for again, in a copy
+ * of `page` that `copyAgain` makes, as the first was, marked with them
+ * (`markPlaces`), and the region's copy is made by it too, so that it
+ * holds the page's `<noscript>`s, whose images it recovers: marked on every
+ * element, they took a large page's read a seventh more memory, so only the
+ * few pages that may need them pay it, and none with more elements than
+ * `mostElements`. `copyAgain` is undefined where no
+ * script ran: such a page's `<noscript>`s are unwrapped in it, and its tree
+ * is no longer its copy's. `renderPage` searches no page larger than
+ * `largestPageForMainContent` characters, or with an element deeper than
+ * `deepestPageForMainContent`.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
-  copy: Document,
+  takeCopy: () => Document | undefined,
   page: Document,
   base: URL,
-  scriptsRan: boolean
+  scriptsRan: boolean,
+  copyAgain: ((node: Node) => Node) | undefined,
+  mostElements: number
 ) {
   return yield* Effect.try({
-    try: () => coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page),
+    try: () => {
+      const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined, mostElements)
+      if (searched !== undefined) return searched
+      // Left to this search only where `copyAgain` is given.
+      const copy = copyAgain?.(page)
+      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base)
+      const places = markPlaces(copy, page)
+      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, copyAgain)
+    },
     catch: unreadable
   })
     .pipe(
@@ -296,6 +451,44 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       )
     )
 })
+
+/**
+ * What `coverOf` gives for Readability's pick in `copy`, read without the
+ * places of its parts; undefined, when places can be had (`withPlaces`),
+ * for a pick that the region of the page's own heading may replace
+ * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
+ * page to be taken (`isTooLittle`), which gives the whole page, on a page of
+ * no more than `mostElements` elements. A function of its own, so that nothing
+ * holds the pick, or the copy it was taken from, once it is done.
+ */
+const searchedWithoutPlaces = (
+  copy: Document | undefined,
+  page: Document,
+  base: URL,
+  scriptsRan: boolean,
+  withPlaces: boolean,
+  mostElements: number
+) => {
+  const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
+  return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+      mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+    ? undefined
+    : coverOf(main, page, [], base)
+}
+
+/**
+ * `value`, held until taken: the first call gives it and lets go of it, so
+ * that what its taker changes is held by no one once the taker is done; each
+ * later call gives undefined.
+ */
+const heldUntilTaken = <A>(value: A): () => A | undefined => {
+  let held: A | undefined = value
+  return () => {
+    const taken = held
+    held = undefined
+    return taken
+  }
+}
 
 /** The page's URL, which must be an absolute http or https URL. */
 const pageUrlOf = (source: Source): Effect.Effect<URL, UnreadableContent> => {
@@ -346,11 +539,15 @@ const allowance = () => {
  * the rest are made. The HTML that Markdown is made from, and the URLs the
  * page has made absolute, are bounded at `maxFormatsLength` themselves, so
  * that no step holds a page grown far past it.
+ *
+ * A page of more than `mostElements` elements, `mostElementsForPlaces`
+ * unless given, is not searched a second time (`findMainContent`).
  */
 export const renderPage = Effect.fn("Content.renderPage")(function*(
   source: Source,
   options: RenderOptions,
-  parsed?: Document
+  parsed?: Document,
+  mostElements: number = mostElementsForPlaces
 ) {
   const wanted = new Set(options.formats)
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
@@ -385,16 +582,22 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // copy is taken, and a page too deep to search is not copied: the copy took
   // about a quarter of such a page's render, and as much memory as its parse.
   // A page too large to search but within the depth is still walked whole and
-  // copied: its size is that of the HTML written after the copy, below.
+  // copied: its size is that of the HTML written after the copy, below. The
+  // copy is held only until its search takes it (`heldUntilTaken`), so that
+  // nothing holds what that search changed once a second copy is searched.
   const wantsMainContent = (wantsMarkdown || wantsText) && !options.fullPage
   const tooDeep = wantsMainContent && deeperThan(document, deepestPageForMainContent)
-  const copy = wantsMainContent && !tooDeep
+  const takeCopy = wantsMainContent && !tooDeep
     ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
-      Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" }))
+      Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" })),
+      Effect.map(heldUntilTaken)
     )
     : undefined
+  // Where scripts ran, what the page loses here and below is kept, so that
+  // a second copy can be made as the first was (`copyWith`).
+  const lost: Array<TakenOut> = []
   yield* Effect.try({
-    try: () => scriptsRan ? removeNoscript(document) : unwrapNoscript(document),
+    try: () => scriptsRan ? lost.push(...removeNoscript(document)) : unwrapNoscript(document),
     catch: unreadable
   })
   // Written whole only for `html`; otherwise only its length is needed, and
@@ -428,34 +631,53 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered.metadata = metadata
   }
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
-  yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
+  yield* Effect.try({ try: () => lost.push(...removeTitles(document)), catch: unreadable })
 
   const found = !wantsMainContent
     ? wholePage("fullPage")
     : cleaned === undefined || cleaned.length > largestPageForMainContent
     ? wholePage("tooLarge")
-    : copy === undefined
+    : takeCopy === undefined
     ? wholePage("tooDeep")
-    : yield* findMainContent(copy, document, base, scriptsRan)
+    : yield* findMainContent(
+      takeCopy,
+      document,
+      base,
+      scriptsRan,
+      scriptsRan ? (node) => copyWith(node, lost) : undefined,
+      mostElements
+    )
   const { main } = found
   const element = main?.element ?? bodyOf(document)
-  const heading = main === undefined ? undefined : headingFor(document, main)
+  const heading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
+  // What was given before the region of the page's heading, where the region is given with it.
+  const before = "before" in found ? found.before : undefined
   if (wantsMarkdown) {
-    const html = yield* Effect.try({
-      try: () => serializeWithin(element, { scripting: scriptsRan }, maxFormatsLength),
+    const made = yield* Effect.try({
+      try: () => markdownOf(element, heading, scriptsRan),
       catch: madeTooLong("markdown")
     })
-    if (html === undefined) return yield* tooLong("markdown")
-    const markdown = yield* Effect.try({ try: () => htmlToMarkdown(html).trim(), catch: madeTooLong("markdown") })
-    const withTitle = yield* Effect.try({
-      try: () => withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`),
+    if (made === undefined) return yield* tooLong("markdown")
+    // What was given before, made by the same function, only to hold that each of its blocks is in what is given.
+    // Markdown too long to be written out before failed as too long: it gave none.
+    const markdown = before === undefined ? made : yield* Effect.try({
+      try: () => {
+        const given = markdownOf(before.element, before.heading, scriptsRan)
+        return given === undefined ? made : withBlocksOf(made, given)
+      },
       catch: madeTooLong("markdown")
     })
-    yield* budget.take("markdown", jsonLength(withTitle))
-    rendered.markdown = withTitle
+    yield* budget.take("markdown", jsonLength(markdown))
+    rendered.markdown = markdown
   }
   if (wantsText) {
-    const text = yield* Effect.try({ try: () => withHeading(textOf(element), heading), catch: madeTooLong("text") })
+    const text = yield* Effect.try({
+      try: () => {
+        const made = textFor(element, heading)
+        return before === undefined ? made : withBlocksOf(made, textFor(before.element, before.heading))
+      },
+      catch: madeTooLong("text")
+    })
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }

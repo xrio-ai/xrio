@@ -120,22 +120,49 @@ export const clean = (
   return absolutizeUrls(document, base, maxGrowth - baseGrowth)
 }
 
+/** An element taken out of a page, with where it stood, so that a copy of the page can be made with it (`copyWith`). */
+export interface TakenOut {
+  readonly element: Element
+  readonly parent: ParentNode
+  readonly next: ChildNode | null
+}
+
+/** Takes `elements` out of their page, in order, each with where it stood as it was taken. */
+const takeOut = (elements: Iterable<Element>): ReadonlyArray<TakenOut> =>
+  Array.from(elements).flatMap((element) => {
+    const { parentNode: parent, nextSibling: next } = element
+    if (parent === null) return []
+    element.remove()
+    return [{ element, parent, next }]
+  })
+
 /**
- * Removes the page's own `<title>`s, as `titlesOf` finds them, which a
- * browser never shows in the page, even one an early end of the `<head>`
- * leaves in the body.
+ * A copy of `node`, a page or a part of it, as it was before the page lost
+ * `taken`, taken out of it in that order (`takeOut`) with nothing else
+ * changed since where they stood: each is put back there, the last first,
+ * so that one taken out beside another goes back beside it, and taken out
+ * again once the copy is made.
  */
-export const removeTitles = (document: Document): void => {
-  for (const title of titlesOf(document)) title.remove()
+export const copyWith = (node: Node, taken: ReadonlyArray<TakenOut>): Node => {
+  for (const { element, parent, next } of taken.toReversed()) parent.insertBefore(element, next)
+  const copy = node.cloneNode(true)
+  for (const { element } of taken) element.remove()
+  return copy
 }
 
 /**
- * Removes the fallback for browsers without JavaScript, which a browser that
- * runs scripts never shows.
+ * Removes the page's own `<title>`s, as `titlesOf` finds them, which a
+ * browser never shows in the page, even one an early end of the `<head>`
+ * leaves in the body, and says where each stood.
  */
-export const removeNoscript = (document: Document): void => {
-  for (const element of document.querySelectorAll("noscript")) element.remove()
-}
+export const removeTitles = (document: Document): ReadonlyArray<TakenOut> => takeOut(titlesOf(document))
+
+/**
+ * Removes the fallback for browsers without JavaScript, which a browser that
+ * runs scripts never shows, and says where each stood.
+ */
+export const removeNoscript = (document: Document): ReadonlyArray<TakenOut> =>
+  takeOut(document.querySelectorAll("noscript"))
 
 /**
  * Puts what each `<noscript>` holds in its place, as a browser that runs no

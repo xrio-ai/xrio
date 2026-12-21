@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { mainContentOf } from "../src/MainContent.ts"
+import { renderPage } from "../src/Reading.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -1893,15 +1894,611 @@ describe("Content.render, a main content that is not what the page shows", () =>
     }))
 })
 
+/** How often `text` is in `within`. */
+const occurrences = (within: string, text: string) => within.split(text).length - 1
+
+// The event's page laid out otherwise: each gives the header beside the block, and the block, but not the menu.
+const eventLayouts = (html: string, layout: string) =>
+  Effect.gen(function*() {
+    const rendered = yield* render(html, ["markdown", "text"])
+    for (const format of ["markdown", "text"] as const) {
+      for (const expected of ["12 Pier Street, Fernvale", "Seat Map", "is sold at the box office"]) {
+        assert.include(rendered[format], expected, `${layout} ${format}`)
+      }
+      assert.notInclude(rendered[format], "Concerts", `${layout} ${format}`)
+      // The region holds the page's heading, so the title is put above nothing.
+      assert.notInclude(rendered[format], "Fernvale Tickets", `${layout} ${format}`)
+    }
+  })
+
+describe("Content.render, the region of the page's own heading", () => {
+  it.effect("gives the region around the page's heading where a short pick stands beside its header", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (
+          const expected of ["Sat, Mar 14, 8:00 PM", "12 Pier Street, Fernvale", "Encore with the trio", "Seat Map"]
+        ) {
+          assert.include(value, expected, format)
+        }
+        // Without what a reader does not see, the menu beside the region, or the heading twice.
+        for (const unexpected of ["Promo code inside", "Concerts"]) assert.notInclude(value, unexpected, format)
+        assert.strictEqual(occurrences(value, "Harbor Lights Quartet"), 1, format)
+      }
+      assert.isTrue(rendered.value.markdown?.startsWith("# Harbor Lights Quartet\n"), rendered.value.markdown)
+    }))
+
+  it.effect("gives the region around the page's heading where they share no element but the page's body", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<div id="app">`, "").replace(
+        "</div>\n</div></body>",
+        "</div></body>"
+      ),
+      "without a wrapper"
+    ))
+
+  it.effect("keeps a side panel of notes in the region around the page's heading, though Readability leaves it out", () =>
+    Effect.gen(function*() {
+      // The event's page, its pick not too little of the page, with a note beside the block in an `<aside>`, which is
+      // the page's frame and no box of links: Readability leaves it out of its pick, and the region keeps it.
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "</div></div>\n</div></body>",
+        "</div><aside class=\"note\"><p>Bring a printed ticket, since phones are not scanned at the door.</p></aside></div>\n</div></body>"
+      )
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["Sat, Mar 14, 8:00 PM", "Seat Map", "Bring a printed ticket"]) {
+          assert.include(value, expected, format)
+        }
+      }
+    }))
+
+  it.effect("reads the page's heading by the words a reader sees of it", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        "<h1>Harbor Lights Quartet<span hidden> tickets and reminders</span></h1>"
+      ),
+      "with hidden words in the heading"
+    ))
+
+  it.effect("reads the page's heading with a line break in it as the words it shows", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        "<h1>Harbor<br>Lights Quartet</h1>"
+      ),
+      "with a line break in the heading"
+    ))
+
+  it.effect("reads the page's heading against its title in any script", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+        "<title>Квартет Северное Сияние | Билеты Фернвейла</title>"
+      ).replace("<h1>Harbor Lights Quartet</h1>", "<h1>Квартет Северное Сияние</h1>"),
+      "with a Cyrillic title"
+    ))
+
+  it.effect("gives no title of the page's in the region of its body", () =>
+    Effect.gen(function*() {
+      const page = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<div id="app">`, "")
+        .replace("</div>\n</div></body>", "</div></body>")
+      // The page's title written at the start of its body, where an early end of its head leaves it.
+      const html = page.replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title></head><body>",
+        "</head><body><title>Harbor Lights Quartet | Fernvale Tickets</title>"
+      )
+      yield* eventLayouts(html, "with its title in the body")
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.notInclude(rendered[format], "Fernvale Tickets", format)
+      }
+    }))
+
+  it.effect("gives an image a page loads lazily its real address in the region, made absolute", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><img class="lazyload" src="/images/blank.gif" data-src="/maps/hall.png" alt="The hall seats">`
+      )
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "12 Pier Street, Fernvale")
+      assert.include(rendered.markdown, "![The hall seats](https://example.com/maps/hall.png)")
+    }))
+
+  it.effect("gives the image a <noscript> holds in place of its placeholder, in the region", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><img src="/images/blank.gif" alt=""><noscript><img src="/maps/hall.png" alt="The hall's seats"></noscript>`
+      )
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "12 Pier Street, Fernvale")
+      assert.include(rendered.markdown, "![The hall's seats](https://example.com/maps/hall.png)")
+      assert.notInclude(rendered.markdown, "blank.gif")
+    }))
+
+  it.effect("keeps a pick under the heading that says most of the title, not a masthead that names the site", () =>
+    Effect.gen(function*() {
+      const rendered = yield* render(Pages.articleUnderMasthead, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.include(rendered[format], "The club plans a second rally", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
+      }
+    }))
+
+  it.effect("keeps a pick in the main region beside a banner with the page's heading, which is the page's frame", () =>
+    Effect.gen(function*() {
+      const layouts = {
+        "as it is": Pages.timetableUnderBanner,
+        // The banner wrapped in a section, or a plain `<div>`, beside the main region.
+        "in a section": Pages.timetableUnderBanner.replace("<header>", "<section><header>").replace(
+          "</header>",
+          "</header></section>"
+        ),
+        "in a div": Pages.timetableUnderBanner.replace("<header>", "<div><header>").replace(
+          "</header>",
+          "</header></div>"
+        )
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a pick in the main region beside an introduction under the page's heading, of paragraphs", () =>
+    Effect.gen(function*() {
+      // The banner a plain `<div>`, which is no frame: whatever of it is given, the departures, the pick, stay.
+      const hero = Pages.timetableUnderBanner.replace("<header>", `<div class="hero">`).replace("</header>", "</div>")
+      const layouts = {
+        "in a hero": hero,
+        "in two linked cards": hero.replace("</h1>", `</h1><a class="card" href="/plan">`).replace(
+          "<p>Tickets are sold",
+          `</a><a class="card" href="/tickets"><p>Tickets are sold`
+        ).replace(`</div>\n<main>`, `</a></div>\n<main>`)
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps a dialog the pick holds open in the region around the page's heading", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "</p></section>",
+        "</p><dialog open><p>Tickets at the east entrance require a printed pass.</p></dialog></section>"
+      )
+      yield* eventLayouts(html, "with an open dialog in the block")
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Tickets at the east entrance require a printed pass.", format)
+      }
+    }))
+
+  it.effect("keeps a pick that holds a heading that repeats the title, beside a masthead that says more of it", () =>
+    Effect.gen(function*() {
+      // A site's name longer than the article's heading.
+      const html = Pages.articleUnderMasthead.replace(
+        "<title>Morning Coffee Rally | Fernvale News</title>",
+        "<title>Coffee Rally | The Fernvale County News</title>"
+      ).replace("<h1>Fernvale News</h1>", "<h1>The Fernvale County News</h1>").replace(
+        "<h1>Morning Coffee Rally</h1>",
+        "<h1>Coffee Rally</h1>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
+      }
+    }))
+
+  it.effect("keeps a pick whose own heading is no <h1>, beside a masthead that names the site", () =>
+    Effect.gen(function*() {
+      // The article's heading an `<h2>`, and the paper's name, in its masthead's `<h1>`, the longer.
+      const html = Pages.articleUnderMasthead.replace(
+        "<title>Morning Coffee Rally | Fernvale News</title>",
+        "<title>Coffee Rally | The Fernvale County News</title>"
+      ).replace("<h1>Fernvale News</h1>", "<h1>The Fernvale County News</h1>").replace(
+        "<h1>Morning Coffee Rally</h1>",
+        "<h2>Coffee Rally</h2>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
+      }
+    }))
+
+  it.effect("reads no heading that says only the site's name in the title as the page's own", () =>
+    Effect.gen(function*() {
+      const layouts = {
+        // The site's name in the banner and over the results, each an `<h1>`.
+        "named twice": Pages.homeBesideResults.replace(
+          `<header><nav>`,
+          "<header><h1>Homes</h1><nav>"
+        ).replace("<h2>Homes in Fernvale</h2>", "<h1>Homes</h1>"),
+        // A heading over the results that the title ends with, the site's name.
+        "over the results": Pages.homeBesideResults.replace(
+          "<title>48 Quarry Road, Fernvale | Homes</title>",
+          "<title>48 Quarry Road, Fernvale | Fernvale Homes</title>"
+        ).replace(`<div class="disclaimers">`, `<h1>Fernvale Homes</h1><div class="disclaimers">`)
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          // The home's details, and the pick beside them, the notes below the results.
+          for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Listing information is provided"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the view around the page's heading where an article's own header holds it", () =>
+    Effect.gen(function*() {
+      const html = Pages.homeBesideResults.replace(
+        `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
+        `<article class="detail">\n<header><h1>48 Quarry Road, Fernvale</h1></header>`
+      ).replace("</div></div>\n<footer>", "</article></div>\n<footer>")
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Listing information is provided"]) {
+          assert.include(value, expected, format)
+        }
+      }
+    }))
+
+  it.effect("reads the page's heading as one word where inline elements part it", () =>
+    Effect.gen(function*() {
+      const page = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      yield* eventLayouts(
+        page.replace(
+          "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+          "<title>HarborFest Quartet | Fernvale Tickets</title>"
+        ).replace("<h1>Harbor Lights Quartet</h1>", "<h1><strong>Harbor</strong>Fest Quartet</h1>"),
+        "with a word in two elements"
+      )
+      yield* eventLayouts(
+        page.replace("<h1>Harbor Lights Quartet</h1>", "<h1>Har<wbr>bor Lights Quartet</h1>"),
+        "with a place to break a word"
+      )
+    }))
+
+  it.effect("reads the page's heading shown twice, once for each width of screen, as one", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<header><h1>Harbor Lights Quartet</h1>",
+        `<header><h1 class="narrow">Harbor Lights Quartet</h1><h1 class="wide">Harbor Lights Quartet</h1>`
+      ),
+      "with the heading twice"
+    ))
+
+  it.effect("keeps the pick where two headings say as much of the title, each otherwise", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<header><h1>Harbor Lights Quartet</h1>",
+        "<header><h1>Harbor Lights Quartet</h1><h1>Quartet Harbor Lights</h1>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "is sold at the box office", format)
+        assert.notInclude(rendered[format], "12 Pier Street, Fernvale", format)
+      }
+    }))
+
+  it.effect("reads a curly apostrophe in the page's heading as a straight one in its title", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+        "<title>D'Angelo Live | Fernvale Tickets</title>"
+      ).replace("<h1>Harbor Lights Quartet</h1>", "<h1>D’Angelo Live</h1>"),
+      "with a curly apostrophe"
+    ))
+
+  it.effect("keeps a short pick that shows more than half of the region around the page's heading", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(`${Pages.seatMapNote} `.repeat(3))
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "Seat Map")
+      assert.notInclude(rendered.markdown, "12 Pier Street, Fernvale")
+    }))
+
+  it.effect("gives the view around the page's heading where the pick is in the main region and the heading outside it", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(render(Pages.homeBesideResults, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Greenhouse: on the south wall"]) {
+          assert.include(value, expected, format)
+        }
+        // The pick, the results and the notes below them, stays, before the details, as in the page.
+        for (const pick of ["13 Quarry Road", "Listing information is provided"]) {
+          assert.include(value, pick, format)
+          assert.isBelow(value.indexOf(pick), value.indexOf("48 Quarry Road, Fernvale"), format)
+        }
+      }
+    }))
+
+  it.effect("keeps the pick where no script ran, whose page is not its copy's tree", () =>
+    Effect.gen(function*() {
+      const event = yield* render(Pages.eventBesideItsHeader(Pages.seatMapNote), ["markdown"], { mode: "http" })
+      assert.notInclude(event.markdown, "12 Pier Street, Fernvale")
+      const home = yield* render(Pages.homeBesideResults, ["markdown"], { mode: "http" })
+      assert.include(home.markdown, "Listing information is provided")
+    }))
+
+  it.effect("gives the whole page, as before, wherever the pick is too little of the page, whatever the region", () =>
+    Effect.gen(function*() {
+      // Pages whose pick is too little of the page to be taken, so that the whole page was given: what is given is
+      // what was given before, the same code with the rule switched off, exactly, however large the region of the
+      // page's heading would be.
+      const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
+      // The ferry's notes as a list in a plain `<div>`, with a list of routes after the page's main region; and the
+      // home's page without its first note, with a list of sales nearby after the home's details. Their regions
+      // show less than half of the page, though with the pick given beside them they would show more.
+      const notes = [...Pages.timetableUnderBanner.matchAll(/<p>((?:Plan|Arrive|Tickets|Dogs|In fog)[^<]*)<\/p>/g)]
+        .map((match) => `<li>${match[1] ?? ""}</li>`).join("")
+      const ferry = Pages.timetableUnderBanner.replace(
+        /<header>[\s\S]*?<\/header>/,
+        `<div class="hero"><h1>Fernvale Ferry Timetable</h1><ul>${notes}</ul></div>`
+      ).replace(
+        "</main>",
+        `</main><ul class="routes">${
+          Array.from({ length: 25 }, (_, index) => `<li>Local route and connecting bus service number ${index}.</li>`)
+            .join("")
+        }</ul>`
+      )
+      const home = Pages.homeBesideResults.replace(
+        /<div class="disclaimers"><p>[^<]*<\/p>/,
+        `<div class="disclaimers">`
+      )
+        .replace(
+          "</div></div>\n<footer>",
+          `</div></div><ul class="sales">${
+            Array.from({ length: 80 }, (_, index) => `<li>${index + 1} Mill Lane, sold for $${200 + index},000</li>`)
+              .join("")
+          }</ul>\n<footer>`
+        )
+      // The event's page with its seat map's text again in an open modal dialog in its block, and 23 shows listed
+      // after its region: the region shows less than half of the page, its modal's text left out on both sides.
+      const modal = eventWithModal(23)
+      // The same with a menu beside the heading, which the region's copy leaves out: the region is measured as it
+      // is given, its modal's text left out, not as its part of the page shows.
+      const withMenu = eventWithModal(
+        20,
+        `<nav>${
+          [
+            "Buy tickets by phone with the box office",
+            "Browse season ticket packages and memberships",
+            "Find information about concert tickets and discounts"
+          ].map((label, index) => `<a href="/menu/${index}">${label}</a>`).join(" ")
+        }</nav>`
+      )
+      const withLink = eventWithModal(
+        17,
+        `<nav><ul><li><a href="/venue">Visit our venue: travel and parking guide 1</a></li></ul></nav>`
+      )
+      // The seat map's text again in a `<noscript>`, and in a dialog opened as a modal, which a browser writes out
+      // with `open` alone, beside three items of event information after the heading.
+      const withNoscript = eventWithModal(23, "", `<noscript>${Pages.seatMapNote}</noscript>`)
+      const withNativeModal = eventWithModal(
+        20,
+        `<ul>${
+          [1, 2, 3].map((entrance) => `<li>Event information, entrance ${entrance}</li>`).join("")
+        }</ul><nav><ul><li><a href="/venue">Visit our venue: travel and parking guide 1</a></li></ul></nav>`,
+        `<dialog open><p>${Pages.seatMapNote}</p></dialog>`
+      )
+      const pages: Array<readonly [string, string]> = [
+        ["ferry with routes", ferry],
+        ["home with sales", home],
+        ["event with a modal", modal],
+        ["event with a modal and a menu", withMenu],
+        ["event with a modal and a link", withLink],
+        ["event with a noscript", withNoscript],
+        ["event with a native modal", withNativeModal],
+        // With the seat map in an `<aside>`, which Readability leaves out of its pick, the notice alone.
+        [
+          "event with the seat map in an aside",
+          Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<section class="seats">`, `<aside class="seats">`)
+            .replace("</section>", "</aside>")
+        ],
+        ["event with 40 notes", eventWithNotes(40)],
+        ["event with 160 notes", eventWithNotes(160)]
+      ]
+      for (const [name, html] of pages) {
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, name)
+        const result = yield* renderPage({ html, url: pageUrl }, options)
+        assert.deepStrictEqual(result, pick, name)
+      }
+    }))
+
+  it.effect("gives every block of Readability's pick, in every markup the pages around the heading were written in", () =>
+    Effect.gen(function*() {
+      // The ferry's banner wrapped three ways, its travel notes written three ways; the event's block with a
+      // dialog by element or by role, beside the seat map's text or around it; the home's details three ways.
+      const notes = [
+        ...Pages.timetableUnderBanner.matchAll(/<p>((?:Plan|Arrive|Tickets|Dogs|In fog)[^<]*)<\/p>/g)
+      ].map((match) => match[1] ?? "")
+      const banners = {
+        header: (body: string) => `<header><h1>Fernvale Ferry Timetable</h1>${body}</header>`,
+        div: (body: string) => `<div class="hero"><h1>Fernvale Ferry Timetable</h1>${body}</div>`,
+        section: (body: string) => `<section><h1>Fernvale Ferry Timetable</h1>${body}</section>`
+      }
+      const noteLayouts = {
+        paragraphs: notes.map((note) => `<p>${note}</p>`).join("\n"),
+        list: `<ul>${notes.map((note) => `<li>${note}</li>`).join("")}</ul>`,
+        divs: notes.map((note) => `<div>${note}</div>`).join("\n")
+      }
+      const pages: Record<string, string> = {}
+      for (const [banner, wrap] of Object.entries(banners)) {
+        for (const [layout, body] of Object.entries(noteLayouts)) {
+          pages[`ferry, ${banner}, ${layout}`] = Pages.timetableUnderBanner.replace(
+            /<header>[\s\S]*?<\/header>/,
+            wrap(body)
+          )
+        }
+      }
+      const event = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      const pass = "<p>Tickets at the east entrance require a printed pass.</p>"
+      const seats = `<p>${Pages.seatMapNote}</p>`
+      pages["event, dialog element beside"] = event.replace(seats, `${seats}<dialog open>${pass}</dialog>`)
+      pages["event, dialog role beside"] = event.replace(seats, `${seats}<div role="dialog">${pass}</div>`)
+      pages["event, dialog role around"] = event.replace(seats, `<div role="dialog">${seats}${pass}</div>`)
+      pages["event, alert dialog role beside"] = event.replace(seats, `${seats}<div role="alertdialog">${pass}</div>`)
+      // Text directly in a container, which Readability moves into an element of its own.
+      const passText = "Tickets at the east entrance require a printed pass."
+      pages["event, text in a dialog role"] = event.replace(
+        seats,
+        `${seats}<div role="dialog" aria-label="Entrance instructions">${passText}</div>`
+      )
+      pages["event, text in a div"] = event.replace(seats, `${seats}<div>${passText}</div>`)
+      // A block of the pick that is also a part of another block, in the header.
+      pages["event, a block inside another"] = event.replace(
+        seats,
+        `${seats}<div role="dialog">Use the east entrance after 8 PM.<button>Close</button></div>`
+      ).replace("No re-entry", "Superseded instruction: Use the east entrance after 8 PM.")
+      // The heading over the results that Readability takes out is the page's title, word for word.
+      pages["home, a heading that is the title"] = Pages.homeBesideResults.replace(
+        "<h2>Homes in Fernvale</h2>",
+        "<h2>48 Quarry Road, Fernvale | Homes</h2>"
+      )
+      pages["home, as it is"] = Pages.homeBesideResults
+      pages["home, its own header"] = Pages.homeBesideResults.replace(
+        `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
+        `<article class="detail">\n<header><h1>48 Quarry Road, Fernvale</h1></header>`
+      ).replace("</div></div>\n<footer>", "</article></div>\n<footer>")
+      pages["home, a dialog"] = Pages.homeBesideResults.replace(
+        `<div class="detail">`,
+        `<div class="detail" role="dialog">`
+      )
+      const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
+      for (const [name, html] of Object.entries(pages)) {
+        // With no second search, what is given is what was given before the heading's region, by the same code.
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        const result = yield* renderPage({ html, url: pageUrl }, options)
+        if (pick.mainContent?._tag === "Outcome" && pick.mainContent.outcome === "found") {
+          assertHoldsBlocks(result.rendered.text, pick.rendered.text, `${name}, text`)
+          assertHoldsBlocks(result.rendered.markdown, pick.rendered.markdown, `${name}, markdown`)
+        } else {
+          // A pick not taken, as one mostly a dialog's text, gives the whole page, as before.
+          assert.deepStrictEqual(result.rendered, pick.rendered, name)
+        }
+      }
+    }))
+
+  it.effect.prop(
+    "keeps every block of the pick of an article under a masthead that names the site, whichever part of the title the name is",
+    [
+      Schema.NonEmptyArray(Schema.Literals(Pages.headlineWords)).check(Schema.isMaxLength(4)),
+      Schema.NonEmptyArray(Schema.Literals(Pages.siteNameWords)).check(Schema.isMaxLength(4)),
+      Schema.Literals(["|", "-", "–", "—", "·", "»", "/", ":"]),
+      Schema.Boolean,
+      Schema.Literals(["h1", "h2", "h3", "none"]),
+      Schema.Literals([1, 2])
+    ],
+    ([headline, site, separator, siteFirst, headingTag, mastheads]) =>
+      Effect.gen(function*() {
+        const page = {
+          headline: headline.join(" "),
+          site: site.join(" "),
+          separator,
+          siteFirst,
+          headingTag,
+          mastheads
+        }
+        const html = Pages.articleUnderSiteName(page)
+        // With no second search, what is given is what was given before the heading's region, by the same code.
+        const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        const rendered = yield* renderPage({ html, url: pageUrl }, options)
+        if (pick.mainContent?._tag === "Outcome" && pick.mainContent.outcome === "found") {
+          assertHoldsBlocks(rendered.rendered.text, pick.rendered.text, JSON.stringify(page))
+          assertHoldsBlocks(rendered.rendered.markdown, pick.rendered.markdown, JSON.stringify(page))
+        }
+        assert.include(rendered.rendered.markdown, "Forty cyclists met at the harbor", JSON.stringify(page))
+      }),
+    { arbitrary: { runs: 60 } }
+  )
+})
+
+/**
+ * The event's page with its seat map's text again in `modal`, by default an open modal dialog, in its block,
+ * `menu` after its heading, and `shows` listed after the region around its heading.
+ */
+const eventWithModal = (
+  shows: number,
+  menu = "",
+  modal = `<dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
+) =>
+  Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+    `<p>${Pages.seatMapNote}</p>`,
+    `<p>${Pages.seatMapNote}</p>${modal}`
+  ).replace("</h1>", `</h1>${menu}`).replace(
+    "</div></body>",
+    `</div><ul class="shows">${
+      Array.from({ length: shows }, (_, index) => `<li>Apr ${index + 1}, Tidewater Trio, Harbor Hall</li>`).join("")
+    }</ul></body>`
+  )
+
+/** The event's page with `count` short notes in a list after the region around its heading. */
+const eventWithNotes = (count: number) =>
+  Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+    "</div></body>",
+    `</div><ul class="notes">${
+      Array.from({ length: count }, (_, index) => `<li>Note ${index}, kept</li>`).join("")
+    }</ul></body>`
+  )
+
+/** Text's blocks, the parts blank lines part, each with its runs of white space made one space. */
+const textBlocksOf = (text: string): Array<string> =>
+  text.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
+
+/**
+ * Asserts that every block of `given`, Markdown or text as it was given with the rule switched off, is a block of
+ * `result`, as often as `given` has it (`textBlocksOf`): what `renderPage` holds where it makes them.
+ */
+const assertHoldsBlocks = (result: string | undefined, given: string | undefined, message: string): void => {
+  const left = new Map<string, number>()
+  for (const block of textBlocksOf(result ?? "")) left.set(block, (left.get(block) ?? 0) + 1)
+  for (const block of textBlocksOf(given ?? "")) {
+    const count = left.get(block) ?? 0
+    assert.isAbove(count, 0, `${message}: ${block}`)
+    left.set(block, count - 1)
+  }
+}
+
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for
 // its main content calls.
-const documentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+const withDocumentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => vi.spyOn(parseHTML("<html></html>").Document.prototype, "cloneNode")),
-    (spy) => Effect.map(effect, () => spy.mock.calls.length),
+    (spy) => Effect.map(effect, (value) => ({ value, copies: spy.mock.calls.length })),
     (spy) => Effect.sync(() => spy.mockRestore())
   )
+const documentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(withDocumentCopies(effect), ({ copies }) => copies)
 
 describe("Content.render, the copy for the search for the main content", () => {
   it.effect("copies a page it searches, and not one too deep to search", () =>
@@ -1910,6 +2507,60 @@ describe("Content.render, the copy for the search for the main content", () => {
         assert.strictEqual(yield* documentCopies(render(articleInside(124), ["markdown", "text"], { mode })), 1, mode)
         assert.strictEqual(yield* documentCopies(render(articleInside(125), ["markdown", "text"], { mode })), 0, mode)
       }
+    }))
+
+  it.effect("copies a page again only where the region of its heading may replace the pick, in a browser Mode", () =>
+    Effect.gen(function*() {
+      // Searched again in a copy whose elements are marked with their places in the page.
+      for (const html of [Pages.eventBesideItsHeader(Pages.seatMapNote), Pages.homeBesideResults]) {
+        assert.strictEqual(yield* documentCopies(render(html, ["markdown"])), 2)
+        assert.strictEqual(yield* documentCopies(render(html, ["markdown"], { mode: "http" })), 1)
+      }
+      // A long pick under a heading inside the main region, and one whose region around a heading outside it
+      // shows less than twice the pick.
+      const longArticle = Pages.article.replace(
+        "</article>",
+        `${
+          "<p>Tides rise and fall twice a day, pulled by the moon and the sun, and the coast changes.</p>".repeat(10)
+        }</article>`
+      )
+      assert.strictEqual(yield* documentCopies(render(longArticle, ["markdown"])), 1)
+      const longPick = Pages.homeBesideResults.replace(
+        /<div class="disclaimers">.*?<\/div>/s,
+        (block) => block.repeat(3)
+      )
+      assert.strictEqual(yield* documentCopies(render(longPick, ["markdown"])), 1)
+    }))
+
+  it.effect("keeps the pick of a page with more elements than the second search may mark, and searches one with fewer again", () =>
+    Effect.gen(function*() {
+      // The event's page, its elements made up to about a bound of 3,000 with empty elements beside its region:
+      // the rule's two sides at a bound the test sets, as `ElementBound.ratio.test.ts` holds them at the real one.
+      const most = 3_000
+      const event = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      const own = parseHTML(event).document.querySelectorAll("*").length
+      const withElements = (elements: number) =>
+        event.replace("</body>", `<div class="filler">${"<i></i>".repeat(elements - own - 1)}</div></body>`)
+      const read = (html: string) =>
+        withDocumentCopies(
+          renderPage(
+            { html, url: pageUrl },
+            { formats: ["markdown"], fullPage: false, mode: "headless" },
+            undefined,
+            most
+          )
+        )
+      const region = yield* read(withElements(most - 100))
+      assert.strictEqual(region.copies, 2)
+      assert.deepStrictEqual(region.value.mainContent, { _tag: "Outcome", outcome: "found" })
+      assert.include(region.value.rendered.markdown, "Sat, Mar 14, 8:00 PM")
+      assert.include(region.value.rendered.markdown, "Seat Map")
+      // Past the bound, the page is searched once, and the region is not taken: the pick stays Readability's.
+      const pick = yield* read(withElements(most + 100))
+      assert.strictEqual(pick.copies, 1)
+      assert.deepStrictEqual(pick.value.mainContent, { _tag: "Outcome", outcome: "found" })
+      assert.include(pick.value.rendered.markdown, "Seat Map")
+      assert.notInclude(pick.value.rendered.markdown, "Sat, Mar 14, 8:00 PM")
     }))
 })
 
