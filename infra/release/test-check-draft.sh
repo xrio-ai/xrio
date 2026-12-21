@@ -299,7 +299,7 @@ macos_jobs_json() { # <conclusion>
 # wait for the signing's approval, which ended <approval>, or as the signing
 # did.
 windows_jobs_json() { # <signing> <check> [<approval>]
-  printf '{"total_count": 5, "jobs": [%s, {"name": "the Windows files, signed", "conclusion": "%s"}, {"name": "the Windows archive, verified on Windows", "conclusion": "%s"}, {"name": "the Windows signing'"'"'s approval, waited for a bounded time", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
+  printf '{"total_count": 5, "jobs": [%s, {"name": "the Windows files, signed", "conclusion": "%s"}, {"name": "the Windows archive, verified on Windows", "conclusion": "%s"}, {"name": "the approval of the Windows signing, waited for a bounded time", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
     "$draft_job" "$1" "$2" "${3:-$1}"
 }
 

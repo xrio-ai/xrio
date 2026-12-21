@@ -117,7 +117,7 @@ attest_job="an attestation of each archive"
 macos_job="the macOS app, signed"
 windows_job="the Windows files, signed"
 windows_verify_job="the Windows archive, verified on Windows"
-windows_approval_job="the Windows signing's approval, waited for a bounded time"
+windows_approval_job="the approval of the Windows signing, waited for a bounded time"
 # Who uploads a release run's files: the workflow's token.
 uploader="github-actions[bot]"
 

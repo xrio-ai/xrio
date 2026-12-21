@@ -148,11 +148,13 @@
 //    dotted numbers, and an optional -<n>. The second is the environment
 //    windows-signing's one tag rule, as GitHub matches it, written below as
 //    it was set on 2026-12-21. GitHub's syntax cannot say "digits and
-//    nothing more", so the rule takes some tags the workflow does not start
-//    on, which the test lists, and those are refused by the first wall
-//    alone; what the rule alone refuses is any tag that is not browser-
-//    followed by four dotted parts that each start with a digit, as a
-//    signing trial's tag or a branch's name. Every tag the workflow starts
+//    nothing more": it is a wildcard filter, whose * takes any characters
+//    but /, so it takes some tags the workflow does not start on, which the
+//    test lists, and those are refused by the first wall alone, which alone
+//    checks a version's form. What the rule alone refuses is a tag that does
+//    not start with browser- and a digit, or lacks three more dots each with
+//    a digit after it, as a signing trial's tag or a branch's name. Every
+//    tag the workflow starts
 //    on is one the rule takes, read over rule 1's sample tags, so that a
 //    pattern added to the workflow that the rule does not take fails here.
 //    The rule itself is GitHub's setting, not the repository's: docs say
@@ -305,17 +307,19 @@ const tagsLeft = [
 ]
 
 // The environment windows-signing's one tag rule, as set on GitHub on
-// 2026-12-21, and the tags it must not take: the signing trials' and any
-// that is not a browser version's.
+// 2026-12-21, and tags it must not take: the signing trials', and others
+// without browser- and a digit, then three more dots each with a digit
+// after it.
 const environmentRule = "browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*"
-// Tags the rule takes, since its * takes any characters, which the
+// Tags the rule takes, since its * takes any characters but /, which the
 // workflow's patterns refuse: the first wall alone keeps them from signing.
 const environmentTakesWorkflowLeaves = [
   "browser-150.0.7800.12-next.20261208",
   "browser-150.0.7800.12.1",
   "browser-150.0.7800.12-typo",
   "browser-159.0.8154.112-",
-  "browser-150a0.7800.12.3"
+  "browser-150a0.7800.12.3",
+  "browser-159.next.0.8154.112"
 ]
 const environmentLeaves = [
   "browser-signing-trial-1",
@@ -575,7 +579,9 @@ const freshHandOffProblems = (write, check) => {
 // run's jobs, filtered to windows' state, gives the next of FAKE_STATES'
 // comma-separated states, the last again once they run out, and fails for
 // the state "fail"; a cancel of the run is recorded in FAKE_CALLS, as each
-// read is. The stand-in for sleep records its seconds.
+// read is, and fails, as GitHub's API can for a moment, while the cancels
+// made are no more than FAKE_CANCEL_FAILS. The stand-in for sleep records
+// its seconds.
 const approvalStandIns = join(standIns, "approval-stand-in")
 mkdirSync(approvalStandIns)
 writeFileSync(
@@ -592,7 +598,10 @@ writeFileSync(
     "    if [[ $state == fail ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
     "    echo \"$state\"",
     "    ;;",
-    "  \"api -X POST repos/o/r/actions/runs/7/cancel\") echo cancel >>\"$FAKE_CALLS\" ;;",
+    "  \"api -X POST repos/o/r/actions/runs/7/cancel\")",
+    "    echo cancel >>\"$FAKE_CALLS\"",
+    "    if (($(grep -cx cancel \"$FAKE_CALLS\") <= ${FAKE_CANCEL_FAILS:-0})); then echo \"HTTP 503\" >&2; exit 1; fi",
+    "    ;;",
     "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
     "esac",
     ""
@@ -601,27 +610,32 @@ writeFileSync(
 chmodSync(join(approvalStandIns, "gh"), 0o755)
 writeFileSync(join(approvalStandIns, "sleep"), "#!/usr/bin/env bash\necho \"$1\" >>\"$FAKE_SLEPT\"\n")
 chmodSync(join(approvalStandIns, "sleep"), 0o755)
-// Each case of the step: windows' states as read in turn, how many reads it
-// makes, whether it cancels the run, its status, and the seconds it sleeps,
-// for a window of 60 minutes: a read at the start and one a minute after, to
-// the window's end. An empty state is a run with no such job.
+// Each case of the step: windows' states as read in turn, and how many
+// cancels GitHub refuses first; how many reads it makes, how many cancels
+// it asks for, its status, and the seconds it sleeps, for a window of 60
+// minutes: a read at the start and one a minute after, to the window's end,
+// then a cancel, asked again every 30 seconds while refused, ten times in
+// all. An empty state is a run with no such job.
 const approvals = [
-  { states: "in_progress", reads: 1, cancels: false, status: 0, slept: 0 },
-  { states: "completed", reads: 1, cancels: false, status: 0, slept: 0 },
-  { states: "waiting,waiting,queued,in_progress", reads: 4, cancels: false, status: 0, slept: 180 },
-  { states: "fail,in_progress", reads: 2, cancels: false, status: 0, slept: 60 },
+  { states: "in_progress", reads: 1, cancels: 0, status: 0, slept: 0 },
+  { states: "completed", reads: 1, cancels: 0, status: 0, slept: 0 },
+  { states: "waiting,waiting,queued,in_progress", reads: 4, cancels: 0, status: 0, slept: 180 },
+  { states: "fail,in_progress", reads: 2, cancels: 0, status: 0, slept: 60 },
   // Started in the window's last minute: read once more at its end, not cancelled.
   {
     states: Array.from({ length: 60 }, () => "waiting").concat("in_progress").join(","),
     reads: 61,
-    cancels: false,
+    cancels: 0,
     status: 0,
     slept: 3600
   },
-  { states: "waiting", reads: 61, cancels: true, status: 1, slept: 3600 },
-  { states: "queued", reads: 61, cancels: true, status: 1, slept: 3600 },
-  { states: "fail", reads: 61, cancels: true, status: 1, slept: 3600 },
-  { states: "", reads: 61, cancels: true, status: 1, slept: 3600 }
+  { states: "waiting", reads: 61, cancels: 1, status: 1, slept: 3600 },
+  { states: "queued", reads: 61, cancels: 1, status: 1, slept: 3600 },
+  { states: "fail", reads: 61, cancels: 1, status: 1, slept: 3600 },
+  { states: "", reads: 61, cancels: 1, status: 1, slept: 3600 },
+  // A cancel refused twice is taken on the third ask; one refused every time is asked ten times.
+  { states: "waiting", cancelFails: 2, reads: 61, cancels: 3, status: 1, slept: 3600 + 60 },
+  { states: "waiting", cancelFails: 10, reads: 61, cancels: 10, status: 1, slept: 3600 + 300 }
 ]
 const approvalRuns = new Map()
 const approvalProblems = (run) => {
@@ -642,6 +656,7 @@ const freshApprovalProblems = (run) => {
         GITHUB_REPOSITORY: "o/r",
         GITHUB_RUN_ID: "7",
         FAKE_STATES: expected.states,
+        FAKE_CANCEL_FAILS: String(expected.cancelFails ?? 0),
         FAKE_CALLS: calls,
         FAKE_SLEPT: sleeps
       },
@@ -651,17 +666,19 @@ const freshApprovalProblems = (run) => {
     const slept = readFileSync(sleeps, "utf8").split("\n").filter(Boolean).reduce((sum, each) => sum + Number(each), 0)
     const actual = {
       reads: made.filter((call) => call === "read").length,
-      cancels: made.includes("cancel"),
+      cancels: made.filter((call) => call === "cancel").length,
       status: ran.status,
       slept
     }
     const held = { reads: expected.reads, cancels: expected.cancels, status: expected.status, slept: expected.slept }
-    const cancelledOnceLast = made.filter((call) => call === "cancel").length <= 1
-      && (!made.includes("cancel") || made.at(-1) === "cancel")
-    if (JSON.stringify(actual) !== JSON.stringify(held) || !cancelledOnceLast) {
+    // Every cancel comes after the last read.
+    const cancelsLast = made.indexOf("cancel") === -1 ||
+      made.slice(made.indexOf("cancel")).every((call) => call === "cancel")
+    if (JSON.stringify(actual) !== JSON.stringify(held) || !cancelsLast) {
       found.push(
-        `18: windows-approval, with windows ${JSON.stringify(expected.states)}, gave ${JSON.stringify(actual)}, `
-          + `not ${JSON.stringify(held)}, or cancelled other than once, last`
+        `18: windows-approval, with windows ${JSON.stringify(expected.states)} and ${
+          expected.cancelFails ?? 0
+        } cancels refused, gave ${JSON.stringify(actual)}, not ${JSON.stringify(held)}, or read after a cancel`
       )
     }
   }
@@ -1987,8 +2004,8 @@ const edits = [
   ["15", "  windows-approval:\n", "  windows-approval:\n    environment: windows-signing\n"],
   [
     "18",
-    "    name: the Windows signing's approval, waited for a bounded time\n    needs: files\n",
-    "    name: the Windows signing's approval, waited for a bounded time\n"
+    "    name: the approval of the Windows signing, waited for a bounded time\n    needs: files\n",
+    "    name: the approval of the Windows signing, waited for a bounded time\n"
   ],
   [
     "18",
@@ -2004,11 +2021,14 @@ const edits = [
   ["18", "          window=60\n          job=", "          job="],
   ["18", "            sleep 60\n", "            sleep 600\n"],
   ["18", "[[ $state == in_progress || $state == completed ]]", "[[ $state != waiting ]]"],
-  ["18", "          gh api -X POST \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel\"\n", ""],
+  ["18", "            gh api -X POST \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 1\n", ""],
+  ["18", "          for _ in $(seq 10); do\n", "          for _ in $(seq 1); do\n"],
+  ["18", "            sleep 30\n", ""],
+  ["18", "/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 1\n", "/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 0\n"],
   [
     "18",
-    "/actions/runs/$GITHUB_RUN_ID/cancel\"\n          exit 1\n",
-    "/actions/runs/$GITHUB_RUN_ID/cancel\"\n          exit 0\n"
+    "remove-artifacts deletes the release's artifacts.\"\n          exit 1\n",
+    "remove-artifacts deletes the release's artifacts.\"\n          exit 0\n"
   ],
   ["18", "/actions/runs/$GITHUB_RUN_ID/cancel\"", "/actions/runs/1/cancel\""],
   ["18", "          job=\"the Windows files, signed\"\n", "          job=\"the Windows files\"\n"],
@@ -2117,7 +2137,8 @@ for (const name of others) {
   )
 }
 // 16. The environment's rule takes every tag of the workflow's two forms, and
-// none of the trials' or any that is not a browser version's.
+// none of the tags it must not take; and it takes the tags the workflow's
+// patterns alone refuse.
 const ruled = environmentPattern(environmentRule)
 for (const tag of tagsTaken) {
   if (!ruled.test(tag)) failures.push(`16: the environment's rule does not take ${tag}, which starts the workflow`)
