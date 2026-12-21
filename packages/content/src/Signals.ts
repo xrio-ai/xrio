@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
-import { isFrame, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
+import { isFrame, isHiddenByStyle, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -137,17 +137,22 @@ export const PageSignals = Schema.Struct({
    * that it is checking its visitor's browser, as a verb at work or as the
    * noun such a check names itself with, as "Проверяем браузер", "Проверка
    * браузера", "Ihr Browser wird überprüft", "Vérification de votre
-   * navigateur" or "正在检查您的浏览器" (`browserCheckPhrasesInOtherLanguages`).
-   * Not what a page asks its visitor to do, as "Проверьте браузер" or
-   * "Überprüfen Sie Ihren Browser".
+   * navigateur" or "正在检查您的浏览器" (`browserCheckPhrasesInOtherLanguages`),
+   * outside the quotations and `<q>`s a heading's claim is read outside, as
+   * a search that found nothing for those words quotes them. Not what a page
+   * asks its visitor to do, as "Проверьте браузер", "Überprüfen Sie Ihren
+   * Browser" or "브라우저를 확인하는 방법" ("how to check your browser").
    *
    * Its limits:
    * a check that says it checks the visitor is not a robot only in its text,
    * or in the first person, or in another language, or in other words, names
    * none; nor does one that checks the browser in a language other than those,
    * or in other words; a site's own page that says it checks its visitor's
-   * browser, in those words, as a help page quoting such a check does, names
-   * one; a quotation between straight single marks, which these languages
+   * browser in those words outside quotation marks, as a help page on such
+   * checks or a search that echoes those words unquoted does, names one; a
+   * stray quotation mark sets aside what follows it up to the next, so a
+   * check whose words sit between two such marks names none; a quotation
+   * between straight single marks, which these languages
    * also write as an apostrophe, is read; a heading a style hides outside
    * such a form is read, as `characters` reads text a style hides; and a
    * site's own thin page that leads nowhere and is titled or headed so,
@@ -205,12 +210,25 @@ export const PageSignals = Schema.Struct({
    * Whether the page's title or text says its visitor's access was refused:
    * denied, blocked, restricted or forbidden, or held back for unusual or
    * automated traffic, or for unusual behavior the site says it detected or
-   * noticed. In other languages than English, it reads unusual traffic or
-   * activity alone, in common translations, as "необычный трафик",
-   * "ungewöhnlichen Datenverkehr", "trafic inhabituel" or "异常流量", in the
-   * languages `namesACheck` reads (`unusualTrafficInOtherLanguages`). A page
-   * that quotes or mentions such words, as an article about such notices
-   * does, is read as saying them.
+   * noticed, or unusual traffic or activity in another language than
+   * English, beside the visitor's own network, device or browser.
+   *
+   * Unusual behavior, and the unusual traffic or activity of other languages,
+   * in common translations in the languages `namesACheck` reads, as
+   * "необычный трафик", "ungewöhnlichen Datenverkehr", "trafic inhabituel" or
+   * "异常流量", name a road's traffic, a pet's behavior or a monitor's report
+   * as often as a refusal, so they are read only in a notice
+   * (`unusualTrafficNotice`): in one sentence with the visitor's own network,
+   * computer, browser, device, address or connection, as "your network", "из
+   * вашей сети", "de votre réseau" or "您的网络", at most 80 characters apart,
+   * as "We've detected unusual behavior on either your network or your
+   * browser"; and outside quotations and `<q>`s, as `namesACheck` reads a
+   * browser's check. Korean names the network with no word for the visitor,
+   * so its words for the network stand alone. Its limits: a notice that
+   * puts the two further apart or in other words names none; a page that
+   * says them unquoted, as an article explaining such a notice in its own
+   * sentence, says them too; and English "unusual traffic" and "unusual
+   * activity" are read anywhere, as before.
    */
   namesARefusal: Schema.Boolean,
   /**
@@ -370,20 +388,28 @@ export const PageSignals = Schema.Struct({
   /**
    * Whether the page is headed as a CAPTCHA: its title holds a word that ends
    * in "captcha", as "Captcha" or "ImageCaptcha" do, with no letter
-   * or digit after it; and the first heading it shows (`<h1>` to `<h6>`, or an
-   * element whose `role` attribute holds the word `heading`, in any case),
-   * outside elements with the `hidden` attribute, says it checks its visitor
-   * and asks no question: in English as `namesACheck` reads a page's text, as
+   * or digit after it; and the first heading a reader sees (`<h1>` to `<h6>`,
+   * or an element whose `role` attribute holds the word `heading`, in any
+   * case), one that neither is nor sits inside an element with the `hidden`
+   * attribute, a `<dialog>` left closed or an element an inline style hides, says outside
+   * its quotations and `<q>`s that it checks its visitor, and neither asks nor
+   * says how: it does not end in "?" and does not start with a word for
+   * "how", "what", "why", "when", "where", "which" or "who" in English or the
+   * languages `namesACheck` reads (`askingWords`). It says so in English as `namesACheck` reads a page's text, as
    * "Let's confirm you are human", or in another language as `namesACheck`
    * reads a heading or what a check says it does, as "Подтвердите, что вы не
    * робот" or "Проверка браузера". A site titles a page so where it serves a
    * CAPTCHA in place of the page asked for, at whatever length it explains
    * it. An article or a help page about CAPTCHAs heads itself with its
    * subject or a question, as "CAPTCHA" or "Why am I asked to show I'm not a
-   * robot?", whatever its later headings say. Its limits: a site's own page
-   * titled with such a word whose first heading says, in no question, that it
-   * checks its visitor, as a CAPTCHA's demonstration page does, is headed so;
-   * and a CAPTCHA whose first heading is another, as a site's name, is not.
+   * robot?" or "How to verify you are human", or quotes the check, as "What
+   * to do when you see “Let’s confirm you are human”", whatever its later
+   * headings say. Its limits: a site's own page titled with such a word whose
+   * first heading says, unquoted and in no question, that it checks its
+   * visitor, as a CAPTCHA's demonstration page does, is headed so; a
+   * stylesheet that hides a heading is not read, so a heading hidden only by
+   * one counts as seen; and a CAPTCHA whose first heading is another, as a
+   * site's name, is not headed so.
    */
   headedAsACaptcha: Schema.Boolean
 })
@@ -701,7 +727,7 @@ export const fewLinks = 10
 // is the plain way to say what the page does. English only: a check in another
 // language is read by what it says of its visitor (`checkPhrasesInOtherLanguages`)
 // or of its browser (`browserCheckPhrasesInOtherLanguages`), and a refusal in
-// another language by the unusual traffic it names (`unusualTrafficInOtherLanguages`).
+// another language by the unusual traffic it names (`unusualTrafficNotice`).
 const checkPhrases = new RegExp(
   "\\b(?:" + [
     "not a (?:ro)?bot",
@@ -798,19 +824,10 @@ const browserCheckPhrasesInOtherLanguages = new RegExp(
   ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
     "正在(?:检查|檢查|验证|驗證)(?:您的|你的)?(?:浏览器|瀏覽器)",
     "ブラウザー?(?:を|の)(?:確認|チェック)(?:して(?:い)?ます|中)",
-    "브라우저(?:를)? 확인(?:하는|하고| 중)"
+    "브라우저(?:를)? 확인(?:하는 중|하고 있| 중)"
   ]).join("|"),
   "u"
 )
-
-/**
- * Whether `stated`, text as `statedTextOf` reads it, says in another language
- * than English that it is checking its visitor's browser
- * (`browserCheckPhrasesInOtherLanguages`), read as `readInOtherLanguages`
- * reads text.
- */
-const namesABrowserCheckIn = (stated: string): boolean =>
-  browserCheckPhrasesInOtherLanguages.test(readInOtherLanguages(stated))
 
 // A word that makes a heading that asks a question speak of what to do if the
 // visitor is not a robot, as a help page's "Что делать, если вы не робот?"
@@ -856,21 +873,38 @@ const readInOtherLanguages = (text: string): string =>
 const quotation = /«[^»]*»|‹[^›]*›|“[^”]*”|‘[^’]*’|„[^“”]*[“”]|‚[^‘’]*[‘’]|"[^"]*"|「[^」]*」|『[^』]*』/gu
 
 /**
- * Whether `text`, a title's or a heading's, says outside its quotations that
- * the visitor is not a robot or a bot, in another language than English
- * (`checkPhrasesInOtherLanguages`), unless it asks a question with a
- * conditional word before (`conditionalInOtherLanguages`). It is read as
- * `readInOtherLanguages` reads text. A typographic apostrophe between two
- * letters, as in "n’êtes" or "l’aide", reads as the ASCII one before
- * quotations are set aside, so that it closes no "‘"; any other "’" reads so
- * only once they are.
+ * `text` in lower case, read as `readInOtherLanguages` reads text, with its
+ * quotations (`quotation`) set aside: what it says itself, not what it
+ * quotes, as a search that found nothing quotes its query. A typographic
+ * apostrophe between two letters, as in "n’êtes" or "l’aide", reads as the
+ * ASCII one before quotations are set aside, so that it closes no "‘"; any
+ * other "’" reads so only once they are.
  */
-const claimsNotARobotIn = (text: string): boolean => {
-  const read = readInOtherLanguages(collapseWhiteSpace(text.normalize("NFKC").toLowerCase()))
+const unquotedIn = (text: string): string =>
+  readInOtherLanguages(collapseWhiteSpace(text.normalize("NFKC").toLowerCase()))
     .replaceAll(/(?<=\p{L})\u2019(?=\p{L})/gu, "'")
     .replaceAll(/"+/g, "\"")
     .replaceAll(quotation, " ")
     .replaceAll("\u2019", "'")
+
+/**
+ * The text `texts`, a page's shown text nodes, say themselves, read as
+ * `unquotedIn` reads text: joined with a space between two, so that a phrase
+ * inline markup splits is read whole, and without the text a `<q>` quotes.
+ */
+const unquotedTextOf = (texts: ReadonlyArray<Text>): string =>
+  unquotedIn(
+    texts.filter((node) => (node.parentElement?.closest("q") ?? null) === null).map((node) => node.data).join(" ")
+  )
+
+/**
+ * Whether `text`, a title's or a heading's, says outside its quotations
+ * (`unquotedIn`) that the visitor is not a robot or a bot, in another
+ * language than English (`checkPhrasesInOtherLanguages`), unless it asks a
+ * question with a conditional word before (`conditionalInOtherLanguages`).
+ */
+const claimsNotARobotIn = (text: string): boolean => {
+  const read = unquotedIn(text)
   const claim = read.search(checkPhrasesInOtherLanguages)
   if (claim === -1) return false
   const condition = read.search(conditionalInOtherLanguages)
@@ -913,15 +947,17 @@ const inAFormToFillIn = (heading: Element): boolean =>
  * (`inAFormToFillIn`), says outside its quotations that the visitor is not a
  * robot or a bot (`claimsNotARobotIn`). `text` is the page's
  * whole text as `statedTextOf` reads it, which holds every heading's and the
- * title's words, so a page whose text holds no such phrase, its quotations
- * and all, is read no further.
+ * title's words, and `inOtherLanguages` the same as `readInOtherLanguages`
+ * reads it, so a page whose text holds no such phrase, its quotations and
+ * all, is read no further.
  */
 const namesACheckInOtherLanguages = (
+  inOtherLanguages: string,
   text: string,
   elements: ReadonlyArray<Element>,
   title: ReadonlyArray<Text>
 ): boolean =>
-  (checkPhrasesInOtherLanguages.test(readInOtherLanguages(text)) || text.includes("로봇")) &&
+  (checkPhrasesInOtherLanguages.test(inOtherLanguages) || text.includes("로봇")) &&
   (claimsNotARobotIn(title.map((node) => node.data).join("")) ||
     elements.some((element) =>
       element.matches(headingSelector) && element.closest("[hidden]") === null &&
@@ -1036,9 +1072,6 @@ const refusalPhrases = new RegExp(
     "(?:you have|you've|has) been blocked",
     "request (?:was )?blocked",
     "unusual (?:activity|traffic)",
-    // Behavior only where the site says it saw it, since an article names a
-    // person's or a pet's unusual behavior.
-    "(?:detected|noticed) (?:some )?unusual behaviou?r",
     "automated (?:traffic|access|requests|queries)",
     "access (?:has been )?restricted",
     "is restricted",
@@ -1046,35 +1079,71 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
-// What a refusal says of the traffic it refused, in other languages than
-// English, in lower case: that it is unusual, as "unusual traffic" or
-// "unusual activity" (`refusalPhrases`), in common translations, in the
-// languages `checkPhrasesInOtherLanguages` reads. A general list, which names
-// no site. Chinese, Japanese and Korean are read with letters beside them, as
-// there.
-const unusualTrafficInOtherLanguages = new RegExp(
-  [
-    // Russian and Ukrainian: "необычный трафик", "необычная активность", "незвичний трафік".
-    "(?:необычн|незвичн|незвичайн)\\p{L}* (?:трафик|трафік|активност|активніст)\\p{L}*",
-    // German: "ungewöhnlichen Datenverkehr", "ungewöhnliche Aktivitäten".
-    "ungewöhnlich\\p{L}* (?:datenverkehr|traffic|aktivität)\\p{L}*",
-    // French: "trafic inhabituel", "activité inhabituelle".
-    "(?:trafic|activité)s? inhabituel(?:le)?s?",
-    // Spanish: "tráfico inusual", "actividad inusual".
-    "(?:tráfico|actividad)(?:es)? inusual(?:es)?",
-    // Portuguese: "tráfego incomum", "atividade incomum".
-    "(?:tráfego|atividade)s? incomu(?:m|ns)",
-    // Italian: "traffico insolito", "attività insolita".
-    "(?:traffico|attività) insolit[oaie]",
-    // Polish: "nietypowy ruch", "nietypową aktywność".
-    "nietypow\\p{L}* (?:ruch|aktywnoś)\\p{L}*",
-    // Turkish: "olağan dışı trafik", "olağandışı etkinlik". In capitals, the dotless ı reads in lower case as "i".
-    "olağan ?d[ıi]ş[ıi] (?:trafik|etkinlik|aktivite)\\p{L}*"
-  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
-    "(?:异常|異常)(?:流量|活动|活動)",
-    "(?:通常と異なる|異常な)(?:トラフィック|アクティビティ)",
-    "비정상적인 (?:트래픽|활동)"
-  ]).join("|"),
+// What a refusal says of what it saw, in lower case: unusual behavior the
+// site detected or noticed, in English, and unusual traffic or activity in
+// common translations in the languages `checkPhrasesInOtherLanguages` reads.
+// A general list, which names no site. Chinese, Japanese and Korean are read
+// with letters beside them, as there. On their own these words name a road's
+// traffic, a pet's behavior or a monitor's report as often, so a notice
+// names them beside its visitor's network or device (`visitorsNetwork`).
+const unusualTrafficPhrases = [
+  // English: "we've detected unusual behavior", "we noticed some unusual behaviour".
+  "(?:detected|noticed) (?:some )?unusual behaviou?r",
+  // Russian and Ukrainian: "необычный трафик", "необычная активность", "незвичний трафік".
+  "(?:необычн|незвичн|незвичайн)\\p{L}* (?:трафик|трафік|активност|активніст)\\p{L}*",
+  // German: "ungewöhnlichen Datenverkehr", "ungewöhnliche Aktivitäten".
+  "ungewöhnlich\\p{L}* (?:datenverkehr|traffic|aktivität)\\p{L}*",
+  // French: "trafic inhabituel", "activité inhabituelle".
+  "(?:trafic|activité)s? inhabituel(?:le)?s?",
+  // Spanish: "tráfico inusual", "actividad inusual".
+  "(?:tráfico|actividad)(?:es)? inusual(?:es)?",
+  // Portuguese: "tráfego incomum", "atividade incomum".
+  "(?:tráfego|atividade)s? incomu(?:m|ns)",
+  // Italian: "traffico insolito", "attività insolita".
+  "(?:traffico|attività) insolit[oaie]",
+  // Polish: "nietypowy ruch", "nietypową aktywność".
+  "nietypow\\p{L}* (?:ruch|aktywnoś)\\p{L}*",
+  // Turkish: "olağan dışı trafik", "olağandışı etkinlik". In capitals, the dotless ı reads in lower case as "i".
+  "olağan ?d[ıi]ş[ıi] (?:trafik|etkinlik|aktivite)\\p{L}*"
+].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+  "(?:异常|異常)(?:流量|活动|活動)",
+  "(?:通常と異なる|異常な)(?:トラフィック|アクティビティ)",
+  "비정상적인 (?:트래픽|활동)"
+]).join("|")
+
+// The visitor's own network, computer, browser, device, address or
+// connection, in the same languages: "your network", "из вашей сети", "aus
+// Ihrem Netzwerk", "de votre réseau", "ağınızdan", "您的网络", "お使いのネットワーク".
+// Korean leaves the visitor out, "네트워크에서", so its words stand alone.
+const visitorsNetwork = [
+  "your (?:computer )?(?:network|browser|computer|device|connection|ip)",
+  "ваш\\p{L}* (?:сет|компьютер|браузер|устройств|ip|адрес|подключени)\\p{L}*",
+  "ваш\\p{L}* (?:мереж|комп'ютер|браузер|пристро|ip|адрес|з'єднанн)\\p{L}*",
+  "(?:ihr|dein)\\p{L}* (?:computer)?(?:netzwerk|computer|browser|gerät|ip|verbindung|internetverbindung)\\p{L}*",
+  "(?:votre|ton|ta) (?:réseau|ordinateur|navigateur|appareil|adresse|connexion)",
+  "(?:tu|su) (?:red|ordenador|computadora|navegador|dispositivo|dirección|conexión)",
+  "(?:sua|seu|tua|teu) (?:rede|computador|navegador|dispositivo|endereço|conexão|ligação)",
+  "(?:tua|tuo|vostra|vostro) (?:rete|computer|browser|dispositivo|indirizzo|connessione)",
+  "(?:twoj|twój|twoi)\\p{L}* (?:sie|komputer|przeglądark|urządzeni|adres|połączeni)\\p{L}*",
+  "(?:ağ|bilgisayar|taray[ıi]c[ıi]|cihaz|bağlant[ıi])[ıi]?n[ıi]z\\p{L}*",
+  "ip adresiniz\\p{L}*"
+].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+  "(?:您|你)的?(?:计算机|電腦|电脑)?(?:网络|網路|網絡|计算机|電腦|电脑|浏览器|瀏覽器|设备|裝置|ip)",
+  "(?:お使いの|ご利用の|あなたの)(?:ネットワーク|コンピュータ|ブラウザ|デバイス|ip)",
+  "(?:네트워크|컴퓨터|브라우저|기기)"
+]).join("|")
+
+// Either, for the one read of a page's whole text that passes over pages with
+// none of these words.
+const unusualTrafficAnywhere = new RegExp(unusualTrafficPhrases, "u")
+
+// A notice of unusual traffic: the phrase and the visitor's network within one
+// sentence, either first, at most 80 characters apart, with no ".", "!" or
+// "?" between, as "We've detected unusual behavior on either your network or
+// your browser" or "Ağınızdan olağan dışı trafik tespit ettik".
+const unusualTrafficNotice = new RegExp(
+  `(?:${unusualTrafficPhrases})[^.!?。！？]{0,80}?(?:${visitorsNetwork})|` +
+    `(?:${visitorsNetwork})[^.!?。！？]{0,80}?(?:${unusualTrafficPhrases})`,
   "u"
 )
 
@@ -1083,31 +1152,66 @@ const unusualTrafficInOtherLanguages = new RegExp(
 // so not "Captchas".
 const captchaWord = /captcha(?![\p{L}\p{N}])/u
 
+// A heading that asks, or says how to do something, as a help page heads
+// itself: one that starts with a word for "how", "what", "why", "when",
+// "where", "which" or "who", in English and the languages above, as "How to
+// verify you are human", "Как пройти проверку браузера" or "如何证明您不是机器人".
+const askingWords = new RegExp(
+  "^(?:" + [
+    "how|what|why|when|where|which|who",
+    "как|что|почему|зачем|когда|где",
+    "як|що|чому|навіщо|коли|де",
+    "wie|was|warum|wieso|weshalb|wann|wo",
+    "comment|que|quoi|pourquoi|quand|où",
+    "cómo|qué|por qué|cuándo|dónde",
+    "como|o que|por que|porque|quando|onde",
+    "come|cosa|perché|dove",
+    "jak|co|dlaczego|kiedy|gdzie",
+    "nasıl|neden|niçin|ne zaman|nerede"
+  ].join("|") + `)${wordEnd}|^(?:如何|怎么|怎樣|怎样|为什么|為什麼|什么|什麼|どう|なぜ|어떻게|왜)`,
+  "u"
+)
+
 /**
- * Whether `heading`, a heading's text as `headingTextOf` reads it, says it
- * checks its visitor, and asks no question: in English as `checkPhrases`
- * reads a page's text, or in another language as it checks the visitor's
- * browser (`namesABrowserCheckIn`) or claims the visitor is not a robot
- * (`claimsNotARobotIn`). A help page heads itself with a question, "Why am I
- * asked to show I'm not a robot?".
+ * Whether `heading`, a heading's text as `headingTextOf` reads it, says
+ * outside its quotations (`unquotedIn`) that it checks its visitor, and
+ * neither asks nor says how, as a help page heads itself, "Why am I asked
+ * to show I'm not a robot?" or "How to verify you are human" (`askingWords`):
+ * in English as `checkPhrases` reads a page's text, or in another language
+ * as it checks the visitor's browser (`browserCheckPhrasesInOtherLanguages`)
+ * or claims the visitor is not a robot (`claimsNotARobotIn`).
  */
 const headingNamesACheck = (heading: string): boolean => {
-  const stated = statedOf(heading).trim()
-  return !/[?？]$/u.test(stated) &&
-    (checkPhrases.test(stated) || namesABrowserCheckIn(stated) || claimsNotARobotIn(heading))
+  const read = unquotedIn(heading).trim()
+  return !/[?？]$/u.test(read) && !askingWords.test(read) &&
+    (checkPhrases.test(read) || browserCheckPhrasesInOtherLanguages.test(read) || claimsNotARobotIn(heading))
+}
+
+/**
+ * Whether a reader sees `element`: neither it nor an element around it has
+ * the `hidden` attribute, is a `<dialog>` left closed, without `open`, or is
+ * hidden by an inline style (`isHiddenByStyle`), as a menu's heading kept
+ * for a small screen is.
+ */
+const isSeen = (element: Element): boolean => {
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    if (at.hasAttribute("hidden") || (at.localName === "dialog" && !at.hasAttribute("open")) || isHiddenByStyle(at)) {
+      return false
+    }
+  }
+  return true
 }
 
 /**
  * Whether a page, whose title's text, as `statedTextOf` reads it, is `title`
  * and whose shown elements are `elements`, in document order, is headed as a
  * CAPTCHA, as `PageSignals.headedAsACaptcha` reads it: its title holds a word
- * that names one (`captchaWord`), and the first heading it shows outside
- * elements with the `hidden` attribute says it checks its visitor
- * (`headingNamesACheck`).
+ * that names one (`captchaWord`), and the first heading a reader sees
+ * (`isSeen`) says it checks its visitor (`headingNamesACheck`).
  */
 const headedAsACaptchaIn = (title: string, elements: ReadonlyArray<Element>): boolean => {
   if (!captchaWord.test(title)) return false
-  const heading = elements.find((element) => element.matches(headingSelector) && element.closest("[hidden]") === null)
+  const heading = elements.find((element) => element.matches(headingSelector) && isSeen(element))
   return heading !== undefined && headingNamesACheck(headingTextOf(heading))
 }
 
@@ -1502,7 +1606,10 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
 export const signalsOf = (document: Document, mainContent: MainContentSearch): PageSignals => {
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
-  const text = statedTextOf(shown.filter(isText))
+  const shownTexts = shown.filter(isText)
+  const text = statedTextOf(shownTexts)
+  // Read once for every phrase in other languages, each of which looks at it first to pass over a page with none.
+  const inOtherLanguages = readInOtherLanguages(text)
   // The selector is compiled once, for the whole document: linkedom's
   // `matches` would compile it again for every element.
   const named = new Set(document.querySelectorAll(captchaSelector))
@@ -1530,11 +1637,15 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text) || namesABrowserCheckIn(text) ||
-      namesACheckInOtherLanguages(text, elements, title) || (holdPhrase.test(text) && humanOrNoBot.test(text)),
+    namesACheck: checkPhrases.test(text) ||
+      (browserCheckPhrasesInOtherLanguages.test(inOtherLanguages) &&
+        browserCheckPhrasesInOtherLanguages.test(unquotedTextOf(shownTexts))) ||
+      namesACheckInOtherLanguages(inOtherLanguages, text, elements, title) ||
+      (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
-    namesARefusal: refusalPhrases.test(text) || unusualTrafficInOtherLanguages.test(readInOtherLanguages(text)),
+    namesARefusal: refusalPhrases.test(text) ||
+      (unusualTrafficAnywhere.test(inOtherLanguages) && unusualTrafficNotice.test(unquotedTextOf(shownTexts))),
     titleRefusesAccess: refusesAccess(statedTextOf(title)),
     titleNamesSignIn: namesSignIn(statedTextOf(title)),
     // The nodes are read only when the page's text holds 403, as every statement does.

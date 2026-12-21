@@ -441,6 +441,12 @@ describe("judge", () => {
     ) {
       assert.strictEqual(pageAt(botCheck, listing, 200, emptyCheck), "challenge", botCheck)
       assert.strictEqual(pageAt(botCheck, listing, 200, { ...emptyCheck, captcha: true }), "captcha", botCheck)
+      // Or headed as one: titled a CAPTCHA, its first heading the check's.
+      assert.strictEqual(
+        pageAt(botCheck, listing, 200, { words: thin, links: few, namesACheck: true, headedAsACaptcha: true }),
+        "captcha",
+        botCheck
+      )
     }
     assert.strictEqual(pageAt("https://shop.test/verify?recaptchaToken=a1", listing, 403, emptyCheck), "captcha")
   })
@@ -1225,7 +1231,7 @@ describe("judge", () => {
           fixturePage(
             "<article><h1>Что значит «необычный трафик из вашей сети»</h1>" +
               story(
-                "Сообщение о том, что сайт обнаружил необычный трафик, обычно появляется после множества запросов " +
+                "Сообщение о том, что сайт обнаружил необычный трафик из вашей сети, обычно появляется после запросов " +
                   "с одного адреса. Чаще всего достаточно подождать несколько минут и открыть страницу снова."
               ) +
               "<p><a href=\"/news\">Все новости</a></p></article>",

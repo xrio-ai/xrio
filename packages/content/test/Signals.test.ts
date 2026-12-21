@@ -1115,7 +1115,9 @@ describe("Content.inspect", () => {
           `<body><p>ブラウザを確認しています</p></body>`,
           `<body><p>브라우저를 확인하는 중입니다</p></body>`,
           // Inline markup in Chinese, which joins no space between its words.
-          `<body><p>正在检查<strong>您的浏览器</strong></p></body>`
+          `<body><p>正在检查<strong>您的浏览器</strong></p></body>`,
+          // Beside a quotation elsewhere on the page.
+          `<body><h1>«Безопасность»</h1><p>Проверяем браузер</p></body>`
         ]
       ) {
         const signals = yield* inspect(page)
@@ -1133,7 +1135,12 @@ describe("Content.inspect", () => {
           `<body><p>Verifica il tuo browser.</p></body>`,
           `<body><p>请检查您的浏览器设置。</p></body>`,
           `<body><p>ブラウザを確認してください。</p></body>`,
-          `<body><p>브라우저를 확인해 주세요.</p></body>`
+          `<body><p>브라우저를 확인해 주세요.</p></body>`,
+          // A help page's heading on how to check a browser.
+          `<body><h1>브라우저를 확인하는 방법</h1></body>`,
+          // Searches that found nothing for those words, which they quote.
+          `<body><h1>По запросу «проверка браузера» ничего не найдено</h1></body>`,
+          `<body><p>Aucun résultat pour <q>vérification du navigateur</q></p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)
@@ -1147,7 +1154,7 @@ describe("Content.inspect", () => {
           `<body><p>We've detected unusual behavior on either your network or your browser.</p></body>`,
           `<body><p>We noticed unusual behaviour from your device.</p></body>`,
           `<body><p>Мы обнаружили необычный трафик из вашей сети.</p></body>`,
-          `<body><p>Зафиксирована необычная активность.</p></body>`,
+          `<body><p>Зафиксирована необычная активность с вашего устройства.</p></body>`,
           `<body><p>Ми виявили незвичний трафік з вашої мережі.</p></body>`,
           `<body><p>Wir haben ungewöhnlichen Datenverkehr aus Ihrem Netzwerk festgestellt.</p></body>`,
           `<body><p>Nous avons détecté un trafic inhabituel provenant de votre réseau.</p></body>`,
@@ -1165,12 +1172,19 @@ describe("Content.inspect", () => {
         assert.isTrue(signals.namesARefusal, page)
         assert.isFalse(signals.namesACheck, page)
       }
-      // Unusual behavior that no one says was detected, as an article on pets names it, and other unusual things.
+      // Unusual behavior or traffic with no word of the visitor's network or device: an article on pets, a vet's
+      // advice, a monitor's report, a road's traffic bulletin; other unusual things; and a search that found nothing
+      // for such words, which it quotes, beside the visitor's network.
       for (
         const page of [
           `<body><p>Signs of unusual behavior in older cats.</p></body>`,
+          `<body><p>If you’ve noticed unusual behavior in your dog, call your veterinarian.</p></body>`,
+          `<body><p>Your pet monitor detected unusual behavior overnight.</p></body>`,
+          `<body><h1>Trafic inhabituel sur l’A7</h1><p>Des bouchons sont attendus ce week-end.</p></body>`,
           `<body><p>Необычный дизайн и много трафика.</p></body>`,
-          `<body><p>Ein ungewöhnlicher Tag im Verkehr.</p></body>`
+          `<body><p>Ein ungewöhnlicher Tag im Verkehr.</p></body>`,
+          `<body><p>Aucun résultat pour « trafic inhabituel » sur votre réseau</p></body>`,
+          `<body><p>Нет результатов по запросу <q>необычный трафик из вашей сети</q></p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesARefusal, page)
@@ -1184,7 +1198,13 @@ describe("Content.inspect", () => {
           `<head><title>Example Shop Captcha</title></head><body><p>We saw a lot of traffic from your network.</p>` +
           `<h1>Let's confirm you are human</h1><p>Select all the pictures with boats.</p></body>`,
           `<head><title>ImageCaptcha</title></head><body><h2>Подтвердите, что вы не робот</h2></body>`,
-          `<head><title>Captcha - Example</title></head><body><h1>Проверка браузера</h1></body>`
+          `<head><title>Captcha - Example</title></head><body><h1>Проверка браузера</h1></body>`,
+          // A menu's heading a style hides comes before the check's, which is the first a reader sees.
+          `<head><title>Shop Captcha</title></head><body><nav style="display:none"><h2>Menu</h2></nav>` +
+          `<h1>Let's confirm you are human</h1></body>`,
+          // A dialog shown open is seen.
+          `<head><title>Shop Captcha</title></head><body><dialog open><h2>Let's confirm you are human</h2></dialog>` +
+          `<h1>Welcome</h1></body>`
         ]
       ) {
         assert.isTrue((yield* inspect(page)).headedAsACaptcha, page)
@@ -1196,8 +1216,17 @@ describe("Content.inspect", () => {
           `<h2>How sites check you are human</h2></body>`,
           `<head><title>CAPTCHA - Example Encyclopedia</title></head><body><h1>CAPTCHA</h1>` +
           `<h2>Human verification</h2></body>`,
-          // A help page whose heading asks a question.
+          // Help pages whose heading asks a question, says how, or quotes the check.
           `<head><title>Captcha Help | Example</title></head><body><h1>Why am I asked to show I'm not a robot?</h1></body>`,
+          `<head><title>Troubleshooting | Captcha Help</title></head><body><h1>How to verify you are human</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><h1>What to do when you see ` +
+          `“Let’s confirm you are human”</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><h1>Как пройти проверку браузера</h1></body>`,
+          // A check's heading in a dialog left closed, or hidden by a style, before the page's own.
+          `<head><title>Captcha Help</title></head><body><dialog><h2>Human verification</h2></dialog>` +
+          `<h1>Captcha Help</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><div style="display: none"><h2>Human verification</h2>` +
+          `</div><h1>Captcha Help</h1></body>`,
           // A title that names CAPTCHAs only as part of a longer word.
           `<head><title>Captchas explained</title></head><body><h1>Prove you are human</h1></body>`,
           // A check's heading kept hidden, before the page's own.

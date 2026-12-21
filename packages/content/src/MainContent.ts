@@ -494,7 +494,7 @@ const framePartsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> 
  * it (`inlineValueOf`): its `display` is `none` or its `visibility` is
  * `hidden`.
  */
-const isHiddenByStyle = (element: Element): boolean =>
+export const isHiddenByStyle = (element: Element): boolean =>
   inlineValueOf(element, "display") === "none" || inlineValueOf(element, "visibility") === "hidden"
 
 /**

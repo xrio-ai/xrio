@@ -334,8 +334,9 @@ const sentToContinue = (attempt: Loaded): boolean => {
  * not read, unlike a sign-in page's: without a password field to say the page
  * asks for more than a search does, a search's own terms would be read as the
  * reason. A 401 that asks for HTTP authentication only asks for credentials.
- * `captcha` when the page is named for a CAPTCHA, or such a name names one,
- * and otherwise `challenge`, since the site sent its visitor there to be
+ * `captcha` when the page is named for a CAPTCHA, is headed as one
+ * (`PageSignals.headedAsACaptcha`), or such a name names one, and otherwise
+ * `challenge`, since the site sent its visitor there to be
  * checked; none for any other page.
  */
 const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
@@ -345,7 +346,7 @@ const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
   if (asksOnlyForCredentials(attempt)) return undefined
   const checks = newNamesOf(attempt.url, from).map(checkNamedBy)
   if (!checks.some((check) => check !== undefined)) return undefined
-  return signals.captcha || checks.includes("captcha") ? "captcha" : "challenge"
+  return signals.captcha || signals.headedAsACaptcha || checks.includes("captcha") ? "captcha" : "challenge"
 }
 
 /**
@@ -451,12 +452,13 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   `PageSignals.statesItIsForbidden`'s.
  * - With any status, at any length and with any links, the page is headed as
  *   a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
- *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading it
- *   shows says, in no question, that it checks its visitor, as "Let's confirm
- *   you are human" or "Подтвердите, что вы не робот". A site titles a page so
- *   where it serves a CAPTCHA in place of the page asked for, whatever menus
- *   and instructions it draws around it; an article or a help page about
- *   CAPTCHAs heads itself with its subject or a question. Its limits are
+ *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading a
+ *   reader sees says, unquoted, that it checks its visitor, neither asking
+ *   nor saying how, as "Let's confirm you are human" or "Подтвердите, что
+ *   вы не робот". A site titles a page so where it serves a CAPTCHA in place
+ *   of the page asked for, whatever menus and instructions it draws around
+ *   it; an article or a help page about CAPTCHAs heads itself with its
+ *   subject, a question or how to do something. Its limits are
  *   `PageSignals.headedAsACaptcha`'s.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
@@ -516,7 +518,8 @@ const blockOf = (attempt: Loaded): Verdict => {
  * document, as a PDF, an image, a drawing, XML or text, is never read so,
  * however its address reads (`Attempt`'s `askedFor`), and a 401 that asks
  * for HTTP authentication is no such check. It is `captcha` when it is named
- * for a CAPTCHA or that name names one, and `challenge` otherwise. Its
+ * for a CAPTCHA, is headed as one (`PageSignals.headedAsACaptcha`) or that
+ * name names one, and `challenge` otherwise. Its
  * limits: a parameter a site names so for another reason, on a thin page
  * that leads nowhere reached by a redirect, is read as a check too; and a
  * check that gives its reason only in a value, as `?from=bot-detection` does,
