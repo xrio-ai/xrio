@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { type DocumentBody, documentInputsRead, markInputsRead } from "../src/CompleteReadText.ts"
 import * as Content from "../src/Content.ts"
+import { spansOf } from "./Spans.ts"
 
 const prose = "The harbor tides rise twice a day along the old stone quay, and the boats wait for them."
 
@@ -61,4 +62,55 @@ describe("the complete reads' inputs read from a page's text", () => {
         if (body._tag === "Served") assert.strictEqual(new TextDecoder().decode(body.bytes), html)
       }
     }))
+
+  it.live(
+    "are read in a worker while it is busy when a small DOM's read sets them against a large document's Markdown",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        // Where each read of the inputs ran, as its span records it.
+        const ranIn = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+          Effect.map(spansOf(read), ({ spans }) =>
+            spans.filter((span) =>
+              span.name.startsWith("Content.read")
+            ).map((span) => span.attributes.get("content.ranIn")))
+        // A document of about 4 MB, whose inputs hold a thread for a while.
+        const large = html.replace("</body>", `<p>${prose.repeat(48_000)}</p></body>`)
+        const largeMarkdown = `${markdown}\n\n${prose.repeat(48_000)}`
+        const largeBody = { _tag: "Decoded", text: large } satisfies DocumentBody
+        const smallBody = { _tag: "Decoded", text: "<p>Tides</p>" } satisfies DocumentBody
+        // The worker answers once, then is kept busy by a large document.
+        yield* content.readDocumentInputs(largeBody, largeMarkdown)
+        const busy = yield* Effect.forkChild(content.readDocumentInputs(largeBody, largeMarkdown), {
+          startImmediately: true
+        })
+        // A DOM read of a few characters, after a page whose script emptied it,
+        // set against the document's megabytes of Markdown, and a small body
+        // beside a large read: each waits for the worker, off this thread.
+        const smallDom = {
+          html: "<p>Loading</p>",
+          markdown: "Loading",
+          document: { markdown: largeMarkdown, length: 4 }
+        }
+        assert.deepStrictEqual(yield* ranIn(content.readMarkInputs("1000", smallDom)), ["worker"])
+        assert.deepStrictEqual(
+          yield* ranIn(
+            content.readMarkInputs("2000", { ...smallDom, document: { markdown, length: 4 }, previous: largeMarkdown })
+          ),
+          ["worker"]
+        )
+        assert.deepStrictEqual(yield* ranIn(content.readDocumentInputs(smallBody, largeMarkdown)), ["worker"])
+        // What is small in every text still does not wait for it.
+        const busyAgain = yield* Effect.forkChild(content.readDocumentInputs(largeBody, largeMarkdown), {
+          startImmediately: true
+        })
+        assert.deepStrictEqual(
+          yield* ranIn(content.readMarkInputs("1000", { ...smallDom, document: { markdown: "Tides", length: 4 } })),
+          ["thread"]
+        )
+        yield* Fiber.join(busy)
+        yield* Fiber.join(busyAgain)
+      }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
+    60_000
+  )
 })

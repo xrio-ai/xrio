@@ -269,8 +269,12 @@ const inTheCallingProcess = {
     Effect.andThen(refuseUnparsable(source), completenessOf(source, formats)),
   measureRead: (source: Source, formats: CheckedFormats) =>
     Effect.andThen(refuseUnparsable(source), measuredReadOf(source, formats)),
-  readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.sync(() => documentInputsRead(body, markdown)),
-  readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.sync(() => markInputsRead(mark, asked)),
+  readDocumentInputs: Effect.fn("Content.readDocumentInputs")((body: DocumentBody, markdown: string) =>
+    Effect.sync(() => documentInputsRead(body, markdown))
+  ),
+  readMarkInputs: Effect.fn("Content.readMarkInputs")((mark: Mark, asked: MarkInputsAsked) =>
+    Effect.sync(() => markInputsRead(mark, asked))
+  ),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
       Effect.map((inspected): Inspected => {
@@ -380,6 +384,9 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
     // there, when its worker would make it wait, and otherwise in a worker,
     // with `there`. Where a page goes is decided as its read runs, not as it
     // is built.
+    // Where a read of the score's inputs ran, on its span, so that a trace
+    // tells the calling thread's time from a worker's.
+    const ranIn = (where: "thread" | "worker") => Effect.annotateCurrentSpan("content.ranIn", where)
     const hereOrInAWorker = <A, E, R>(length: number, here: Effect.Effect<A, E, R>, there: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => small(length) && workers.wouldWait() ? inTurns(here) : there)
     return Content.of({
@@ -403,19 +410,23 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
           refuseUnparsable(source),
           hereOrInAWorker(source.html.length, measuredReadOf(source, formats), workers.measureRead(source, formats))
         ),
-      // By the length of the page's markup, which the inputs read whole.
-      readDocumentInputs: (body, markdown) =>
+      // By the length of every text the inputs read whole, so that a small
+      // DOM read beside a large document's Markdown, or a large read before
+      // it, is not read on the calling thread.
+      readDocumentInputs: Effect.fn("Content.readDocumentInputs")((body: DocumentBody, markdown: string) =>
         hereOrInAWorker(
-          body._tag === "Served" ? body.bytes.length : body.text.length,
-          Effect.sync(() => documentInputsRead(body, markdown)),
-          workers.readDocumentInputs(body, markdown)
-        ),
-      readMarkInputs: (mark, asked) =>
+          (body._tag === "Served" ? body.bytes.length : body.text.length) + markdown.length,
+          Effect.andThen(ranIn("thread"), Effect.sync(() => documentInputsRead(body, markdown))),
+          Effect.andThen(ranIn("worker"), workers.readDocumentInputs(body, markdown))
+        )
+      ),
+      readMarkInputs: Effect.fn("Content.readMarkInputs")((mark: Mark, asked: MarkInputsAsked) =>
         hereOrInAWorker(
-          asked.html.length,
-          Effect.sync(() => markInputsRead(mark, asked)),
-          workers.readMarkInputs(mark, asked)
-        ),
+          asked.html.length + asked.markdown.length + (asked.previous?.length ?? 0) + asked.document.markdown.length,
+          Effect.andThen(ranIn("thread"), Effect.sync(() => markInputsRead(mark, asked))),
+          Effect.andThen(ranIn("worker"), workers.readMarkInputs(mark, asked))
+        )
+      ),
       inspect: (source, { mode }) =>
         Effect.andThen(
           refuseUnparsable(source),
