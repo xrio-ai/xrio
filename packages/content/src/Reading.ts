@@ -345,7 +345,7 @@ const coverOf = (
  * holds the page's `<noscript>`s, whose images it recovers: marked on every
  * element, they took a large page's read a seventh more memory, so only the
  * few pages that may need them pay it, and none with more elements than
- * `mostElementsForPlaces`. `copyAgain` is undefined where no
+ * `mostElements`. `copyAgain` is undefined where no
  * script ran: such a page's `<noscript>`s are unwrapped in it, and its tree
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
@@ -356,11 +356,12 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   page: Document,
   base: URL,
   scriptsRan: boolean,
-  copyAgain: ((node: Node) => Node) | undefined
+  copyAgain: ((node: Node) => Node) | undefined,
+  mostElements: number
 ) {
   return yield* Effect.try({
     try: () => {
-      const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined)
+      const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined, mostElements)
       if (searched !== undefined) return searched
       // Left to this search only where `copyAgain` is given.
       const copy = copyAgain?.(page)
@@ -382,7 +383,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * places of its parts; undefined, when places can be had (`withPlaces`),
  * for a pick that the region of the page's own heading may replace
  * (`mayTakeHeadingRegion`), which needs them, on a page of no more than
- * `mostElementsForPlaces` elements. A function of its own, so that nothing
+ * `mostElements` elements. A function of its own, so that nothing
  * holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
@@ -390,11 +391,12 @@ const searchedWithoutPlaces = (
   page: Document,
   base: URL,
   scriptsRan: boolean,
-  withPlaces: boolean
+  withPlaces: boolean,
+  mostElements: number
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
   return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-      mayTakeHeadingRegion(main, page) && !holdsMoreElementsThan(page, mostElementsForPlaces)
+      mayTakeHeadingRegion(main, page) && !holdsMoreElementsThan(page, mostElements)
     ? undefined
     : coverOf(main, page, [], base)
 }
@@ -462,11 +464,15 @@ const allowance = () => {
  * the rest are made. The HTML that Markdown is made from, and the URLs the
  * page has made absolute, are bounded at `maxFormatsLength` themselves, so
  * that no step holds a page grown far past it.
+ *
+ * A page of more than `mostElements` elements, `mostElementsForPlaces`
+ * unless given, is not searched a second time (`findMainContent`).
  */
 export const renderPage = Effect.fn("Content.renderPage")(function*(
   source: Source,
   options: RenderOptions,
-  parsed?: Document
+  parsed?: Document,
+  mostElements: number = mostElementsForPlaces
 ) {
   const wanted = new Set(options.formats)
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
@@ -563,7 +569,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       document,
       base,
       scriptsRan,
-      scriptsRan ? (node) => copyWith(node, lost) : undefined
+      scriptsRan ? (node) => copyWith(node, lost) : undefined,
+      mostElements
     )
   const { main } = found
   const element = main?.element ?? bodyOf(document)
