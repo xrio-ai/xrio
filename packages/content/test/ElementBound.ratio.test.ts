@@ -42,7 +42,7 @@ describe("Content.render, a page near the bound on elements of the second search
           (spy) =>
             Effect.map(
               renderPage({ html: eventWith(mostElementsForPlaces + 100), url: pageUrl }, options),
-              (pick) => ({ copies: spy.mock.calls.length, pick })
+              (rendered) => ({ copies: spy.mock.calls.length, pick: rendered })
             ),
           (spy) => Effect.sync(() => spy.mockRestore())
         )
