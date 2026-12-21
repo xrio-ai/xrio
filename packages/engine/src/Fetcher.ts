@@ -72,7 +72,7 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as CompleteReadInputs from "./CompleteReadInputs.ts"
 import * as CompleteReadSchedule from "./CompleteReadSchedule.ts"
-import { type CompleteReadScore, returnsAt } from "./CompleteReadScore.ts"
+import { type CheckedScore, type CompleteReadScore, returnsAt } from "./CompleteReadScore.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import { defaultMaxBodyMiB } from "./EngineSettings.ts"
@@ -4343,10 +4343,11 @@ export interface FetcherOptions {
    */
   readonly completeReadsInAuto?: boolean
   /**
-   * The score `completeReadsInAuto` decides by (`CompleteReadScore`): the
-   * Engine gives its own.
+   * The score `completeReadsInAuto` decides by (`CompleteReadScore`), as
+   * `readScore` or `checkScore` has checked it (`CheckedScore`): the Engine
+   * gives its own.
    */
-  readonly completeReadScore?: CompleteReadScore
+  readonly completeReadScore?: CheckedScore
 }
 
 /**

@@ -8,7 +8,13 @@ import { EngineOutdated, maxBatchPageRequestBytes, maxBatchPageResultBytes } fro
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
-import { checkScore, type CompleteReadScore, readScore, type UnreadableScore } from "./CompleteReadScore.ts"
+import {
+  type CheckedScore,
+  checkScore,
+  type CompleteReadScore,
+  readScore,
+  type UnreadableScore
+} from "./CompleteReadScore.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
 import * as Crawler from "./Crawler.ts"
@@ -708,7 +714,7 @@ export const layer = (
     rates: Cost.Rates,
     maxBodyMiB: number,
     floor: Storage.Floor | undefined,
-    completeReadScore: CompleteReadScore | undefined
+    completeReadScore: CheckedScore | undefined
   ) =>
     Fetcher.layer({
       rates,

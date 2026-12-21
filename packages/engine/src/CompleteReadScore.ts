@@ -123,44 +123,6 @@ export const returnsAt = (
   return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
 }
 
-const decodeText = Schema.decodeUnknownEffect(Schema.fromJsonString(CompleteReadScore), { onExcessProperty: "error" })
-const decodeValue = Schema.decodeUnknownEffect(CompleteReadScore, { onExcessProperty: "error" })
-
-/**
- * Reads the score from `file`, refusing one that is not a score, or whose
- * trees cannot be walked (`checkScore`).
- */
-export const readScore = Effect.fn("CompleteReadScore.readScore")(function*(file: string) {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* fs.readFileString(file).pipe(
-    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
-  )
-  const score = yield* decodeText(text).pipe(
-    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
-  )
-  return yield* walkable(score, file)
-})
-
-/**
- * Checks a score given as a value, `from` naming where it came from, as
- * `readScore` checks one it reads: refused unless it is a score whose every
- * tree can be walked, so that a page is never scored by a broken tree, nor
- * by one whose walk would not end.
- */
-export const checkScore = Effect.fn("CompleteReadScore.checkScore")(function*(given: unknown, from: string) {
-  const score = yield* decodeValue(given).pipe(
-    Effect.mapError((error) => new UnreadableScore({ reason: `${from}: ${error.message}` }))
-  )
-  return yield* walkable(score, from)
-})
-
-const walkable = (score: CompleteReadScore, from: string): Effect.Effect<CompleteReadScore, UnreadableScore> => {
-  const broken = brokenTreeOf(score)
-  return broken === undefined
-    ? Effect.succeed(score)
-    : Effect.fail(new UnreadableScore({ reason: `${from}: ${broken}` }))
-}
-
 /**
  * Why a tree of `score` cannot be walked, or none when every one can: its
  * arrays differ in length, or it names an input, a node or a leaf it does
@@ -206,3 +168,42 @@ const isOneTree = (tree: ScoreTree): boolean => {
   }
   return count === nodes
 }
+
+/**
+ * A score whose every tree can be walked (`brokenTreeOf`), as `readScore`
+ * and `checkScore` give one: the only score the Fetcher takes
+ * (`FetcherOptions.completeReadScore`), so that whatever builds it, no page
+ * is scored by a broken tree, nor by one whose walk would not end.
+ */
+const CheckedScore = CompleteReadScore.check(Schema.makeFilter(brokenTreeOf)).pipe(
+  Schema.brand("CheckedScore")
+)
+export type CheckedScore = typeof CheckedScore.Type
+
+const decodeText = Schema.decodeUnknownEffect(Schema.fromJsonString(CheckedScore), { onExcessProperty: "error" })
+const decodeValue = Schema.decodeUnknownEffect(CheckedScore, { onExcessProperty: "error" })
+
+/**
+ * Reads the score from `file`, refusing one that is not a score, or whose
+ * trees cannot be walked (`CheckedScore`).
+ */
+export const readScore = Effect.fn("CompleteReadScore.readScore")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(file).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
+  )
+  return yield* decodeText(text).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
+  )
+})
+
+/**
+ * Checks a score given as a value, `from` naming where it came from, as
+ * `readScore` checks one it reads: refused unless it is a score whose every
+ * tree can be walked (`CheckedScore`).
+ */
+export const checkScore = Effect.fn("CompleteReadScore.checkScore")(function*(given: unknown, from: string) {
+  return yield* decodeValue(given).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${from}: ${error.message}` }))
+  )
+})
