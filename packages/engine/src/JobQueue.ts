@@ -742,6 +742,12 @@ export interface JobHandler<R> {
   readonly keyed: boolean
   /** @internal Whether its kind may label an item that ended with a result (`makeKind`'s `labelOf`). */
   readonly givesLabels: boolean
+  /**
+   * @internal An outcome of its kind, as it is kept, written as its kind's
+   * smaller one (`JobKind.lighter`), when its kind gives one for it; none
+   * when it gives none, or the outcome no longer reads.
+   */
+  readonly lighter: (outcome: string) => Effect.Effect<string | undefined>
 }
 
 /** Why an outcome is not kept for its size, as the queue tells the item's kind. */
@@ -791,13 +797,16 @@ interface Adds {
 // outcome of `check.bytes` checked against its job's bound, counted toward
 // it if `count`, and, when the job has no room for it, its kind's smaller
 // one (`smaller`, `EndedItem.lighter`) checked in its place, in the same
-// transaction; `adds`, what its handler added; and `addsRefused`, whether
-// the database refused those adds for good, so that each is dropped.
+// transaction, and, when it has room for neither, both again once the job's
+// earlier items are written as their kind's smaller outcomes (`lighter`,
+// `JobHandler.lighter`); `adds`, what its handler added; and `addsRefused`,
+// whether the database refused those adds for good, so that each is dropped.
 interface Ending {
   readonly check?: {
     readonly bytes: number
     readonly count: boolean
     readonly smaller?: { readonly kept: EndedItem; readonly bytes: number } | undefined
+    readonly lighter?: JobHandler<unknown>["lighter"] | undefined
   } | undefined
   readonly adds?: Adds | undefined
   readonly addsRefused?: boolean | undefined
@@ -944,6 +953,7 @@ export const handle = <Item, Result, Failure, R>(
 ): JobHandler<R> => {
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
+  const decodeOutcome = Schema.decodeEffect(kind.outcomeJson)
   const encodeItem = Schema.encodeEffect(kind.itemJson)
   const { siteOf, overBoundError, lighter, maxOutcomeBytes, maxInputBytes, keyOf, labelOf } = kind
   // A result's label, when its kind gives one of the form the queue keeps.
@@ -1098,6 +1108,16 @@ export const handle = <Item, Result, Failure, R>(
     keyed: keyOf !== undefined,
     givesLabels: labelOf !== undefined,
     waiting: (maxStoredBytes, started) => replacement({ bound: "job", maxStoredBytes, outcome: undefined, started }),
+    lighter: (outcome) => {
+      if (lighter === undefined) return Effect.succeed(undefined)
+      return decodeOutcome(outcome).pipe(
+        Effect.flatMap((decoded) => {
+          const smaller = lighter(decoded)
+          return smaller === undefined ? Effect.succeed(undefined) : encodeOutcome(smaller)
+        }),
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+    },
     namesSites: siteOf !== undefined,
     siteOf: (input) =>
       siteOf === undefined
@@ -1434,6 +1454,8 @@ const EventRows = Schema.Array(Schema.Struct({
 // the value as it was written, where a string SQLite gives in UTF-8 could not
 // hold a lone surrogate a URL may have.
 const InputValueRows = Schema.Array(Schema.Struct({ value: Schema.NullOr(Schema.String) }))
+
+const OutcomeRows = Schema.Array(Schema.Struct({ position: Count, outcome: Schema.String }))
 
 const ClaimRows = Schema.Array(Schema.Struct({
   job_id: JobId,
@@ -1953,6 +1975,30 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         if (completed.length > 0) yield* appendEvent(job, "JobEnded", null)
       })
 
+      // Writes each item of `job` that ended failed as its kind's smaller
+      // outcome (`lighter`), where its kind gives one, as a block without the
+      // page the site refused, all at once, and gives the bytes that freed,
+      // taken off what the job keeps: so that a result is never lost to the
+      // room an earlier refused page took. Run in `endItem`'s transaction,
+      // once its outcome has found no room.
+      const lightenEarlier = Effect.fn("JobQueue.lightenEarlier")(function*(
+        job: JobId,
+        lighter: JobHandler<unknown>["lighter"]
+      ) {
+        const rows = yield* sql`SELECT position, outcome FROM job_items
+          WHERE job_id = ${job} AND status = 'failed' AND outcome IS NOT NULL`.pipe(Effect.flatMap(decode(OutcomeRows)))
+        let freed = 0
+        for (const { outcome, position } of rows) {
+          const smaller = yield* lighter(outcome)
+          const saved = smaller === undefined ? 0 : Buffer.byteLength(outcome) - Buffer.byteLength(smaller)
+          if (smaller === undefined || saved <= 0) continue
+          yield* sql`UPDATE job_items SET outcome = ${smaller} WHERE job_id = ${job} AND position = ${position}`
+          freed += saved
+        }
+        if (freed > 0) yield* sql`UPDATE jobs SET stored_bytes = stored_bytes - ${freed} WHERE id = ${job}`
+        return freed
+      })
+
       // Records how an item ended, as `kept`, if `lease` is still the one it
       // holds (none for a queued item), and completes its job if it was the
       // last. With `check`, its handler's outcome of `check.bytes` is first
@@ -2003,11 +2049,19 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 ? sql`UPDATE jobs SET stored_bytes = stored_bytes + ${bytes} WHERE id = ${job} AND ${within} RETURNING id`
                 : sql`SELECT id FROM jobs WHERE id = ${job} AND ${within}`
             }
-            const fits = (yield* fitsWith(check.bytes)).length > 0
-            const smallerFits = !fits && check.smaller !== undefined &&
-              (yield* fitsWith(check.smaller.bytes)).length > 0
-            if (smallerFits && check.smaller !== undefined) written = check.smaller.kept
-            if (!fits && !smallerFits) {
+            const fitsOrSmaller = Effect.gen(function*() {
+              if ((yield* fitsWith(check.bytes)).length > 0) return kept
+              if (check.smaller !== undefined && (yield* fitsWith(check.smaller.bytes)).length > 0) {
+                return check.smaller.kept
+              }
+              return undefined
+            })
+            const fitting = (yield* fitsOrSmaller) ??
+              (check.count && check.lighter !== undefined && (yield* lightenEarlier(job, check.lighter)) > 0
+                ? yield* fitsOrSmaller
+                : undefined)
+            if (fitting !== undefined) written = fitting
+            else {
               yield* sql`UPDATE jobs SET bounded = 1, max_stored_bytes = ${bound} WHERE id = ${job}`
               return "over" as const
             }
@@ -3353,7 +3407,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // The handler's adds go with whatever its item ends with in place of
         // its outcome, too, but for one the queue abandons.
         const { adds } = ended
-        const end = (kept: EndedItem, check?: Ending["check"]) => endClaimed(claim, kept, now, { check, adds })
+        const end = (kept: EndedItem, check?: Ending["check"]) =>
+          endClaimed(claim, kept, now, { check: check && { ...check, lighter: handler.lighter }, adds })
         // The queue's own short outcomes are never refused, and count nothing.
         // An outcome larger than one item's may is not kept, but its short
         // error is, which counts nothing, unless its job could not have held

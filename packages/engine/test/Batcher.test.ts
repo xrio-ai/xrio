@@ -624,6 +624,57 @@ describe("A Batch's bound on what it keeps", () => {
       )
     }))
 
+  it.live("leaves out the pages earlier blocks kept when a later result needs their room, and keeps that result whole", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const [refusedUrl = "", resultUrl = "", lastUrl = ""] = urls(3)
+      // A refused page that fits the Batch on its own, about 90 KB, then a result of about 90 KB, which fits only
+      // without that page beside it.
+      const refused = new Blocked({
+        message: "The site refused the page",
+        verdict: "blocked",
+        status: 403,
+        attempts: 1,
+        page: { url: refusedUrl, markdown: "Members only. ".repeat(6_500) }
+      })
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [
+            JobQueue.handle(Batcher.kind, (request) =>
+              request.url === refusedUrl
+                ? Effect.fail({ requestId: "refused", error: refused })
+                : Effect.succeed(loaded(request.url, request.url === resultUrl ? 90_000 : 1_000)))
+          ],
+          concurrency: 1,
+          maxStoredBytes: 150_000
+        })),
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(
+        Schema.decodeUnknownSync(BatchRequest)({ urls: [refusedUrl, resultUrl, lastUrl], mode: "http" })
+      )
+      yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("10 seconds"))
+      const { pages } = yield* batcher.pages(batch)
+      assert.deepStrictEqual(pages.map((page) => page.status === "failed" ? page.error.type : page.status), [
+        "blocked",
+        "succeeded",
+        "succeeded"
+      ])
+      const [first, second] = pages
+      assert.strictEqual(second?.status === "succeeded" ? second.data.markdown?.length : undefined, 90_000)
+      // The block is kept without its page, saying why.
+      const details = first?.status === "failed" ? first.error.details : undefined
+      assert.deepInclude(details, { verdict: "blocked", status: 403, attempts: 1 })
+      assert.notProperty(details, "page")
+      assert.strictEqual(
+        first?.status === "failed" ? first.error.message : undefined,
+        "The site refused the page. The page the site refused is not kept with this error: it took more than the " +
+          "Batch had room for"
+      )
+    }))
+
   it.live("tells a page that had started before its Batch reached its bound that it may have been fetched", () =>
     Effect.gen(function*() {
       const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
