@@ -34,7 +34,8 @@
 #    only if the job that signs the macOS app passed, and a Windows archive,
 #    of a platform win32-<processor>, only if both of a Windows archive's
 #    jobs passed, so that no draft holds an archive whose files are not
-#    signed, or not checked on Windows once signed. SHA256SUMS names each
+#    signed, or not checked on Windows once signed; and a draft of a run
+#    whose Windows jobs ran holds a Windows archive. SHA256SUMS names each
 #    browser archive, its notices and SPDX document, and the source parts.
 #    The files match their checksums, the notices and SPDX match their
 #    archives, and the parts assemble into a verified source archive.
@@ -341,10 +342,15 @@ for entry in "${platformed[@]}"; do
   [[ ${entry%%=*} != darwin-* || $macos == passed ]] ||
     die "the draft holds ${entry##*/}, a macOS archive, and the run's job \"$macos_job\" was skipped: its app is not signed"
   [[ ${entry%%=*} != win32-* || $windows == passed ]] ||
-    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_job\" was skipped: its files are not signed"
+    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_job\" did not pass: its files are not signed"
   [[ ${entry%%=*} != win32-* || $windows_verified == passed ]] ||
-    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_verify_job\" was skipped: the signed archive was not checked on Windows"
+    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_verify_job\" did not pass: the signed archive was not checked on Windows"
 done
+# A run whose Windows jobs ran signed a Windows archive and checked it on
+# Windows, so its draft holds it: a draft without it lost the archive on the
+# way, and its list and checksums, written without it, would agree with it.
+[[ $windows != passed && $windows_verified != passed ]] || [[ " ${platformed[*]%%=*} " == *" win32-"* ]] ||
+  die "the run's jobs \"$windows_job\" and \"$windows_verify_job\" ran for a Windows archive, and the draft holds none"
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
 bash "$here/check-release-compliance.sh" "$folder" "$version" || die "the draft's browser and compliance files fail their check"

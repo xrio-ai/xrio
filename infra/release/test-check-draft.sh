@@ -551,20 +551,25 @@ FAKE_JOBS=$(windows_jobs_json failure skipped) draft_refused "not every job of t
 FAKE_JOBS=$(windows_jobs_json success failure) draft_refused "not every job of the run 4242 passed" "a failed check of the Windows archive"
 FAKE_JOBS=$(windows_jobs_json success cancelled) draft_refused "not every job of the run 4242 passed" "a cancelled check of the Windows archive"
 FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_passes "the Windows archive's jobs skipped, with no Windows archive in the draft"
+FAKE_JOBS=$(windows_jobs_json success success) draft_refused \
+  "the run's jobs \"the Windows files, signed\" and \"the Windows archive, verified on Windows\" ran for a Windows archive, and the draft holds none" \
+  "a draft without the Windows archive its run signed and checked"
 # A Windows archive is in the draft only from a run that signed its files and
 # checked the signed archive on Windows.
 windows=xrio-browser-150.0.7800.12-win32-x64.tar.xz
 cp "$work/draft/$archive" "$work/draft/$windows"
 FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_refused \
-  "the draft holds $windows, a Windows archive, and the run's job \"the Windows files, signed\" was skipped" \
+  "the draft holds $windows, a Windows archive, and the run's job \"the Windows files, signed\" did not pass" \
   "a Windows archive from a run that skipped its signing"
 FAKE_JOBS=$(windows_jobs_json success skipped) draft_refused \
-  "the draft holds $windows, a Windows archive, and the run's job \"the Windows archive, verified on Windows\" was skipped" \
+  "the draft holds $windows, a Windows archive, and the run's job \"the Windows archive, verified on Windows\" did not pass" \
   "a Windows archive from a run that signed it and skipped its check on Windows"
-FAKE_JOBS=$(windows_jobs_json success success) run || true
-if grep -qF "a Windows archive, and the run's job" "$work/stderr"; then
-  fail "A Windows archive from a run that signed and checked it is refused as unsigned or unchecked"
-fi
+# With both passed, the check goes past the Windows jobs to the archives'
+# compliance files, which this stand-in Windows archive, a copy of the Linux
+# one under another name, lacks.
+FAKE_JOBS=$(windows_jobs_json success success) run && fail "A Windows archive without its compliance files passed"
+grep -qF "the draft's browser and compliance files fail their check" "$work/stderr" ||
+  fail "A Windows archive from a run that signed and checked it did not reach the compliance check: $(<"$work/stderr")"
 rm "$work/draft/$windows"
 FAKE_TAG_SHAS=$moved draft_refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
 
