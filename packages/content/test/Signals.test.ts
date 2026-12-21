@@ -1081,6 +1081,86 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("notices a page that says, in another language than English, that it is checking its visitor's browser, wherever it says so", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A check that says so in a paragraph of its own under a title that says nothing, as it draws a spinner.
+          `<head><title>...</title></head><body><div><p>Проверяем браузер</p><div class="spinner"></div></div></body>`,
+          `<head><title>Доступ ограничен</title></head><body><h1>Нужна небольшая проверка браузера</h1></body>`,
+          `<body><p>Проверка вашего браузера перед переходом на сайт.</p></body>`,
+          `<body><p>Перевіряємо ваш браузер</p></body>`,
+          `<body><p>Перевірка браузера</p></body>`,
+          `<body><p>Ihr Browser wird überprüft.</p></body>`,
+          `<body><p>Überprüfung Ihres Browsers</p></body>`,
+          `<body><p>Wir überprüfen Ihren Browser, bevor Sie fortfahren.</p></body>`,
+          `<body><p>Vérification de votre navigateur</p></body>`,
+          `<body><p>Nous vérifions votre navigateur.</p></body>`,
+          `<body><p>Verificando tu navegador</p></body>`,
+          `<body><p>Comprobando el navegador antes de continuar.</p></body>`,
+          `<body><p>Verificación del navegador</p></body>`,
+          `<body><p>Verificando seu navegador</p></body>`,
+          `<body><p>A verificar o seu navegador</p></body>`,
+          `<body><p>Verificação do navegador</p></body>`,
+          `<body><p>Verifica del browser</p></body>`,
+          `<body><p>Stiamo verificando il tuo browser.</p></body>`,
+          `<body><p>Sprawdzanie przeglądarki</p></body>`,
+          `<body><p>Sprawdzamy twoją przeglądarkę.</p></body>`,
+          `<body><p>Tarayıcınız kontrol ediliyor</p></body>`,
+          // In Turkish capitals, the dotless ı is written I, which reads in lower case as "i".
+          `<body><p>TARAYICINIZ KONTROL EDİLİYOR</p></body>`,
+          `<body><p>正在检查您的浏览器</p></body>`,
+          `<body><p>正在檢查您的瀏覽器</p></body>`,
+          `<body><p>ブラウザを確認しています</p></body>`,
+          `<body><p>브라우저를 확인하는 중입니다</p></body>`,
+          // Inline markup in Chinese, which joins no space between its words.
+          `<body><p>正在检查<strong>您的浏览器</strong></p></body>`,
+          // A line break between Chinese words, which a reader reads through as no space.
+          `<body><h1>正在检查<br>您的浏览器</h1></body>`,
+          // A heading broken in two lines, as a check draws it.
+          `<body><h1>Проверяем<br>браузер</h1></body>`,
+          // Beside a quotation elsewhere on the page.
+          `<body><h1>«Безопасность»</h1><p>Проверяем браузер</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+      // Words that ask the visitor to check or update their browser, or say it is not supported, name no check.
+      for (
+        const page of [
+          `<body><p>Проверьте настройки браузера.</p></body>`,
+          `<body><p>Ваш браузер устарел. Обновите браузер.</p></body>`,
+          `<body><p>Überprüfen Sie Ihren Browser.</p></body>`,
+          `<body><p>Vérifiez votre navigateur.</p></body>`,
+          `<body><p>Comprueba tu navegador.</p></body>`,
+          `<body><p>Verifica il tuo browser.</p></body>`,
+          `<body><p>请检查您的浏览器设置。</p></body>`,
+          `<body><p>ブラウザを確認してください。</p></body>`,
+          `<body><p>브라우저를 확인해 주세요.</p></body>`,
+          // A help page's heading on how to check a browser.
+          `<body><h1>브라우저를 확인하는 방법</h1></body>`,
+          // Searches that found nothing for those words, which they quote.
+          `<body><h1>По запросу «проверка браузера» ничего не найдено</h1></body>`,
+          `<body><p>Aucun résultat pour <q>vérification du navigateur</q></p></body>`,
+          `<body><h1>По запросу 'проверка браузера' ничего не найдено</h1></body>`,
+          // Words a reader does not see: in a dialog left closed, in a hidden element, or folded in a closed
+          // <details>, beside the results a search shows.
+          `<body><h1>Ничего не найдено</h1><dialog><p>Проверяем браузер</p></dialog></body>`,
+          `<body><h1>Ничего не найдено</h1><div hidden><p>Проверяем браузер</p></div></body>`,
+          `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`,
+          // A quotation broken across two lines.
+          `<body><p>Справка: «Проверка браузера<br>перед входом на сайт»</p></body>`,
+          // A short help page that quotes such a check in a block quotation.
+          `<head><title>Справка</title></head><body><h1>Что это за страница?</h1>` +
+          `<blockquote><p>Проверяем браузер</p></blockquote><p>Подождите несколько секунд.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
   it.effect("notices a page that says a service powers and protects it, which is no check in so many words", () =>
     Effect.gen(function*() {
       const signals = yield* inspect(`<body><div hidden></div><p>Powered and protected by Example Shield</p></body>`)

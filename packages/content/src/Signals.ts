@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
-import { isFrame, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
+import { isFrame, isHiddenByStyle, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -116,9 +116,11 @@ export const PageSignals = Schema.Struct({
    * two fields or more to type in, whose heading asks of a contact form's
    * sender what its own checkbox does, where a check asks for one answer at
    * most; outside a quotation there, between «», ‹›, “”, ‘’, „“, ‚‘, "",
-   * 「」 or 『』, a run of straight double marks read as one, or in a `<q>`,
-   * as a search that found nothing for those words quotes them, a
-   * typographic apostrophe between two letters closing none; and not in a
+   * 「」 or 『』, a run of straight double marks read as one, between straight
+   * single marks, one with no letter or digit before it up to one with none
+   * after it, or in a `<q>`, as a search that found nothing for those words
+   * quotes them, a typographic or straight apostrophe between two letters
+   * opening and closing none; and not in a
    * question after a word for "if" earlier in it, as a help page's "Что
    * делать, если вы не робот?" asks, though a check's own "Klicken Sie auf
    * Weiter, wenn Sie kein Roboter sind" is read. A help page's sentence on a
@@ -130,12 +132,36 @@ export const PageSignals = Schema.Struct({
    * letter or digit of any script beside them, but for the Chinese, Japanese
    * and Korean ones, which may have letters beside them; and a heading in
    * Turkish capitals, as "DEĞİLSİNİZ" or "OLMADIĞINIZI", says it as in lower
-   * case. Its limits:
-   * a check that says so only in its text, or in the first person, or in
-   * another language, or in other words, as only "Проверяем браузер", names
-   * none; a quotation between straight single marks, which these languages
-   * also write as an apostrophe, is read; a heading a style hides outside
-   * such a form is read, as `characters` reads text a style hides; and a
+   * case.
+   *
+   * In those languages it also reads, in the page's title or any block of
+   * text a reader sees, what such a check says it does while it runs:
+   * that it is checking its visitor's browser, as a verb at work or as the
+   * noun such a check names itself with, as "Проверяем браузер", "Проверка
+   * браузера", "Ihr Browser wird überprüft", "Vérification de votre
+   * navigateur" or "正在检查您的浏览器" (`browserCheckPhrasesInOtherLanguages`),
+   * outside the quotations and `<q>`s a heading's claim is read outside, as
+   * a search that found nothing for those words quotes them, and outside a
+   * `<blockquote>`, as a help page quotes the check it explains. A block is the
+   * text of a paragraph, a heading, a list's item, a cell, a `<div>` or any
+   * other element a browser lays out on lines of its own, its inline markup
+   * and line breaks read through; a reader does not see text in an element
+   * with the `hidden` attribute, a `<dialog>` left closed, an element an inline style hides, or
+   * what a closed `<details>` folds (`seenBlocksOf`). Not what a page
+   * asks its visitor to do, as "Проверьте браузер", "Überprüfen Sie Ihren
+   * Browser" or "브라우저를 확인하는 방법" ("how to check your browser").
+   *
+   * Its limits:
+   * a check that says it checks the visitor is not a robot only in its text,
+   * or in the first person, or in another language, or in other words, names
+   * none; nor does one that checks the browser in a language other than those,
+   * or in other words; a site's own page that says it checks its visitor's
+   * browser in those words outside quotation marks, as a help page on such
+   * checks or a search that echoes those words unquoted does, names one; a
+   * stray quotation mark sets aside what follows it up to the next, so a
+   * check whose words sit between two such marks names none; text a
+   * stylesheet hides counts as seen; a heading a style hides outside such a
+   * form is read, as `characters` reads text a style hides; and a
    * site's own thin page that leads nowhere and is titled or headed so,
    * outside quotation marks, names one.
    *
@@ -660,8 +686,9 @@ export const fewLinks = 10
 // What a page served in place of a site's says of itself, in the words such
 // pages use. Each phrase is general: none names a site or a vendor, and each
 // is the plain way to say what the page does. English only: a check in another
-// language is read by what it says of its visitor (`checkPhrasesInOtherLanguages`),
-// and a refusal in another language names none.
+// language is read by what it says of its visitor (`checkPhrasesInOtherLanguages`)
+// or of its browser (`browserCheckPhrasesInOtherLanguages`), and a refusal in
+// another language names none.
 const checkPhrases = new RegExp(
   "\\b(?:" + [
     "not a (?:ro)?bot",
@@ -719,6 +746,50 @@ const checkPhrasesInOtherLanguages = new RegExp(
   "u"
 )
 
+// What a check says it does while it runs, in the languages above, in lower
+// case: that it is checking its visitor's browser, as "checking your browser"
+// (`checkPhrases`) says in English. Each is said as a verb at work, "мы
+// проверяем браузер", or as the noun such a check names itself with,
+// "проверка браузера", which these languages say where English says
+// "checking". Not what a page asks its visitor to do, as "проверьте браузер",
+// "Überprüfen Sie Ihren Browser" or "请检查您的浏览器", which a notice that a
+// browser is out of date says. Chinese, Japanese and Korean are read with
+// letters beside them, as above.
+const browserCheckPhrasesInOtherLanguages = new RegExp(
+  [
+    // Russian and Ukrainian: "проверяем браузер", "проверка вашего браузера", "перевіряємо ваш браузер".
+    "(?:проверяем|проверка|перевіряємо|перевірка) (?:(?:ваш|вашего|твой|твоего|вашого|твій|твого) )?браузера?",
+    // German: "Ihr Browser wird überprüft", "Überprüfung Ihres Browsers", "wir überprüfen Ihren Browser".
+    "browser wird (?:überprüft|geprüft)",
+    "(?:überprüfung|prüfung) (?:ihres|deines|des) browsers",
+    "(?:überprüfen|prüfen) (?:ihren|deinen|den) browser",
+    // French: "vérification de votre navigateur", "nous vérifions votre navigateur".
+    "(?:vérification|vérifions) (?:de votre|de ton|du|votre|ton|le) navigateur",
+    // Spanish: "verificando tu navegador", "comprobando el navegador", "verificación del navegador".
+    "(?:verificando|comprobando) (?:tu|su|el) navegador",
+    "(?:verificación|comprobación) (?:de tu|de su|del) navegador",
+    // Portuguese: "verificando seu navegador", "a verificar o seu navegador", "verificação do navegador".
+    "(?:verificando|a verificar) (?:o )?(?:seu |teu )?navegador",
+    "verificação (?:do|do seu|do teu|de seu) navegador",
+    // Italian: "verifica del browser", "stiamo verificando il tuo browser".
+    "(?:verifica|controllo) del (?:tuo )?browser",
+    "(?:verificando|controllando) il (?:tuo )?browser",
+    // Polish: "sprawdzanie przeglądarki", "sprawdzamy twoją przeglądarkę".
+    "(?:sprawdzanie|weryfikacja) (?:twojej )?przeglądarki",
+    "sprawdzamy (?:twoją )?przeglądarkę",
+    // Turkish: "tarayıcınız kontrol ediliyor", "tarayıcınızı kontrol ediyoruz", "tarayıcı kontrolü". In capitals,
+    // the dotless ı reads in lower case as "i".
+    "taray[ıi]c[ıi](?:n[ıi]z)? (?:kontrol ediliyor|doğrulan[ıi]yor)",
+    "taray[ıi]c[ıi]n[ıi]z[ıi] (?:kontrol ediyoruz|doğruluyoruz)",
+    "taray[ıi]c[ıi] kontrolü"
+  ].map((phrase) => `${wordStart}(?:${phrase})${wordEnd}`).concat([
+    "正在(?:检查|檢查|验证|驗證)(?:您的|你的)?(?:浏览器|瀏覽器)",
+    "ブラウザー?(?:を|の)(?:確認|チェック)(?:して(?:い)?ます|中)",
+    "브라우저(?:를)? 확인(?:하는 중|하고 있| 중)"
+  ]).join("|"),
+  "u"
+)
+
 // A word that makes a heading that asks a question speak of what to do if the
 // visitor is not a robot, as a help page's "Что делать, если вы не робот?"
 // does, in the languages above: "if" or "in case". A check's own instruction
@@ -762,22 +833,37 @@ const readInOtherLanguages = (text: string): string =>
 // quoted: `""вы не робот""`.
 const quotation = /«[^»]*»|‹[^›]*›|“[^”]*”|‘[^’]*’|„[^“”]*[“”]|‚[^‘’]*[‘’]|"[^"]*"|「[^」]*」|『[^』]*』/gu
 
+// A quotation between straight single marks, as a search quotes its query,
+// "По запросу 'проверка браузера' ничего не найдено": a mark with no letter
+// or digit before it, up to one with none after it. A mark between two
+// letters inside, as French "n'êtes", is an apostrophe, which neither opens
+// nor closes one.
+const straightSingleQuotation = /(?<![\p{L}\p{N}])'(?:[^']|(?<=\p{L})'(?=\p{L}))*'(?![\p{L}\p{N}])/gu
+
 /**
- * Whether `text`, a title's or a heading's, says outside its quotations that
- * the visitor is not a robot or a bot, in another language than English
- * (`checkPhrasesInOtherLanguages`), unless it asks a question with a
- * conditional word before (`conditionalInOtherLanguages`). It is read as
- * `readInOtherLanguages` reads text. A typographic apostrophe between two
- * letters, as in "n’êtes" or "l’aide", reads as the ASCII one before
- * quotations are set aside, so that it closes no "‘"; any other "’" reads so
- * only once they are.
+ * `text` in lower case, read as `readInOtherLanguages` reads text, with its
+ * quotations (`quotation`, `straightSingleQuotation`) set aside: what it says itself, not what it
+ * quotes, as a search that found nothing quotes its query. A typographic
+ * apostrophe between two letters, as in "n’êtes" or "l’aide", reads as the
+ * ASCII one before quotations are set aside, so that it closes no "‘"; any
+ * other "’" reads so only once they are.
  */
-const claimsNotARobotIn = (text: string): boolean => {
-  const read = readInOtherLanguages(collapseWhiteSpace(text.normalize("NFKC").toLowerCase()))
+const unquotedIn = (text: string): string =>
+  readInOtherLanguages(collapseWhiteSpace(text.normalize("NFKC").toLowerCase()))
     .replaceAll(/(?<=\p{L})\u2019(?=\p{L})/gu, "'")
     .replaceAll(/"+/g, "\"")
     .replaceAll(quotation, " ")
+    .replaceAll(straightSingleQuotation, " ")
     .replaceAll("\u2019", "'")
+
+/**
+ * Whether `text`, a title's or a heading's, says outside its quotations
+ * (`unquotedIn`) that the visitor is not a robot or a bot, in another
+ * language than English (`checkPhrasesInOtherLanguages`), unless it asks a
+ * question with a conditional word before (`conditionalInOtherLanguages`).
+ */
+const claimsNotARobotIn = (text: string): boolean => {
+  const read = unquotedIn(text)
   const claim = read.search(checkPhrasesInOtherLanguages)
   if (claim === -1) return false
   const condition = read.search(conditionalInOtherLanguages)
@@ -820,15 +906,17 @@ const inAFormToFillIn = (heading: Element): boolean =>
  * (`inAFormToFillIn`), says outside its quotations that the visitor is not a
  * robot or a bot (`claimsNotARobotIn`). `text` is the page's
  * whole text as `statedTextOf` reads it, which holds every heading's and the
- * title's words, so a page whose text holds no such phrase, its quotations
- * and all, is read no further.
+ * title's words, and `inOtherLanguages` the same as `readInOtherLanguages`
+ * reads it, so a page whose text holds no such phrase, its quotations and
+ * all, is read no further.
  */
 const namesACheckInOtherLanguages = (
+  inOtherLanguages: string,
   text: string,
   elements: ReadonlyArray<Element>,
   title: ReadonlyArray<Text>
 ): boolean =>
-  (checkPhrasesInOtherLanguages.test(readInOtherLanguages(text)) || text.includes("로봇")) &&
+  (checkPhrasesInOtherLanguages.test(inOtherLanguages) || text.includes("로봇")) &&
   (claimsNotARobotIn(title.map((node) => node.data).join("")) ||
     elements.some((element) =>
       element.matches(headingSelector) && element.closest("[hidden]") === null &&
@@ -949,6 +1037,127 @@ const refusalPhrases = new RegExp(
     "forbidden"
   ].join("|") + ")\\b"
 )
+
+/**
+ * Whether `block`, one block of text a reader sees (`seenBlocksOf`), says
+ * outside its quotations (`unquotedIn`) that it is checking its visitor's
+ * browser (`browserCheckPhrasesInOtherLanguages`).
+ */
+const holdsABrowserCheck = (block: string): boolean => browserCheckPhrasesInOtherLanguages.test(unquotedIn(block))
+
+// The elements a browser lays out as blocks of their own, each starting on a
+// line of its own: text in two of them, as two cards' headings, is not one
+// phrase.
+const blockNames: ReadonlySet<string> = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "body",
+  "caption",
+  "dd",
+  "details",
+  "dialog",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "html",
+  "legend",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "ul"
+])
+
+/** Whether `node` is what a `<details>` left closed, without `open`, keeps folded: a child of it but its `<summary>`. */
+const isFolded = (node: Node): boolean => {
+  const parent = node.parentNode
+  return parent !== null && isElement(parent) && parent.localName === "details" && !parent.hasAttribute("open") &&
+    !(isElement(node) && node.localName === "summary")
+}
+
+/**
+ * Whether a reader does not see `node`, nor anything inside it: an element
+ * with the `hidden` attribute, a `<dialog>` left closed, without `open`, one
+ * an inline style hides (`isHiddenByStyle`), or what a closed `<details>`
+ * folds (`isFolded`).
+ */
+const isUnseen = (node: Node): boolean =>
+  isFolded(node) ||
+  (isElement(node) &&
+    (node.hasAttribute("hidden") || (node.localName === "dialog" && !node.hasAttribute("open")) ||
+      isHiddenByStyle(node)))
+
+// The elements that quote another's words, as a help page quotes the check it
+// explains: what they hold is not what the page says itself.
+const quotes: ReadonlySet<string> = new Set(["q", "blockquote"])
+
+/** The block element `node` is laid out in (`blockNames`), or none. */
+const blockAround = (node: Node): Node | null => {
+  let at = node.parentNode
+  while (at !== null && isElement(at) && !blockNames.has(at.localName)) at = at.parentNode
+  return at
+}
+
+/**
+ * The blocks of text a reader sees on a page whose body is `body` and whose
+ * title's text nodes are `title`: the title, then the text of each block
+ * element (`blockNames`), in document order, its text nodes joined with a
+ * space, so that a phrase inline markup or a line break splits is read
+ * whole, as a heading broken in two, "Проверяем<br>браузер", or
+ * "正在检查<br>您的浏览器", where `readInOtherLanguages` reads no space between
+ * the Chinese letters, and two blocks' words never run together. Text a
+ * reader does not see (`isUnseen`) is left out, as is what a page never
+ * shows and a fallback holds, as for `characters`, and what a `<q>` or a
+ * `<blockquote>` quotes (`quotes`).
+ */
+const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => {
+  const blocks = [title.map((node) => node.data).join("")]
+  let block: Node | null | undefined
+  let texts: Array<string> = []
+  const nodes = descendantsOf(
+    body,
+    (node) =>
+      (isElement(node) && (unshown.has(node.localName) || quotes.has(node.localName))) || inAFallback(node) ||
+      isUnseen(node)
+  )
+  for (const node of nodes) {
+    if (!isText(node)) continue
+    const around = blockAround(node)
+    if (around !== block) {
+      if (texts.length > 0) blocks.push(texts.join(" "))
+      texts = []
+      block = around
+    }
+    texts.push(node.data)
+  }
+  if (texts.length > 0) blocks.push(texts.join(" "))
+  return blocks
+}
 
 // What separates a title's parts, as a page's name from its site's: a dash
 // or a dot with a space on each side, or a pipe, however it is spaced. Not a
@@ -1342,6 +1551,8 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
   const text = statedTextOf(shown.filter(isText))
+  // Read once for every phrase in other languages, each of which looks at it first to pass over a page with none.
+  const inOtherLanguages = readInOtherLanguages(text)
   // The selector is compiled once, for the whole document: linkedom's
   // `matches` would compile it again for every element.
   const named = new Set(document.querySelectorAll(captchaSelector))
@@ -1369,7 +1580,11 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       elements.filter((element) =>
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
-    namesACheck: checkPhrases.test(text) || namesACheckInOtherLanguages(text, elements, title) ||
+    namesACheck: checkPhrases.test(text) ||
+      // The blocks a reader sees are read only for a page whose text holds such a phrase.
+      (browserCheckPhrasesInOtherLanguages.test(inOtherLanguages) &&
+        seenBlocksOf(body, title).some(holdsABrowserCheck)) ||
+      namesACheckInOtherLanguages(inOtherLanguages, text, elements, title) ||
       (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
     suspectsABot: holdsBotPhrase && suspectsABotIn(shownTextsOf(pageText)),
