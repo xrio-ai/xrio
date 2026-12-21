@@ -775,8 +775,10 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("another source revision for third_party/angle", result.stderr)
 
-    def test_records_the_windows_mount_tool_and_sdk_without_copying_them(self):
-        src, out, record, _ = self.build_fixture()
+    def write_windows_toolchain(self, src):
+        """Writes the tools a Windows cross build reads in SRC, its mount tool
+        and resource compiler, and the toolchain build/win_toolchain.json
+        names, outside it; returns the toolchain's folder."""
         for name in ("build/ciopfs", "build/toolchain/win/rc/linux64/rc"):
             tool = src / name
             tool.parent.mkdir(parents=True, exist_ok=True)
@@ -789,6 +791,11 @@ class SourceArchiveTests(unittest.TestCase):
         (src / "build/win_toolchain.json").write_text(
             json.dumps({"path": str(toolchain), "win_sdk": str(sdk), "version": "2022"}), encoding="utf-8"
         )
+        return toolchain
+
+    def test_records_the_windows_mount_tool_and_sdk_without_copying_them(self):
+        src, out, record, _ = self.build_fixture()
+        toolchain = self.write_windows_toolchain(src)
         result = self.capture(src, out, record, "win")
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = (out / "xrio-source-manifest.json").read_text(encoding="utf-8")
@@ -798,6 +805,61 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertEqual(tools["Windows toolchain"]["version"]["Windows SDK"], ["10.0.28000.0"])
         self.assertNotIn(str(toolchain), manifest)
         self.assertFalse((out / "xrio-source-files/build/ciopfs").exists())
+
+    def test_stages_a_windows_build_beside_a_linux_one_in_one_release_archive(self):
+        """infra/release/stage-source.sh packs a Linux build's and a Windows
+        build's captures of one checkout into one archive, which holds each
+        build's record under its platform and checks against both, as
+        release-files.sh checks a release with a Windows archive."""
+        src, linux, linux_record, revision = self.build_fixture()
+        windows = src / "out" / "win"
+        windows.mkdir()
+        for name in ("build.ninja.d", ".siso_filegroups"):
+            shutil.copyfile(linux / name, windows / name)
+        (windows / "args.gn").write_text('is_official_build = true\ntarget_os = "win"\n', encoding="utf-8")
+        self.write_siso_digest(src / "input.h", windows)
+        # As build.sh records a Windows build: its target system after the
+        # variant, and chrome.dll beside chrome.exe.
+        windows_record = windows / "XRIO_CHROME_BUILD.txt"
+        windows_record.write_text(
+            f"variant release\ntarget_os win\nsource {revision}\nchrome {'b' * 64}\nchrome_dll {'c' * 64}\n",
+            encoding="utf-8",
+        )
+        toolchain = self.write_windows_toolchain(src)
+        for out, record, system in ((linux, linux_record, "linux"), (windows, windows_record, "win")):
+            captured = self.capture(src, out, record, system)
+            self.assertEqual(captured.returncode, 0, captured.stderr)
+        folder = self.root / "release"
+        folder.mkdir()
+        staged = subprocess.run(
+            ["bash", str(TOOLS.parents[1] / "infra/release/stage-source.sh"), str(folder), str(TOOLS.parents[1]),
+             str(src), str(linux), str(windows)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        version = (TOOLS.parent / "chromium_version.txt").read_text(encoding="utf-8").strip()
+        prefix = f"xrio-browser-{version}.source"
+        parts = sorted(folder.glob(f"{prefix}.tar.xz.part*"))
+        self.assertEqual([part.name for part in parts], [f"{prefix}.tar.xz.part1"])
+        archive = self.root / "staged.tar.xz"
+        archive.write_bytes(b"".join(part.read_bytes() for part in parts))
+        self.assertEqual((folder / f"{prefix}.sha256").read_text(encoding="utf-8"),
+                         sha256(archive.read_bytes()).hexdigest() + "\n")
+        with tarfile.open(archive, "r:xz") as source:
+            names = set(source.getnames())
+            for system, record in (("linux", linux_record), ("win", windows_record)):
+                self.assertEqual(source.extractfile(f"platforms/{system}/XRIO_CHROME_BUILD.txt").read(),
+                                 record.read_bytes())
+            self.assertIn("browser/license-inventory/win-x64.json", names)
+            self.assertFalse(any(str(toolchain) in name for name in names))
+        records = [argument for system, record in (("linux", linux_record), ("win", windows_record))
+                   for argument in ("--record", system, sha256(record.read_bytes()).hexdigest())]
+        checked = self.run_source_tool("check", archive, *records)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        # A Windows record other than the staged build's is refused.
+        other = self.run_source_tool("check", archive, *records[:3], "--record", "win", "0" * 64)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("platforms/win/XRIO_CHROME_BUILD.txt", other.stderr)
 
     def test_extracted_font_tool_can_use_the_local_sources_and_ignored_files_stay_out(self):
         src, out, record, _ = self.build_fixture()

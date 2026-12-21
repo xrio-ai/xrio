@@ -100,4 +100,34 @@ grep -qF "holds no file security that says yes or no" "$work/stderr" ||
   fail "A folder release-files.sh refuses was refused without its reason: $(<"$work/stderr")"
 [[ ! -s $work/outputs && ! -s $work/stdout ]] || fail "The output sums or the build's arguments were given though release-files.sh failed"
 
-echo "gather-release.sh: takes the two tag forms alone, gives release-files.sh their version, prints its arguments and gives SHA256SUMS as sums"
+# A Windows archive beside the Linux one, as release-build.sh --target-os win
+# packs it, of the copy's Windows inputs, which browser/args/win.gn makes
+# its own: release-files.sh takes it, with its build in the Corresponding
+# Source, and its argument to the list's writer is printed as win32-x64.
+echo no >"$work/packed/security"
+windows=xrio-browser-$version-win32-x64.tar.xz
+windows_inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo" release win)
+[[ $windows_inputs != "$inputs" ]] || fail "The copy's Windows inputs are its Linux ones"
+mkdir "$work/windows-tree"
+printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}\n' "$version" "$windows_inputs" \
+  >"$work/windows-tree/xrio-build.json"
+for file in chrome.exe chrome.dll LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
+  printf 'Windows fixture for %s\n' "$file" >"$work/windows-tree/$file"
+done
+tar -cJf "$work/packed/$windows" -C "$work/windows-tree" xrio-build.json chrome.exe chrome.dll LICENSE NOTICE \
+  THIRD_PARTY_NOTICES.html xrio-browser.spdx.json
+python3 "$here/fixtures/release-record.py" "$work/packed/$windows" "$work/repo" "$windows_inputs" ""
+fixture_source_parts "$work/packed" "$version" linux "$work/packed/${archive%.tar.xz}.record.json" \
+  win "$work/packed/${windows%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
+run "browser-$version-2" || {
+  cat "$work/stderr" >&2
+  fail "Refused: a release with a Windows archive"
+}
+cmp -s "$work/packed/$windows" "$work/out/$windows" || fail "The Windows archive was not gathered"
+printf '%s\n' --security no --location-database "$work/out/$database" "linux-x64=$work/out/$archive" \
+  "win32-x64=$work/out/$windows" >"$work/expected"
+cmp -s "$work/expected" "$work/stdout" || fail "The Windows archive's argument is not printed: $(<"$work/stdout")"
+grep -qF "*$windows" "$work/outputs" || fail "The output sums does not name $windows"
+
+echo "gather-release.sh: takes the two tag forms alone, gives release-files.sh their version, prints its arguments, a Windows archive's among them, and gives SHA256SUMS as sums"

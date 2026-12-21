@@ -18,6 +18,8 @@ mkdir -p "$work/repo/apps/xrio"
 cp -R "$repo/browser" "$work/repo/browser"
 cp "$repo/apps/xrio/LOCATION_DATABASE_NOTICE.txt" "$work/repo/apps/xrio/"
 inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo")
+# A Windows build's inputs, which also cover browser/args/win.gn.
+windows_inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo" release win)
 version=150.0.7800.12
 credit='IP Geolocation by DB-IP (https://db-ip.com)'
 
@@ -25,14 +27,16 @@ fail() {
   echo "$*" >&2
   exit 1
 }
-# An archive as pack.py makes one: a build file and a chrome at its top. The
-# build file's text is the one given, or one of the version and inputs given.
+# An archive as pack.py makes one: a build file and a chrome at its top, or
+# for Windows a chrome.exe and the chrome.dll it loads. The build file's
+# text is the one given, or one of the version and inputs given.
 archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty> [<extra path>]]]]
-  local tree text
+  local tree text browser=(chrome) file
   tree=$(mktemp -d "$work/tree.XXXXXX")
   text=$(printf '{"version": "%s", "build": "0123456789abcdef", "inputs": "%s"}' "$2" "$3")
   printf '%s\n' "${4:-$text}" >"$tree/xrio-build.json"
-  printf 'chrome of %s\n' "$1" >"$tree/chrome"
+  if [[ $1 == *-win32-* ]]; then browser=(chrome.exe chrome.dll); fi
+  for file in "${browser[@]}"; do printf '%s of %s\n' "$file" "$1" >"$tree/$file"; done
   local license
   local licenses=()
   for license in LICENSE NOTICE THIRD_PARTY_NOTICES.html xrio-browser.spdx.json; do
@@ -46,7 +50,7 @@ archive() { # <file> <version> <inputs> [<build file text> [<omit> [<empty> [<ex
     mkdir -p "$tree/${extra%/*}"
     printf 'Precompiled Metal shader cache\n' >"$tree/$extra"
   fi
-  tar -cJf "$1" -C "$tree" xrio-build.json chrome "${licenses[@]}" ${extra:+"$extra"}
+  tar -cJf "$1" -C "$tree" xrio-build.json "${browser[@]}" "${licenses[@]}" ${extra:+"$extra"}
   rm -r "$tree"
 }
 # The record release-build.sh writes beside an archive it packed, as
@@ -73,6 +77,17 @@ packed() {
   fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
   fixture_source_checksum "$work/packed" "$version"
   echo yes >"$work/packed/security"
+}
+# The Windows archive beside them, as release-build.sh --target-os win packs
+# one: of the Windows inputs, with a record that names no database, since the
+# Linux run downloaded it; and the Corresponding Source of all three builds.
+windows=$work/packed/xrio-browser-$version-win32-x64.tar.xz
+with_windows() {
+  archive "$windows" "$version" "$windows_inputs"
+  record "$windows" "$windows_inputs" ""
+  fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" \
+    mac "${mac%.tar.xz}.record.json" win "${windows%.tar.xz}.record.json"
+  fixture_source_checksum "$work/packed" "$version"
 }
 run() {
   bash "$here/release-files.sh" "$work/repo" "$version" "$work/packed" "$work/out" "$work/notes.md" \
@@ -143,6 +158,114 @@ packed
 echo no >"$work/packed/security"
 run || fail "A build that fixes no security issue was refused"
 head -2 "$work/stdout" | paste -sd' ' | grep -qxF -- "--security no" || fail "security's no was not printed"
+
+# A release with a Windows archive beside the Linux and macOS ones. Its
+# archive is of a Windows build's inputs, which cover browser/args/win.gn;
+# its record is build.sh's of a Windows build, with its target system and
+# chrome.dll; its notices and SPDX document are extracted beside it; and its
+# build record is the Corresponding Source's platforms/win one. The list
+# writer's arguments name it win32-x64, and the compliance check reads the
+# gathered files as it reads any release's.
+[[ $windows_inputs != "$inputs" ]] || fail "A Windows build's inputs are a Linux build's"
+packed
+with_windows
+run || {
+  cat "$work/stderr" >&2
+  fail "A release with a Windows archive was refused"
+}
+name=${windows##*/}
+cmp -s "$windows" "$work/out/$name" || fail "$name was not copied as packed"
+tar -xOf "$windows" THIRD_PARTY_NOTICES.html | cmp - "$work/out/${name%.tar.xz}.notices.html" ||
+  fail "The notices beside $name differ from the archive"
+tar -xOf "$windows" xrio-browser.spdx.json | cmp - "$work/out/${name%.tar.xz}.spdx.json" ||
+  fail "The bill of materials beside $name differs from the archive"
+(cd "$work/out" && sha256sum --check --quiet SHA256SUMS) || fail "SHA256SUMS of a release with Windows does not check"
+[[ $(wc -l <"$work/out/SHA256SUMS") -eq 11 ]] ||
+  fail "SHA256SUMS does not list the three archives, their license files and the source parts"
+[[ $(find "$work/out" -type f | wc -l) -eq 14 ]] || fail "The release's files with Windows are not the fourteen expected"
+printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
+  "darwin-arm64=$work/out/${mac##*/}" "linux-x64=$work/out/${linux##*/}" "win32-x64=$work/out/$name" >"$work/expected"
+cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments do not name the Windows archive as win32-x64"
+for file in "$work/out"/*; do
+  allowed_name "${file##*/}" || fail "${file##*/}, a name it gave a file, is one check-draft.sh does not allow"
+done
+bash "$here/check-release-compliance.sh" "$work/out" "$version" "$(<"$work/packed/xrio-browser-$version.source.sha256")" \
+  >"$work/compliance" 2>&1 || {
+  cat "$work/compliance" >&2
+  fail "The compliance check refused a release with a Windows archive"
+}
+# A Windows notices file changed, with SHA256SUMS made again to match it.
+printf 'The wrong notices\n' >"$work/out/${name%.tar.xz}.notices.html"
+mapfile -t summed_names < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$work/out/SHA256SUMS")
+(cd "$work/out" && sha256sum --binary -- "${summed_names[@]}" >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
+if bash "$here/check-release-compliance.sh" "$work/out" "$version" >"$work/compliance" 2>&1; then
+  fail "The compliance check took notices beside $name that differ from the archive"
+fi
+grep -qF "the notices or SPDX document beside $name differs from the archive" "$work/compliance" ||
+  fail "The compliance check refused changed Windows notices without saying why: $(<"$work/compliance")"
+
+# A release of Linux and Windows alone.
+packed
+rm "$mac" "${mac%.tar.xz}.record.json"
+archive "$windows" "$version" "$windows_inputs"
+record "$windows" "$windows_inputs" ""
+fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" win "${windows%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
+run || {
+  cat "$work/stderr" >&2
+  fail "A release of Linux and Windows was refused"
+}
+printf '%s\n' --security yes --location-database "$work/out/${database##*/}" \
+  "linux-x64=$work/out/${linux##*/}" "win32-x64=$work/out/${windows##*/}" >"$work/expected"
+cmp -s "$work/expected" "$work/stdout" || fail "The list writer's arguments of a Linux and Windows release were not printed"
+
+# Each archive is held to its own platform's inputs: a Windows archive of a
+# Linux build's inputs is refused, and a Linux one of a Windows build's.
+packed
+with_windows
+archive "$windows" "$version" "$inputs"
+refused "$name was built from the inputs $inputs, not $work/repo's browser/, $windows_inputs" \
+  "a Windows archive of a Linux build's inputs"
+packed
+with_windows
+archive "$linux" "$version" "$windows_inputs"
+refused "${linux##*/} was built from the inputs $windows_inputs, not $work/repo's browser/, $inputs" \
+  "a Linux archive of a Windows build's inputs"
+
+# A Windows record that is not build.sh's whole record of a Windows release
+# build, one line of it changed or dropped: each <chromeBuild:<the line's
+# first word>> <JSON value, or - to drop it> <what the refusal says>.
+while IFS='|' read -r field value says; do
+  packed
+  with_windows
+  record "$windows" "$windows_inputs" "" "$field" "$value"
+  refused "the record of $name $says" "a Windows record with $field $value"
+done <<'CASES'
+chromeBuild:target_os|-|gives no whole record of a release build of the inputs the archive gives for win32-x64
+chromeBuild:target_os|"target_os linux"|gives no whole record of a release build
+chromeBuild:inputs|"inputs 0000"|gives no whole record of a release build
+chromeBuild:chrome_dll|-|gives no whole record of a release build
+chromeBuild:chrome_dll|"chrome_dll 0"|gives no whole record of a release build
+chromeBuild:chrome|-|gives no whole record of a release build
+chromeBuild:notices|-|gives no whole record of a release build
+CASES
+# A Linux record takes no Windows line: neither the target system nor chrome.dll.
+packed
+record "$linux" "$inputs" "$database" chromeBuild:variant '"variant release\ntarget_os win"'
+refused "gives no whole record of a release build of the inputs the archive gives for linux-x64" \
+  "a Linux record that names Windows as its target"
+packed
+record "$linux" "$inputs" "$database" chromeBuild:chrome \
+  '"chrome bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nchrome_dll ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"'
+refused "gives no whole record of a release build of the inputs the archive gives for linux-x64" \
+  "a Linux record with a Windows build's chrome.dll"
+# A Windows archive whose build the Corresponding Source does not hold.
+packed
+with_windows
+fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" mac "${mac%.tar.xz}.record.json"
+fixture_source_checksum "$work/packed" "$version"
+refused "the Corresponding Source parts do not make a verified archive of the release builds" \
+  "a Windows archive without its build in the Corresponding Source"
 
 # An out folder or a text that exists is never written into.
 packed
