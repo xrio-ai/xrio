@@ -202,7 +202,7 @@ printf 'Fixture.ttf %s https://example.invalid/Fixture.ttf\n' "$font_sha256" >"$
 mkdir -p "$work/font-cache/downloads"
 cp "$work/Fixture.ttf" "$work/font-cache/downloads/$(printf %s https://example.invalid/Fixture.ttf | sha256sum | cut -c1-32)"
 export XRIO_FONT_CACHE=$work/font-cache
-unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT
+unset XRIO_BUILD_JOBS XRIO_BUILD_UNIT XRIO_WIN_TOOLCHAIN
 
 # The stand-in strip, asked to end pack.py, signals no other parent: started
 # from a shell of the test's own, it fails, and that shell lives on.
@@ -491,7 +491,41 @@ mkdir -p "$work/uname"
 printf '#!/usr/bin/env bash\n[[ $1 == -s ]] && echo FreeBSD || echo amd64\n' >"$work/uname/uname"
 chmod +x "$work/uname/uname"
 PATH="$work/uname:$PATH" refused "no release is built on FreeBSD amd64" "another system" "$src" "$work/other"
+# A Windows release is cross-compiled on Linux x64 alone, as build.sh
+# --target-os win is, and --target-os names no other system.
+# shellcheck disable=SC2016 # The stand-in's own text.
+printf '#!/usr/bin/env bash\n[[ $1 == -s ]] && echo Darwin || echo arm64\n' >"$work/uname/uname"
+PATH="$work/uname:$PATH" refused "no Windows release is built on Darwin arm64" "a Windows release on a Mac" \
+  --target-os win "$src" "$work/other"
+refused "--target-os takes win alone" "another target system" --target-os mac "$src" "$work/other"
+refused "usage: release-build.sh" "--target-os without its system" --target-os
 [[ ! -e $work/other ]] || die "a refused run made its folder"
+
+# A Windows release, on Linux x64: its archive and record are named for
+# win32-x64, as the release list names a Windows download, and are refused
+# as any platform's are when FOLDER holds them already; and the run builds
+# with build.sh --target-os win, which refuses before it compiles when no
+# toolchain is named. How build.sh builds and records a Windows build, and
+# how pack.py packs one, are test-build-targets.sh's and test-pack.py's.
+if [[ $platform == linux-x64 ]]; then
+  windows_name=xrio-browser-$version-win32-x64
+  for file in "$windows_name.tar.xz" "$windows_name.record.json"; do
+    mkdir -p "$work/other"
+    touch "$work/other/$file"
+    refused "$work/other/$file exists already" "a folder that holds the Windows $file" \
+      --location-database --target-os win "$src" "$work/other"
+    rm -r "$work/other"
+  done
+  XRIO_BUILD_UNIT=windows-release release_build --target-os win "$src" "$work/windows" &&
+    die "a Windows run with no toolchain named passed"
+  grep -qF "a Windows build needs XRIO_WIN_TOOLCHAIN" "$work/log" || {
+    cat "$work/log" >&2
+    die "a Windows run did not build with build.sh --target-os win"
+  }
+  [[ ! -e $XRIO_TEST_BUILDS ]] || die "a Windows run with no toolchain named compiled"
+  [[ -d $src/out/release-windows-release && ! -e $work/windows/$windows_name.tar.xz ]] ||
+    die "a Windows run did not build in its own output directory, or packed with no build"
+fi
 
 # A run the build wrapper starts again in the same scope, as when the memory
 # limit ended its build or its pack: the build fails and leaves its folder;
