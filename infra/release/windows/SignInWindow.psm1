@@ -124,7 +124,8 @@ $script:PasswordStyle = 0x20
 # The sign-in window of the client's process ProcessId and its parts: the
 # e-mail field beside the label "ID:", the code field beside "One-time code:",
 # and the buttons "Ok" and "Cancel", each found once by its class and text and
-# each field by the label whose row it shares. Anything else, a second window
+# each field by the label whose row it shares, as SimplySign Desktop 9.4.5.95
+# lays them out: the label at the row's left, its field to the right of it. Anything else, a second window
 # of the process, a part missing or found twice, is refused.
 function Find-SignInWindow {
   param([Parameter(Mandatory)][uint32]$ProcessId)
@@ -143,8 +144,9 @@ function Find-SignInWindow {
   }
   $idLabel = & $only 'STATIC' 'ID:' 'the label "ID:"'
   $codeLabel = & $only 'STATIC' 'One-time code:' 'the label "One-time code:"'
-  $ok = & $only 'BUTTON' 'Ok' 'the button "Ok"'
-  $cancel = & $only 'BUTTON' 'Cancel' 'the button "Cancel"'
+  # The buttons' texts carry their access keys' marks, as Windows Forms writes them.
+  $ok = & $only 'BUTTON' '&Ok' 'the button "Ok"'
+  $cancel = & $only 'BUTTON' '&Cancel' 'the button "Cancel"'
   $fields = @($children | Where-Object { $_.ClassName.StartsWith('WindowsForms10.EDIT.', [StringComparison]::Ordinal) })
   $beside = {
     param($label, [string]$what)
