@@ -992,6 +992,12 @@ describe("Content.render, a listing's page", () => {
         { options: { notices: "between" }, after: "Tide pool walk 2", before: "Lantern regatta 3" },
         // Before an item the pick holds nothing of, after the described ones or among them.
         { options: { notices: "between", noticeBefore: 3 }, after: "Lantern regatta 3", before: "Net mending class 4" },
+        // As text of its own, which Readability puts in a paragraph it makes.
+        ...(["text", "div"] as const).map((noticeAs) => ({
+          options: { notices: "between" as const, noticeBefore: 3, noticeAs },
+          after: "Lantern regatta 3",
+          before: "Net mending class 4"
+        })),
         {
           options: { notices: "between", noticeBefore: 1, undescribed: 1 },
           after: "Shanty night 1",
@@ -1028,15 +1034,32 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("keeps a part beside the content inside an item it restores that is not mostly links, as an access note", () =>
+  it.effect("gives every item of such a listing whose first items are ones the pick holds nothing of", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* render(Pages.eventCalendar({ accessNotes: true }), ["markdown", "text"], { mode })
-        assertCalendar(rendered, mode)
-        for (const name of [Pages.calendarEvents[1] ?? "", Pages.calendarEvents[7] ?? ""]) {
-          assert.include(rendered.text ?? "", Pages.accessNote(name), `${name} in ${mode}`)
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.eventCalendar({ undescribedFirst: true }), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assertCalendar(rendered.value, mode)
+      }
+    }))
+
+  it.effect("keeps a part beside the content inside an item it restores that is not a box of links, as an access note", () =>
+    Effect.gen(function*() {
+      for (const accessNotes of ["sentence", "compact"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${accessNotes} in ${mode}`
+          const rendered = yield* render(Pages.eventCalendar({ accessNotes }), ["markdown", "text"], { mode })
+          assertCalendar(rendered, label)
+          for (
+            const [index, name] of [[1, Pages.calendarEvents[1] ?? ""], [7, Pages.calendarEvents[7] ?? ""]] as const
+          ) {
+            const note = accessNotes === "compact" ? Pages.compactAccessNote : Pages.accessNote(name)
+            const { markdown = "" } = rendered
+            assert.include(markdown, `${note} [${Pages.accessLink}](https://example.com/events/${index}/access)`, label)
+          }
         }
-        assert.include(rendered.markdown ?? "", `[${Pages.accessLink}](https://example.com/events/7/access)`, mode)
       }
     }))
 

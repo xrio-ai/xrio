@@ -1301,8 +1301,17 @@ export interface CalendarOptions {
   readonly undescribed?: number
   /** Each card is one link around its heading, date and description, as a clickable card is. */
   readonly cardLinks?: boolean
-  /** The second and the eighth cards say below their title, in an `<aside>`, how to reach their stage without steps (`accessNote`). */
-  readonly accessNotes?: boolean
+  /**
+   * The second and the eighth cards say below their title, in an `<aside>`,
+   * how to reach their stage without steps: in a sentence (`accessNote`)
+   * beside a booking link (`accessLink`), or, `compact`, in two words beside
+   * it, so that the link is most of the note's text.
+   */
+  readonly accessNotes?: "sentence" | "compact"
+  /** The second notice between the cards as plain text, or in a plain `<div>`, in place of a paragraph. */
+  readonly noticeAs?: "text" | "div"
+  /** The fourth to sixth cards, which have no description, come first, and the listing's heading is above its container. */
+  readonly undescribedFirst?: boolean
 }
 
 /** The notices a calendar's page shows beside its events (`CalendarOptions.notices`). */
@@ -1319,6 +1328,9 @@ export const accessNote = (name: string) => `${name} is on a stage with no step-
 
 /** The link beside an access note (`accessNote`). */
 export const accessLink = "Reserve accessible seating"
+
+/** What a compact access note says beside its link (`CalendarOptions.accessNotes`). */
+export const compactAccessNote = "No lift."
 
 const calendarDescription = (name: string, descriptions: "long" | "longer" | "short") => {
   if (descriptions === "short") {
@@ -1344,8 +1356,9 @@ const calendarCard = (name: string, index: number, options: CalendarOptions) => 
         .join("")
     }</ul></aside>`
     : ""
-  const access = options.accessNotes === true && (index === 1 || index === 7)
-    ? `<aside><h4>Access</h4><p>${accessNote(name)} <a href="/events/${index}/access">${accessLink}</a></p></aside>`
+  const note = options.accessNotes === "compact" ? compactAccessNote : accessNote(name)
+  const access = options.accessNotes !== undefined && (index === 1 || index === 7)
+    ? `<aside><h4>Access</h4><p>${note} <a href="/events/${index}/access">${accessLink}</a></p></aside>`
     : ""
   const details = `<span>June ${String((index % 28) + 1)}, 8 pm, north jetty stage</span>${
     isDescribed ? calendarDescription(name, descriptions) : ""
@@ -1366,19 +1379,29 @@ const calendarCard = (name: string, index: number, options: CalendarOptions) => 
 export const eventCalendar = (options: CalendarOptions = {}) => {
   const block = (text: string) => options.flat === true ? `<div>${text}</div>` : `<p>${text}</p>`
   const [first = "", second = ""] = options.notices === undefined ? [] : calendarNotices.map(block)
+  const between = options.noticeAs === "text"
+    ? calendarNotices[1]
+    : options.noticeAs === "div"
+    ? `<div>${calendarNotices[1]}</div>`
+    : second
   const cards = calendarEvents.map((name, index) =>
-    `${options.notices === "between" && index === (options.noticeBefore ?? 2) ? second : ""}${
+    `${options.notices === "between" && index === (options.noticeBefore ?? 2) ? between : ""}${
       calendarCard(name, index, options)
     }`
   )
+  const ordered = options.undescribedFirst === true
+    ? [...cards.slice(3, 6), ...cards.slice(0, 3), ...cards.slice(6)]
+    : cards
   const heading = `<h2>All events, ${calendarEvents.length} results</h2>`
   const listing = options.flat === true
-    ? `${heading}${cards.join("\n")}`
+    ? `${heading}${ordered.join("\n")}`
     : options.notices === "split"
-    ? `<div class="events">${heading}${cards.slice(0, 4).join("\n")}</div>${second}<div class="events">${
-      cards.slice(4).join("\n")
+    ? `<div class="events">${heading}${ordered.slice(0, 4).join("\n")}</div>${second}<div class="events">${
+      ordered.slice(4).join("\n")
     }</div>`
-    : `<div class="events">${heading}${cards.join("\n")}</div>`
+    : options.undescribedFirst === true
+    ? `${heading}<div class="events">${ordered.join("\n")}</div>`
+    : `<div class="events">${heading}${ordered.join("\n")}</div>`
   return `<!DOCTYPE html><html><head><title>Events - Harbor Hall</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/venues">Venues</a></nav><h1>Events</h1></header>
 <main>${first}${listing}${options.notices === "around" ? second : ""}</main>

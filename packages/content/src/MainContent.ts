@@ -2,6 +2,7 @@
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import {
+  type BesideTexts,
   copiesOf,
   isBesideContent,
   type Listing,
@@ -1016,7 +1017,8 @@ const isMostlyAside = (shares: Shares): boolean =>
 const listedOrPicked = (
   picked: Element,
   page: PageListings,
-  copies: ReadonlyMap<Listing, ListingCopy>
+  copies: ReadonlyMap<Listing, ListingCopy>,
+  besideTexts: BesideTexts
 ): { readonly content: Element; readonly shares: Shares } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
@@ -1032,7 +1034,7 @@ const listedOrPicked = (
   readyForReading(listed)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked)
-  if (restoreItems(picked, page.listings, found, items)) return unmarkedPick(picked)
+  if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
@@ -1053,6 +1055,13 @@ const unmarkedPick = (picked: Element): { readonly content: Element; readonly sh
   return { content: picked, shares: sharesOf(picked) }
 }
 
+// A box of links holds at least this many, as a box of related posts does.
+const leastBoxLinks = 3
+
+/** Whether an element is a box of links: mostly links (`isMostlyLinks`), and at least `leastBoxLinks` of them. */
+const isBoxOfLinks = (element: Element): boolean =>
+  isMostlyLinks(element) && element.querySelectorAll("a[href]").length >= leastBoxLinks
+
 /**
  * Makes a copy of a part of the page ready to be read as Readability makes
  * its pick: with the images a `<noscript>` holds recovered
@@ -1060,10 +1069,10 @@ const unmarkedPick = (picked: Element): { readonly content: Element; readonly sh
  * tracking pixel's, which hold only a single image once a page that ran no
  * scripts has had the others unwrapped; without what a reader does not see
  * (`isUnseen`) or what a closed `<details>` folds (`isFolded`), its text
- * included; without the parts beside its content whose text is mostly
- * links, as a box of related links inside a listed item (`isBesideContent`,
- * `isMostlyLinks`), while one that tells of the item, as how to reach its
- * venue, is the item's own; with the images a page loads
+ * included; without the parts beside its content that are boxes of links,
+ * as related links inside a listed item (`isBesideContent`, `isBoxOfLinks`),
+ * while one that tells of the item, as how to reach its venue beside a link
+ * to book, is the item's own; with the images a page loads
  * lazily given their real address (`loadLazyImages`); and with each link
  * that wraps a whole card made a title link above the card's text
  * (`unwrapCardLinks`).
@@ -1072,7 +1081,7 @@ const readyForReading = (root: Element): void => {
   recoverNoscriptImages(root)
   for (const noscript of root.querySelectorAll("noscript")) noscript.remove()
   for (const part of root.querySelectorAll("*")) {
-    if (isUnseen(part) || (isBesideContent(part) && isMostlyLinks(part))) part.remove()
+    if (isUnseen(part) || (isBesideContent(part) && isBoxOfLinks(part))) part.remove()
   }
   for (const node of descendantsOf(root)) {
     if (isFolded(node)) node.parentNode?.removeChild(node)
@@ -1136,12 +1145,12 @@ export const mainContentOf = (
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
   const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0, pageLength }
-  markItems(listings.listings)
+  const besideTexts = markItems(listings.listings)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares } = listedOrPicked(picked, listings, listingCopies)
+  const { content, shares } = listedOrPicked(picked, listings, listingCopies, besideTexts)
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")

@@ -236,21 +236,20 @@ export const listingsOf = (
 // when it changes its tag, so a mark leaves its pick as it was.
 const itemsMark = "data-xrio-items"
 
-// Marks each element of a listing's container outside its items, as a notice
-// above a calendar's events or between them, with the listing's index and how
-// many of its items come before it in the page, `<listing>.<items before>`, a
-// key for each listing it is in, so that an item given back to a pick that
-// Readability built around the listing goes where the page shows it
-// (`restoreItems`).
-const besideItemsMark = "data-xrio-beside-items"
-
 const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 
-/** Adds `key` to the keys `element` holds in its attribute `mark`. */
-const addKey = (element: Element, mark: string, key: string): void => {
-  const keys = element.getAttribute(mark)
-  element.setAttribute(mark, keys === null ? key : `${keys} ${key}`)
-}
+/**
+ * The place of each text of a listing's container outside its items, as a
+ * notice above a calendar's events or between them: the listing's index and
+ * how many of its items come before the text in the page,
+ * `<listing>.<items before>`, a key for each listing it is in, so that an
+ * item given back to a pick that Readability built around the listing goes
+ * where the page shows it (`restoreItems`). Readability moves a page's text
+ * nodes without replacing them, while it puts text written straight in a
+ * container, or in a `<div>` of its own, in a paragraph it makes, which no
+ * mark on the page's elements would reach.
+ */
+export type BesideTexts = ReadonlyMap<Text, ReadonlyArray<string>>
 
 /** The elements that hold one of `items`, from each item's parent up to `container`, which holds them all. */
 const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<Element> => {
@@ -266,39 +265,76 @@ const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<El
 
 /**
  * Gives every element of every item of `listings` its key (`itemsMark`),
- * and every element of a listing's container outside its items its place
- * among them (`besideItemsMark`).
+ * and returns the place among the items of each text of a listing's
+ * container outside them (`BesideTexts`).
  */
-export const markItems = (listings: ReadonlyArray<Listing>): void => {
+export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
+  const besideTexts = new Map<Text, Array<string>>()
   listings.forEach((listing, listingIndex) => {
     const indexes = new Map(listing.items.map((item, index) => [item, index]))
     for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
-      for (const element of [item, ...item.querySelectorAll("*")]) addKey(element, itemsMark, key)
+      for (const element of [item, ...item.querySelectorAll("*")]) {
+        const keys = element.getAttribute(itemsMark)
+        element.setAttribute(itemsMark, keys === null ? key : `${keys} ${key}`)
+      }
     }
     const holding = holdersOf(listing.items, listing.container)
     let before = 0
-    const pending = [...listing.container.children].toReversed()
-    for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
-      const index = indexes.get(element)
-      if (index !== undefined) {
-        before = index + 1
-      } else if (holding.has(element)) {
-        pending.push(...[...element.children].toReversed())
-      } else {
-        const key = keyOf(listingIndex, before)
-        for (const part of [element, ...element.querySelectorAll("*")]) addKey(part, besideItemsMark, key)
+    const place = (text: Text): void => {
+      if (text.data.trim() === "") return
+      besideTexts.set(text, [...(besideTexts.get(text) ?? []), keyOf(listingIndex, before)])
+    }
+    const pending = childrenOf(listing.container).toReversed()
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (isText(node)) {
+        place(node)
+      } else if (isElement(node)) {
+        const index = indexes.get(node)
+        if (index !== undefined) before = index + 1
+        else if (holding.has(node)) pending.push(...childrenOf(node).toReversed())
+        else for (const text of descendantsOf(node)) if (isText(text)) place(text)
       }
     }
   })
+  return besideTexts
 }
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}], [${besideItemsMark}]`)]) {
-    element.removeAttribute(itemsMark)
-    element.removeAttribute(besideItemsMark)
+  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}]`)]) element.removeAttribute(itemsMark)
+}
+
+/**
+ * The outermost element of `content` around each text of `besideTexts` that
+ * a key of the listing `prefix` names, below every element that holds a part
+ * of an item (`holding`), or the text itself when its parent holds one, by
+ * how many of the listing's items come before it in the page, each once, in
+ * `content`'s order.
+ */
+const besideAnchorsOf = (
+  content: Element,
+  besideTexts: BesideTexts,
+  prefix: string,
+  holding: ReadonlySet<Element>
+): ReadonlyMap<number, ReadonlyArray<ChildNode>> => {
+  const anchors = new Map<number, Array<ChildNode>>()
+  const seen = new Set<ChildNode>()
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const key = besideTexts.get(node)?.find((each) => each.startsWith(prefix))
+    if (key === undefined) continue
+    let anchor: ChildNode = node
+    for (let parent = node.parentElement; parent !== null && parent !== content && !holding.has(parent);) {
+      anchor = parent
+      parent = parent.parentElement
+    }
+    if (seen.has(anchor)) continue
+    seen.add(anchor)
+    const before = Number(key.slice(prefix.length))
+    anchors.set(before, [...(anchors.get(before) ?? []), anchor])
   }
+  return anchors
 }
 
 /**
@@ -388,8 +424,8 @@ export const listingPickedFrom = (
  * parts of several of its items: what each of `items`, by the item's index,
  * holds, as its copy made ready to be read, in place of what the pick holds
  * of the item, and for an item the pick holds nothing of, after what the
- * pick holds that comes before it in the page, an item or a part beside the
- * items (`besideItemsMark`), or before the first, so that the items and what
+ * pick holds that comes before it in the page, an item or a text beside the
+ * items (`besideTexts`), or before the first, so that the items and what
  * the pick kept beside them keep the page's order. Such a pick was built
  * around the listing, and left out most of its items, or most of each, while
  * what it kept beside them, as a notice above a calendar's events or between
@@ -401,12 +437,13 @@ export const restoreItems = (
   content: Element,
   listings: ReadonlyArray<Listing>,
   listing: Listing,
-  items: ReadonlyArray<Element | undefined>
+  items: ReadonlyArray<Element | undefined>,
+  besideTexts: BesideTexts
 ): boolean => {
   const prefix = `${listings.indexOf(listing)}.`
   const parts = outermostMarked(content, itemsMark, prefix)
   if (parts.size < 2) return false
-  const beside = outermostMarked(content, besideItemsMark, prefix)
+  const beside = besideAnchorsOf(content, besideTexts, prefix, holdersOf([...parts.values()].flat(), content))
   let before: Array<ChildNode> = []
   let last: ChildNode | undefined
   const passBeside = (count: number): void => {
@@ -423,9 +460,13 @@ export const restoreItems = (
     const end = nodes.at(-1)
     if (end === undefined) return
     const [first, ...rest] = parts.get(index) ?? []
+    if (first === undefined && last === undefined) {
+      // Queued, still in the copy, so no anchor for the next item.
+      before.push(...nodes)
+      return
+    }
     if (first === undefined) {
-      if (last === undefined) before.push(...nodes)
-      else last.after(...nodes)
+      last?.after(...nodes)
     } else {
       first.replaceWith(...before, ...nodes)
       for (const part of rest) part.remove()
