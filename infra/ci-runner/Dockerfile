@@ -104,8 +104,8 @@ ARG REFERENCE_SHA256=6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd
 # REFERENCE_* and empties them, and deploying once it merges drops the old one.
 # All four are declared here so that changing them rebuilds nothing before
 # this step.
-ARG NEXT_REFERENCE_VERSION=159.0.8154.112
-ARG NEXT_REFERENCE_SHA256=6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
+ARG NEXT_REFERENCE_VERSION=
+ARG NEXT_REFERENCE_SHA256=
 RUN set -eu; \
   cd /tmp; \
   install_reference() { \
