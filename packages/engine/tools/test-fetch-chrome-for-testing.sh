@@ -115,17 +115,21 @@ publish 1.2.3.4 linux64 chrome-linux64/chrome
 pin 1.2.3.4 linux64
 publish 1.2.3.4 mac-arm64 "$mac_executable"
 pin 1.2.3.4 mac-arm64
+publish 1.2.3.4 win64 chrome-win64/chrome.exe
+pin 1.2.3.4 win64
 
 # Each platform's browser is installed in its version's directory, and its
-# executable printed alone, ready to run.
-for layout in "Linux x86_64 chrome-linux64/chrome" "Darwin arm64 $mac_executable"; do
+# executable printed alone, ready to run. Git for Windows' bash names the
+# system by its MSYS2 environment and Windows' version.
+for layout in "Linux x86_64 chrome-linux64/chrome" "Darwin arm64 $mac_executable" \
+  "MINGW64_NT-10.0-26100 x86_64 chrome-win64/chrome.exe"; do
   read -r system machine executable <<<"$layout"
   fetch "$system" "$machine" || fail "fetching on $system $machine failed"
   expected=$XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/$executable
   [[ $(<"$work/stdout") == "$expected" ]] || fail "on $system $machine, the script printed $(<"$work/stdout"), not $expected"
   [[ $("$expected") == "Chrome for Testing" ]] || fail "the browser installed on $system $machine does not run"
 done
-[[ $(downloads) == 2 ]] || fail "the script downloaded $(downloads) archives for two platforms"
+[[ $(downloads) == 3 ]] || fail "the script downloaded $(downloads) archives for three platforms"
 grep -qxF https://storage.googleapis.com/chrome-for-testing-public/1.2.3.4/mac-arm64/chrome-mac-arm64.zip \
   "$XRIO_TEST_DOWNLOADS" || fail "the script did not download from Google's storage"
 clean "an installation"
@@ -135,7 +139,7 @@ rm -r "$work/storage/1.2.3.4"
 fetch Linux x86_64 || fail "an installed browser was not kept"
 [[ $(<"$work/stdout") == "$XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.4/chrome-linux64/chrome" ]] ||
   fail "the script printed $(<"$work/stdout") for an installed browser"
-[[ $(downloads) == 2 ]] || fail "an installed browser was downloaded again"
+[[ $(downloads) == 3 ]] || fail "an installed browser was downloaded again"
 
 # A browser that another run installed while this one downloaded is kept, and
 # this run's copy is not moved into it.
@@ -151,12 +155,12 @@ grep -qF "Another run installed Chrome for Testing 1.2.3.4 in $other first; keep
 
 # A version or platform that the checksums do not pin is refused before any
 # download, so that a Chromium version update which leaves them behind shows.
-refused Darwin x86_64 "a platform without a checksum" "pins Chrome for Testing 1.2.3.4 for linux64, mac-arm64, not for mac-x64"
+refused Darwin x86_64 "a platform without a checksum" "pins Chrome for Testing 1.2.3.4 for linux64, mac-arm64, win64, not for mac-x64"
 echo 1.2.3.5 >"$work/repo/browser/chromium_version.txt"
 publish 1.2.3.5 linux64 chrome-linux64/chrome
 refused Linux x86_64 "a version without a checksum" \
   "pins no Chrome for Testing 1.2.3.5, the version in browser/chromium_version.txt; add its checksums there"
-[[ $(downloads) == 3 ]] || fail "the script downloaded an archive without a checksum"
+[[ $(downloads) == 4 ]] || fail "the script downloaded an archive without a checksum"
 [[ ! -e $XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.5 ]] || fail "a refused version got a directory"
 refused FreeBSD amd64 "a platform without archives" "Chrome for Testing has no archive for FreeBSD on amd64"
 echo 1.2.3.5 linux64 not-a-checksum >>"$checksums"
@@ -207,7 +211,8 @@ for cache_home in "" cache; do
 done
 
 # The repository's own checksums pin browser/chromium_version.txt's version for
-# the two platforms Xrio is developed on, and the same linux64 archive as the
+# the two platforms Xrio is developed on and for Windows, whose CI jobs start a
+# Session from it, and the same linux64 archive as the
 # CI runner image's reference, so that a Chromium version update that misses
 # either fails here rather than on a developer's machine.
 : >"$work/stderr"
@@ -217,7 +222,7 @@ pinned() {
   awk -v version="$version" -v platform="$1" '$1 == version && $2 == platform { print $3 }' \
     "$here/chrome-for-testing-checksums.txt"
 }
-for platform in linux64 mac-arm64; do
+for platform in linux64 mac-arm64 win64; do
   [[ $(pinned "$platform") =~ ^[0-9a-f]{64}$ ]] ||
     fail "chrome-for-testing-checksums.txt pins no $platform archive of Chrome for Testing $version, the version in browser/chromium_version.txt"
 done

@@ -22,6 +22,9 @@
 #
 #   browser=$(packages/engine/tools/fetch-chrome-for-testing.sh) &&
 #     XRIO_BROWSER_PATH=$browser pnpm test:integration
+#
+# On Windows it runs in Git for Windows' bash, which writes the path in its
+# own form, /c/...; `cygpath -w` gives the form Node reads.
 set -euo pipefail
 
 die() {
@@ -47,11 +50,14 @@ case $(uname -s)/$(uname -m) in
   Linux/aarch64) platform=linux-arm64 ;;
   Darwin/arm64) platform=mac-arm64 ;;
   Darwin/x86_64) platform=mac-x64 ;;
+  # Git for Windows' bash, which names the system by its MSYS2 environment and Windows' version.
+  MINGW64_NT-*/x86_64 | MSYS_NT-*/x86_64) platform=win64 ;;
   *) die "Chrome for Testing has no archive for $(uname -s) on $(uname -m)" ;;
 esac
 case $platform in
   linux*) executable=chrome-$platform/chrome ;;
   mac*) executable="chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" ;;
+  win*) executable=chrome-$platform/chrome.exe ;;
 esac
 
 sha256=$(awk -v version="$version" -v platform="$platform" '$1 == version && $2 == platform { print $3 }' "$checksums")
