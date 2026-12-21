@@ -208,8 +208,12 @@ describe("switches", () => {
     }
   })
 
-  it("keeps Crashpad's database in the user data directory", () => {
-    assert.include(Browser.switches(options, "/tmp/p"), "--breakpad-dump-location=/tmp/p/Crash Reports")
+  it("keeps Crashpad's database in the user data directory, named by the system's own path", () => {
+    assert.include(Browser.switches(options, "/tmp/p", "linux"), "--breakpad-dump-location=/tmp/p/Crash Reports")
+    assert.include(
+      Browser.switches(options, String.raw`C:\Users\runner\AppData\Local\Temp\xrio-browser-a\user-data`, "win32"),
+      String.raw`--breakpad-dump-location=C:\Users\runner\AppData\Local\Temp\xrio-browser-a\user-data\Crash Reports`
+    )
   })
 
   it("never weakens the sandbox, announces automation or opens a debugging port", () => {
@@ -406,6 +410,25 @@ layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it
       })
       assert.strictEqual((yield* fileSystem.stat(`${directory}/Downloads`)).type, "Directory")
     }).pipe(Effect.scoped))
+})
+
+describe("profilePreferences", () => {
+  // Chromium on Windows failed every download in a folder named with a `/`:
+  // its first move of the download's file refused the path.
+  it("names the download folder by the system's own path", () => {
+    const windows = Browser.profilePreferences(
+      String.raw`C:\Users\runner\AppData\Local\Temp\xrio-browser-a\user-data`,
+      "win32"
+    )
+    const downloads = String.raw`C:\Users\runner\AppData\Local\Temp\xrio-browser-a\user-data\Downloads`
+    assert.strictEqual(windows.download.default_directory, downloads)
+    assert.strictEqual(windows.savefile.default_directory, downloads)
+    for (const platform of ["linux", "darwin"] as const) {
+      const posix = Browser.profilePreferences("/tmp/xrio-browser-a/user-data", platform)
+      assert.strictEqual(posix.download.default_directory, "/tmp/xrio-browser-a/user-data/Downloads", platform)
+      assert.strictEqual(posix.savefile.default_directory, "/tmp/xrio-browser-a/user-data/Downloads", platform)
+    }
+  })
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("prepareUserDataDir", (it) => {
