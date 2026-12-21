@@ -1940,6 +1940,24 @@ describe("Content.render, the region of the page's own heading", () => {
       "without a wrapper"
     ))
 
+  it.effect("keeps a side panel of notes in the region around the page's heading, though Readability leaves it out", () =>
+    Effect.gen(function*() {
+      // The event's page, its pick not too little of the page, with a note beside the block in an `<aside>`, which is
+      // the page's frame and no box of links: Readability leaves it out of its pick, and the region keeps it.
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "</div></div>\n</div></body>",
+        "</div><aside class=\"note\"><p>Bring a printed ticket, since phones are not scanned at the door.</p></aside></div>\n</div></body>"
+      )
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["Sat, Mar 14, 8:00 PM", "Seat Map", "Bring a printed ticket"]) {
+          assert.include(value, expected, format)
+        }
+      }
+    }))
+
   it.effect("reads the page's heading by the words a reader sees of it", () =>
     eventLayouts(
       Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
