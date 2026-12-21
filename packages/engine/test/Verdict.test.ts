@@ -69,8 +69,7 @@ const sitesOwnPage: Content.PageSignals = {
   statesItIsForbidden: false,
   namesAnError: false,
   onlyAFrame: false,
-  asksToContinue: false,
-  headedAsACaptcha: false
+  asksToContinue: false
 }
 
 const loaded = (
@@ -159,8 +158,7 @@ const AnySignals = Schema.Struct({
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
   onlyAFrame: Schema.Boolean,
-  asksToContinue: Schema.Boolean,
-  headedAsACaptcha: Schema.Boolean
+  asksToContinue: Schema.Boolean
 })
 
 // An address's fragment, if it has one.
@@ -441,12 +439,6 @@ describe("judge", () => {
     ) {
       assert.strictEqual(pageAt(botCheck, listing, 200, emptyCheck), "challenge", botCheck)
       assert.strictEqual(pageAt(botCheck, listing, 200, { ...emptyCheck, captcha: true }), "captcha", botCheck)
-      // Or headed as one: titled a CAPTCHA, its first heading the check's.
-      assert.strictEqual(
-        pageAt(botCheck, listing, 200, { words: thin, links: few, namesACheck: true, headedAsACaptcha: true }),
-        "captcha",
-        botCheck
-      )
     }
     assert.strictEqual(pageAt("https://shop.test/verify?recaptchaToken=a1", listing, 403, emptyCheck), "captcha")
   })
@@ -1172,174 +1164,6 @@ describe("judge", () => {
         assert.isBelow(signals.links, 10, help)
         assert.isTrue(signals.namesACheck, help)
         assert.strictEqual(loaded(200, signals), "ok", help)
-      }
-    }).pipe(Effect.provide(Content.layer)))
-
-  it.effect("reads a notice that it detected unusual traffic or behavior as a block, and a long article about such notices as the site's own, from the HTML a server sends", () =>
-    Effect.gen(function*() {
-      // A refusal served with 403 under a long dialog about cookies, which takes it past thin, with a link or two.
-      const paused = yield* signalsOf(fixturePage(
-        "<h1>Your visit is on hold</h1>" +
-          "<p>We've detected unusual behavior on either your network or your browser.</p>" +
-          "<ul><li>Sign in if you haven't already</li><li>Try another network</li></ul>" +
-          "<div role=\"dialog\"><h2>Your privacy</h2>" +
-          story(
-            "We and our partners store and read cookies on your device to make the site work, to measure how it " +
-              "is used and to show you relevant offers. You can accept or refuse them in the settings below."
-          ) +
-          "<button>Accept all</button><button>Reject all</button><a href=\"/privacy\">Privacy policy</a></div>",
-        "<title>Your visit is on hold</title>"
-      ))
-      assert.isAtLeast(paused.words, 100)
-      assert.isBelow(paused.links, 10)
-      assert.strictEqual(loaded(403, paused), "blocked")
-      // The same refusal that names the visitor's address, whose dots end no sentence.
-      const pausedAt = yield* signalsOf(fixturePage(
-        "<h1>Your visit is on hold</h1><p>We've detected unusual behavior from IP address 192.0.2.20 on your network.</p>" +
-          story("We and our partners store and read cookies on your device to make the site work and measure it."),
-        "<title>Your visit is on hold</title>"
-      ))
-      assert.isAtLeast(pausedAt.words, 100)
-      assert.strictEqual(loaded(403, pausedAt), "blocked")
-      // Short notices that say so in another language, served with 200 or with 429: thin, and leading nowhere.
-      for (
-        const notice of [
-          "Мы обнаружили необычный трафик из вашей сети. Повторите попытку позже.",
-          "Ми виявили незвичний трафік з вашої мережі. Спробуйте пізніше.",
-          "Wir haben ungewöhnlichen Datenverkehr aus Ihrem Netzwerk festgestellt.",
-          "Nous avons détecté un trafic inhabituel provenant de votre réseau.",
-          "Hemos detectado tráfico inusual desde tu red.",
-          "Detectamos tráfego incomum na sua rede.",
-          "Abbiamo rilevato traffico insolito dalla tua rete.",
-          "Wykryliśmy nietypowy ruch z Twojej sieci.",
-          "Ağınızdan olağan dışı trafik tespit ettik.",
-          "我们检测到您的网络存在异常流量。",
-          "お使いのネットワークから通常と異なるトラフィックが検出されました。",
-          "네트워크에서 비정상적인 트래픽이 감지되었습니다."
-        ].map((words) => fixturePage(`<main><p>${words}</p><p><a href="/">Home</a></p></main>`))
-      ) {
-        const signals = yield* signalsOf(notice)
-        assert.isBelow(signals.words, 100, notice)
-        for (const status of [200, 429]) {
-          assert.strictEqual(loaded(status, signals), "blocked", `${status} ${notice}`)
-        }
-      }
-      // Articles about such notices, past thin, and leading nowhere.
-      for (
-        const article of [
-          fixturePage(
-            "<article><h1>Why a site says it detected unusual traffic</h1>" +
-              story(
-                "A notice that says a site detected unusual traffic or unusual behavior from your network often " +
-                  "follows many requests from one address. Waiting a few minutes usually lets you back in."
-              ) +
-              "<p><a href=\"/news\">All news</a></p></article>",
-            "<title>Why a site says it detected unusual traffic</title>"
-          ),
-          fixturePage(
-            "<article><h1>Что значит «необычный трафик из вашей сети»</h1>" +
-              story(
-                "Сообщение о том, что сайт обнаружил необычный трафик из вашей сети, обычно появляется после запросов " +
-                  "с одного адреса. Чаще всего достаточно подождать несколько минут и открыть страницу снова."
-              ) +
-              "<p><a href=\"/news\">Все новости</a></p></article>",
-            "<title>Что значит «необычный трафик»</title>"
-          )
-        ]
-      ) {
-        const signals = yield* signalsOf(article)
-        assert.isAtLeast(signals.words, 100, article)
-        assert.isBelow(signals.links, 10, article)
-        assert.isTrue(signals.namesARefusal, article)
-        assert.strictEqual(loaded(200, signals), "ok", article)
-      }
-    }).pipe(Effect.provide(Content.layer)))
-
-  it.effect("reads a page titled a CAPTCHA whose first heading says it checks its visitor as a CAPTCHA when it is short and leads nowhere, and an article about CAPTCHAs as the site's own, from the HTML a server sends", () =>
-    Effect.gen(function*() {
-      // A CAPTCHA served with 200: a notice, a heading that asks the visitor to show they are human, the pictures to
-      // pick from and their instructions, past thin, and a link or two.
-      const links = `<nav>${
-        Array.from({ length: 3 }, (_, index) => `<a href="/section/${index}">Section ${index}</a>`).join("")
-      }</nav>`
-      const menu = `<nav>${
-        Array.from({ length: 12 }, (_, index) => `<a href="/section/${index}">Section ${index}</a>`).join("")
-      }</nav>`
-      const paragraph =
-        "<p>Pick every picture that shows a boat, then press the button to go on. If a picture is hard to see, ask " +
-        "for a new set. The pictures change each time, and the check takes only a moment.</p>"
-      const instructions = paragraph.repeat(4)
-      for (
-        const heading of [
-          "Let's confirm you are human",
-          "Подтвердите, что вы не робот",
-          "Bitte bestätigen Sie, dass Sie kein Roboter sind"
-        ]
-      ) {
-        const captchaPage = (around: string, body: string) =>
-          fixturePage(
-            `${around}<p>We saw a lot of traffic from your network.</p><h1>${heading}</h1>${body}` +
-              "<button>Verify</button>",
-            "<title>Example Shop Captcha</title>"
-          )
-        const signals = yield* signalsOf(captchaPage(links, instructions))
-        assert.isAtLeast(signals.words, 100, heading)
-        assert.isBelow(signals.words, 300, heading)
-        assert.isBelow(signals.links, 10, heading)
-        assert.isFalse(signals.captcha, heading)
-        for (const status of [200, 403]) {
-          assert.strictEqual(loaded(status, signals), "captcha", `${status} ${heading}`)
-        }
-        // The same page among the site's menu, or past 300 words, reads as the site's own: a page headed so that
-        // leads on into the site, or explains at length, is no CAPTCHA served in place of one.
-        const amongMenus = yield* signalsOf(captchaPage(menu, instructions))
-        assert.isTrue(amongMenus.headedAsACaptcha, heading)
-        assert.strictEqual(loaded(200, amongMenus), "ok", heading)
-        const atLength = yield* signalsOf(captchaPage(links, paragraph.repeat(9)))
-        assert.isAtLeast(atLength.words, 300, heading)
-        assert.strictEqual(loaded(200, atLength), "ok", heading)
-      }
-      // A newsletter's sign-up page with a link or two, past thin, whose form asks for an address under its own
-      // verification step, by its type or by what it asks a browser to fill in: the site's own page.
-      for (const field of [`<input type="email" name="email">`, `<input name="address" autocomplete="email">`]) {
-        const newsletter = yield* signalsOf(fixturePage(
-          `${links}<form><h2>Confirm you are human</h2>${field}<button>Subscribe</button></form>${instructions}`,
-          "<title>Subscribe | ImageCaptcha</title>"
-        ))
-        assert.isAtLeast(newsletter.words, 100, field)
-        assert.isBelow(newsletter.links, 10, field)
-        assert.isFalse(newsletter.headedAsACaptcha, field)
-        assert.strictEqual(loaded(200, newsletter), "ok", field)
-      }
-      // Articles and help pages about CAPTCHAs, titled with the word, past thin and leading nowhere, which head
-      // themselves with their subject or a question, whatever a later heading says.
-      for (
-        const article of [
-          fixturePage(
-            "<article><h1>CAPTCHA</h1><h2>Proving you are human</h2>" +
-              story(
-                "A CAPTCHA is a test that tells people and programs apart. Sites show one when they are unsure of a " +
-                  "visitor, asking them to type distorted letters or to pick pictures that show a given object."
-              ) +
-              "<p><a href=\"/wiki\">Main page</a></p></article>",
-            "<title>CAPTCHA - Example Encyclopedia</title>"
-          ),
-          fixturePage(
-            "<article><h1>Why am I asked to show I'm not a robot?</h1>" +
-              story(
-                "Sites ask for this when many requests come from one address. Ticking the box or picking the " +
-                  "pictures it asks for is usually enough, and the page opens again as before."
-              ) +
-              "<p><a href=\"/help\">All help</a></p></article>",
-            "<title>Captcha Help | Example</title>"
-          )
-        ]
-      ) {
-        const signals = yield* signalsOf(article)
-        assert.isAtLeast(signals.words, 100, article)
-        assert.isBelow(signals.links, 10, article)
-        assert.isTrue(signals.namesACheck, article)
-        assert.strictEqual(loaded(200, signals), "ok", article)
       }
     }).pipe(Effect.provide(Content.layer)))
 

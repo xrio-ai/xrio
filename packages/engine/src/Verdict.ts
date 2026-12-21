@@ -65,13 +65,6 @@ export const refusesBy = (status: number): boolean => refusals.has(status)
 // the refusal.
 const thinPage = 100
 
-// A page headed as a CAPTCHA with fewer words than this explains no more than
-// a CAPTCHA served in place of a page does, which says in a few lines why it
-// is there and what to pick, as one seen at about 130 words does. An article
-// or a guide about CAPTCHAs runs longer, and a site's own page leads on
-// through its menus.
-const captchaPage = 300
-
 // A block that sends itself elsewhere within this many seconds is a check that
 // may pass, not a final refusal.
 const challengeRefresh = 30
@@ -341,9 +334,8 @@ const sentToContinue = (attempt: Loaded): boolean => {
  * not read, unlike a sign-in page's: without a password field to say the page
  * asks for more than a search does, a search's own terms would be read as the
  * reason. A 401 that asks for HTTP authentication only asks for credentials.
- * `captcha` when the page is named for a CAPTCHA, is headed as one
- * (`PageSignals.headedAsACaptcha`), or such a name names one, and otherwise
- * `challenge`, since the site sent its visitor there to be
+ * `captcha` when the page is named for a CAPTCHA, or such a name names one,
+ * and otherwise `challenge`, since the site sent its visitor there to be
  * checked; none for any other page.
  */
 const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
@@ -353,11 +345,11 @@ const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
   if (asksOnlyForCredentials(attempt)) return undefined
   const checks = newNamesOf(attempt.url, from).map(checkNamedBy)
   if (!checks.some((check) => check !== undefined)) return undefined
-  return signals.captcha || signals.headedAsACaptcha || checks.includes("captcha") ? "captcha" : "challenge"
+  return signals.captcha || checks.includes("captcha") ? "captcha" : "challenge"
 }
 
 /**
- * Whether the page stands in place of the site's own, in any of the five
+ * Whether the page stands in place of the site's own, in any of the four
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
@@ -370,7 +362,6 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (signals.passwordField) return false
   if (refusals.has(status) && signals.titleRefusesAccess) return true
   if (!leadsNowhere) return false
-  if (signals.headedAsACaptcha && signals.words < captchaPage) return true
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -392,7 +383,6 @@ const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
 
 /**
  * Which block a page served in place of the site's is, by the signs on it. A
- * page headed as a CAPTCHA (`PageSignals.headedAsACaptcha`) is one. A
  * CAPTCHA named in the HTML of a page past thin that leads on into the site,
  * as a refusal titled so among the site's menus does, may be any of its
  * forms', as a newsletter's sign-up, and so tells the kind only on a page
@@ -401,7 +391,7 @@ const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
  */
 const blockOf = (attempt: Loaded): Verdict => {
   const { refreshHeaderAfter, signals } = attempt
-  if (signals.headedAsACaptcha || (signals.captcha && (isThin(signals) || leadsNowhereIn(signals)))) return "captcha"
+  if (signals.captcha && (isThin(signals) || leadsNowhereIn(signals))) return "captcha"
   const delays = [signals.refreshAfter, refreshHeaderAfter].filter((delay) => delay !== undefined)
   if (readsAsACheck(attempt) || delays.some((delay) => delay <= challengeRefresh)) return "challenge"
   return "blocked"
@@ -426,7 +416,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of five ways:
+ * in one of four ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -457,22 +447,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   cookies. A page about HTTP statuses names others, or 403 again, or names
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
- * - With any status, the page leads nowhere, shows fewer than 300 words, and
- *   is headed as a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
- *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading a
- *   reader sees, outside a form to fill in, says to its visitor, unquoted,
- *   that it checks the visitor is a person, neither asking nor saying how, as
- *   "Let's confirm you are human" or "Подтвердите, что вы не робот". A site
- *   titles a page so where it serves a CAPTCHA in place of the page asked
- *   for, which says in a few lines why it is there and what to pick; an
- *   article or a help page about CAPTCHAs heads itself with its subject, a
- *   question or how to do something, runs longer, or leads on through the
- *   site's menus. Its limits are `PageSignals.headedAsACaptcha`'s, and a
- *   CAPTCHA drawn among the site's menus, or one that explains itself at
- *   length, is not read so.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
- * password field a block in these five ways: that is a sign-in page, which
+ * password field a block in these four ways: that is a sign-in page, which
  * may say access is restricted.
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,
@@ -528,8 +505,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * document, as a PDF, an image, a drawing, XML or text, is never read so,
  * however its address reads (`Attempt`'s `askedFor`), and a 401 that asks
  * for HTTP authentication is no such check. It is `captcha` when it is named
- * for a CAPTCHA, is headed as one (`PageSignals.headedAsACaptcha`) or that
- * name names one, and `challenge` otherwise. Its
+ * for a CAPTCHA or that name names one, and `challenge` otherwise. Its
  * limits: a parameter a site names so for another reason, on a thin page
  * that leads nowhere reached by a redirect, is read as a check too; and a
  * check that gives its reason only in a value, as `?from=bot-detection` does,
@@ -543,8 +519,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * other, since that rule comes first.
  *
  * Signs on the page then tell which kind: a CAPTCHA, a check that says so or
- * sends itself elsewhere soon, or a plain refusal. A page headed as a CAPTCHA
- * is `captcha`. A CAPTCHA named in the
+ * sends itself elsewhere soon, or a plain refusal. A CAPTCHA named in the
  * HTML of a page past thin that leads on into the site, as a refusal titled
  * so among the site's menus is, tells the kind of none, since it may be one
  * of the site's own forms', as a newsletter's sign-up: such a refusal is
