@@ -31,7 +31,7 @@ const macArchivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-darwin-arm6
   build: macBuild,
   macOS: true
 })
-// Signed, as the release gives it, with an identifier of its own.
+// A Windows build's archive, with an identifier of its own.
 const windowsBuild = "4455667788990011"
 const windowsArchivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-win32-x64.tar.xz", {
   version: "150.0.7800.12",

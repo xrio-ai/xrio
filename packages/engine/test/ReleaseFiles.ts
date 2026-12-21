@@ -68,20 +68,28 @@ export interface PeOptions {
   readonly characteristics?: number
   /** Its optional header's magic: PE32+'s 0x20b by default, or PE32's 0x10b. */
   readonly magic?: number
+  /**
+   * Its optional header's length, as its COFF header gives it and as the
+   * file holds it: 240 by default, PE32+'s fixed fields and its 16 data
+   * directories, as `chrome.exe`'s.
+   */
+  readonly optionalHeader?: number
 }
 
 /**
  * The start of a PE file for `machine`, as `options` say, whole as far as
  * the writer reads one: its DOS header, then its PE header, the signature,
- * the COFF header and its optional header's magic.
+ * the COFF header and the optional header, all zeros but its magic.
  */
 export const peFor = (machine: number, options: PeOptions = {}) => {
   const at = options.at ?? 0x78
-  const header = Buffer.alloc(at + 26)
+  const optionalHeader = options.optionalHeader ?? 240
+  const header = Buffer.alloc(at + 24 + Math.max(optionalHeader, 2))
   header.write("MZ", 0, "latin1")
   header.writeUInt32LE(at, 0x3c)
   header.write("PE\0\0", at, "latin1")
   header.writeUInt16LE(machine, at + 4)
+  header.writeUInt16LE(optionalHeader, at + 20)
   header.writeUInt16LE(options.characteristics ?? 0x0022, at + 22)
   header.writeUInt16LE(options.magic ?? 0x20b, at + 24)
   return header

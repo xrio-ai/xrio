@@ -181,15 +181,18 @@ describe("ReleaseListWriter", () => {
   })
 
   it.prop(
-    "reads a PE32+ executable's machine wherever its PE header starts within the bytes read, and none cut short",
+    "reads a PE32+ executable's machine wherever its whole PE header lies within the bytes read, and none cut short",
     [
-      // From the end of the DOS header to the last place a whole PE header fits in the bytes read.
-      Schema.Int.check(Schema.isBetween({ minimum: 64, maximum: headLength - 26 })),
+      // From the end of the DOS header to the last place a PE header with PE32+'s fixed fields alone fits.
+      Schema.Int.check(Schema.isBetween({ minimum: 64, maximum: headLength - 24 - 112 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff })),
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff })),
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: headLength }))
     ],
-    ([at, machine, short]) => {
-      const head = peFor(machine, { at })
+    ([at, machine, length, short]) => {
+      // An optional header of PE32+'s fixed fields at least, as long as fits after `at` at most.
+      const optionalHeader = 112 + length % (headLength - 24 - at - 112 + 1)
+      const head = peFor(machine, { at, optionalHeader })
       assert.strictEqual(machineOf.PE(head), machine)
       // As the bytes read give it, followed by the rest of the file.
       assert.strictEqual(machineOf.PE(Buffer.concat([head, Buffer.alloc(headLength)]).subarray(0, headLength)), machine)
@@ -203,7 +206,16 @@ describe("ReleaseListWriter", () => {
       ["an object file's, no executable image", peFor(peX64, { characteristics: 0x0020 })],
       ["a 32-bit PE file's", peFor(peX64, { magic: 0x10b })],
       // As the bytes read give it: whole but for its last byte.
-      ["one that starts past the bytes read", peFor(peX64, { at: headLength - 25 }).subarray(0, headLength)],
+      ["one that ends past the bytes read", peFor(peX64, { at: headLength - 263 }).subarray(0, headLength)],
+      [
+        "one whose optional header is declared shorter than PE32+'s fixed fields",
+        peFor(peX64, { optionalHeader: 111 })
+      ],
+      // As the bytes read give it, the optional header declared 0xffff bytes long.
+      [
+        "one whose optional header is declared past the bytes read",
+        peFor(peX64, { optionalHeader: 0xffff }).subarray(0, headLength)
+      ],
       ["one its DOS header places past any file", farHeader],
       ["one of no PE signature", peFor(peX64).fill(0, 0x78, 0x7c)]
     ] as const
@@ -629,18 +641,26 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           `'s ${windowsExecutable} is no PE executable built for win32-x64`
         ],
         [
-          // A byte short of its PE header, though its signature and machine are whole.
-          "a Windows archive whose chrome.exe is cut short within its header",
+          // A byte short of its optional header's magic, though its signature and machine are whole.
+          "a Windows archive whose chrome.exe is cut short within its optional header's magic",
           (at: string) => [
             one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64).subarray(0, 0x78 + 25) })
           ],
           `'s ${windowsExecutable} is no PE executable built for win32-x64`
         ],
         [
-          // Whole, but its PE header starts a byte too far into the file for the bytes the writer reads.
-          "a Windows archive whose chrome.exe's PE header starts past the bytes read",
+          // Its magic whole, the rest of the 240 bytes its COFF header declares missing.
+          "a Windows archive whose chrome.exe is cut short within its optional header, after its magic",
           (at: string) => [
-            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64, { at: headLength - 25 }) })
+            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64).subarray(0, 0x78 + 26) })
+          ],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          // Whole, but its PE header ends a byte too far into the file for the bytes the writer reads.
+          "a Windows archive whose chrome.exe's PE header ends past the bytes read",
+          (at: string) => [
+            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64, { at: headLength - 263 }) })
           ],
           `'s ${windowsExecutable} is no PE executable built for win32-x64`
         ],

@@ -59,15 +59,20 @@ export const machineOf = {
    * A PE32+ executable, the format of a 64-bit Windows program: the DOS
    * header's `MZ`, whose 32-bit little-endian field at byte 0x3c gives where
    * the PE header starts; there, `PE\0\0`, then the COFF header, with its
-   * machine at byte 4 and, at byte 22, characteristics that mark an
-   * executable image (0x0002) and no DLL (0x2000), then the optional
-   * header's magic, PE32+'s 0x20b, at byte 24. A PE header that starts past
-   * the bytes read is none.
+   * machine at byte 4, the optional header's length at byte 20 and, at byte
+   * 22, characteristics that mark an executable image (0x0002) and no DLL
+   * (0x2000), then the optional header, at byte 24, whose magic is PE32+'s
+   * 0x20b and whose length holds at least PE32+'s fixed fields, 112 bytes.
+   * The whole PE header, the optional header to the length the COFF header
+   * gives, must be within the bytes read. The section table after it is not
+   * read, as ELF's program headers are not.
    */
   PE: (head) => {
     if (head.length < 64 || head.readUInt16LE(0) !== 0x5a4d) return undefined
     const at = head.readUInt32LE(0x3c)
-    return at <= head.length - 26 && head.readUInt32BE(at) === 0x50450000
+    if (at > head.length - 24 || head.readUInt32BE(at) !== 0x50450000) return undefined
+    const optionalHeader = head.readUInt16LE(at + 20)
+    return optionalHeader >= 112 && at + 24 + optionalHeader <= head.length
         && (head.readUInt16LE(at + 22) & 0x2002) === 0x0002 && head.readUInt16LE(at + 24) === 0x20b
       ? head.readUInt16LE(at + 4)
       : undefined
