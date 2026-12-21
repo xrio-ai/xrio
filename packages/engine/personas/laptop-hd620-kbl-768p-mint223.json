@@ -2,7 +2,7 @@
   "device": {
     "schemaVersion": 1,
     "id": "laptop-hd620-kbl-768p-mint223",
-    "browserVersion": "159.0.8154.59",
+    "browserVersion": "159.0.8154.112",
     "operatingSystem": {
       "name": "linux",
       "platformVersion": "",
@@ -101,14 +101,14 @@
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/content/browser/cpu_performance/cpu_performance.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/content/browser/cpu_performance/cpu_performance.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/third_party/blink/common/device_memory/approximated_device_memory.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/third_party/blink/common/device_memory/approximated_device_memory.cc"
     },
     {
       "kind": "measured",
@@ -257,14 +257,14 @@
       "covers": [
         "display.identity"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/base/x/x11_display_util.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/base/x/x11_display_util.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "display.identity"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/strings/ui_strings.grd"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/strings/ui_strings.grd"
     },
     {
       "kind": "judged",
