@@ -89,7 +89,7 @@ export const startSchedule = Effect.fn("CompleteReadSchedule.startSchedule")(fun
     return Number(nanos / 1_000_000n) + Number(nanos % 1_000_000n) / 1_000_000 - bodyEndedAt
   }
   const sinceBodyEnd = Effect.sync(msSinceBodyEnd)
-  const readAt = Effect.fnUntraced(function*(moment: number) {
+  const readAt = Effect.fn("CompleteReadSchedule.readAt")(function*(moment: number) {
     const startedMs = Math.round(yield* sinceBodyEnd)
     const html = yield* page.html.pipe(Effect.timeout(stepLimit), Effect.option)
     if (Option.isSome(html)) yield* Effect.ignore(Effect.timeout(page.snapshot, stepLimit))
@@ -108,7 +108,7 @@ export const startSchedule = Effect.fn("CompleteReadSchedule.startSchedule")(fun
   })
   const schedule = Effect.gen(function*() {
     let lastReadMs = 0
-    const extraRead = Effect.fnUntraced(function*(next: number) {
+    const extraRead = Effect.fn("CompleteReadSchedule.extraRead")(function*(next: number) {
       watched = true
       const at = openedMs!
       if (scheduleMoments.some((moment) => Math.abs(at - moment) <= nearMs)) return
