@@ -845,12 +845,23 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
 
 /**
  * Whether an element holds the page's own content rather than an item of a
- * listing: an `<h1>`, the page's main heading, or a main region. A layout
- * that puts the article beside its other parts in alike blocks holds the
- * article's heading in its block.
+ * listing: a main region, or an `<h1>` that names the page, one most of
+ * whose words its title, `title`, has, the share Readability takes a heading
+ * for repeating its title at (`repeatsTitle`). A layout that puts the
+ * article beside its other parts in alike blocks holds the article's heading
+ * in its block, while a post of a feed can hold `<h1>`s of its own, written
+ * by its author, which name no page. Words are read in any script here, as
+ * Readability's own measure does not, so that a title in Cyrillic or
+ * Chinese names its page too; on a page whose title has no words, any
+ * `<h1>` is taken for the page's.
  */
-const holdsPageHeading = (element: Element): boolean =>
-  [element, ...element.querySelectorAll("*")].some((part) => part.localName === "h1" || isMainRegion(part))
+const holdsPageHeading = (element: Element, title: string): boolean =>
+  [element, ...element.querySelectorAll("*")].some((part) =>
+    (part.localName === "h1" && namesPage(title, collapseWhiteSpace(part.textContent ?? ""))) || isMainRegion(part)
+  )
+
+const namesPage = (title: string, heading: string): boolean =>
+  wordsOf(title).length === 0 || (heading !== "" && coverage(title, heading, wordsOf) > 0.75)
 
 /** The listings of a page, how much text each of its elements shows, and how much the page shows. */
 interface PageListings {
@@ -885,8 +896,10 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
+  // `putTitleAloneInHead` has put the page's title, if any, first.
+  const title = collapseWhiteSpace(titlesOf(document)[0]?.textContent ?? "")
   const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const items = listing.items.filter((item) => !holdsPageHeading(item))
+    const items = listing.items.filter((item) => !holdsPageHeading(item, title))
     return items.some((item) => lengthOf(item) >= leastItemLength) ? [{ ...listing, items }] : []
   })
   return { listings, lengthOf, pageLength }
@@ -1114,14 +1127,19 @@ export const mainContentOf = (
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")
 
+/** The words of `text`, in any script, lowercased: what `tokensOf` reads of Latin text, and the same of the others. */
+const wordsOf = (text: string): Array<string> =>
+  text.toLowerCase().split(/[^\p{L}\p{M}\p{N}_]+/u).filter((word) => word !== "")
+
 /**
  * How much of `heading` the title already says: the share of the heading's
  * text, by length, made of words the title also has. Readability's own
- * measure (`_textSimilarity` in Readability.js).
+ * measure (`_textSimilarity` in Readability.js), whose words are those of
+ * `tokensOf`, or `tokenize`'s.
  */
-const coverage = (title: string, heading: string): number => {
-  const titleTokens = new Set(tokensOf(title))
-  const headingTokens = tokensOf(heading)
+const coverage = (title: string, heading: string, tokenize = tokensOf): number => {
+  const titleTokens = new Set(tokenize(title))
+  const headingTokens = tokenize(heading)
   if (titleTokens.size === 0 || headingTokens.length === 0) return 0
   const unmatched = headingTokens.filter((token) => !titleTokens.has(token))
   return 1 - unmatched.join(" ").length / headingTokens.join(" ").length

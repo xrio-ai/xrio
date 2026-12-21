@@ -257,17 +257,21 @@ export const unmarkItems = (root: Element): void => {
 }
 
 /**
- * The listing whose single item `content`, Readability's pick from a page
- * whose items `markItems` marked, is mostly: the first of `listings` one of
- * whose items more than half of its text, each text node counted by its own
- * length, white space collapsed, comes from, as the marks show, when that
- * item shows less than half of the text its listing's items show, by
- * `lengthOf`. Readability can take one item of a listing for a page's main
- * content, as the post of a feed that has the most paragraphs, when the
+ * The listing `content`, Readability's pick from a page whose items
+ * `markItems` marked, was taken from, by where more than half of its text,
+ * each text node counted by its own length, white space collapsed, comes
+ * from, as the marks show. The first of `listings` whose single item is so,
+ * when that item shows less than half of the text its listing's items show,
+ * by `lengthOf`: Readability can take one item of a listing for a page's
+ * main content, as the post of a feed that has the most paragraphs, when the
  * page's content is the listing; an item that shows most of what its
  * listing does, as an article laid out beside a few short lists of links,
  * or a guide's long step among its short ones, is the content itself.
- * Undefined when no listing is so.
+ * Otherwise the first of `listings` that several of whose items are so
+ * together, when they give less than half of the text its items show:
+ * Readability can also build its pick around a listing and then leave most
+ * of its items out, as it leaves out lists whose text is mostly links, when
+ * the page's content is that listing. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
@@ -276,23 +280,39 @@ export const listingPickedFrom = (
 ): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
+  const byListing = new Map<number, number>()
+  const itemsOf = new Map<number, Set<string>>()
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     const marked = node.parentElement?.closest(`[${itemsMark}]`)
+    // A text in items of several listings, one inside another, counts once for each listing.
+    const counted = new Set<number>()
     for (const key of (marked?.getAttribute(itemsMark) ?? "").split(" ")) {
-      if (key !== "") lengths.set(key, (lengths.get(key) ?? 0) + length)
+      if (key === "") continue
+      lengths.set(key, (lengths.get(key) ?? 0) + length)
+      const listing = Number(key.split(".")[0])
+      if (!counted.has(listing)) byListing.set(listing, (byListing.get(listing) ?? 0) + length)
+      counted.add(listing)
+      const items = itemsOf.get(listing) ?? new Set()
+      items.add(key)
+      itemsOf.set(listing, items)
     }
   }
+  const listedOf = (listing: Listing): number => listing.items.reduce((sum, each) => sum + lengthOf(each), 0)
   for (const [key, length] of lengths) {
     if (length * 2 <= total) continue
     const [listingIndex, itemIndex] = key.split(".").map(Number)
     const listing = listings[listingIndex ?? -1]
     const item = listing?.items[itemIndex ?? -1]
     if (listing === undefined || item === undefined) continue
-    const listed = listing.items.reduce((sum, each) => sum + lengthOf(each), 0)
-    if (lengthOf(item) * 2 < listed) return listing
+    if (lengthOf(item) * 2 < listedOf(listing)) return listing
+  }
+  for (const [listingIndex, length] of byListing) {
+    const listing = listings[listingIndex]
+    if (listing === undefined || length * 2 <= total || (itemsOf.get(listingIndex)?.size ?? 0) < 2) continue
+    if (length * 2 < listedOf(listing)) return listing
   }
   return undefined
 }

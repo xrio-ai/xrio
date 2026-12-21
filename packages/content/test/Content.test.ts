@@ -932,6 +932,34 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("gives every post of a feed whose longest post holds headings of its author's own, which name no page", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.listingWithLongItem(shape, { authorHeadings: true }), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          assertListed(rendered.value, label)
+        }
+      }
+    }))
+
+  it.effect("gives every item of a listing that Readability builds its pick around and then leaves most of out", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(render(Pages.eventCalendar, ["markdown", "text"], { mode }))
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        const { markdown = "", text = "" } = rendered.value
+        Pages.calendarEvents.forEach((name, index) => {
+          assert.include(markdown, `[${name}](https://example.com/events/${index})`, mode)
+        })
+        assert.include(text, "the bar serves until the last boat is in", mode)
+        assert.notInclude(text, "Copyright Harbor Hall", mode)
+      }
+    }))
+
   it.effect("gives a listing whose items are the page's body's own children", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
@@ -1039,6 +1067,22 @@ describe("Content.render, a listing's page", () => {
           } in ${mode}`
           const rendered = yield* mainContentOutcomes(
             render(Pages.articleAmongAlikeBlocks(headingInBlock, previews), ["text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          const { text = "" } = rendered.value
+          assert.include(text, "Storms add a surge on top.", label)
+          assert.notInclude(text, "A story about the coast", label)
+        }
+      }
+    }))
+
+  it.effect("keeps such an article whose block links its author, its title in any script, or with none", () =>
+    Effect.gen(function*() {
+      for (const script of ["latin", "cyrillic", "han", "untitled"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${script} in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.bylinedArticleAmongAlikeBlocks(script), ["text"], { mode })
           )
           assert.deepStrictEqual(rendered.outcomes, ["found"], label)
           const { text = "" } = rendered.value
