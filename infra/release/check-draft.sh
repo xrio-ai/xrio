@@ -350,7 +350,7 @@ done
 # Windows, so its draft holds it: a draft without it lost the archive on the
 # way, and its list and checksums, written without it, would agree with it.
 [[ $windows != passed && $windows_verified != passed ]] || [[ " ${platformed[*]%%=*} " == *" win32-"* ]] ||
-  die "the run's jobs \"$windows_job\" and \"$windows_verify_job\" ran for a Windows archive, and the draft holds none"
+  die "at least one of the run's jobs \"$windows_job\" and \"$windows_verify_job\" passed for a Windows archive, and the draft holds none"
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"
 bash "$here/check-release-compliance.sh" "$folder" "$version" || die "the draft's browser and compliance files fail their check"

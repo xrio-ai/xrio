@@ -552,7 +552,7 @@ FAKE_JOBS=$(windows_jobs_json success failure) draft_refused "not every job of t
 FAKE_JOBS=$(windows_jobs_json success cancelled) draft_refused "not every job of the run 4242 passed" "a cancelled check of the Windows archive"
 FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_passes "the Windows archive's jobs skipped, with no Windows archive in the draft"
 FAKE_JOBS=$(windows_jobs_json success success) draft_refused \
-  "the run's jobs \"the Windows files, signed\" and \"the Windows archive, verified on Windows\" ran for a Windows archive, and the draft holds none" \
+  "at least one of the run's jobs \"the Windows files, signed\" and \"the Windows archive, verified on Windows\" passed for a Windows archive, and the draft holds none" \
   "a draft without the Windows archive its run signed and checked"
 # A Windows archive is in the draft only from a run that signed its files and
 # checked the signed archive on Windows.
