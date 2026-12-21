@@ -851,7 +851,12 @@ class SourceArchiveTests(unittest.TestCase):
                 self.assertEqual(source.extractfile(f"platforms/{system}/XRIO_CHROME_BUILD.txt").read(),
                                  record.read_bytes())
             self.assertIn("browser/license-inventory/win-x64.json", names)
+            # The toolchain's folder is named in neither a member's name nor
+            # its contents: the archive records the toolchain's versions alone.
             self.assertFalse(any(str(toolchain) in name for name in names))
+            for member in source:
+                if member.isfile():
+                    self.assertNotIn(str(toolchain).encode(), source.extractfile(member).read(), member.name)
         records = [argument for system, record in (("linux", linux_record), ("win", windows_record))
                    for argument in ("--record", system, sha256(record.read_bytes()).hexdigest())]
         checked = self.run_source_tool("check", archive, *records)

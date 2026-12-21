@@ -78,13 +78,15 @@ packed() {
   fixture_source_checksum "$work/packed" "$version"
   echo yes >"$work/packed/security"
 }
-# The Windows archive beside them, as release-build.sh --target-os win packs
-# one: of the Windows inputs, with a record that names no database, since the
-# Linux run downloaded it; and the Corresponding Source of all three builds.
+# A Windows archive beside them, named for win32-x64, the platform a Windows
+# build's archive and record are named for: of the Windows inputs, with a
+# Windows build's record that names no database, since the Linux run
+# downloaded it, its fields changed as any given say; and the Corresponding
+# Source of all three builds.
 windows=$work/packed/xrio-browser-$version-win32-x64.tar.xz
-with_windows() {
+with_windows() { # [<field> <JSON value>]...
   archive "$windows" "$version" "$windows_inputs"
-  record "$windows" "$windows_inputs" ""
+  record "$windows" "$windows_inputs" "" "$@"
   fixture_source_parts "$work/packed" "$version" linux "${linux%.tar.xz}.record.json" \
     mac "${mac%.tar.xz}.record.json" win "${windows%.tar.xz}.record.json"
   fixture_source_checksum "$work/packed" "$version"
@@ -249,6 +251,41 @@ chromeBuild:chrome_dll|"chrome_dll 0"|gives no whole record of a release build
 chromeBuild:chrome|-|gives no whole record of a release build
 chromeBuild:notices|-|gives no whole record of a release build
 CASES
+# Generated Windows records: each of the two digests that identify the
+# browser, chrome.exe's and chrome.dll's, is taken at 64 lowercase hex
+# digits, and refused at another length, or at 64 with one character that
+# is not a lowercase hex digit.
+RANDOM=2263
+hex_digits() { # <count>
+  local digits=
+  while ((${#digits} < $1)); do digits+=$(printf '%x' $((RANDOM % 16))); done
+  printf '%s' "$digits"
+}
+not_hex=(g z G Z A F . - ' ' x)
+lines=(chrome chrome_dll)
+for trial in {1..24}; do
+  line=${lines[RANDOM % 2]}
+  case $((trial % 3)) in
+    0) digest=$(hex_digits 64) ;;
+    1) if ((RANDOM % 2)); then digest=$(hex_digits $((RANDOM % 63 + 1))); else digest=$(hex_digits $((65 + RANDOM % 16))); fi ;;
+    2)
+      digest=$(hex_digits 64)
+      at=$((RANDOM % 64))
+      digest=${digest:0:at}${not_hex[RANDOM % ${#not_hex[@]}]}${digest:at+1}
+      ;;
+  esac
+  packed
+  with_windows "chromeBuild:$line" "\"$line $digest\""
+  if ((trial % 3 == 0)); then
+    run || {
+      cat "$work/stderr" >&2
+      fail "A Windows record with the $line digest $digest was refused"
+    }
+    grep -qxF "win32-x64=$work/out/$name" "$work/stdout" || fail "A Windows record with the $line digest $digest was not printed"
+  else
+    refused "the record of $name gives no whole record of a release build" "a Windows record with the $line digest '$digest'"
+  fi
+done
 # A Linux record takes no Windows line: neither the target system nor chrome.dll.
 packed
 record "$linux" "$inputs" "$database" chromeBuild:variant '"variant release\ntarget_os win"'

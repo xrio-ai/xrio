@@ -100,10 +100,13 @@ grep -qF "holds no file security that says yes or no" "$work/stderr" ||
   fail "A folder release-files.sh refuses was refused without its reason: $(<"$work/stderr")"
 [[ ! -s $work/outputs && ! -s $work/stdout ]] || fail "The output sums or the build's arguments were given though release-files.sh failed"
 
-# A Windows archive beside the Linux one, as release-build.sh --target-os win
-# packs it, of the copy's Windows inputs, which browser/args/win.gn makes
-# its own: release-files.sh takes it, with its build in the Corresponding
-# Source, and its argument to the list's writer is printed as win32-x64.
+# A stand-in for a Windows archive beside the Linux one, named for win32-x64,
+# the platform a Windows build's archive and record are named for, with
+# chrome.exe and chrome.dll at its top and a Windows build's record from
+# fixtures/release-record.py, of the copy's Windows inputs, which
+# browser/args/win.gn makes its own: release-files.sh takes it, with its
+# build in the Corresponding Source, and its argument to the list's writer
+# is printed as win32-x64.
 echo no >"$work/packed/security"
 windows=xrio-browser-$version-win32-x64.tar.xz
 windows_inputs=$(bash "$repo/infra/ci-runner/browser-inputs.sh" "$work/repo" release win)
