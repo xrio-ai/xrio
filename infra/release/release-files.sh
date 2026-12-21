@@ -89,10 +89,6 @@ notice=$repository/apps/xrio/$notice_name
 # The line DB-IP's terms ask a user of the database to show, as the notice gives it.
 credit=$(grep -m1 '^IP Geolocation by DB-IP' "$notice") || die "$notice gives no line of DB-IP's credit"
 inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository") || die "the browser inputs of $repository cannot be hashed"
-# A Windows build's inputs also cover the settings it alone is built with,
-# browser/args/win.gn, so its archive names another hash than the others'.
-windows_inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository" release win) ||
-  die "the Windows browser inputs of $repository cannot be hashed"
 # The dependencies the release's patches change, each of whose revisions
 # build.sh records, as browser/tools/common.sh lists them.
 # shellcheck disable=SC2016 # Expanded by the inner shell.
@@ -140,6 +136,11 @@ done
 [[ -n $security ]] || die "$folder holds no file security that says yes or no"
 database_sha256=$(sha256sum <"$out/${databases[0]}") || die "${databases[0]} cannot be read"
 database_named=0
+# A Windows build's inputs also cover the settings it alone is built with,
+# browser/args/win.gn, so its archive names another hash than the others'.
+# It is hashed at the first Windows archive, so that a release without one
+# reads browser/ as it did before.
+windows_inputs=
 summed=()
 source_records=()
 
@@ -152,7 +153,13 @@ for archive in "${archives[@]}"; do
   case ${platform%%-*} in
     linux) system=linux platform_inputs=$inputs ;;
     darwin) system=mac platform_inputs=$inputs ;;
-    win32) system=win platform_inputs=$windows_inputs ;;
+    win32)
+      if [[ -z $windows_inputs ]]; then
+        windows_inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository" release win) ||
+          die "the Windows browser inputs of $repository cannot be hashed"
+      fi
+      system=win platform_inputs=$windows_inputs
+      ;;
     *) die "no Corresponding Source platform for $platform" ;;
   esac
   notices=${name%.tar.xz}.notices.html
