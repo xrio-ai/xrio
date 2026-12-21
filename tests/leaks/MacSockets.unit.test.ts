@@ -152,6 +152,27 @@ describe("openSockets, listeningAmong and connectedAmong", () => {
     ])
   })
 
+  it("leaves out a UDP socket with no address and no port, which nothing can send to, and keeps a bound one", () => {
+    // As lsof printed a helper's IPv6 UDP socket that had neither bound nor
+    // connected, as one whose connect failed is left until it closes, beside
+    // one bound to a port on every address.
+    const unbound = [
+      "p39023",
+      "cChromium Helper",
+      "f31",
+      "tIPv6",
+      "PUDP",
+      "n*:*",
+      "f32",
+      "tIPv6",
+      "PUDP",
+      "n*:5353"
+    ].join("\n")
+    assert.deepStrictEqual(listeningAmong(openSockets(unbound)), [
+      { process: "Chromium Helper 39023", protocol: "udp", local: { address: "::", port: 5353 } }
+    ])
+  })
+
   it("keeps the sockets connected to a host off the loopback, a UDP socket that sent nothing among them", () => {
     // As lsof printed a node process's UDP socket on the loopback, connected
     // to an address off it, which had sent no datagram.
@@ -259,9 +280,15 @@ describe("listedMemberships", () => {
 
 describe("udpOffLoopback", () => {
   it("keeps the UDP sockets off the loopback, connected or not, an unconnected one with a remote end of zeros", () => {
+    // f19 has neither bound nor connected, as Chromium's IPv6 reachability
+    // probe leaves its socket while the connect fails: it is not kept.
     const listed = [
       "p88571",
       "cChromium Helper",
+      "f19",
+      "tIPv6",
+      "PUDP",
+      "n*:*",
       "f20",
       "tIPv6",
       "PUDP",
