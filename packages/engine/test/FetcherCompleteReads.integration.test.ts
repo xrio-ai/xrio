@@ -546,13 +546,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
-          // Where the work ran, which no load on the machine changes, rather than how late a timer ran.
+          // Where the work ran, which no load on the machine changes, rather than how late a timer ran: the
+          // document's inputs and those of the DOM's reads at 1,000 and 2,000 ms, each read once, each in a worker.
+          // A read made on the Engine's thread, through Content or around it, changes this list.
           const inputs = spans.filter((span) => span.name.startsWith("Content.read") && span.name.endsWith("Inputs"))
-          assert.strictEqual(inputs.filter((span) => span.name === "Content.readDocumentInputs").length, 1)
-          assert.deepStrictEqual(
-            inputs.map((span) => [span.name, span.attributes.get("content.ranIn")]),
-            inputs.map((span) => [span.name, "worker"])
-          )
+          assert.deepStrictEqual(inputs.map((span) => [span.name, span.attributes.get("content.ranIn")]), [
+            ["Content.readDocumentInputs", "worker"],
+            ["Content.readMarkInputs", "worker"],
+            ["Content.readMarkInputs", "worker"]
+          ])
         }),
       90_000 * timeScale
     )

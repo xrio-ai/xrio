@@ -1612,8 +1612,9 @@ const recording = (page: Page.Page, refuseStream = false) => {
   return { page: { ...page, send }, sent }
 }
 
-/** The test server's home page, as its body reads. */
-const homePage = "<!DOCTYPE html><html><head><title>Test</title></head><body><p id=\"marker\">Home</p></body></html>"
+/** A small page of the test server's, as its body reads, by the marker it shows. */
+const smallPage = (marker: string) =>
+  `<!DOCTYPE html><html><head><title>Test</title></head><body><p id="marker">${marker}</p></body></html>`
 
 /** A streamed document's tag and, when it loaded, its body as text, whichever way it was read. */
 const loadedTextOf = (document: Page.StreamedDocument) =>
@@ -1693,10 +1694,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
         const page = yield* openPage()
         // Which way the other site's body comes depends on timing: by the stream when the ask reaches the new
         // renderer after it knows the request, otherwise whole at the load's end. The next case forces the second.
-        for (const url of [`${server.origin}/`, `${otherSite}/`]) {
+        // Each site's page has a body of its own, so that the first's carried over to the second would not pass.
+        for (
+          const { url, marker } of [
+            { url: `${server.origin}/`, marker: "Home" },
+            { url: `${otherSite}/elsewhere`, marker: "Elsewhere" }
+          ]
+        ) {
           const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
           yield* Page.navigate(page, url, { maxWait })
-          assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", homePage], url)
+          assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", smallPage(marker)], url)
         }
       }).pipe(Effect.scoped)
   )
@@ -1710,8 +1717,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
         const { page, sent } = recording(yield* openPage(), true)
         yield* Page.navigate(page, `${server.origin}/`, { maxWait })
         const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
-        yield* Page.navigate(page, `${otherSite}/`, { maxWait })
-        assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", homePage])
+        yield* Page.navigate(page, `${otherSite}/elsewhere`, { maxWait })
+        assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", smallPage("Elsewhere")])
         assert.include(sent, "Network.streamResourceContent")
         assert.include(sent, "Network.getResponseBody")
       }).pipe(Effect.scoped)
