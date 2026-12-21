@@ -69,7 +69,12 @@ name: Release
 # builds nothing, and asks for the approval again. A stated limit: while the
 # approval waits, for up to that window, the unsigned Windows files and the
 # signed macOS app of a release in progress, which is about to be
-# published, can be downloaded by any signed-in GitHub user. Until the job
+# published, can be downloaded by any signed-in GitHub user. One case is
+# not covered: when GitHub refuses every cancel windows-approval asks for
+# while macos is still signing, macos uploads macos-signed after the
+# deletion, and it stays downloadable until a person cancels the run, which
+# lets remove-artifacts delete it, or until its day of retention ends; the
+# job's log says the cancel was not taken and what to do. Until the job
 # list puts the signed files in place of the archive's own, it refuses a
 # release that holds a Windows archive, so that no draft holds one
 # unsigned.
@@ -423,7 +428,9 @@ jobs:
   # no files, fails at their download and signs nothing. Then it asks for
   # the run's cancel, asked again when GitHub refuses it, ten times in all,
   # so that windows is cancelled and remove-artifacts runs; a cancel never
-  # taken is said in the run's errors, for a maintainer to cancel the run;
+  # taken is said in the run's errors, with what a maintainer does: cancel
+  # the run by hand, and delete any of the artifacts still listed, as
+  # macos-signed, which a macos still signing uploads after the deletion;
   # and it fails. Its time limit holds the window, a last minute's sleep and
   # read, the deletions with their minute of reading back, and the ten
   # cancels. It runs on a runner GitHub hosts, with no secret and no
@@ -476,7 +483,7 @@ jobs:
                 fi
                 sleep 30
               done
-              echo "::error::GitHub refused the cancel of the run ten times, so the run is not cancelled: cancel it by hand, then run the release again with Re-run all jobs, which asks for the approval again."
+              echo "::error::GitHub refused the cancel of the run ten times, so the run is not cancelled. Cancel it by hand now, so that remove-artifacts runs. An artifact uploaded after the deletion above, as macos-signed by a macos still signing, stays downloadable until then: if remove-artifacts does not run, delete by hand each of macos-unsigned, macos-signed, windows-unsigned, windows-signed and release-files still listed among the run's artifacts. Then run the release again with Re-run all jobs, which asks for the approval again."
               exit 1
             fi
             sleep 60

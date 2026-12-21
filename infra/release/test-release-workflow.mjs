@@ -194,7 +194,9 @@
 //    since each read is cut at 20 seconds; and it ends within the job's time
 //    limit when every read hangs and every cancel is refused, and all five
 //    are deleted then too, so that the files stop being downloadable at the
-//    window's end whether or not GitHub takes the cancel. A windows approved
+//    window's end whether or not GitHub takes the cancel; a cancel never
+//    taken is said in the run's errors, with what a person does: cancel the
+//    run by hand, and delete each of the five still listed. A windows approved
 //    after that deletion finds no files: it downloads windows-unsigned by
 //    its name, which fails when the artifact is gone, before every other
 //    step but its checkout, with no condition and no other input but its
@@ -692,11 +694,20 @@ const approvals = [
   { states: "", reads: 61, cancels: 1, status: 1, slept: 3600 },
   // A cancel refused twice is taken on the third ask; one refused every time is asked ten times.
   { states: "waiting", cancelFails: 2, reads: 61, cancels: 3, status: 1, slept: 3600 + 60 },
-  { states: "waiting", cancelFails: 10, reads: 61, cancels: 10, status: 1, slept: 3600 + 300 },
+  { states: "waiting", cancelFails: 10, reads: 61, cancels: 10, status: 1, slept: 3600 + 300, refused: true },
   // Reads of 15 seconds: one every 75, the 49th ending past the window's end.
   { states: "waiting", readSeconds: 15, reads: 49, cancels: 1, status: 1, slept: 48 * 60 },
   // Reads that hang, each cut at 20 seconds, and every cancel refused.
-  { states: "waiting", readSeconds: hangs, cancelFails: 10, reads: 46, cancels: 10, status: 1, slept: 45 * 60 + 300 }
+  {
+    states: "waiting",
+    readSeconds: hangs,
+    cancelFails: 10,
+    reads: 46,
+    cancels: 10,
+    status: 1,
+    slept: 45 * 60 + 300,
+    refused: true
+  }
 ]
 const approvalRuns = new Map()
 const approvalProblems = (run, script, limit) => {
@@ -761,13 +772,24 @@ const freshApprovalProblems = (run, script, limit) => {
     // The window's end, on the clock, then at most a minute's sleep and a read of 20 seconds.
     const first = made.find(({ what }) => what !== "read")
     const onTime = first === undefined || (first.at >= 3600 && first.at <= 3600 + 60 + 20)
-    if (JSON.stringify(actual) !== JSON.stringify(held) || !inOrder || !onTime || ended > limit * 60) {
+    // A cancel never taken says so, and what a person does: cancel the run, and delete each artifact still listed.
+    const refusal = ran.stdout.split("\n").find((line) => line.includes("refused the cancel of the run ten times")) ??
+      ""
+    const told = !expected.refused || (
+      refusal.includes("so the run is not cancelled. Cancel it by hand now")
+      && ["macos-unsigned", "macos-signed", "windows-unsigned", "windows-signed", "release-files"].every((name) =>
+        refusal.includes(` ${name}`)
+      )
+    )
+    if (JSON.stringify(actual) !== JSON.stringify(held) || !inOrder || !onTime || !told || ended > limit * 60) {
       found.push(
         `18: windows-approval, with windows ${JSON.stringify(expected.states)}, ${
           expected.cancelFails ?? 0
         } cancels refused and reads of ${expected.readSeconds ?? 0} s, gave ${JSON.stringify(actual)}, not ${
           JSON.stringify(held)
-        }, or called out of order, began deleting or cancelling at ${first?.at ?? "no"} s, not within 80 s `
+        }, did not say what a person does when the cancel is refused, or called out of order, began deleting or cancelling at ${
+          first?.at ?? "no"
+        } s, not within 80 s `
           + `of the window's end, or ended at ${ended} s, past the job's limit of ${limit} minutes`
       )
     }
@@ -2161,6 +2183,16 @@ const edits = [
     "            if (($(date +%s) >= deadline + 60)); then\n"
   ],
   ["18", "              if bash infra/release/remove-artifacts.sh; then\n", "              if true; then\n"],
+  [
+    "18",
+    "so the run is not cancelled. Cancel it by hand now, so that remove-artifacts runs.",
+    "so the run is not cancelled."
+  ],
+  [
+    "18",
+    "macos-unsigned, macos-signed, windows-unsigned, windows-signed and release-files still listed",
+    "the artifacts still listed"
+  ],
   [
     "18",
     "    timeout-minutes: 90\n    permissions:\n      # To read the run's jobs",
