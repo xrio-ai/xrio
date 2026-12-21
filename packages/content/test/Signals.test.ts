@@ -1115,6 +1115,8 @@ describe("Content.inspect", () => {
           `<body><p>브라우저를 확인하는 중입니다</p></body>`,
           // Inline markup in Chinese, which joins no space between its words.
           `<body><p>正在检查<strong>您的浏览器</strong></p></body>`,
+          // A line break between Chinese words, which a reader reads through as no space.
+          `<body><h1>正在检查<br>您的浏览器</h1></body>`,
           // A heading broken in two lines, as a check draws it.
           `<body><h1>Проверяем<br>браузер</h1></body>`,
           // Beside a quotation elsewhere on the page.
@@ -1149,7 +1151,10 @@ describe("Content.inspect", () => {
           `<body><h1>Ничего не найдено</h1><div hidden><p>Проверяем браузер</p></div></body>`,
           `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`,
           // A quotation broken across two lines.
-          `<body><p>Справка: «Проверка браузера<br>перед входом на сайт»</p></body>`
+          `<body><p>Справка: «Проверка браузера<br>перед входом на сайт»</p></body>`,
+          // A short help page that quotes such a check in a block quotation.
+          `<head><title>Справка</title></head><body><h1>Что это за страница?</h1>` +
+          `<blockquote><p>Проверяем браузер</p></blockquote><p>Подождите несколько секунд.</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)

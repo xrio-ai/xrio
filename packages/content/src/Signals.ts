@@ -141,11 +141,12 @@ export const PageSignals = Schema.Struct({
    * браузера", "Ihr Browser wird überprüft", "Vérification de votre
    * navigateur" or "正在检查您的浏览器" (`browserCheckPhrasesInOtherLanguages`),
    * outside the quotations and `<q>`s a heading's claim is read outside, as
-   * a search that found nothing for those words quotes them. A block is the
+   * a search that found nothing for those words quotes them, and outside a
+   * `<blockquote>`, as a help page quotes the check it explains. A block is the
    * text of a paragraph, a heading, a list's item, a cell, a `<div>` or any
    * other element a browser lays out on lines of its own, its inline markup
-   * read through, a `<br>` or an `<hr>` ending a line as a block does; a reader does not see text in an element with the `hidden`
-   * attribute, a `<dialog>` left closed, an element an inline style hides, or
+   * and line breaks read through; a reader does not see text in an element
+   * with the `hidden` attribute, a `<dialog>` left closed, an element an inline style hides, or
    * what a closed `<details>` folds (`seenBlocksOf`). Not what a page
    * asks its visitor to do, as "Проверьте браузер", "Überprüfen Sie Ihren
    * Browser" or "브라우저를 확인하는 방법" ("how to check your browser").
@@ -1037,25 +1038,16 @@ const refusalPhrases = new RegExp(
   ].join("|") + ")\\b"
 )
 
-// Where a block's text breaks a line: `seenBlocksOf` writes `lineMark` there,
-// a character of Unicode's private use area, which no page's text holds as
-// words, and which reading the text as `unquotedIn` does keeps, so that a
-// quotation is set aside across lines before the lines are told apart.
-const lineMark = "\uE000"
-const lineBreak = /\s*\uE000\s*/gu
-
 /**
  * Whether `block`, one block of text a reader sees (`seenBlocksOf`), says
  * outside its quotations (`unquotedIn`) that it is checking its visitor's
- * browser (`browserCheckPhrasesInOtherLanguages`), read across its line
- * breaks, as a heading broken in two, "Проверяем<br>браузер", draws it.
+ * browser (`browserCheckPhrasesInOtherLanguages`).
  */
-const holdsABrowserCheck = (block: string): boolean =>
-  browserCheckPhrasesInOtherLanguages.test(unquotedIn(block).replaceAll(lineBreak, " "))
+const holdsABrowserCheck = (block: string): boolean => browserCheckPhrasesInOtherLanguages.test(unquotedIn(block))
 
 // The elements a browser lays out as blocks of their own, each starting on a
 // line of its own: text in two of them, as two cards' headings, is not one
-// sentence.
+// phrase.
 const blockNames: ReadonlySet<string> = new Set([
   "address",
   "article",
@@ -1120,6 +1112,10 @@ const isUnseen = (node: Node): boolean =>
     (node.hasAttribute("hidden") || (node.localName === "dialog" && !node.hasAttribute("open")) ||
       isHiddenByStyle(node)))
 
+// The elements that quote another's words, as a help page quotes the check it
+// explains: what they hold is not what the page says itself.
+const quotes: ReadonlySet<string> = new Set(["q", "blockquote"])
+
 /** The block element `node` is laid out in (`blockNames`), or none. */
 const blockAround = (node: Node): Node | null => {
   let at = node.parentNode
@@ -1131,11 +1127,13 @@ const blockAround = (node: Node): Node | null => {
  * The blocks of text a reader sees on a page whose body is `body` and whose
  * title's text nodes are `title`: the title, then the text of each block
  * element (`blockNames`), in document order, its text nodes joined with a
- * space, so that a phrase inline markup splits is read whole and two blocks'
- * words never run together; a `<br>` or an `<hr>`, and a line break inside
- * a `<pre>`, break a line, where `lineMark` marks it. Text a reader does not see (`isUnseen`) is left
- * out, as is what a page never shows and a fallback holds, as for
- * `characters`, and what a `<q>` quotes.
+ * space, so that a phrase inline markup or a line break splits is read
+ * whole, as a heading broken in two, "Проверяем<br>браузер", or
+ * "正在检查<br>您的浏览器", where `readInOtherLanguages` reads no space between
+ * the Chinese letters, and two blocks' words never run together. Text a
+ * reader does not see (`isUnseen`) is left out, as is what a page never
+ * shows and a fallback holds, as for `characters`, and what a `<q>` or a
+ * `<blockquote>` quotes (`quotes`).
  */
 const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => {
   const blocks = [title.map((node) => node.data).join("")]
@@ -1144,15 +1142,10 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
   const nodes = descendantsOf(
     body,
     (node) =>
-      (isElement(node) && (unshown.has(node.localName) || node.localName === "q")) || inAFallback(node) ||
+      (isElement(node) && (unshown.has(node.localName) || quotes.has(node.localName))) || inAFallback(node) ||
       isUnseen(node)
   )
   for (const node of nodes) {
-    // A line break, or a rule, breaks a line: "Votre réseau<br>Trafic inhabituel : 0" is two lines of one block.
-    if (isElement(node) && (node.localName === "br" || node.localName === "hr")) {
-      texts.push(lineMark)
-      continue
-    }
     if (!isText(node)) continue
     const around = blockAround(node)
     if (around !== block) {
@@ -1160,8 +1153,7 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
       texts = []
       block = around
     }
-    // A preformatted block keeps its line breaks as it draws them.
-    texts.push((node.parentElement?.closest("pre") ?? null) === null ? node.data : node.data.replaceAll("\n", lineMark))
+    texts.push(node.data)
   }
   if (texts.length > 0) blocks.push(texts.join(" "))
   return blocks
@@ -1572,9 +1564,6 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
   const holdsBotPhrase = botSuspicionAnywhere.test(text)
   const pageText = pageTextOf(document, body, { readsShown: holdsBotPhrase })
   const title = pageText.title === undefined ? [] : childrenOf(pageText.title).filter(isText)
-  // The blocks a reader sees, read only for a page whose text holds a phrase that is read in them, and once.
-  let blocks: Array<string> | undefined
-  const seenBlocks = (): Array<string> => (blocks ??= seenBlocksOf(body, title))
   return {
     words: wordsIn(pageText.counted),
     characters: charactersOf(pageText),
@@ -1592,8 +1581,9 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
         (element.localName === "a" || element.localName === "area") && element.hasAttribute("href")
       ).length,
     namesACheck: checkPhrases.test(text) ||
+      // The blocks a reader sees are read only for a page whose text holds such a phrase.
       (browserCheckPhrasesInOtherLanguages.test(inOtherLanguages) &&
-        seenBlocks().some(holdsABrowserCheck)) ||
+        seenBlocksOf(body, title).some(holdsABrowserCheck)) ||
       namesACheckInOtherLanguages(inOtherLanguages, text, elements, title) ||
       (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),
