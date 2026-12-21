@@ -280,9 +280,15 @@ describe("listedMemberships", () => {
 
 describe("udpOffLoopback", () => {
   it("keeps the UDP sockets off the loopback, connected or not, an unconnected one with a remote end of zeros", () => {
+    // f19 has neither bound nor connected, as Chromium's IPv6 reachability
+    // probe leaves its socket while the connect fails: it is not kept.
     const listed = [
       "p88571",
       "cChromium Helper",
+      "f19",
+      "tIPv6",
+      "PUDP",
+      "n*:*",
       "f20",
       "tIPv6",
       "PUDP",

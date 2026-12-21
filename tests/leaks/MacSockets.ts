@@ -129,17 +129,23 @@ export const openSockets = (text: string): ReadonlyArray<OpenSocket> => {
 }
 
 /**
- * The sockets among `sockets` that any host may send to, as `Sockets.ts`
- * reads them on Linux: UDP sockets bound to a port and not connected, and
- * TCP sockets that listen. A UDP socket with no port, which lsof lists as
+ * Whether `socket` has a port. A UDP socket with none, which lsof lists as
  * `*:*`, has neither bound nor connected, so nothing can reach it, and it has
- * sent nothing, since a send would have bound it. Linux's tables never list
- * one. Chromium leaves one so while its IPv6 reachability probe's connect
- * fails, on a machine with no IPv6 route, until the probe closes it.
+ * sent nothing, since a send would have bound it; Linux's socket tables,
+ * which `Sockets.ts` reads, never list one. Chromium leaves one so while its
+ * IPv6 reachability probe's connect fails, on a machine with no IPv6 route,
+ * until the probe closes it.
+ */
+const hasPort = (socket: OpenSocket): boolean => Number.isInteger(socket.local.port)
+
+/**
+ * The sockets among `sockets` that any host may send to, as `Sockets.ts`
+ * reads them on Linux: UDP sockets with a port and not connected, and TCP
+ * sockets that listen.
  */
 export const listeningAmong = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArray<ListeningSocket> =>
   sockets.flatMap((socket) =>
-    (socket.protocol === "udp" && socket.remote === undefined && Number.isInteger(socket.local.port)) ||
+    (socket.protocol === "udp" && socket.remote === undefined && hasPort(socket)) ||
       (socket.protocol === "tcp" && socket.state === "LISTEN")
       ? [{ process: `${socket.process} ${socket.pid}`, protocol: socket.protocol, local: socket.local }]
       : []
@@ -196,11 +202,11 @@ export const macSockets = Effect.fn("MacSockets.macSockets")(function*(root: num
 /**
  * The UDP sockets among `sockets` off the loopback, connected or not, as
  * `Sockets.ts` reads a UDP socket on Linux: one that is not connected has
- * a remote end of all zeros.
+ * a remote end of all zeros, and one with no port is not listed.
  */
 export const udpOffLoopback = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArray<UdpSocket> =>
   sockets.flatMap((socket) =>
-    socket.protocol !== "udp" || isLoopback(socket.local.address) ? [] : [{
+    socket.protocol !== "udp" || !hasPort(socket) || isLoopback(socket.local.address) ? [] : [{
       process: `${socket.process} ${socket.pid}`,
       local: socket.local,
       remote: socket.remote ?? { address: isIPv6(socket.local.address) ? "::" : "0.0.0.0", port: 0 }
