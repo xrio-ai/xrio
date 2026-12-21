@@ -715,8 +715,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * wait for a turn included. Gives one page for each URL, in their order,
    * with its result or its error. A page's failure, a URL the Guard refuses
    * included, is its own and leaves the others' results, so the request as
-   * a whole never fails. Once all have ended, their Screenshots are counted
-   * in that order (`withinScreenshotsLength`): a page whose Screenshot would
+   * a whole never fails. Once all have ended, their Screenshots are counted,
+   * the results' first, in that order, then the refused pages', in that
+   * order too (`withinScreenshotsLength`): a page whose Screenshot would
    * pass the bounds `maxScreenshotsLength` names, theirs together or the
    * response's length, loses it, a result then failing with
    * `InvalidRequest`. The response's `meta` is the request's own id, which

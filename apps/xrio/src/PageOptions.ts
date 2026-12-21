@@ -54,7 +54,7 @@ export const pageFlags = {
   blockedPage: Flag.Boolean("blocked-page").pipe(
     Flag.optional,
     Flag.withDescription(
-      "What to do with a page the site refused: by default it is written to standard error before the line that says it was blocked, between lines that say it is what the site answered in place of the page, and standard output stays empty; given, it is written to standard output as a fetched page's content is, and its Screenshot to --screenshot's file; --no-blocked-page leaves it out. With --json, the error carries it unless --no-blocked-page is given"
+      "What to do with a page the site refused: by default it is written to standard error before the line that says it was blocked, between lines that say it is what the site answered in place of the page, or, in the html or rawHtml Format, only a line saying where it can be read, and standard output stays empty; given, it is written to standard output as a fetched page's content is, and its Screenshot to --screenshot's file; --no-blocked-page leaves it out. With --json, the error carries it unless --no-blocked-page is given"
     )
   ),
   waitForSelector: Flag.String("wait-for-selector").pipe(

@@ -398,11 +398,11 @@ const writeRefusedPage = Effect.fn("xrio.fetch.writeRefusedPage")(
  * Writes `page`, the page a site refused that a block carries, before the
  * block is told, as `--blocked-page` asks: given, as `writeRefusedPage`
  * writes it; by default, without `--json`, its content on standard error,
- * marked as what the site answered in place of the page
- * (`writeRefusedContent`), so that standard output stays as empty as for
- * any other failure, and nothing is written to `--screenshot`'s file; and
- * with `--no-blocked-page`, or by default with `--json`, whose error
- * carries the page, nothing.
+ * marked as what the site answered in place of the page, or in an HTML
+ * Format only where it can be read (`writeRefusedContent`), so that
+ * standard output stays as empty as for any other failure, and nothing is
+ * written to `--screenshot`'s file; and with `--no-blocked-page`, or by
+ * default with `--json`, whose error carries the page, nothing.
  */
 const writeBlockedPage = (page: RefusedPage | undefined, asked: Asked, input: FetchInput) =>
   Option.match(input.blockedPage, {
