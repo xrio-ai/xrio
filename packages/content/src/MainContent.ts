@@ -1450,8 +1450,9 @@ const ownNameOf = (title: string): string => {
 
 /**
  * How much of the page's own name in `title` (`ownNameOf`) a heading whose
- * shown text is `text` says, as `sharedWords` measures it, by the length of
- * the words it shares with that name, in any order: none for a heading that
+ * shown text is `text` says, as `sharedWords` measures it, in any order: one
+ * less the length of the name's words it does not say, the spaces between
+ * them counted, over the name's whole length; none for a heading that
  * does not repeat the title (`headingRepeats`), and none for one whose words
  * stand only after the title's last separator, as a site's name often does.
  */
@@ -1469,8 +1470,8 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
  * much says it otherwise, since the rule cannot tell which of them is the
  * page's. A heading that says only the part of the title after its last
  * separator, as a site's name often is, is never it; a masthead whose name's
- * words also make up more than half of the part before it, by their length,
- * wherever they stand there, can be.
+ * words also stand in the part before it, enough of it as `saysOfOwnName`
+ * measures, wherever they stand there, can be.
  */
 const pageHeadingOf = (page: Document, title: string): Element | undefined => {
   let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
