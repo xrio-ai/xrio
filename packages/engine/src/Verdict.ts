@@ -65,6 +65,13 @@ export const refusesBy = (status: number): boolean => refusals.has(status)
 // the refusal.
 const thinPage = 100
 
+// A page headed as a CAPTCHA with fewer words than this explains no more than
+// a CAPTCHA served in place of a page does, which says in a few lines why it
+// is there and what to pick, as one seen at about 130 words does. An article
+// or a guide about CAPTCHAs runs longer, and a site's own page leads on
+// through its menus.
+const captchaPage = 300
+
 // A block that sends itself elsewhere within this many seconds is a check that
 // may pass, not a final refusal.
 const challengeRefresh = 30
@@ -361,9 +368,9 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
   if (signals.passwordField) return false
-  if (signals.headedAsACaptcha) return true
   if (refusals.has(status) && signals.titleRefusesAccess) return true
   if (!leadsNowhere) return false
+  if (signals.headedAsACaptcha && signals.words < captchaPage) return true
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -450,16 +457,19 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   cookies. A page about HTTP statuses names others, or 403 again, or names
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
- * - With any status, at any length and with any links, the page is headed as
- *   a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
+ * - With any status, the page leads nowhere, shows fewer than 300 words, and
+ *   is headed as a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
  *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading a
  *   reader sees, outside a form to fill in, says to its visitor, unquoted,
  *   that it checks the visitor is a person, neither asking nor saying how, as
- *   "Let's confirm you are human" or "Подтвердите, что вы не робот". A site titles a page so where it serves a CAPTCHA in place
- *   of the page asked for, whatever menus and instructions it draws around
- *   it; an article or a help page about CAPTCHAs heads itself with its
- *   subject, a question or how to do something. Its limits are
- *   `PageSignals.headedAsACaptcha`'s.
+ *   "Let's confirm you are human" or "Подтвердите, что вы не робот". A site
+ *   titles a page so where it serves a CAPTCHA in place of the page asked
+ *   for, which says in a few lines why it is there and what to pick; an
+ *   article or a help page about CAPTCHAs heads itself with its subject, a
+ *   question or how to do something, runs longer, or leads on through the
+ *   site's menus. Its limits are `PageSignals.headedAsACaptcha`'s, and a
+ *   CAPTCHA drawn among the site's menus, or one that explains itself at
+ *   length, is not read so.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
  * password field a block in these five ways: that is a sign-in page, which

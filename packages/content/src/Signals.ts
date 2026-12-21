@@ -1168,14 +1168,14 @@ const visitorsNetworkAnywhere = new RegExp(visitorsNetwork, "u")
 // detected on your network": a word that negates, in English and the
 // languages above, and the negating endings of Turkish, Chinese, Japanese and
 // Korean, which come after the verb. English's "n't" counts, as "haven't".
-// Spanish "no" counts only before a verb, as "no se detectó" or "no hemos
-// detectado", since Portuguese writes "no seu computador" for "on your
+// Spanish "no" counts only before a verb, as "no se detectó", "no hemos
+// detectado" or "no detecta", since Portuguese writes "no seu computador" for "on your
 // computer".
 const negation = new RegExp(
   [
     "not|never|none|without|\\p{L}+n't",
     "aucun\\p{L}*|pas|sans|jamais",
-    "ningún|ninguna|ninguno|sin|nunca|no (?:se|hemos|ha|han|hay|fue|fueron|detectamos|encontramos)",
+    "ningún|ninguna|ninguno|sin|nunca|no (?:se|hemos|ha|han|hay|fue|fueron|detect\\p{L}*|registr\\p{L}*|encontr\\p{L}*|observ\\p{L}*)",
     "nenhum\\p{L}*|não|sem",
     "nessun\\p{L}*|non|senza",
     "kein\\p{L}*|nicht|ohne|nie",
@@ -1192,23 +1192,42 @@ const negation = new RegExp(
   "u"
 )
 
-// Where a sentence ends inside one block: at ".", "!" or "?" before white
-// space or the block's end, so that the dots of an address, "192.0.2.20", end
-// none; and at the full-width marks Chinese and Japanese end one with.
-const sentenceEndInABlock = /[.!?](?=\s|$)|[。！？]/u
+// Where a sentence ends inside one line: at ".", "!" or "?" before white
+// space, the line's end, or a letter of Chinese, Japanese or Korean, which
+// set no space after one, so that the dots of an address, "192.0.2.20", end
+// none; and at the full-width marks Chinese and Japanese end one with, which
+// the page's text, read in its compatibility form, may hold as "!" or "?".
+const sentenceEndInABlock =
+  /[.!?](?=\s|$|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])|[。！？]/u
 
 /**
  * Whether `block`, one block of text a reader sees (`seenBlocksOf`), holds a
- * notice of unusual traffic: outside its quotations (`unquotedIn`), one
- * sentence of it names unusual behavior or traffic (`unusualTrafficPhrases`)
+ * notice of unusual traffic: outside its quotations (`unquotedIn`), set aside
+ * across its lines, one sentence of one line of it names unusual behavior or traffic (`unusualTrafficPhrases`)
  * and the visitor's own network or device (`visitorsNetwork`), and negates
  * nothing (`negation`), as "We've detected unusual behavior on either your
  * network or your browser" or "Ağınızdan olağan dışı trafik tespit ettik".
  */
 const holdsAnUnusualTrafficNotice = (block: string): boolean =>
-  unquotedIn(block).split(sentenceEndInABlock).some((sentence) =>
+  unquotedIn(block).split(lineBreak).flatMap((line) => line.split(sentenceEndInABlock)).some((sentence) =>
     unusualTrafficAnywhere.test(sentence) && visitorsNetworkAnywhere.test(sentence) && !negation.test(sentence)
   )
+
+// Where a block's text breaks a line: `seenBlocksOf` writes `lineMark` there,
+// a character of Unicode's private use area, which no page's text holds as
+// words, and which reading the text as `unquotedIn` does keeps, so that a
+// quotation is set aside across lines before the lines are told apart.
+const lineMark = "\uE000"
+const lineBreak = /\s*\uE000\s*/gu
+
+/**
+ * Whether `block`, one block of text a reader sees (`seenBlocksOf`), says
+ * outside its quotations (`unquotedIn`) that it is checking its visitor's
+ * browser (`browserCheckPhrasesInOtherLanguages`), read across its line
+ * breaks, as a heading broken in two, "Проверяем<br>браузер", draws it.
+ */
+const holdsABrowserCheck = (block: string): boolean =>
+  browserCheckPhrasesInOtherLanguages.test(unquotedIn(block).replaceAll(lineBreak, " "))
 
 // The elements a browser lays out as blocks of their own, each starting on a
 // line of its own: text in two of them, as two cards' headings, is not one
@@ -1297,8 +1316,8 @@ const blockAround = (node: Node): Node | null => {
  * title's text nodes are `title`: the title, then the text of each block
  * element (`blockNames`), in document order, its text nodes joined with a
  * space, so that a phrase inline markup splits is read whole and two blocks'
- * words never run together; a `<br>` or an `<hr>` ends a line as a block
- * does. Text a reader does not see (`isUnseen`) is left
+ * words never run together; a `<br>` or an `<hr>`, and a line break inside
+ * a `<pre>`, break a line, where `lineMark` marks it. Text a reader does not see (`isUnseen`) is left
  * out, as is what a page never shows and a fallback holds, as for
  * `characters`, and what a `<q>` quotes.
  */
@@ -1313,11 +1332,9 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
       isUnseen(node)
   )
   for (const node of nodes) {
-    // A line break, or a rule, ends a line as a block does: "Votre réseau<br>Trafic inhabituel : 0" is two lines.
+    // A line break, or a rule, breaks a line: "Votre réseau<br>Trafic inhabituel : 0" is two lines of one block.
     if (isElement(node) && (node.localName === "br" || node.localName === "hr")) {
-      if (texts.length > 0) blocks.push(texts.join(" "))
-      texts = []
-      block = node
+      texts.push(lineMark)
       continue
     }
     if (!isText(node)) continue
@@ -1327,7 +1344,8 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
       texts = []
       block = around
     }
-    texts.push(node.data)
+    // A preformatted block keeps its line breaks as it draws them.
+    texts.push((node.parentElement?.closest("pre") ?? null) === null ? node.data : node.data.replaceAll("\n", lineMark))
   }
   if (texts.length > 0) blocks.push(texts.join(" "))
   return blocks
@@ -1335,19 +1353,22 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
 
 // The fields with which a form asks its visitor for something of their own,
 // which a CAPTCHA's form never asks for: an address, a password, a telephone
-// number, a link or a message.
-const ownAnswerSelector = "input[type=email i], input[type=password i], input[type=tel i], input[type=url i], textarea"
+// number, a link or a message, by the field's type, by what it asks a browser
+// to fill in (`autocomplete`), or by a name that holds "email".
+const ownAnswerSelector = "input[type=email i], input[type=password i], input[type=tel i], input[type=url i], " +
+  "input[autocomplete~=email i], input[autocomplete~=tel i], input[autocomplete~=url i], input[name*=email i], textarea"
 
 /**
  * Whether `heading` is in a form that asks for more than a CAPTCHA's answer:
  * one with two fields or more to type in (`inAFormToFillIn`), or one that
  * asks for an address, a password, a telephone number, a link or a message
- * (`ownAnswerSelector`), as a newsletter's sign-up or a feedback form does,
- * whose own step a heading in it names. A CAPTCHA's form asks for one answer
+ * (`ownAnswerSelector`) in a field a reader sees (`isSeen`), as a
+ * newsletter's sign-up or a feedback form does, whose own step a heading in
+ * it names. A CAPTCHA's widget may keep its answer in a hidden field. A CAPTCHA's form asks for one answer
  * at most, typed characters or none.
  */
 const inAFormThatAsksForMore = (heading: Element): boolean =>
-  inAFormToFillIn(heading) || (heading.closest("form")?.querySelector(ownAnswerSelector) ?? null) !== null
+  inAFormToFillIn(heading) || [...(heading.closest("form")?.querySelectorAll(ownAnswerSelector) ?? [])].some(isSeen)
 
 // A word of a title that names a CAPTCHA: one that ends in "captcha", as
 // "Captcha" or "ImageCaptcha" do, with no letter or digit after it,
@@ -1385,22 +1406,29 @@ const askingHeading = new RegExp(
     "jak|co|dlaczego|kiedy|gdzie",
     "nasıl|neden|niçin|ne zaman|nerede"
   ].join("|") + `)${wordEnd}|^(?:如何|怎么|怎樣|怎样|为什么|為什麼|什么|什麼|どう|なぜ|어떻게|왜)` +
-    "|(?:方法|やり方|手順|방법|하는 법)(?=\\s*(?:$|[:：\\-–—|(（「『]))",
+    "|(?:方法|やり方|手順|방법|하는 법)(?=\\s*(?:$|[:：\\-–—|(（「『【]))",
   "u"
 )
 
 /**
  * Whether `heading`, a heading's text as `headingTextOf` reads it, says
  * outside its quotations (`unquotedIn`) that it checks its visitor,
- * addressing the visitor, and neither asks nor says how (`askingHeading`), as
- * a help page heads itself: in English as `checkAddressingTheVisitor` reads
+ * addressing the visitor, and neither asks nor says how (`askingHeading`) in
+ * any of its parts (`headingPartSeparator`), as a help page heads itself: in English as `checkAddressingTheVisitor` reads
  * it, or in another language as it claims the visitor is not a robot
  * (`claimsNotARobotIn`).
  */
 const headingNamesACheck = (heading: string): boolean => {
   const read = unquotedIn(heading).trim()
-  return !askingHeading.test(read) && (checkAddressingTheVisitor.test(read) || claimsNotARobotIn(heading))
+  return !read.split(headingPartSeparator).some((part) => askingHeading.test(part.trim())) &&
+    (checkAddressingTheVisitor.test(read) || claimsNotARobotIn(heading))
 }
+
+// What separates a heading's parts, as a topic from a question, or a question
+// from its subtitle: "Troubleshooting: How to verify you are human",
+// "…確認する方法【画像が表示されない場合】". A colon, a bar or an opening bracket,
+// however spaced, or a dash with a space on each side.
+const headingPartSeparator = /\s+[-–—]\s+|\s*[:：|(（「『【]\s*/u
 
 /**
  * Whether a page, whose title's text, as `statedTextOf` reads it, is `title`
@@ -1845,7 +1873,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
       ).length,
     namesACheck: checkPhrases.test(text) ||
       (browserCheckPhrasesInOtherLanguages.test(inOtherLanguages) &&
-        seenBlocks().some((block) => browserCheckPhrasesInOtherLanguages.test(unquotedIn(block)))) ||
+        seenBlocks().some(holdsABrowserCheck)) ||
       namesACheckInOtherLanguages(inOtherLanguages, text, elements, title) ||
       (holdPhrase.test(text) && humanOrNoBot.test(text)),
     namesAProtection: protectionPhrase.test(text),

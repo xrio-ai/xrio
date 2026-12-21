@@ -1255,17 +1255,20 @@ describe("judge", () => {
       }
     }).pipe(Effect.provide(Content.layer)))
 
-  it.effect("reads a page titled a CAPTCHA whose first heading says it checks its visitor as a CAPTCHA, at any length and with any links, and an article about CAPTCHAs as the site's own, from the HTML a server sends", () =>
+  it.effect("reads a page titled a CAPTCHA whose first heading says it checks its visitor as a CAPTCHA when it is short and leads nowhere, and an article about CAPTCHAs as the site's own, from the HTML a server sends", () =>
     Effect.gen(function*() {
-      // A CAPTCHA served with 200 in the site's frame: a notice, a heading that asks the visitor to show they are
-      // human, the pictures to pick from and their instructions past thin, and the site's menu.
+      // A CAPTCHA served with 200: a notice, a heading that asks the visitor to show they are human, the pictures to
+      // pick from and their instructions, past thin, and a link or two.
+      const links = `<nav>${
+        Array.from({ length: 3 }, (_, index) => `<a href="/section/${index}">Section ${index}</a>`).join("")
+      }</nav>`
       const menu = `<nav>${
         Array.from({ length: 12 }, (_, index) => `<a href="/section/${index}">Section ${index}</a>`).join("")
       }</nav>`
-      const instructions = story(
-        "Pick every picture that shows a boat, then press the button to go on. If a picture is hard to see, ask for " +
-          "a new set. The pictures change each time, and the check takes only a moment."
-      )
+      const paragraph =
+        "<p>Pick every picture that shows a boat, then press the button to go on. If a picture is hard to see, ask " +
+        "for a new set. The pictures change each time, and the check takes only a moment.</p>"
+      const instructions = paragraph.repeat(4)
       for (
         const heading of [
           "Let's confirm you are human",
@@ -1273,27 +1276,41 @@ describe("judge", () => {
           "Bitte bestätigen Sie, dass Sie kein Roboter sind"
         ]
       ) {
-        const captchaPage = fixturePage(
-          `${menu}<p>We saw a lot of traffic from your network.</p><h1>${heading}</h1>${instructions}` +
-            "<button>Verify</button>",
-          "<title>Example Shop Captcha</title>"
-        )
-        const signals = yield* signalsOf(captchaPage)
-        assert.isAtLeast(signals.words, 100, captchaPage)
-        assert.isAtLeast(signals.links, 10, captchaPage)
-        assert.isFalse(signals.captcha, captchaPage)
-        assert.strictEqual(loaded(200, signals), "captcha", captchaPage)
+        const captchaPage = (around: string, body: string) =>
+          fixturePage(
+            `${around}<p>We saw a lot of traffic from your network.</p><h1>${heading}</h1>${body}` +
+              "<button>Verify</button>",
+            "<title>Example Shop Captcha</title>"
+          )
+        const signals = yield* signalsOf(captchaPage(links, instructions))
+        assert.isAtLeast(signals.words, 100, heading)
+        assert.isBelow(signals.words, 300, heading)
+        assert.isBelow(signals.links, 10, heading)
+        assert.isFalse(signals.captcha, heading)
+        for (const status of [200, 403]) {
+          assert.strictEqual(loaded(status, signals), "captcha", `${status} ${heading}`)
+        }
+        // The same page among the site's menu, or past 300 words, reads as the site's own: a page headed so that
+        // leads on into the site, or explains at length, is no CAPTCHA served in place of one.
+        const amongMenus = yield* signalsOf(captchaPage(menu, instructions))
+        assert.isTrue(amongMenus.headedAsACaptcha, heading)
+        assert.strictEqual(loaded(200, amongMenus), "ok", heading)
+        const atLength = yield* signalsOf(captchaPage(links, paragraph.repeat(9)))
+        assert.isAtLeast(atLength.words, 300, heading)
+        assert.strictEqual(loaded(200, atLength), "ok", heading)
       }
-      // A newsletter's sign-up page among the site's menu, past thin, whose form asks for an address under its own
-      // verification step: the site's own page.
-      const newsletter = yield* signalsOf(fixturePage(
-        `${menu}<form><h2>Confirm you are human</h2><input type="email" name="email"><button>Subscribe</button></form>` +
-          instructions,
-        "<title>Subscribe | ImageCaptcha</title>"
-      ))
-      assert.isAtLeast(newsletter.words, 100)
-      assert.isFalse(newsletter.headedAsACaptcha)
-      assert.strictEqual(loaded(200, newsletter), "ok")
+      // A newsletter's sign-up page with a link or two, past thin, whose form asks for an address under its own
+      // verification step, by its type or by what it asks a browser to fill in: the site's own page.
+      for (const field of [`<input type="email" name="email">`, `<input name="address" autocomplete="email">`]) {
+        const newsletter = yield* signalsOf(fixturePage(
+          `${links}<form><h2>Confirm you are human</h2>${field}<button>Subscribe</button></form>${instructions}`,
+          "<title>Subscribe | ImageCaptcha</title>"
+        ))
+        assert.isAtLeast(newsletter.words, 100, field)
+        assert.isBelow(newsletter.links, 10, field)
+        assert.isFalse(newsletter.headedAsACaptcha, field)
+        assert.strictEqual(loaded(200, newsletter), "ok", field)
+      }
       // Articles and help pages about CAPTCHAs, titled with the word, past thin and leading nowhere, which head
       // themselves with their subject or a question, whatever a later heading says.
       for (

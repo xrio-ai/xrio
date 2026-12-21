@@ -1116,6 +1116,8 @@ describe("Content.inspect", () => {
           `<body><p>브라우저를 확인하는 중입니다</p></body>`,
           // Inline markup in Chinese, which joins no space between its words.
           `<body><p>正在检查<strong>您的浏览器</strong></p></body>`,
+          // A heading broken in two lines, as a check draws it.
+          `<body><h1>Проверяем<br>браузер</h1></body>`,
           // Beside a quotation elsewhere on the page.
           `<body><h1>«Безопасность»</h1><p>Проверяем браузер</p></body>`
         ]
@@ -1146,7 +1148,9 @@ describe("Content.inspect", () => {
           // <details>, beside the results a search shows.
           `<body><h1>Ничего не найдено</h1><dialog><p>Проверяем браузер</p></dialog></body>`,
           `<body><h1>Ничего не найдено</h1><div hidden><p>Проверяем браузер</p></div></body>`,
-          `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`
+          `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`,
+          // A quotation broken across two lines.
+          `<body><p>Справка: «Проверка браузера<br>перед входом на сайт»</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)
@@ -1205,7 +1209,15 @@ describe("Content.inspect", () => {
           `<body><div>Votre réseau<br>Trafic inhabituel: 0</div></body>`,
           // Negations in Spanish, before a verb, and in English, run on into their verb.
           `<body><p>No se detectó tráfico inusual en tu red.</p></body>`,
-          `<body><p>We haven’t detected unusual behavior on your network.</p></body>`
+          `<body><p>We haven’t detected unusual behavior on your network.</p></body>`,
+          `<body><p>El monitor no detecta tráfico inusual en tu red.</p></body>`,
+          `<body><p>El monitor no detectó tráfico inusual en tu red.</p></body>`,
+          // A sentence's end that a compatibility form makes "!" with no space after it, before Chinese.
+          `<body><p>您的网络运行正常！异常流量：0。</p></body>`,
+          // Two lines of a preformatted block.
+          `<body><pre>Trafic inhabituel : 0\nVotre réseau : opérationnel</pre></body>`,
+          // A quotation whose marks sit on lines of their own.
+          `<body><p>El aviso dice: «<br>Detectamos tráfico inusual en tu red<br>»</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesARefusal, page)
@@ -1225,6 +1237,9 @@ describe("Content.inspect", () => {
           // A menu's heading a style hides comes before the check's, which is the first a reader sees.
           `<head><title>Shop Captcha</title></head><body><nav style="display:none"><h2>Menu</h2></nav>` +
           `<h1>Let's confirm you are human</h1></body>`,
+          // A CAPTCHA whose widget keeps its answer in a hidden field, beside a checkbox.
+          `<head><title>Shop Captcha</title></head><body><form><h1>Confirm you are human</h1>` +
+          `<input type="checkbox"><textarea name="response" style="display:none"></textarea></form></body>`,
           // A CAPTCHA whose form asks for the characters it shows, one answer.
           `<head><title>Shop Captcha</title></head><body><form><h1>Confirm you are human</h1>` +
           `<img src="/code.png" alt=""><input name="answer"><button>Verify</button></form></body>`,
@@ -1252,6 +1267,13 @@ describe("Content.inspect", () => {
           `<head><title>Captcha Help</title></head><body><h1>로봇이 아님을 확인하는 방법</h1></body>`,
           // The same, before a subtitle.
           `<head><title>Captcha Help</title></head><body><h1>로봇이 아님을 확인하는 방법: 문제 해결</h1></body>`,
+          `<head><title>CAPTCHA ヘルプ</title></head><body><h1>ロボットではないことを確認する方法【画像が表示されない場合】</h1>` +
+          `</body>`,
+          // A topic before the question.
+          `<head><title>Captcha Help</title></head><body><h1>Troubleshooting: How to verify you are human</h1></body>`,
+          // A newsletter's field that asks a browser for an address.
+          `<head><title>Subscribe | ImageCaptcha</title></head><body><form><h2>Confirm you are human</h2>` +
+          `<input name="address" autocomplete="email"><button>Subscribe</button></form></body>`,
           `<head><title>CAPTCHA ヘルプ</title></head><body><h1>ロボットではないことを確認する方法：画像が表示されない場合</h1></body>`,
           // A newsletter's sign-up and a feedback form, each with one field of the visitor's own, headed with their
           // own verification step.
