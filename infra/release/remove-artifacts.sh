@@ -15,8 +15,10 @@
 # deleted seconds before, by its id, on 2026-12-07, and no longer did 20
 # seconds later; so, against a listing that lags the same way, each name is
 # then listed again, every 10 seconds for a minute, until none of it is
-# listed. It ends 0 once no artifact of the five names is listed, and 1 when
-# a listing or a deletion failed or one is still listed after the minute.
+# listed, and each id still listed is deleted again, so that a deletion
+# GitHub refused for a moment is tried again within that minute. It ends 0
+# once no artifact of the five names is listed, whatever failed before, and
+# 1 when one is still listed, or cannot be listed, after the minute.
 set -euo pipefail
 
 failed=0
@@ -24,24 +26,29 @@ names=(macos-unsigned macos-signed windows-unsigned windows-signed release-files
 ids_of() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1" --jq '.artifacts[].id'; }
 for name in "${names[@]}"; do
   if ! ids=$(ids_of "$name"); then
-    echo "::error::The run's artifacts named $name could not be listed."
-    failed=1
+    echo "::warning::The run's artifacts named $name could not be listed; they are listed again below."
     continue
   fi
   for id in $ids; do
     if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
       echo "Deleted the artifact $name ($id)."
     else
-      echo "::error::The artifact $name ($id) could not be deleted."
-      failed=1
+      echo "::warning::The artifact $name ($id) could not be deleted; it is tried again below while it is listed."
     fi
   done
 done
 for name in "${names[@]}"; do
   for try in 1 2 3 4 5 6 7; do
-    if ids=$(ids_of "$name") && [[ -z $ids ]]; then
-      echo "No artifact named $name is listed."
-      continue 2
+    if ids=$(ids_of "$name"); then
+      if [[ -z $ids ]]; then
+        echo "No artifact named $name is listed."
+        continue 2
+      fi
+      for id in $ids; do
+        if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" >/dev/null 2>&1; then
+          echo "Deleted the artifact $name ($id) again."
+        fi
+      done
     fi
     ((try == 7)) || sleep 10
   done

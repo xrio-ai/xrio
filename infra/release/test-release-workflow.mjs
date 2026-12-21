@@ -109,9 +109,11 @@
 //    action. The script deletes the run's five artifacts that hold the
 //    release's archives or their files, the two macOS ones, the two Windows
 //    ones and release-files, then lists each name again until none is
-//    listed: run here against a stand-in for gh, it deletes all five; when
-//    listing or deleting one fails, still deletes the others, and ends in
-//    failure; passes when a deleted artifact is still listed for a while;
+//    listed, deleting again each id still listed: run here against a
+//    stand-in for gh, it deletes all five; when listing or deleting one
+//    fails every time, still deletes the others, and ends in failure; when
+//    a deletion or a listing fails once, deletes it on the read-back and
+//    passes; passes when a deleted artifact is still listed for a while;
 //    and fails when one is listed after every read;
 // 14. the job that can write the repository's contents takes the release
 //    from the job that installs as data alone: list, on our own runner,
@@ -188,12 +190,17 @@
 //    started by the window's end, or its state cannot be read, it deletes
 //    the five artifacts by remove-artifacts.sh, then asks for the run's
 //    cancel, asked again every 30 seconds while GitHub refuses it, ten times
-//    in all, and fails. The window is a deadline on the clock: whatever the
-//    reads take, its first deletion comes no sooner than the window's end
+//    in all, and fails. The window is a deadline on the clock, from when
+//    files ended, read from the run's jobs, so that a runner that starts
+//    this job five minutes late does not move its end; when that time cannot
+//    be read, is not a time, or is later than the job's start, it runs from
+//    the job's start, and the log says so. Whatever the reads take, its
+//    first deletion comes no sooner than the window's end
 //    and no later than a minute's sleep and a read of 20 seconds after it,
 //    since each read is cut at 20 seconds; and it ends within the job's time
 //    limit when every read hangs and every cancel is refused, and all five
-//    are deleted then too, so that the files stop being downloadable at the
+//    are deleted then too, a deletion GitHub refuses once among them, so
+//    that the files stop being downloadable at the
 //    window's end whether or not GitHub takes the cancel; a cancel never
 //    taken is said in the run's errors, with what a person does: cancel the
 //    run by hand, and delete each of the five still listed. A windows approved
@@ -399,7 +406,9 @@ const removeScript = readFileSync(fileURLToPath(new URL("remove-artifacts.sh", i
 // windows-signed, until it is deleted; a deletion
 // records its id, but for an id matching FAKE_STAYS, which stays listed; a
 // deleted id is still listed the first two times its name is listed again
-// when FAKE_LATE is set; and a call whose arguments match FAKE_FAILS fails.
+// when FAKE_LATE is set; a call whose arguments match FAKE_FAILS fails; and
+// the first call whose arguments match FAKE_FAILS_ONCE fails, as GitHub's API
+// can for a moment.
 // The stand-in for sleep returns at once.
 const standIns = mkdtempSync(join(tmpdir(), "test-release-workflow-"))
 process.on("exit", () => rmSync(standIns, { recursive: true, force: true }))
@@ -408,6 +417,11 @@ writeFileSync(
   [
     "#!/usr/bin/env bash",
     "if [[ -n $FAKE_FAILS && \"$*\" =~ $FAKE_FAILS ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
+    "if [[ -n $FAKE_FAILS_ONCE && \"$*\" =~ $FAKE_FAILS_ONCE && ! -e $FAKE_DELETED.failed ]]; then",
+    "  touch \"$FAKE_DELETED.failed\"",
+    "  echo \"HTTP 503\" >&2",
+    "  exit 1",
+    "fi",
     "listed() {",
     "  if ! grep -qx \"$1\" \"$FAKE_DELETED\" 2>/dev/null; then echo \"$1\"; return; fi",
     "  [[ -n $FAKE_LATE ]] || return 0",
@@ -445,12 +459,14 @@ const freshDeletionRun = (run, fake) => {
   const deleted = join(standIns, "deleted")
   rmSync(deleted, { force: true })
   rmSync(`${deleted}.reads`, { force: true })
+  rmSync(`${deleted}.failed`, { force: true })
   const result = spawnSync("bash", ["-e", "-c", run], {
     env: {
       PATH: `${standIns}:${process.env.PATH}`,
       GITHUB_REPOSITORY: "o/r",
       GITHUB_RUN_ID: "7",
       FAKE_FAILS: fake.fails ?? "",
+      FAKE_FAILS_ONCE: fake.failsOnce ?? "",
       FAKE_STAYS: fake.stays ?? "",
       FAKE_LATE: fake.late ? "1" : "",
       FAKE_DELETED: deleted
@@ -459,7 +475,8 @@ const freshDeletionRun = (run, fake) => {
   })
   let ids = ""
   try {
-    ids = readFileSync(deleted, "utf8").trim().split("\n").join(",")
+    // Each id once, in the order first deleted, since an id still listed is deleted again.
+    ids = [...new Set(readFileSync(deleted, "utf8").trim().split("\n"))].join(",")
   } catch {
     ids = ""
   }
@@ -476,7 +493,10 @@ const deletions = [
   { fake: { fails: "artifacts/3$" }, deleted: "1,2,4,5", status: 1 },
   { fake: { fails: "name=release-files" }, deleted: "1,2,4,5", status: 1 },
   { fake: { late: true }, deleted: "1,2,4,5,3", status: 0 },
-  { fake: { stays: "^5$" }, deleted: "1,2,4,3", status: 1 }
+  { fake: { stays: "^5$" }, deleted: "1,2,4,3", status: 1 },
+  // A deletion refused once is made again while the id is still listed, and the script passes.
+  { fake: { failsOnce: "artifacts/4$" }, deleted: "1,2,5,3,4", status: 0 },
+  { fake: { failsOnce: "name=release-files" }, deleted: "1,2,4,5,3", status: 0 }
 ]
 
 // A run of a step's script <run> under bash -e, as GitHub runs it, with
@@ -615,6 +635,7 @@ const approvalStandInScripts = {
     "now=$(<\"$FAKE_CLOCK\")",
     "record() { echo \"$1 $now\" >>\"$FAKE_CALLS\"; }",
     "read_filter='.jobs[] | select(.name == \"the Windows files, signed\") | .status'",
+    "ended_filter='.jobs[] | select(.name == \"the release'\"'\"'s files, gathered and checked\") | .completed_at'",
     "case \"$*\" in",
     "  \"api repos/o/r/actions/runs/7/jobs?per_page=100 --jq $read_filter\")",
     "    record read",
@@ -630,6 +651,17 @@ const approvalStandInScripts = {
     "    if [[ $state == fail ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
     "    echo \"$state\"",
     "    ;;",
+    "  \"api repos/o/r/actions/runs/7/jobs?per_page=100 --jq $ended_filter\")",
+    "    record anchor",
+    "    took=${FAKE_READ_SECONDS:-0}",
+    "    if [[ -n ${FAKE_TIMEOUT:-} ]] && ((took > FAKE_TIMEOUT)); then",
+    "      echo $((now + FAKE_TIMEOUT)) >\"$FAKE_CLOCK\"",
+    "      exit 124",
+    "    fi",
+    "    echo $((now + took)) >\"$FAKE_CLOCK\"",
+    "    if [[ $FAKE_FILES_ENDED == fail ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
+    "    echo \"$FAKE_FILES_ENDED\"",
+    "    ;;",
     "  \"api -X POST repos/o/r/actions/runs/7/cancel\")",
     "    record cancel",
     "    if (($(grep -c '^cancel ' \"$FAKE_CALLS\") <= ${FAKE_CANCEL_FAILS:-0})); then echo \"HTTP 503\" >&2; exit 1; fi",
@@ -641,13 +673,22 @@ const approvalStandInScripts = {
     "      if [[ ${ids[at]} == \"$name\" ]] && ! grep -qx \"delete $((at + 1)) .*\" \"$FAKE_CALLS\"; then echo $((at + 1)); fi",
     "    done",
     "    ;;",
-    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12345]) record \"delete ${4##*/}\" ;;",
+    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12345])",
+    "    id=${4##*/}",
+    "    if [[ $id == \"${FAKE_DELETE_FAILS_ONCE:-}\" ]] && ! grep -q '^refused-delete ' \"$FAKE_CALLS\"; then",
+    "      record \"refused-delete $id\"",
+    "      echo \"HTTP 503\" >&2",
+    "      exit 1",
+    "    fi",
+    "    record \"delete $id\"",
+    "    ;;",
     "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
     "esac",
     ""
   ],
   date: [
     "#!/usr/bin/env bash",
+    "if [[ $# == 3 && $1 == -d && $3 == +%s ]]; then exec \"$FAKE_REAL_DATE\" -d \"$2\" +%s; fi",
     "if [[ $* != +%s ]]; then echo \"date: a call the step does not make: $*\" >&2; exit 1; fi",
     "cat \"$FAKE_CLOCK\"",
     ""
@@ -664,8 +705,12 @@ for (const [name, lines] of Object.entries(approvalStandInScripts)) {
   writeFileSync(join(approvalStandIns, name), lines.join("\n"))
   chmodSync(join(approvalStandIns, name), 0o755)
 }
-// The clock's time when the step starts.
+// The clock's time when the step starts, and the real date, which reads
+// files' end as GitHub gives it.
 const approvalStart = 1_800_000_000
+const realDate = spawnSync("bash", ["-c", "command -v date"], { encoding: "utf8" }).stdout.trim()
+// A time <seconds> from the step's start, as GitHub gives a job's end.
+const githubTime = (seconds) => new Date((approvalStart + seconds) * 1000).toISOString().replace(/\.\d{3}Z$/u, "Z")
 // A read that hangs, cut by the step's own limit on a read.
 const hangs = 100_000
 // Each case of the step: windows' states as read in turn, how many cancels
@@ -674,7 +719,10 @@ const hangs = 100_000
 // sleeps, for a window of 60 minutes: a read at the start and one a minute
 // after, to the window's end, then the five artifacts deleted and a cancel,
 // asked again every 30 seconds while refused, ten times in all. An empty
-// state is a run with no such job.
+// state is a run with no such job. files ended at the step's start, but
+// where a case says it ended <late> seconds before, the job's runner having
+// started late; or its end cannot be read, when the window runs from the
+// step's start and the log says so.
 const approvals = [
   { states: "in_progress", reads: 1, cancels: 0, status: 0, slept: 0 },
   { states: "completed", reads: 1, cancels: 0, status: 0, slept: 0 },
@@ -706,6 +754,26 @@ const approvals = [
     cancels: 10,
     status: 1,
     slept: 45 * 60 + 300,
+    refused: true,
+    // files' end is read with the same limit, so it hangs too, and the window runs from the step's start.
+    fallback: true
+  },
+  // A runner that started this job five minutes after files ended: the window still ends 60 minutes after files.
+  { states: "waiting", late: 300, reads: 56, cancels: 1, status: 1, slept: 55 * 60 },
+  { states: "waiting,in_progress", late: 300, reads: 2, cancels: 0, status: 0, slept: 60 },
+  // files' end unreadable, or not a time, or later than now: the window runs from the step's start, said in the log.
+  { states: "waiting", filesEnded: "fail", reads: 61, cancels: 1, status: 1, slept: 3600, fallback: true },
+  { states: "waiting", filesEnded: "null", reads: 61, cancels: 1, status: 1, slept: 3600, fallback: true },
+  { states: "waiting", filesEnded: githubTime(600), reads: 61, cancels: 1, status: 1, slept: 3600, fallback: true },
+  // A deletion GitHub refuses once is made again on the read-back, 10 s later, with every cancel refused.
+  {
+    states: "waiting",
+    deleteFailsOnce: "4",
+    cancelFails: 10,
+    reads: 61,
+    cancels: 10,
+    status: 1,
+    slept: 3600 + 10 + 300,
     refused: true
   }
 ]
@@ -738,6 +806,9 @@ const freshApprovalProblems = (run, script, limit) => {
         FAKE_STATES: expected.states,
         FAKE_CANCEL_FAILS: String(expected.cancelFails ?? 0),
         FAKE_READ_SECONDS: String(expected.readSeconds ?? 0),
+        FAKE_FILES_ENDED: expected.filesEnded ?? githubTime(-(expected.late ?? 0)),
+        FAKE_DELETE_FAILS_ONCE: expected.deleteFailsOnce ?? "",
+        FAKE_REAL_DATE: realDate,
         FAKE_CALLS: calls,
         FAKE_SLEPT: sleeps,
         FAKE_CLOCK: clock
@@ -753,6 +824,7 @@ const freshApprovalProblems = (run, script, limit) => {
     const deleted = made.filter(({ what }) => what.startsWith("delete ")).map(({ what }) => what.slice(7))
     const actual = {
       reads: made.filter(({ what }) => what === "read").length,
+      anchors: made.filter(({ what }) => what === "anchor").length,
       cancels: made.filter(({ what }) => what === "cancel").length,
       status: ran.status,
       slept,
@@ -761,26 +833,31 @@ const freshApprovalProblems = (run, script, limit) => {
     const timedOut = expected.cancels > 0
     const held = {
       reads: expected.reads,
+      anchors: 1,
       cancels: expected.cancels,
       status: expected.status,
       slept: expected.slept,
       deleted: timedOut ? "1,2,3,4,5" : ""
     }
     // Every deletion comes after the last read, and every cancel after the last deletion.
-    const order = made.map(({ what }) => what === "read" ? 0 : what === "cancel" ? 2 : 1)
+    const order = made.map(({ what }) => ["anchor", "read"].includes(what) ? 0 : what === "cancel" ? 2 : 1)
     const inOrder = order.every((rank, at) => at === 0 || rank >= order[at - 1])
-    // The window's end, on the clock, then at most a minute's sleep and a read of 20 seconds.
-    const first = made.find(({ what }) => what !== "read")
-    const onTime = first === undefined || (first.at >= 3600 && first.at <= 3600 + 60 + 20)
+    // The window's end, 60 minutes after files ended, then at most a minute's sleep and a read of 20 seconds.
+    const windowEnd = 3600 - (expected.late ?? 0)
+    const first = made.find(({ what }) => !["anchor", "read"].includes(what))
+    const onTime = first === undefined || (first.at >= windowEnd && first.at <= windowEnd + 60 + 20)
     // A cancel never taken says so, and what a person does: cancel the run, and delete each artifact still listed.
     const refusal = ran.stdout.split("\n").find((line) => line.includes("refused the cancel of the run ten times")) ??
       ""
-    const told = !expected.refused || (
+    const fellBack = ran.stdout.includes(
+      "could not be read: the window is 60 minutes from this job's start."
+    ) === Boolean(expected.fallback)
+    const told = fellBack && (!expected.refused || (
       refusal.includes("so the run is not cancelled. Cancel it by hand now")
       && ["macos-unsigned", "macos-signed", "windows-unsigned", "windows-signed", "release-files"].every((name) =>
         refusal.includes(` ${name}`)
       )
-    )
+    ))
     if (JSON.stringify(actual) !== JSON.stringify(held) || !inOrder || !onTime || !told || ended > limit * 60) {
       found.push(
         `18: windows-approval, with windows ${JSON.stringify(expected.states)}, ${
@@ -2176,7 +2253,17 @@ const edits = [
   ],
   ["18", "state=$(timeout 20 gh api", "state=$(gh api"],
   ["18", "state=$(timeout 20 gh api", "state=$(timeout 200 gh api"],
-  ["18", "          deadline=$(($(date +%s) + window * 60))\n", "          deadline=$(($(date +%s) + window * 75))\n"],
+  ["18", "          deadline=$((asked + window * 60))\n", "          deadline=$((asked + window * 75))\n"],
+  ["18", "          deadline=$((asked + window * 60))\n", "          deadline=$((now + window * 60))\n"],
+  ["18", "            asked=$now\n", "            asked=0\n"],
+  ["18", "            ((asked <= now)); then", "            true; then"],
+  ["18", "could not be read: the window is $window minutes from this job's start.", "could not be read."],
+  ["18", "          files=\"the release's files, gathered and checked\"\n", "          files=\"the files\"\n"],
+  [
+    "18",
+    "--jq \".jobs[] | select(.name == \\\"$files\\\") | .completed_at\") || ended=\"\"",
+    "--jq \".jobs[] | select(.name == \\\"$files\\\") | .started_at\") || ended=\"\""
+  ],
   [
     "18",
     "            if (($(date +%s) >= deadline)); then\n",
@@ -2288,11 +2375,15 @@ const scriptEdits = [
     "  echo \"::error::An artifact named $name is still listed",
     "  continue\n  echo \"::error::An artifact named $name"
   ],
-  ["13", "      failed=1\n    fi", "      exit 1\n    fi"],
-  ["13", "    failed=1\n    continue", "    exit 1"],
+  ["13", "      for id in $ids; do\n        if gh api -X DELETE", "      for id in; do\n        if gh api -X DELETE"],
+  [
+    "13",
+    "        echo \"No artifact named $name is listed.\"\n        continue 2\n",
+    "        echo \"No artifact named $name is listed.\"\n"
+  ],
   ["13", "exit \"$failed\"", "exit 0"],
   ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1", "/actions/artifacts?name=$1"],
-  ["13", "if ids=$(ids_of \"$name\") && [[ -z $ids ]]; then", "if ids=$(ids_of \"$name\"); then"],
+  ["13", "      if [[ -z $ids ]]; then\n", "      if true; then\n"],
   [
     "13",
     "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",
