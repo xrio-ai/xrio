@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Windows signing trial
+
+# A trial of the Windows release signing with the real signing account, on a
+# branch that is never merged: the release's own scripts install the signing
+# client, sign the account in, sign stand-ins for the listed files, compiled
+# here, check every signature, and sign out. Every step but the sign-in runs
+# a script the test workflow runs with the same arguments, shell and
+# checkout; the sign-in and the real certificate are what only this tries.
+# It uploads nothing, and the stand-ins are discarded with the runner. It starts only on a tag of this
+# form, which the release workflow does not answer, and it reaches the signing
+# environment only once the environment's reviewer approves the run.
+on:
+  push:
+    tags:
+      - "browser-signing-trial-[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    name: Windows signing trial, with the account
+    runs-on: windows-2025
+    environment: windows-signing
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/windows
+      - name: Install the signing client
+        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      - name: Make stand-ins for the listed files
+        run: infra/release/windows/make-stand-ins.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt"
+      # The one step given the account's secrets, and with the real
+      # certificate's signing, the one step the test workflow cannot run.
+      - name: Sign the account in
+        timeout-minutes: 3
+        env:
+          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}
+          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}
+        run: infra/release/windows/sign-in.ps1
+      # Fifteen minutes holds the time stamps' five tries each; a signing
+      # that waits on a window of its own, as a PIN's, ends here.
+      - name: Sign and check the stand-ins
+        timeout-minutes: 15
+        run: infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt"
+      # On a failure, every visible window on the runner's desktop, with its
+      # process and the texts of its labels and buttons, never of its fields.
+      - name: Show the desktop's windows
+        if: failure()
+        run: infra/release/windows/show-windows.ps1
+      - name: Sign out and uninstall the client
+        if: always()
+        run: infra/release/windows/sign-out.ps1 "$env:RUNNER_TEMP\client"
