@@ -1122,6 +1122,8 @@ export interface ListingOptions {
   readonly authorHeadings?: boolean
   /** The page's title, `r/tidepools` by default. */
   readonly title?: string
+  /** The page's own heading in its header: an `<h1>`, by default, an `<h2>`, or none. */
+  readonly pageHeading?: "h1" | "h2" | "none"
 }
 
 /**
@@ -1257,8 +1259,10 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
       recommendedTitles.map((title, index) => listedItem(shape, title, 10 + index, options)).join("")
     }${box.close}`
   const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
+  const level = options.pageHeading ?? "h1"
+  const pageHeading = level === "none" ? "" : `<${level}>r/tidepools</${level}>`
   return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title></head><body>
-<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
+<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav>${pageHeading}</header>
 ${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
 </body></html>`
@@ -1291,6 +1295,14 @@ export interface CalendarOptions {
   readonly flat?: boolean
   /** Each described card ends in a box of eight links to related events, an `<aside>`. */
   readonly related?: boolean
+  /** With `notices: "between"`, the card the second notice comes just before, by its index: the third, by default. */
+  readonly noticeBefore?: number
+  /** A card among the described ones left without its description, by its index. */
+  readonly undescribed?: number
+  /** Each card is one link around its heading, date and description, as a clickable card is. */
+  readonly cardLinks?: boolean
+  /** The second and the eighth cards say below their title, in an `<aside>`, how to reach their stage without steps (`accessNote`). */
+  readonly accessNotes?: boolean
 }
 
 /** The notices a calendar's page shows beside its events (`CalendarOptions.notices`). */
@@ -1301,6 +1313,12 @@ export const calendarNotices = [
 
 /** What a related events box links to (`CalendarOptions.related`). */
 export const relatedEvent = "Another night on the north jetty stage"
+
+/** What the card of the event named `name` says of its stage's access (`CalendarOptions.accessNotes`). */
+export const accessNote = (name: string) => `${name} is on a stage with no step-free entrance.`
+
+/** The link beside an access note (`accessNote`). */
+export const accessLink = "Reserve accessible seating"
 
 const calendarDescription = (name: string, descriptions: "long" | "longer" | "short") => {
   if (descriptions === "short") {
@@ -1318,7 +1336,7 @@ const calendarDescription = (name: string, descriptions: "long" | "longer" | "sh
 
 const calendarCard = (name: string, index: number, options: CalendarOptions) => {
   const descriptions = options.descriptions ?? "long"
-  const isDescribed = index < (descriptions === "short" ? 4 : 3)
+  const isDescribed = index < (descriptions === "short" ? 4 : 3) && index !== options.undescribed
   const related = options.related === true && isDescribed
     ? `<aside><h4>Related</h4><ul>${
       Array.from({ length: 8 }, (_, link) =>
@@ -1326,9 +1344,15 @@ const calendarCard = (name: string, index: number, options: CalendarOptions) => 
         .join("")
     }</ul></aside>`
     : ""
-  return `<div class="event"><h3><a href="/events/${index}">${name}</a></h3><span>June ${
-    String((index % 28) + 1)
-  }, 8 pm, north jetty stage</span>${isDescribed ? calendarDescription(name, descriptions) : ""}${related}</div>`
+  const access = options.accessNotes === true && (index === 1 || index === 7)
+    ? `<aside><h4>Access</h4><p>${accessNote(name)} <a href="/events/${index}/access">${accessLink}</a></p></aside>`
+    : ""
+  const details = `<span>June ${String((index % 28) + 1)}, 8 pm, north jetty stage</span>${
+    isDescribed ? calendarDescription(name, descriptions) : ""
+  }${related}`
+  return options.cardLinks === true
+    ? `<a class="event" href="/events/${index}"><h3>${name}</h3>${access}${details}</a>`
+    : `<div class="event"><h3><a href="/events/${index}">${name}</a></h3>${access}${details}</div>`
 }
 
 /**
@@ -1343,7 +1367,9 @@ export const eventCalendar = (options: CalendarOptions = {}) => {
   const block = (text: string) => options.flat === true ? `<div>${text}</div>` : `<p>${text}</p>`
   const [first = "", second = ""] = options.notices === undefined ? [] : calendarNotices.map(block)
   const cards = calendarEvents.map((name, index) =>
-    `${options.notices === "between" && index === 2 ? second : ""}${calendarCard(name, index, options)}`
+    `${options.notices === "between" && index === (options.noticeBefore ?? 2) ? second : ""}${
+      calendarCard(name, index, options)
+    }`
   )
   const heading = `<h2>All events, ${calendarEvents.length} results</h2>`
   const listing = options.flat === true
@@ -1365,14 +1391,15 @@ export const eventCalendar = (options: CalendarOptions = {}) => {
  * with previews, and the article's byline linked to its author outside its
  * paragraphs, which makes its block an item of the blocks' listing; with
  * `heading` for its heading and `title` for the page's title, which a page
- * can write otherwise than its heading, and `around` the heading a link to
- * its section above it, or its permalink, or above the article the site's
- * name in an `<h1>` of its own, as some sites draw their logo.
+ * can write otherwise than its heading, `around` the heading a link to its
+ * section above it, or its permalink, and with `logo`, above the article the
+ * site's name in an `<h1>` of its own, as some sites draw their logo.
  */
 export const bylinedArticleAmongAlikeBlocks = (
   heading: string,
   title: string,
-  around: "none" | "section" | "permalink" | "logo" = "none"
+  around: "none" | "section" | "permalink" = "none",
+  logo = false
 ) => {
   const drawn = around === "section"
     ? `<a href="/science">Science</a><h1>${heading}</h1>`
@@ -1382,7 +1409,7 @@ export const bylinedArticleAmongAlikeBlocks = (
   const page = articleAmongAlikeBlocks(true, true, true)
     .replace("<title>How tides work</title>", `<title>${title}</title>`)
     .replace("<h1>How tides work</h1>", drawn)
-  return around === "logo"
+  return logo
     ? page.replace("<main>", `<header><h1><a href="/">Coastal Notes</a></h1></header><main>`)
     : page
 }

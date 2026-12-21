@@ -61,19 +61,14 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * The title links of an element, itself among them, in the page's order:
- * links that show text, by `lengthOf`, outside any paragraph. A listed
- * item's title links to the item; a link in a paragraph's text is the
- * prose's own, as an article's is.
+ * Whether an element is, or holds, a title's link: a link that shows text, by
+ * `lengthOf`, outside any paragraph. A listed item's title links to the item;
+ * a link in a paragraph's text is the prose's own, as an article's is.
  */
-export const titleLinksOf = (element: Element, lengthOf: (element: Element) => number): ReadonlyArray<Element> =>
-  [element, ...element.querySelectorAll("a[href]")].filter((link) =>
+const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
+  [element, ...element.querySelectorAll("a[href]")].some((link) =>
     link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
   )
-
-/** Whether an element is, or holds, a title's link (`titleLinksOf`). */
-const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
-  titleLinksOf(element, lengthOf).length > 0
 
 /** A group of alike items found among an element's children, with their kind. */
 interface Found extends Listing {
@@ -241,24 +236,87 @@ export const listingsOf = (
 // when it changes its tag, so a mark leaves its pick as it was.
 const itemsMark = "data-xrio-items"
 
+// Marks each element of a listing's container outside its items, as a notice
+// above a calendar's events or between them, with the listing's index and how
+// many of its items come before it in the page, `<listing>.<items before>`, a
+// key for each listing it is in, so that an item given back to a pick that
+// Readability built around the listing goes where the page shows it
+// (`restoreItems`).
+const besideItemsMark = "data-xrio-beside-items"
+
 const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 
-/** Gives every element of every item of `listings` its key (`itemsMark`). */
+/** Adds `key` to the keys `element` holds in its attribute `mark`. */
+const addKey = (element: Element, mark: string, key: string): void => {
+  const keys = element.getAttribute(mark)
+  element.setAttribute(mark, keys === null ? key : `${keys} ${key}`)
+}
+
+/** The elements that hold one of `items`, from each item's parent up to `container`, which holds them all. */
+const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<Element> => {
+  const holding = new Set<Element>()
+  for (const item of items) {
+    for (let node = item.parentElement; node !== null && !holding.has(node); node = node.parentElement) {
+      holding.add(node)
+      if (node === container) break
+    }
+  }
+  return holding
+}
+
+/**
+ * Gives every element of every item of `listings` its key (`itemsMark`),
+ * and every element of a listing's container outside its items its place
+ * among them (`besideItemsMark`).
+ */
 export const markItems = (listings: ReadonlyArray<Listing>): void => {
-  listings.forEach((listing, listingIndex) =>
-    listing.items.forEach((item, itemIndex) => {
+  listings.forEach((listing, listingIndex) => {
+    const indexes = new Map(listing.items.map((item, index) => [item, index]))
+    for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
-      for (const element of [item, ...item.querySelectorAll("*")]) {
-        const keys = element.getAttribute(itemsMark)
-        element.setAttribute(itemsMark, keys === null ? key : `${keys} ${key}`)
+      for (const element of [item, ...item.querySelectorAll("*")]) addKey(element, itemsMark, key)
+    }
+    const holding = holdersOf(listing.items, listing.container)
+    let before = 0
+    const pending = [...listing.container.children].toReversed()
+    for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
+      const index = indexes.get(element)
+      if (index !== undefined) {
+        before = index + 1
+      } else if (holding.has(element)) {
+        pending.push(...[...element.children].toReversed())
+      } else {
+        const key = keyOf(listingIndex, before)
+        for (const part of [element, ...element.querySelectorAll("*")]) addKey(part, besideItemsMark, key)
       }
-    })
-  )
+    }
+  })
 }
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}]`)]) element.removeAttribute(itemsMark)
+  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}], [${besideItemsMark}]`)]) {
+    element.removeAttribute(itemsMark)
+    element.removeAttribute(besideItemsMark)
+  }
+}
+
+/**
+ * The outermost elements under `root` whose attribute `mark` holds a key of
+ * the listing `prefix` names, by the number each key holds after it: an
+ * element inside one with the same key adds nothing to it.
+ */
+const outermostMarked = (root: Element, mark: string, prefix: string): ReadonlyMap<number, ReadonlyArray<Element>> => {
+  const found = new Map<number, Array<Element>>()
+  for (const element of root.querySelectorAll(`[${mark}]`)) {
+    const above = element.parentElement?.getAttribute(mark)?.split(" ") ?? []
+    for (const key of (element.getAttribute(mark) ?? "").split(" ")) {
+      if (!key.startsWith(prefix) || above.includes(key)) continue
+      const number = Number(key.slice(prefix.length))
+      found.set(number, [...(found.get(number) ?? []), element])
+    }
+  }
+  return found
 }
 
 /**
@@ -326,52 +384,56 @@ export const listingPickedFrom = (
 
 /**
  * Gives `content`, Readability's pick from a page whose items `markItems`
- * marked, every item of `listing`, one of `listings`, as `copy` holds it,
- * when the pick holds parts of several of its items: each item in place of
- * what the pick holds of it, and each item it holds nothing of beside the
- * item before it, or before the first, so that the items keep the page's
- * order. Such a pick was built around the listing, and left out most of its
- * items, or most of each, while what it kept beside them, as a notice above
- * a calendar's events or between them, is the page's content too, where the
- * page shows it. False, changing nothing, when the pick holds parts of fewer
- * than two of its items, and is then one item, whose listing is the content
- * in its place.
+ * marked, every item of `listing`, one of `listings`, when the pick holds
+ * parts of several of its items: what each of `items`, by the item's index,
+ * holds, as its copy made ready to be read, in place of what the pick holds
+ * of the item, and for an item the pick holds nothing of, after what the
+ * pick holds that comes before it in the page, an item or a part beside the
+ * items (`besideItemsMark`), or before the first, so that the items and what
+ * the pick kept beside them keep the page's order. Such a pick was built
+ * around the listing, and left out most of its items, or most of each, while
+ * what it kept beside them, as a notice above a calendar's events or between
+ * them, is the page's content too, where the page shows it. False, changing
+ * nothing, when the pick holds parts of fewer than two of its items, and is
+ * then one item, whose listing is the content in its place.
  */
 export const restoreItems = (
   content: Element,
   listings: ReadonlyArray<Listing>,
   listing: Listing,
-  copy: ListingCopy
+  items: ReadonlyArray<Element | undefined>
 ): boolean => {
   const prefix = `${listings.indexOf(listing)}.`
-  // The outermost elements of the pick that hold a part of each item, by the item's index.
-  const parts = new Map<number, Array<Element>>()
-  for (const part of content.querySelectorAll(`[${itemsMark}]`)) {
-    const above = part.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
-    for (const key of (part.getAttribute(itemsMark) ?? "").split(" ")) {
-      if (!key.startsWith(prefix) || above.includes(key)) continue
-      const index = Number(key.slice(prefix.length))
-      parts.set(index, [...(parts.get(index) ?? []), part])
+  const parts = outermostMarked(content, itemsMark, prefix)
+  if (parts.size < 2) return false
+  const beside = outermostMarked(content, besideItemsMark, prefix)
+  let before: Array<ChildNode> = []
+  let last: ChildNode | undefined
+  const passBeside = (count: number): void => {
+    for (const part of beside.get(count) ?? []) {
+      part.before(...before)
+      before = []
+      last = part
     }
   }
-  if (parts.size < 2) return false
-  let before: Array<Element> = []
-  let last: Element | undefined
-  copy.byIndex.forEach((item, index) => {
+  items.forEach((item, index) => {
+    passBeside(index)
     // An item the copy no longer holds, as one a reader does not see, is given as the pick gives it.
-    if (item === undefined || item.parentNode === null) return
+    const nodes = [...item?.childNodes ?? []]
+    const end = nodes.at(-1)
+    if (end === undefined) return
     const [first, ...rest] = parts.get(index) ?? []
     if (first === undefined) {
-      if (last === undefined) before.push(item)
-      else last.after(item)
+      if (last === undefined) before.push(...nodes)
+      else last.after(...nodes)
     } else {
-      first.replaceWith(item)
+      first.replaceWith(...before, ...nodes)
       for (const part of rest) part.remove()
-      item.before(...before)
       before = []
     }
-    last = item
+    last = end
   })
+  passBeside(items.length)
   return true
 }
 
@@ -517,13 +579,7 @@ const holdsContentBlock = (element: Element): boolean => {
  * box of recommended posts between them, whatever it holds.
  */
 export const pruneToItems = (copy: ListingCopy): void => {
-  const holding = new Set<Element>()
-  for (const item of copy.items) {
-    for (let node = item.parentElement; node !== null && !holding.has(node); node = node.parentElement) {
-      holding.add(node)
-      if (node === copy.container) break
-    }
-  }
+  const holding = holdersOf(copy.items, copy.container)
   const pending: Array<Element> = [copy.container]
   for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
     for (const child of childrenOf(element)) {

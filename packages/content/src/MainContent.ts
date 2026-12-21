@@ -11,7 +11,6 @@ import {
   markItems,
   pruneToItems,
   restoreItems,
-  titleLinksOf,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
@@ -846,31 +845,24 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
   return lengths
 }
 
+const headingSelector = "h1, h2, h3, h4, h5, h6"
+
 /**
  * Whether an item of a listing holds the page's own content rather than
- * being one of its items: whether it holds a main region, the page's first
- * `<h1>` that shows text, `pageHeading`, or an `<h1>` that shows text, by
- * `lengthOf`, before its first title link (`titleLinksOf`). A layout that
- * puts the article beside its other parts in alike blocks holds the
- * article's heading at the top of its block, below a link to its section or
- * inside its own permalink, maybe, while a post of a feed opens with its
- * own title's link, and the `<h1>`s its author wrote in its text below that
- * link name no page.
+ * being one of its items: whether it holds a main region, or its first
+ * heading of any level that shows text, by `lengthOf`, in the page's order,
+ * is an `<h1>`. A layout that puts the article beside its other parts in
+ * alike blocks opens the article's block with its heading, whatever link
+ * stands above it, as one to its section, or around it, as its permalink,
+ * while a post of a feed opens with its own title's heading, and the
+ * `<h1>`s its author wrote in its text below that name no page.
  */
-const holdsPageHeading = (
-  item: Element,
-  pageHeading: Element | undefined,
-  lengthOf: (element: Element) => number
-): boolean => {
+const holdsPageHeading = (item: Element, lengthOf: (element: Element) => number): boolean => {
   if ([item, ...item.querySelectorAll("*")].some(isMainRegion)) return true
-  if (pageHeading !== undefined && item.contains(pageHeading)) return true
-  const [titleLink] = titleLinksOf(item, lengthOf)
-  // In the page's order, an `<h1>` around the link comes before it.
-  for (const part of [item, ...item.querySelectorAll("h1, a[href]")]) {
-    if (part === titleLink) return false
-    if (part.localName === "h1" && lengthOf(part) > 0) return true
-  }
-  return false
+  const heading = [item, ...item.querySelectorAll(headingSelector)].find((part) =>
+    part.matches(headingSelector) && lengthOf(part) > 0
+  )
+  return heading?.localName === "h1"
 }
 
 /** The listings of a page, how much text each of its elements shows, and how much the page shows. */
@@ -905,9 +897,8 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  const pageHeading = [...body.querySelectorAll("h1")].find((heading) => lengthOf(heading) > 0)
   const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const items = listing.items.filter((item) => !holdsPageHeading(item, pageHeading, lengthOf))
+    const items = listing.items.filter((item) => !holdsPageHeading(item, lengthOf))
     return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
   return { listings, lengthOf, pageLength }
@@ -1034,14 +1025,26 @@ const listedOrPicked = (
   const copy = found === undefined || !taken ? undefined : copies.get(found)
   if (found === undefined || copy === undefined) return unmarkedPick(picked)
   pruneToItems(copy)
+  // Each item in an element of its own while it is made ready, which can
+  // replace the item itself, as it unwraps a card that is one link.
+  const items = copy.byIndex.map((item) => item === undefined ? undefined : wrappedInPlace(item))
   const listed = wrapped(copy.container)
   readyForReading(listed)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked)
-  if (restoreItems(picked, page.listings, found, copy)) return unmarkedPick(picked)
+  if (restoreItems(picked, page.listings, found, items)) return unmarkedPick(picked)
+  for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
   return { content: listed, shares: listedShares }
+}
+
+/** Puts `element` inside a new `<div>` where it stands, and returns the `<div>`. */
+const wrappedInPlace = (element: Element): Element => {
+  const wrapper = element.ownerDocument.createElement("div")
+  element.replaceWith(wrapper)
+  wrapper.append(element)
+  return wrapper
 }
 
 /** The pick, its items' marks taken off, and where its text came from. */
@@ -1057,8 +1060,10 @@ const unmarkedPick = (picked: Element): { readonly content: Element; readonly sh
  * tracking pixel's, which hold only a single image once a page that ran no
  * scripts has had the others unwrapped; without what a reader does not see
  * (`isUnseen`) or what a closed `<details>` folds (`isFolded`), its text
- * included; without the parts beside its content, as a box of related links
- * inside a listed item (`isBesideContent`); with the images a page loads
+ * included; without the parts beside its content whose text is mostly
+ * links, as a box of related links inside a listed item (`isBesideContent`,
+ * `isMostlyLinks`), while one that tells of the item, as how to reach its
+ * venue, is the item's own; with the images a page loads
  * lazily given their real address (`loadLazyImages`); and with each link
  * that wraps a whole card made a title link above the card's text
  * (`unwrapCardLinks`).
@@ -1067,7 +1072,7 @@ const readyForReading = (root: Element): void => {
   recoverNoscriptImages(root)
   for (const noscript of root.querySelectorAll("noscript")) noscript.remove()
   for (const part of root.querySelectorAll("*")) {
-    if (isUnseen(part) || isBesideContent(part)) part.remove()
+    if (isUnseen(part) || (isBesideContent(part) && isMostlyLinks(part))) part.remove()
   }
   for (const node of descendantsOf(root)) {
     if (isFolded(node)) node.parentNode?.removeChild(node)

@@ -853,9 +853,15 @@ describe("Content.render, how deep a page is searched for its main content", () 
 })
 
 // The listing's items as Markdown and text give them: each title a link to its item, under the page's heading.
-const assertListed = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
+const assertListed = (
+  rendered: { readonly markdown?: string; readonly text?: string },
+  label: string,
+  pageHeading: "h1" | "h2" | "none" = "h1"
+) => {
   const { markdown = "", text = "" } = rendered
-  assert.isTrue(markdown.startsWith("# r/tidepools\n"), `${label}: ${markdown}`)
+  // The page's own heading first, at the top level whatever its own, when it has one.
+  const heading = pageHeading === "none" ? "" : "# r/tidepools\n"
+  assert.isTrue(markdown.startsWith(heading), `${label}: ${markdown}`)
   Pages.listedTitles.forEach((title, index) => {
     assert.include(markdown, `[${title}](https://example.com/items/${index})`, label)
     assert.include(text, title, label)
@@ -944,16 +950,19 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("gives every post of a feed whose longest post holds headings of its author's own, which name no page", () =>
     Effect.gen(function*() {
-      // Under its own title's link, whatever words the page's title shares with them.
+      // Under its own title's heading, whatever words the page's title shares with them, and whatever the page's own heading.
       for (const title of ["r/tidepools", "Tidepools: Community News and Updates"]) {
-        for (const shape of Pages.listingShapes) {
-          for (const mode of ["http", "headless"] as const) {
-            const label = `${shape.name}, titled ${title}, in ${mode}`
-            const rendered = yield* mainContentOutcomes(
-              render(Pages.listingWithLongItem(shape, { authorHeadings: true, title }), ["markdown", "text"], { mode })
-            )
-            assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-            assertListed(rendered.value, label)
+        for (const pageHeading of ["h1", "h2", "none"] as const) {
+          for (const shape of Pages.listingShapes) {
+            for (const mode of ["http", "headless"] as const) {
+              const label = `${shape.name}, titled ${title}, page heading ${pageHeading}, in ${mode}`
+              const options = { authorHeadings: true, title, pageHeading }
+              const rendered = yield* mainContentOutcomes(
+                render(Pages.listingWithLongItem(shape, options), ["markdown", "text"], { mode })
+              )
+              assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+              assertListed(rendered.value, label, pageHeading)
+            }
           }
         }
       }
@@ -981,8 +990,15 @@ describe("Content.render, a listing's page", () => {
         { options: { notices: "around" }, after: "Tide pool walk 50" },
         { options: { notices: "around", flat: true }, after: "Tide pool walk 50" },
         { options: { notices: "between" }, after: "Tide pool walk 2", before: "Lantern regatta 3" },
-        // A group of items the pick left out whole comes after the items before it, ahead of a notice between them.
-        { options: { notices: "split" }, after: "Net mending class 4" }
+        // Before an item the pick holds nothing of, after the described ones or among them.
+        { options: { notices: "between", noticeBefore: 3 }, after: "Lantern regatta 3", before: "Net mending class 4" },
+        {
+          options: { notices: "between", noticeBefore: 1, undescribed: 1 },
+          after: "Shanty night 1",
+          before: "Tide pool walk 2"
+        },
+        // Between two groups of items, the second of which the pick left out whole.
+        { options: { notices: "split" }, after: "Net mending class 4", before: "Shanty night 5" }
       ] as const
       for (const { options, after, ...rest } of layouts) {
         for (const mode of ["http", "headless"] as const) {
@@ -998,6 +1014,29 @@ describe("Content.render, a listing's page", () => {
           assert.isAbove(at(other), at(`[${after}](`), label)
           if ("before" in rest) assert.isBelow(at(other), at(`[${rest.before}](`), label)
         }
+      }
+    }))
+
+  it.effect("gives every item of such a listing whose items are each one link around a card", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.eventCalendar({ cardLinks: true }), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        assertCalendar(rendered.value, mode)
+      }
+    }))
+
+  it.effect("keeps a part beside the content inside an item it restores that is not mostly links, as an access note", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.eventCalendar({ accessNotes: true }), ["markdown", "text"], { mode })
+        assertCalendar(rendered, mode)
+        for (const name of [Pages.calendarEvents[1] ?? "", Pages.calendarEvents[7] ?? ""]) {
+          assert.include(rendered.text ?? "", Pages.accessNote(name), `${name} in ${mode}`)
+        }
+        assert.include(rendered.markdown ?? "", `[${Pages.accessLink}](https://example.com/events/7/access)`, mode)
       }
     }))
 
@@ -1137,16 +1176,18 @@ describe("Content.render, a listing's page", () => {
           ["How tides work", ""]
         ] as const
       ) {
-        for (const around of ["none", "section", "permalink", "logo"] as const) {
-          for (const mode of ["http", "headless"] as const) {
-            const label = `${heading}, titled "${title}", ${around} around it, in ${mode}`
-            const rendered = yield* mainContentOutcomes(
-              render(Pages.bylinedArticleAmongAlikeBlocks(heading, title, around), ["text"], { mode })
-            )
-            assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-            const { text = "" } = rendered.value
-            assert.include(text, "Storms add a surge on top.", label)
-            assert.notInclude(text, "A story about the coast", label)
+        for (const around of ["none", "section", "permalink"] as const) {
+          for (const logo of [false, true]) {
+            for (const mode of ["http", "headless"] as const) {
+              const label = `${heading}, titled "${title}", ${around} around it, logo ${logo}, in ${mode}`
+              const rendered = yield* mainContentOutcomes(
+                render(Pages.bylinedArticleAmongAlikeBlocks(heading, title, around, logo), ["text"], { mode })
+              )
+              assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+              const { text = "" } = rendered.value
+              assert.include(text, "Storms add a surge on top.", label)
+              assert.notInclude(text, "A story about the coast", label)
+            }
           }
         }
       }
