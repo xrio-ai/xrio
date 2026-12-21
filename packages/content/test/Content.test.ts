@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
@@ -2061,7 +2061,89 @@ describe("Content.render, the region of the page's own heading", () => {
       }
     }))
 
-  it.effect("keeps a short pick that shows half of the region around the page's heading or more", () =>
+  it.effect("keeps a pick whose own heading is no <h1>, beside a masthead that names the site", () =>
+    Effect.gen(function*() {
+      // The article's heading an `<h2>`, and the paper's name, in its masthead's `<h1>`, the longer.
+      const html = Pages.articleUnderMasthead.replace(
+        "<title>Morning Coffee Rally | Fernvale News</title>",
+        "<title>Coffee Rally | The Fernvale County News</title>"
+      ).replace("<h1>Fernvale News</h1>", "<h1>The Fernvale County News</h1>").replace(
+        "<h1>Morning Coffee Rally</h1>",
+        "<h2>Coffee Rally</h2>"
+      )
+      const rendered = yield* render(html, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
+      }
+    }))
+
+  it.effect("reads no heading that says only the site's name in the title as the page's own", () =>
+    Effect.gen(function*() {
+      const layouts = {
+        // The site's name in the banner and over the results, each an `<h1>`.
+        "named twice": Pages.homeBesideResults.replace(
+          `<header><nav>`,
+          "<header><h1>Homes</h1><nav>"
+        ).replace("<h2>Homes in Fernvale</h2>", "<h1>Homes</h1>"),
+        // A heading over the results that the title ends with, the site's name.
+        "over the results": Pages.homeBesideResults.replace(
+          "<title>48 Quarry Road, Fernvale | Homes</title>",
+          "<title>48 Quarry Road, Fernvale | Fernvale Homes</title>"
+        ).replace(`<div class="disclaimers">`, `<h1>Fernvale Homes</h1><div class="disclaimers">`)
+      }
+      for (const [layout, html] of Object.entries(layouts)) {
+        const rendered = yield* render(html, ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          for (const expected of ["$289,900", "Bedrooms: 3", "$214,000"]) {
+            assert.include(rendered[format], expected, `${layout} ${format}`)
+          }
+          assert.notInclude(rendered[format], "Listing information is provided", `${layout} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives the view around the page's heading where an article's own header holds it", () =>
+    Effect.gen(function*() {
+      const html = Pages.homeBesideResults.replace(
+        `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
+        `<article class="detail">\n<header><h1>48 Quarry Road, Fernvale</h1></header>`
+      ).replace("</div></div>\n<footer>", "</article></div>\n<footer>")
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000"]) assert.include(value, expected, format)
+        assert.notInclude(value, "Listing information is provided", format)
+      }
+    }))
+
+  it.effect("reads the page's heading as one word where inline elements part it", () =>
+    Effect.gen(function*() {
+      const page = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      yield* eventLayouts(
+        page.replace(
+          "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+          "<title>HarborFest Quartet | Fernvale Tickets</title>"
+        ).replace("<h1>Harbor Lights Quartet</h1>", "<h1><strong>Harbor</strong>Fest Quartet</h1>"),
+        "with a word in two elements"
+      )
+      yield* eventLayouts(
+        page.replace("<h1>Harbor Lights Quartet</h1>", "<h1>Har<wbr>bor Lights Quartet</h1>"),
+        "with a place to break a word"
+      )
+    }))
+
+  it.effect("reads a curly apostrophe in the page's heading as a straight one in its title", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<title>Harbor Lights Quartet | Fernvale Tickets</title>",
+        "<title>D'Angelo Live | Fernvale Tickets</title>"
+      ).replace("<h1>Harbor Lights Quartet</h1>", "<h1>D’Angelo Live</h1>"),
+      "with a curly apostrophe"
+    ))
+
+  it.effect("keeps a short pick that shows more than half of the region around the page's heading", () =>
     Effect.gen(function*() {
       const html = Pages.eventBesideItsHeader(`${Pages.seatMapNote} `.repeat(3))
       const rendered = yield* render(html, ["markdown"])
@@ -2092,6 +2174,36 @@ describe("Content.render, the region of the page's own heading", () => {
       const home = yield* render(Pages.homeBesideResults, ["markdown"], { mode: "http" })
       assert.include(home.markdown, "Listing information is provided")
     }))
+
+  it.effect.prop(
+    "keeps the pick of an article under a masthead that names the site, whichever part of the title the name is",
+    [
+      Schema.NonEmptyArray(Schema.Literals(Pages.headlineWords)).check(Schema.isMaxLength(4)),
+      Schema.NonEmptyArray(Schema.Literals(Pages.siteNameWords)).check(Schema.isMaxLength(4)),
+      Schema.Literals(["|", "-", "–", "—", "·", "»", "/", ":"]),
+      Schema.Boolean,
+      Schema.Literals(["h1", "h2", "h3", "none"]),
+      Schema.Literals([1, 2])
+    ],
+    ([headline, site, separator, siteFirst, headingTag, mastheads]) =>
+      Effect.gen(function*() {
+        const page = {
+          headline: headline.join(" "),
+          site: site.join(" "),
+          separator,
+          siteFirst,
+          headingTag,
+          mastheads
+        }
+        const html = Pages.articleUnderSiteName(page)
+        // Read where no script ran, the region of the page's heading is never taken, and the pick is Readability's.
+        const pick = yield* render(html, ["markdown", "text"], { mode: "http" })
+        const rendered = yield* render(html, ["markdown", "text"])
+        assert.deepStrictEqual(rendered, pick, JSON.stringify(page))
+        assert.include(rendered.markdown, "Forty cyclists met at the harbor", JSON.stringify(page))
+      }),
+    { arbitrary: { runs: 60 } }
+  )
 })
 
 // How many times `effect` copies a whole document, through linkedom's

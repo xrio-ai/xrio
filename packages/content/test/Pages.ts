@@ -1751,3 +1751,47 @@ export const timetableUnderBanner = `<!DOCTYPE html><html><head><title>Fernvale 
     `<p>${time}, Fernvale to Gull Island, from pier 2</p>`
   ).join("\n")
 }</div></main></body></html>`
+
+/** Words of an article's headline for `articleUnderSiteName`, which no site's name holds. */
+export const headlineWords = ["Morning", "Coffee", "Rally", "Lantern", "Parade", "Regatta", "Swim", "Market"] as const
+
+/** Words of a site's name for `articleUnderSiteName`, which no headline holds. */
+export const siteNameWords = ["Fernvale", "County", "News", "Gazette", "Herald", "Daily", "Courier"] as const
+
+/**
+ * An article in the main region, under a masthead outside it whose `<h1>`
+ * is the site's name, above a long menu of short links in a plain `<div>`,
+ * which shows more than twice what the article shows: the
+ * page's title is the headline and the site's name, `separator` between
+ * them, the site's name first when `siteFirst` says so; the article's own
+ * heading is an element of `headingTag`, or none; the masthead is there
+ * `mastheads` times, as a page that keeps one for wide screens and one for
+ * narrow ones.
+ */
+export const articleUnderSiteName = (page: {
+  readonly headline: string
+  readonly site: string
+  readonly separator: string
+  readonly siteFirst: boolean
+  readonly headingTag: "h1" | "h2" | "h3" | "none"
+  readonly mastheads: number
+}) => {
+  const title = page.siteFirst
+    ? `${page.site} ${page.separator} ${page.headline}`
+    : `${page.headline} ${page.separator} ${page.site}`
+  const masthead = `<div class="masthead"><h1>${page.site}</h1><div class="sections">${
+    Array.from({ length: 120 }, (_, index) => `<a href="/topics/${index}">Topic ${index}, its notes and letters</a>`)
+      .join(" ")
+  }</div></div>`
+  const heading = page.headingTag === "none" ? "" : `<${page.headingTag}>${page.headline}</${page.headingTag}>`
+  return `<!DOCTYPE html><html><head><title>${title}</title></head>
+<body>${masthead.repeat(page.mastheads)}
+<main><article>${heading}
+<p>Forty cyclists met at the harbor on Saturday for the season's first coffee rally, a ride of twenty miles along the river.</p>
+<p>The route passed three cafes, each of which served the riders a cup before they set off for the next one up the valley.</p>
+<p>The club plans a second rally in June, and asks riders to bring lights, since the last cafe closes after sunset.</p>
+<p>Riders of every age took part, the youngest eleven and the oldest seventy-four, and most of them finished the ride together.</p>
+<p>Two riders mended punctures at the second cafe, where the owner lent them a pump and a set of tools from behind the counter.</p>
+<p>The weather held until the last mile, when a shower blew in from the sea and sent the riders to the harbor wall for shelter.</p>
+</article></main></body></html>`
+}
