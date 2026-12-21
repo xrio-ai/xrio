@@ -61,7 +61,11 @@ export interface OpenSocket {
   readonly state?: string
 }
 
-/** An end as `lsof -n -P` writes it: `<address>:<port>`, `*` for the any-address, an IPv6 address in brackets. */
+/**
+ * An end as `lsof -n -P` writes it: `<address>:<port>`, `*` for the
+ * any-address, an IPv6 address in brackets. A socket with no port has `*` for
+ * it too, which reads as NaN.
+ */
 const endOf = (written: string, ipv6: boolean): Endpoint => {
   const colon = written.lastIndexOf(":")
   const address = written.slice(0, colon).replace(/^\[(.*)\]$/, "$1")
@@ -126,12 +130,16 @@ export const openSockets = (text: string): ReadonlyArray<OpenSocket> => {
 
 /**
  * The sockets among `sockets` that any host may send to, as `Sockets.ts`
- * reads them on Linux: UDP sockets that are not connected, and TCP sockets
- * that listen.
+ * reads them on Linux: UDP sockets bound to a port and not connected, and
+ * TCP sockets that listen. A UDP socket with no port, which lsof lists as
+ * `*:*`, has neither bound nor connected, so nothing can reach it, and it has
+ * sent nothing, since a send would have bound it. Linux's tables never list
+ * one. Chromium leaves one so while its IPv6 reachability probe's connect
+ * fails, on a machine with no IPv6 route, until the probe closes it.
  */
 export const listeningAmong = (sockets: ReadonlyArray<OpenSocket>): ReadonlyArray<ListeningSocket> =>
   sockets.flatMap((socket) =>
-    (socket.protocol === "udp" && socket.remote === undefined) ||
+    (socket.protocol === "udp" && socket.remote === undefined && Number.isInteger(socket.local.port)) ||
       (socket.protocol === "tcp" && socket.state === "LISTEN")
       ? [{ process: `${socket.process} ${socket.pid}`, protocol: socket.protocol, local: socket.local }]
       : []
