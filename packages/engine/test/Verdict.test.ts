@@ -810,7 +810,10 @@ describe("judge", () => {
     for (const status of [400, 402, 403, 418, 422, 439, 451, 498, 511]) {
       assert.strictEqual(loaded(status, { words: full, links: Content.fewLinks }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: full, links: many }), "ok", String(status))
-      assert.strictEqual(loaded(status, { words: 40, links: many }), "ok", String(status))
+    }
+    // Thin among its menus too, but for a thin page refused with 401, 403, 405 or 429, a block by its status alone.
+    for (const status of [400, 402, 418, 422, 439, 451, 498, 511]) {
+      assert.strictEqual(loaded(status, { words: thin, links: many }), "ok", String(status))
     }
   })
 
