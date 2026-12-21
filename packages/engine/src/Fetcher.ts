@@ -957,6 +957,13 @@ export const recordOnceAsked = Effect.fn("Fetcher.recordOnceAsked")(function*(
 
 const isBlock = Schema.is(BlockVerdict)
 
+/**
+ * Whether a site that answers a page with `status` refuses it: by a status a
+ * block's Verdict reads as a refusal (`Verdict.refusesBy`), or one with which
+ * a site turns its visitor away (`Verdict.turnsAwayBy`).
+ */
+const refusedBy = (status: number): boolean => Verdict.refusesBy(status) || Verdict.turnsAwayBy(status)
+
 /** A response header's value, whatever the case of its name. */
 const headerOf = (headers: Readonly<Record<string, unknown>>, name: string): string | undefined => {
   const value = Object.entries(headers).find(([candidate]) => candidate.toLowerCase() === name)?.[1]
@@ -4526,8 +4533,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    *   own `<base>`;
    * - with its own response's status and headers when the page's network
    *   reported them, and the page's otherwise; but with the page's when the
-   *   page's status refuses it (`Verdict.refusesBy`) and the frame's does
-   *   not, as a refusal does that shows its notice in a frame;
+   *   page's status refuses it (`refusedBy`) and the frame's does not, as a
+   *   refusal does that shows its notice in a frame;
    * - as asked for at its owner element's `src`, and at the address its
    *   document was brought from, its response's, whatever address it has
    *   given itself since, so that only a frame the site led on from there, by
@@ -4601,7 +4608,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           const shownAt = webUrlOf(frame.url)
           const shown = { html: frame.html, url: shownAt ?? webUrlOf(frame.parentBaseUrl ?? "") ?? navigation.url }
           const framesOwn = frame.response ?? response
-          const judgedBy = Verdict.refusesBy(response.status) && !Verdict.refusesBy(framesOwn.status)
+          const judgedBy = refusedBy(response.status) && !refusedBy(framesOwn.status)
             ? response
             : framesOwn
           const framed = yield* inTurn(inspect(
@@ -4618,7 +4625,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ))
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
-          const refused = Verdict.refusesBy(response.status) && isBlock(read.verdict)
+          const refused = refusedBy(response.status) && isBlock(read.verdict)
           return refused && !isBlock(framed.verdict) ? { ...framed, verdict: read.verdict } : framed
         })
         const judgedNow = yield* keep(judgedRead)

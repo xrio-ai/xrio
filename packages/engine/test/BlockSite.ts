@@ -480,6 +480,27 @@ export const badRequestPage = page(
   "<title>Bad request - The Shop</title>"
 )
 
+/**
+ * A server's own bare page about a bad request, with no link, as a web
+ * server answers an address it cannot read. Written for these tests.
+ */
+export const bareBadRequestPage = page(
+  "<h1>400 Bad Request</h1><p>The request could not be understood.</p><hr><p>server</p>",
+  "<title>400 Bad Request</title>"
+)
+
+/**
+ * A site's own short form that says what to correct, with one link, as a
+ * site answers a form whose content it could not take. Written for these
+ * tests.
+ */
+export const invalidFormPage = page(
+  "<h1>Join the newsletter</h1><p>Enter a valid email address.</p><form method=\"post\"><label>Email " +
+    "<input name=\"email\" type=\"email\" value=\"reader@\"></label><button>Join</button></form>" +
+    "<p><a href=\"/\">Back to the shop</a></p>",
+  "<title>Join the newsletter</title>"
+)
+
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
 
@@ -965,6 +986,18 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     answer: (response) => send(response, 400, badRequestPage)
   },
   {
+    path: "/bad-request-bare",
+    about: "a server's own bare page about a bad request, with no link, answered with 400",
+    expected: { _tag: "Result", status: 400, verdict: "ok" },
+    answer: (response) => send(response, 400, bareBadRequestPage)
+  },
+  {
+    path: "/invalid-form",
+    about: "a site's own short form that says what to correct, with one link, answered with 422",
+    expected: { _tag: "Result", status: 422, verdict: "ok" },
+    answer: (response) => send(response, 422, invalidFormPage)
+  },
+  {
     path: "/gone",
     about: "the site's own short page with no link about a page that is gone, answered with 410",
     expected: { _tag: "Result", status: 410, verdict: "ok" },
@@ -1267,6 +1300,13 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a help page whose body holds only a frame as large as the page, written with srcdoc, with a relative base of its own",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 200, helpViewerPage("<base href=\"assets/\">"))
+  },
+  {
+    path: "/turned-away-with-a-notice-in-a-frame",
+    about:
+      "a page answered with a client error no standard names, whose body holds only a frame as large as the page, whose document is a notice served with 200 that names no refusal",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 498, fillingFramePage("/incident-notice-frame"))
   },
   {
     path: "/refused-with-a-long-notice-in-a-frame",

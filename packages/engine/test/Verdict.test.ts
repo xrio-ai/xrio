@@ -7,6 +7,7 @@ import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
   badRequestPage,
+  bareBadRequestPage,
   botSuspicionPage,
   checkoutStepPage,
   continuePage,
@@ -20,6 +21,7 @@ import {
   frameOnlyErrorPage,
   frameOnlyPage,
   headFrameShellPage,
+  invalidFormPage,
   keyboardHelpPage,
   linkOnlyNoticePage,
   membersPage,
@@ -791,8 +793,9 @@ describe("judge", () => {
     assert.strictEqual(loaded(202, { namesARefusal: true }), "ok")
   })
 
-  it("calls an HTML page that leads nowhere, answered with a client error other than 404 and 410 or with 511, a block at any length and whatever it says", () => {
-    for (const status of [400, 401, 402, 403, 408, 418, 422, 439, 451, 498, 499, 511]) {
+  it("calls an HTML page that leads nowhere, answered with a status with which a site turns its visitor away, a block at any length and whatever it says", () => {
+    // A client error that refuses the visitor, one no standard names, and network authentication required.
+    for (const status of [401, 402, 403, 405, 418, 429, 439, 451, 498, 499, 511]) {
       // Past thin, as beside a long notice about cookies; thin; and showing nothing.
       assert.strictEqual(loaded(status, { words: full, links: few }), "blocked", String(status))
       assert.strictEqual(loaded(status, { words: thin, links: 0 }), "blocked", String(status))
@@ -817,8 +820,10 @@ describe("judge", () => {
     }
   })
 
-  it("reads a page that leads nowhere answered with 404, 410 or a server's error as before", () => {
-    for (const status of [404, 410, 500, 502, 503, 504]) {
+  it("reads a page that leads nowhere answered with a client error a standard names for the request, 404, 410 or a server's error as before", () => {
+    // Client errors a standard names for what was wrong with the request, as a bad request or a form that could not
+    // be processed; not found and gone; and the server's errors.
+    for (const status of [400, 404, 406, 408, 409, 410, 413, 422, 431, 500, 502, 503, 504]) {
       assert.strictEqual(loaded(status, { words: full, links: few }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: thin, links: 0 }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: 0, links: 0 }), "empty", String(status))
@@ -1261,7 +1266,7 @@ describe("judge", () => {
       }
     }).pipe(Effect.provide(Content.layer)))
 
-  it.effect("reads a page answered with a client error or 511 that leads nowhere as a block, whatever it says, and one that leads on as the site's own, from the HTML a server sends", () =>
+  it.effect("reads a page that leads nowhere, answered with a status with which a site turns its visitor away, as a block, whatever it says, and the site's own answers as its own, from the HTML a server sends", () =>
     Effect.gen(function*() {
       // Past thin beside its notice about cookies, leading nowhere, and naming nothing a block's signs read.
       const paused = yield* signalsOf(pausedVisitPage)
@@ -1282,6 +1287,13 @@ describe("judge", () => {
       const badRequest = yield* signalsOf(badRequestPage)
       assert.isAtLeast(badRequest.links, Content.fewLinks)
       assert.strictEqual(loaded(400, badRequest), "ok")
+      // The site's own answers to what was wrong with the request, leading nowhere: a bare page about a bad request,
+      // and a form that says what to correct.
+      for (const [html, status] of [[bareBadRequestPage, 400], [invalidFormPage, 422]] as const) {
+        const signals = yield* signalsOf(html)
+        assert.isBelow(signals.links, Content.fewLinks)
+        assert.strictEqual(loaded(status, signals), "ok", String(status))
+      }
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a page that says only that it failed as an error, and a status page that says no errors occurred as the site's own, from the HTML a server sends", () =>
