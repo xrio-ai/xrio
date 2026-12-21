@@ -1893,6 +1893,62 @@ describe("Content.render, a main content that is not what the page shows", () =>
     }))
 })
 
+/** How often `text` is in `within`. */
+const occurrences = (within: string, text: string) => within.split(text).length - 1
+
+describe("Content.render, the region of the page's own heading", () => {
+  it.effect("gives the region around the page's heading where a short pick stands beside its header", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      const rendered = yield* mainContentOutcomes(render(html, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (
+          const expected of ["Sat, Mar 14, 8:00 PM", "12 Pier Street, Fernvale", "Encore with the trio", "Seat Map"]
+        ) {
+          assert.include(value, expected, format)
+        }
+        // Without what a reader does not see, the menu beside the region, or the heading twice.
+        for (const unexpected of ["Promo code inside", "Concerts"]) assert.notInclude(value, unexpected, format)
+        assert.strictEqual(occurrences(value, "Harbor Lights Quartet"), 1, format)
+      }
+      assert.isTrue(rendered.value.markdown?.startsWith("# Harbor Lights Quartet\n"), rendered.value.markdown)
+    }))
+
+  it.effect("keeps a short pick that shows half of the region around the page's heading or more", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(`${Pages.seatMapNote} `.repeat(3))
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "Seat Map")
+      assert.notInclude(rendered.markdown, "12 Pier Street, Fernvale")
+    }))
+
+  it.effect("gives the view around the page's heading where the pick is in the main region and the heading outside it", () =>
+    Effect.gen(function*() {
+      const rendered = yield* mainContentOutcomes(render(Pages.homeBesideResults, ["markdown", "text"]))
+      assert.deepStrictEqual(rendered.outcomes, ["found"])
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered.value[format] ?? ""
+        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Greenhouse: on the south wall"]) {
+          assert.include(value, expected, format)
+        }
+        for (const unexpected of ["Listing information is provided", "13 Quarry Road", "Homes in Fernvale"]) {
+          assert.notInclude(value, unexpected, format)
+        }
+      }
+      assert.isTrue(rendered.value.markdown?.startsWith("# 48 Quarry Road, Fernvale\n"), rendered.value.markdown)
+    }))
+
+  it.effect("keeps the pick where no script ran, whose page is not its copy's tree", () =>
+    Effect.gen(function*() {
+      const event = yield* render(Pages.eventBesideItsHeader(Pages.seatMapNote), ["markdown"], { mode: "http" })
+      assert.notInclude(event.markdown, "12 Pier Street, Fernvale")
+      const home = yield* render(Pages.homeBesideResults, ["markdown"], { mode: "http" })
+      assert.include(home.markdown, "Listing information is provided")
+    }))
+})
+
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for
 // its main content calls.
@@ -1910,6 +1966,29 @@ describe("Content.render, the copy for the search for the main content", () => {
         assert.strictEqual(yield* documentCopies(render(articleInside(124), ["markdown", "text"], { mode })), 1, mode)
         assert.strictEqual(yield* documentCopies(render(articleInside(125), ["markdown", "text"], { mode })), 0, mode)
       }
+    }))
+
+  it.effect("copies a page again only where the region of its heading may replace the pick, in a browser Mode", () =>
+    Effect.gen(function*() {
+      // Searched again in a copy whose elements are marked with their places in the page.
+      for (const html of [Pages.eventBesideItsHeader(Pages.seatMapNote), Pages.homeBesideResults]) {
+        assert.strictEqual(yield* documentCopies(render(html, ["markdown"])), 2)
+        assert.strictEqual(yield* documentCopies(render(html, ["markdown"], { mode: "http" })), 1)
+      }
+      // A long pick under a heading inside the main region, and one whose region around a heading outside it
+      // shows less than twice the pick.
+      const longArticle = Pages.article.replace(
+        "</article>",
+        `${
+          "<p>Tides rise and fall twice a day, pulled by the moon and the sun, and the coast changes.</p>".repeat(10)
+        }</article>`
+      )
+      assert.strictEqual(yield* documentCopies(render(longArticle, ["markdown"])), 1)
+      const longPick = Pages.homeBesideResults.replace(
+        /<div class="disclaimers">.*?<\/div>/s,
+        (block) => block.repeat(3)
+      )
+      assert.strictEqual(yield* documentCopies(render(longPick, ["markdown"])), 1)
     }))
 })
 

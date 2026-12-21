@@ -1530,3 +1530,148 @@ ${
   ).join("\n")
 }
 </div></main></body></html>`
+
+const listOf = (texts: ReadonlyArray<string>) => `<ul>${texts.map((text) => `<li>${text}</li>`).join("")}</ul>`
+
+/**
+ * An event's page whose header, with the event's date, place and notes in
+ * short list items Readability scores none of, stands beside the block it
+ * takes, a notice and the seat map, `seats` the seat map's text. Its first
+ * attempt drops the header, whose class reads as one, and every attempt
+ * keeps the block alone, shorter than a notice is. The header also holds a
+ * promotion a reader does not see.
+ */
+export const eventBesideItsHeader = (seats: string) =>
+  `<!DOCTYPE html><html><head><title>Harbor Lights Quartet | Fernvale Tickets</title></head><body>
+<div id="app">
+<div class="event-top"><header><h1>Harbor Lights Quartet</h1>
+${
+    listOf([
+      "with The Tidewater Trio",
+      "Sat, Mar 14, 8:00 PM",
+      "Fernvale Concert Hall",
+      "12 Pier Street, Fernvale",
+      "Doors open at 7:00 PM",
+      "All ages welcome",
+      "Tickets from $35 to $90",
+      "Seated, no standing",
+      "Runs about two hours",
+      "Bar opens at 6:30 PM",
+      "No re-entry",
+      "Step-free access"
+    ])
+  }
+${listOf(["Harbor suite in full", "Encore with the trio", "Signed records at the bar"])}
+<span hidden>Promo code inside</span></header></div>
+<nav class="menu"><a href="/">Home</a> <a href="/concerts">Concerts</a> <a href="/help">Help</a></nav>
+<div class="event-wrapper"><div class="event">
+<div class="status"><span>This event has started, so ticket sales online have ended for it.</span> <button>Find similar events</button></div>
+<section class="seats"><h2>Seat Map</h2><p>${seats}</p></section>
+</div></div>
+</div></body></html>`
+
+/** The seat map's text for `eventBesideItsHeader`, with which the block shows under half of what the region around the heading shows. */
+export const seatMapNote =
+  "The seat map for this event is not shown online, and every seat in the hall, from the floor to the balcony, is sold at the box office from noon on the day."
+
+const resultCard = (index: number) =>
+  `<li><a href="/homes/${index}"><span>${12 + index} Quarry Road, Fernvale</span> <span>$${
+    280 + index
+  },900</span> <span>3 bd, 2 ba</span></a></li>`
+
+const homeFacts = [
+  "A stone cottage above the old quarry, with a slate roof and a wood stove in the front room",
+  "An orchard of twelve apple trees, and a view across the valley to the river and the hills",
+  "Bedrooms: 3",
+  "Bathrooms: 2",
+  "Heating: a wood stove and a heat pump",
+  "Parking: a garage for two cars",
+  "Lot: 0.8 acres, with the orchard",
+  "Year built: 1911, restored in 2019",
+  "Roof: slate, replaced in 2019",
+  "Water: a private well, tested in 2026",
+  "Sewer: a septic tank, pumped in 2025",
+  "Floors: oak, and slate in the hall",
+  "Kitchen: a range, a larder and a pantry",
+  "Laundry: in the basement",
+  "Basement: dry, with a workshop",
+  "Windows: wooden sashes, restored",
+  "Fireplaces: two, one of them working",
+  "Garden: walled, facing south",
+  "Outbuildings: a stone barn and a shed",
+  "Fencing: dry stone walls on three sides"
+]
+
+const homeRooms = [
+  "Front room: 4.2 by 3.9 meters, with the wood stove",
+  "Kitchen: 4.8 by 3.1 meters, with a door to the garden",
+  "Dining room: 3.6 by 3.4 meters, facing the orchard",
+  "Study: 2.9 by 2.4 meters, with shelves on two walls",
+  "First bedroom: 4.1 by 3.7 meters, with a view of the valley",
+  "Second bedroom: 3.5 by 3.2 meters, above the kitchen",
+  "Third bedroom: 2.8 by 2.6 meters, under the eaves",
+  "Bathroom: a bath, a shower and a window over the lane",
+  "Shower room: on the ground floor, beside the back door",
+  "Hall: slate flags, and a staircase of oak",
+  "Landing: a window seat, and a cupboard for linen",
+  "Attic: boarded, reached by a ladder from the landing",
+  "Cellar: under the front room, with a vaulted ceiling",
+  "Porch: glazed, facing the lane, with a bench",
+  "Workshop: in the basement, with a bench and power",
+  "Garage: two cars, with a loft for storage above it",
+  "Barn: stone, with a hayloft and a door to the field",
+  "Shed: timber, beside the orchard gate",
+  "Greenhouse: on the south wall, with a vine",
+  "Terrace: paved, outside the kitchen door"
+]
+
+const homeNeighborhood = [
+  "Ten minutes' walk from the station",
+  "Five minutes from the primary school",
+  "The market square nearby",
+  "A farmers' market every Saturday",
+  "The river path at the end of the lane",
+  "Two pubs and a bakery in the village",
+  "A bus to the town every half hour",
+  "The quarry pond, for swimming in summer"
+]
+
+const homeDisclaimers = [
+  "Listing information is provided by the regional listing service for the personal use of consumers, and may not be used for any purpose other than to find homes they may be interested in buying.",
+  "School information is provided by the school districts, and is not guaranteed to be accurate; families should check enrollment with the district before buying a home in its area.",
+  "Estimates of a home's value are computed from public records and recent sales nearby, and are not appraisals; a lender's appraisal can differ, sometimes by a large amount.",
+  "Square footage, lot size and the year built are taken from public records or the listing agent, and buyers should confirm them, with an inspection, before making an offer.",
+  "Prices, availability and the terms of sale can change at any time, and every listing is subject to errors, omissions, withdrawal or prior sale without notice to the reader."
+]
+
+/**
+ * A home's details, open beside the search results it was chosen from,
+ * outside the main region the page marks around the results: the details are
+ * short list items and table cells Readability scores none of, so it takes
+ * the results' disclaimers, inside the main region, for the content. The
+ * results' own heading, before the home's, repeats the page's title too.
+ */
+export const homeBesideResults =
+  `<!DOCTYPE html><html><head><title>48 Quarry Road, Fernvale | Homes</title></head><body>
+<header><nav><a href="/">Homes</a> <a href="/rent">Rent</a> <a href="/sell">Sell</a></nav></header>
+<div class="search-page"><div role="main" class="results"><h2>Homes in Fernvale</h2>
+<ul>${Array.from({ length: 5 }, (_, index) => resultCard(index)).join("\n")}</ul>
+<div class="disclaimers">${homeDisclaimers.map((sentence) => `<p>${sentence}</p>`).join("\n")}</div></div></div>
+<div class="detail-lightbox"><div class="detail">
+<h1>48 Quarry Road, Fernvale</h1>${listOf(["$289,900", "3 bd, 2 ba", "1,640 sqft"])}
+<h2>Facts</h2>${listOf(homeFacts)}
+<h2>Price history</h2><table>${
+    [
+      ["Mar 2, 2027", "Listed for sale", "$289,900"],
+      ["Jun 18, 2019", "Sold", "$214,000"],
+      ["Apr 1, 2019", "Listed for sale", "$225,000"],
+      ["Aug 9, 2004", "Sold", "$131,500"],
+      ["May 3, 2004", "Listed for sale", "$139,000"],
+      ["Oct 22, 1987", "Sold", "$61,000"]
+    ].map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")
+  }</table>
+<h2>Neighborhood</h2>${listOf(homeNeighborhood)}
+<h2>Rooms</h2>${listOf(homeRooms)}
+</div></div>
+<footer><a href="/help">Help</a> <a href="/privacy">Privacy</a></footer>
+</body></html>`

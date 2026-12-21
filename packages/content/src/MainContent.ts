@@ -1249,3 +1249,203 @@ const restoredHeadingLengthOf = (
     .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed.text)
   return shown ? 0 : removed.outsideFrameLength
 }
+
+// Marks each element of the copy Readability reads with the index, in
+// `markPlaces`'s list, of the element in its place in the page the copy was
+// taken from, so that the pick shows where in the page its parts were. An
+// attribute, as `itemsMark` is, since Readability carries an element's
+// attributes when it changes its tag, and reads a short pick's page again
+// from what linkedom writes, which keeps no element of the first read; it
+// scores an element by its tag, class and id, so the mark leaves its pick as
+// it was.
+const placeMark = "data-xrio-place"
+
+/** The elements of a page, each at the index `placeMark` gives the element in its place in a copy of it. */
+export type Places = ReadonlyArray<Element>
+
+/**
+ * Marks each element of `copy`, a copy of `page` taken before `page` lost
+ * its `<noscript>`s and its own `<title>`s (`removeNoscript`, `titlesOf`),
+ * with its place in `page` (`placeMark`), and returns the places. A page
+ * whose tree does not match its copy's so, as one whose `<noscript>`s were
+ * unwrapped, gets no places, and its copy no marks.
+ */
+export const markPlaces = (copy: Document, page: Document): Places => {
+  const places: Array<Element> = []
+  const titles: ReadonlySet<Element> = new Set(titlesOf(copy))
+  const pending: Array<readonly [Element, Element]> = [[copy.documentElement, page.documentElement]]
+  for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+    const [fromCopy, fromPage] = pair
+    const copyChildren = [...fromCopy.children].filter((child) => !titles.has(child) && child.localName !== "noscript")
+    const pageChildren = [...fromPage.children]
+    if (
+      copyChildren.length !== pageChildren.length ||
+      copyChildren.some((child, index) => child.localName !== pageChildren[index]?.localName)
+    ) {
+      unmarkPlaces(copy.documentElement)
+      return []
+    }
+    fromCopy.setAttribute(placeMark, String(places.length))
+    places.push(fromPage)
+    copyChildren.forEach((child, index) => {
+      const other = pageChildren[index]
+      if (other !== undefined) pending.push([child, other])
+    })
+  }
+  return places
+}
+
+/** Takes the marks `markPlaces` gave off `root` and every element inside it. */
+export const unmarkPlaces = (root: Element): void => {
+  for (const element of [root, ...root.querySelectorAll(`[${placeMark}]`)]) element.removeAttribute(placeMark)
+}
+
+/** The innermost element that holds all of `elements`; undefined for none. */
+const innermostHolderOf = (elements: ReadonlyArray<Element>): Element | undefined => {
+  let holder: Element | null | undefined = elements[0]
+  for (const element of elements) {
+    while (holder !== null && holder !== undefined && !holder.contains(element)) holder = holder.parentElement
+  }
+  return holder ?? undefined
+}
+
+// Marks the page's heading in the copy of its region, so that the part of
+// the frame that holds it stays.
+const regionHeadingMark = "data-xrio-region-heading"
+
+/**
+ * A copy of `region`, a part of the page around its own heading, `heading`,
+ * as `headingRegionOf` gives it: without what a reader does not see
+ * (`isUnseen`, `isFolded`), `<noscript>`, dialogs, and the frame's parts
+ * (`isFrame`) but the one that holds the heading.
+ */
+const regionCopyOf = (region: Element, heading: Element): Element | undefined => {
+  heading.setAttribute(regionHeadingMark, "")
+  const copied = region.cloneNode(true)
+  heading.removeAttribute(regionHeadingMark)
+  if (!isElement(copied)) return undefined
+  for (const part of copied.querySelectorAll("*")) {
+    if (!copied.contains(part)) continue
+    const holdsHeading = part.hasAttribute(regionHeadingMark) || part.querySelector(`[${regionHeadingMark}]`) !== null
+    if (isUnseen(part) || isNoscript(part) || isDialog(part) || (isFrame(part) && !holdsHeading)) part.remove()
+  }
+  for (const node of descendantsOf(copied)) {
+    if (isFolded(node)) node.parentNode?.removeChild(node)
+  }
+  copied.querySelector(`[${regionHeadingMark}]`)?.removeAttribute(regionHeadingMark)
+  return copied
+}
+
+/** Whether a region's copy shows at least twice the text a pick of `pickLength` shows, as `headingRegionOf` asks. */
+const showsTwice = (copied: Element, pickLength: number): boolean => shownTextLengthOf(copied) >= 2 * pickLength
+
+/**
+ * What `headingRegionOf` reads of a pick and its page before the places of
+ * the pick's parts: the page's own heading; the main regions the page marks;
+ * the text the pick shows; and, for a heading outside all of them, the copy
+ * of the region around it, which the pick's places do not change.
+ */
+type HeadingCase =
+  & { readonly heading: Element; readonly mains: ReadonlyArray<Element>; readonly pickLength: number }
+  & ({ readonly _tag: "ShortPick" } | { readonly _tag: "HeadingOutsideMain"; readonly region: Element })
+
+/**
+ * What `headingRegionOf` reads of `main` before the places of its parts
+ * (`HeadingCase`), the page's own heading being its first `<h1>` that a
+ * reader sees, in no dialog, that repeats the page's title (`repeatsTitle`).
+ * Undefined for a pick no region of its heading can replace: on a page with
+ * no such heading; of `leastMainContentCharacters` or more while the heading
+ * is inside a main region, or the page marks none; or whose region around a
+ * heading outside them is the page's body, or shows less than twice the
+ * pick's text.
+ */
+const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
+  const title = main.title
+  if (title === undefined) return undefined
+  const heading = [...page.querySelectorAll("h1")].find((h1) =>
+    isShownElement(h1) && !hasAncestor(h1, isDialog) && repeatsTitle(title, collapseWhiteSpace(h1.textContent ?? ""))
+  )
+  if (heading === undefined) return undefined
+  // Only these can be main regions (`isMainRegion`).
+  const mains = mainRegionsOf([...page.querySelectorAll("main, [role]")])
+  const pickLength = shownTextLengthOf(main.element)
+  if (mains.length === 0 || mains.some((region) => region.contains(heading))) {
+    return pickLength < leastMainContentCharacters ? { _tag: "ShortPick", heading, mains, pickLength } : undefined
+  }
+  let region: Element = heading
+  for (
+    let parent = heading.parentElement;
+    parent !== null && !mains.some((each) => parent?.contains(each));
+    parent = parent.parentElement
+  ) {
+    region = parent
+  }
+  if (region.localName === "body" || region.localName === "html") return undefined
+  const copied = regionCopyOf(region, heading)
+  return copied !== undefined && showsTwice(copied, pickLength)
+    ? { _tag: "HeadingOutsideMain", heading, mains, pickLength, region: copied }
+    : undefined
+}
+
+/**
+ * Whether `headingRegionOf` may give `main`, a pick of `page`, the region of
+ * the page's own heading, read without the places of the pick's parts, which
+ * cost memory to mark on every element of a copy of the page. A pick it says
+ * no of has no such region.
+ */
+export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean =>
+  headingCaseOf(main, page) !== undefined
+
+/**
+ * The part of `page` around the page's own heading that `main`, its pick,
+ * should have been, when the pick holds none of it; undefined when there is
+ * none to take, as for a pick `headingCaseOf` reads no case of. Where the
+ * pick's parts were in `page` is read from `places` (`markPlaces`). The
+ * region is:
+ *
+ * - for a pick shorter than `leastMainContentCharacters`, the innermost
+ *   element that holds both the pick and the heading, as on an event's page
+ *   whose header, with its date and place, stands beside the block
+ *   Readability took, when that element is inside a main region the page
+ *   marks, or the page marks none: a heading outside the main region, as a
+ *   site's name in its header, is no heading of the content there;
+ * - for a pick of any length mostly inside the main regions the page marks,
+ *   while the heading is outside all of them, the outermost element around
+ *   the heading that holds no main region, as a detail view a page shows
+ *   beside the list it marks its main region, which Readability can take
+ *   for the content.
+ *
+ * Its copy is taken without what a reader does not see, `<noscript>`,
+ * dialogs, and the frame's parts but the one that holds the heading
+ * (`regionCopyOf`); and only when it shows at least twice the text the pick
+ * shows (`shownTextLengthOf`): a pick that is most of the region is the
+ * content, the heading Markdown and text put back above it
+ * (`removedHeadingOf`), and the rest the region's own controls, as a
+ * thread's counts and buttons around its posts.
+ */
+export const headingRegionOf = (main: MainContent, page: Document, places: Places): Element | undefined => {
+  const found = places.length === 0 ? undefined : headingCaseOf(main, page)
+  if (found === undefined) return undefined
+  const { heading, mains, pickLength } = found
+  const placed = [...main.element.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>
+    places[Number(element.getAttribute(placeMark))] ?? []
+  )
+  const pick = innermostHolderOf(placed)
+  if (pick === undefined || pick.contains(heading)) return undefined
+  const inMain = (element: Element): boolean => mains.some((region) => region.contains(element))
+  let copied: Element | undefined
+  if (found._tag === "HeadingOutsideMain") {
+    copied = placed.filter(inMain).length * 2 > placed.length ? found.region : undefined
+  } else {
+    const holder = innermostHolderOf([pick, heading])
+    const region = holder !== undefined && (mains.length === 0 || inMain(holder)) ? holder : undefined
+    copied = region === undefined || region.localName === "body" || region.localName === "html"
+      ? undefined
+      : regionCopyOf(region, heading)
+    if (copied !== undefined && !showsTwice(copied, pickLength)) copied = undefined
+  }
+  if (copied === undefined) return undefined
+  const content = wrapped(copied)
+  turnStrayTablePartsIntoDivs(content)
+  return content
+}
