@@ -349,7 +349,7 @@ const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
 }
 
 /**
- * Whether the page stands in place of the site's own, in any of the four
+ * Whether the page stands in place of the site's own, in any of the five
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
@@ -360,6 +360,7 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (asksOnlyForCredentials(attempt)) return false
   if (refusals.has(status) && thin) return true
   if (signals.passwordField) return false
+  if (signals.headedAsACaptcha) return true
   if (refusals.has(status) && signals.titleRefusesAccess) return true
   if (!leadsNowhere) return false
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
@@ -383,6 +384,7 @@ const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
 
 /**
  * Which block a page served in place of the site's is, by the signs on it. A
+ * page headed as a CAPTCHA (`PageSignals.headedAsACaptcha`) is one. A
  * CAPTCHA named in the HTML of a page past thin that leads on into the site,
  * as a refusal titled so among the site's menus does, may be any of its
  * forms', as a newsletter's sign-up, and so tells the kind only on a page
@@ -391,7 +393,7 @@ const saysOnlyThatItFailed = ({ signals, status }: Loaded): boolean =>
  */
 const blockOf = (attempt: Loaded): Verdict => {
   const { refreshHeaderAfter, signals } = attempt
-  if (signals.captcha && (isThin(signals) || leadsNowhereIn(signals))) return "captcha"
+  if (signals.headedAsACaptcha || (signals.captcha && (isThin(signals) || leadsNowhereIn(signals)))) return "captcha"
   const delays = [signals.refreshAfter, refreshHeaderAfter].filter((delay) => delay !== undefined)
   if (readsAsACheck(attempt) || delays.some((delay) => delay <= challengeRefresh)) return "challenge"
   return "blocked"
@@ -416,7 +418,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of four ways:
+ * in one of five ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -447,9 +449,18 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   cookies. A page about HTTP statuses names others, or 403 again, or names
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
+ * - With any status, at any length and with any links, the page is headed as
+ *   a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
+ *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading it
+ *   shows says, in no question, that it checks its visitor, as "Let's confirm
+ *   you are human" or "Подтвердите, что вы не робот". A site titles a page so
+ *   where it serves a CAPTCHA in place of the page asked for, whatever menus
+ *   and instructions it draws around it; an article or a help page about
+ *   CAPTCHAs heads itself with its subject or a question. Its limits are
+ *   `PageSignals.headedAsACaptcha`'s.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
- * password field a block in these four ways: that is a sign-in page, which
+ * password field a block in these five ways: that is a sign-in page, which
  * may say access is restricted.
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,
@@ -519,7 +530,8 @@ const blockOf = (attempt: Loaded): Verdict => {
  * other, since that rule comes first.
  *
  * Signs on the page then tell which kind: a CAPTCHA, a check that says so or
- * sends itself elsewhere soon, or a plain refusal. A CAPTCHA named in the
+ * sends itself elsewhere soon, or a plain refusal. A page headed as a CAPTCHA
+ * is `captcha`. A CAPTCHA named in the
  * HTML of a page past thin that leads on into the site, as a refusal titled
  * so among the site's menus is, tells the kind of none, since it may be one
  * of the site's own forms', as a newsletter's sign-up: such a refusal is

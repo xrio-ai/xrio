@@ -50,7 +50,8 @@ describe("Content.inspect", () => {
         statesItIsForbidden: false,
         namesAnError: false,
         onlyAFrame: false,
-        asksToContinue: false
+        asksToContinue: false,
+        headedAsACaptcha: false
       })
     }))
 
@@ -1078,6 +1079,135 @@ describe("Content.inspect", () => {
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page that says, in another language than English, that it is checking its visitor's browser, wherever it says so", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A check that says so in a paragraph of its own under a title that says nothing, as it draws a spinner.
+          `<head><title>...</title></head><body><div><p>Проверяем браузер</p><div class="spinner"></div></div></body>`,
+          `<head><title>Доступ ограничен</title></head><body><h1>Нужна небольшая проверка браузера</h1></body>`,
+          `<body><p>Проверка вашего браузера перед переходом на сайт.</p></body>`,
+          `<body><p>Перевіряємо ваш браузер</p></body>`,
+          `<body><p>Перевірка браузера</p></body>`,
+          `<body><p>Ihr Browser wird überprüft.</p></body>`,
+          `<body><p>Überprüfung Ihres Browsers</p></body>`,
+          `<body><p>Wir überprüfen Ihren Browser, bevor Sie fortfahren.</p></body>`,
+          `<body><p>Vérification de votre navigateur</p></body>`,
+          `<body><p>Nous vérifions votre navigateur.</p></body>`,
+          `<body><p>Verificando tu navegador</p></body>`,
+          `<body><p>Comprobando el navegador antes de continuar.</p></body>`,
+          `<body><p>Verificación del navegador</p></body>`,
+          `<body><p>Verificando seu navegador</p></body>`,
+          `<body><p>A verificar o seu navegador</p></body>`,
+          `<body><p>Verificação do navegador</p></body>`,
+          `<body><p>Verifica del browser</p></body>`,
+          `<body><p>Stiamo verificando il tuo browser.</p></body>`,
+          `<body><p>Sprawdzanie przeglądarki</p></body>`,
+          `<body><p>Sprawdzamy twoją przeglądarkę.</p></body>`,
+          `<body><p>Tarayıcınız kontrol ediliyor</p></body>`,
+          // In Turkish capitals, the dotless ı is written I, which reads in lower case as "i".
+          `<body><p>TARAYICINIZ KONTROL EDİLİYOR</p></body>`,
+          `<body><p>正在检查您的浏览器</p></body>`,
+          `<body><p>正在檢查您的瀏覽器</p></body>`,
+          `<body><p>ブラウザを確認しています</p></body>`,
+          `<body><p>브라우저를 확인하는 중입니다</p></body>`,
+          // Inline markup in Chinese, which joins no space between its words.
+          `<body><p>正在检查<strong>您的浏览器</strong></p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+      // Words that ask the visitor to check or update their browser, or say it is not supported, name no check.
+      for (
+        const page of [
+          `<body><p>Проверьте настройки браузера.</p></body>`,
+          `<body><p>Ваш браузер устарел. Обновите браузер.</p></body>`,
+          `<body><p>Überprüfen Sie Ihren Browser.</p></body>`,
+          `<body><p>Vérifiez votre navigateur.</p></body>`,
+          `<body><p>Comprueba tu navegador.</p></body>`,
+          `<body><p>Verifica il tuo browser.</p></body>`,
+          `<body><p>请检查您的浏览器设置。</p></body>`,
+          `<body><p>ブラウザを確認してください。</p></body>`,
+          `<body><p>브라우저를 확인해 주세요.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page that says it detected unusual traffic or behavior, in English or another language", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<body><p>We've detected unusual behavior on either your network or your browser.</p></body>`,
+          `<body><p>We noticed unusual behaviour from your device.</p></body>`,
+          `<body><p>Мы обнаружили необычный трафик из вашей сети.</p></body>`,
+          `<body><p>Зафиксирована необычная активность.</p></body>`,
+          `<body><p>Ми виявили незвичний трафік з вашої мережі.</p></body>`,
+          `<body><p>Wir haben ungewöhnlichen Datenverkehr aus Ihrem Netzwerk festgestellt.</p></body>`,
+          `<body><p>Nous avons détecté un trafic inhabituel provenant de votre réseau.</p></body>`,
+          `<body><p>Hemos detectado tráfico inusual desde tu red.</p></body>`,
+          `<body><p>Detectamos tráfego incomum na sua rede.</p></body>`,
+          `<body><p>Abbiamo rilevato traffico insolito dalla tua rete.</p></body>`,
+          `<body><p>Wykryliśmy nietypowy ruch z Twojej sieci.</p></body>`,
+          `<body><p>Ağınızdan olağan dışı trafik tespit ettik.</p></body>`,
+          `<body><p>我们检测到您的网络存在异常流量。</p></body>`,
+          `<body><p>お使いのネットワークから通常と異なるトラフィックが検出されました。</p></body>`,
+          `<body><p>네트워크에서 비정상적인 트래픽이 감지되었습니다.</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesARefusal, page)
+        assert.isFalse(signals.namesACheck, page)
+      }
+      // Unusual behavior that no one says was detected, as an article on pets names it, and other unusual things.
+      for (
+        const page of [
+          `<body><p>Signs of unusual behavior in older cats.</p></body>`,
+          `<body><p>Необычный дизайн и много трафика.</p></body>`,
+          `<body><p>Ein ungewöhnlicher Tag im Verkehr.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesARefusal, page)
+      }
+    }))
+
+  it.effect("notices a page titled a CAPTCHA whose first heading says it checks its visitor, and no article or help page about CAPTCHAs", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          `<head><title>Example Shop Captcha</title></head><body><p>We saw a lot of traffic from your network.</p>` +
+          `<h1>Let's confirm you are human</h1><p>Select all the pictures with boats.</p></body>`,
+          `<head><title>ImageCaptcha</title></head><body><h2>Подтвердите, что вы не робот</h2></body>`,
+          `<head><title>Captcha - Example</title></head><body><h1>Проверка браузера</h1></body>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).headedAsACaptcha, page)
+      }
+      for (
+        const page of [
+          // Articles, which head themselves with their subject, whatever a later heading says.
+          `<head><title>What is a CAPTCHA? | Example</title></head><body><h1>What is a CAPTCHA?</h1>` +
+          `<h2>How sites check you are human</h2></body>`,
+          `<head><title>CAPTCHA - Example Encyclopedia</title></head><body><h1>CAPTCHA</h1>` +
+          `<h2>Human verification</h2></body>`,
+          // A help page whose heading asks a question.
+          `<head><title>Captcha Help | Example</title></head><body><h1>Why am I asked to show I'm not a robot?</h1></body>`,
+          // A title that names CAPTCHAs only as part of a longer word.
+          `<head><title>Captchas explained</title></head><body><h1>Prove you are human</h1></body>`,
+          // A check's heading kept hidden, before the page's own.
+          `<head><title>Shop Captcha</title></head><body><h1 hidden>Let's confirm you are human</h1>` +
+          `<h1>Welcome</h1></body>`,
+          // A check's heading under a title that names no CAPTCHA.
+          `<head><title>Example Shop</title></head><body><h1>Let's confirm you are human</h1></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).headedAsACaptcha, page)
       }
     }))
 

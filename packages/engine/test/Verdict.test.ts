@@ -69,7 +69,8 @@ const sitesOwnPage: Content.PageSignals = {
   statesItIsForbidden: false,
   namesAnError: false,
   onlyAFrame: false,
-  asksToContinue: false
+  asksToContinue: false,
+  headedAsACaptcha: false
 }
 
 const loaded = (
@@ -158,7 +159,8 @@ const AnySignals = Schema.Struct({
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
   onlyAFrame: Schema.Boolean,
-  asksToContinue: Schema.Boolean
+  asksToContinue: Schema.Boolean,
+  headedAsACaptcha: Schema.Boolean
 })
 
 // An address's fragment, if it has one.
@@ -1095,6 +1097,210 @@ describe("judge", () => {
       assert.isBelow(helpHeaded.words, 100)
       assert.isTrue(helpHeaded.namesACheck)
       assert.strictEqual(loaded(200, helpHeaded), "ok")
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a check that says in another language that it is checking its visitor's browser as a challenge, and a long help page about such checks as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // A check that says so in a paragraph of its own beside a spinner, under a title that says nothing; and one
+      // that says so in its heading. Each is thin and leads nowhere, whatever status the site serves it with.
+      const checks = [
+        "Проверяем браузер",
+        "Нужна небольшая проверка браузера",
+        "Перевіряємо ваш браузер",
+        "Ihr Browser wird überprüft",
+        "Vérification de votre navigateur",
+        "Verificando tu navegador",
+        "Verificando seu navegador",
+        "Stiamo verificando il tuo browser",
+        "Sprawdzanie przeglądarki",
+        "Tarayıcınız kontrol ediliyor",
+        "正在检查您的浏览器",
+        "ブラウザを確認しています",
+        "브라우저를 확인하는 중입니다"
+      ].flatMap((words) => [
+        fixturePage(`<div><p>${words}</p><div class="spinner"></div></div>`, "<title>...</title>"),
+        fixturePage(`<h1>${words}</h1><p><a href="/help">?</a></p>`)
+      ])
+      for (const check of checks) {
+        const signals = yield* signalsOf(check)
+        assert.isBelow(signals.words, 100, check)
+        assert.isBelow(signals.links, 10, check)
+        for (const status of [200, 403, 498]) {
+          assert.strictEqual(loaded(status, signals), "challenge", `${status} ${check}`)
+        }
+      }
+      // Help pages and articles about such checks, past thin, and leading nowhere, as a page read in `http` Mode
+      // whose menu a script builds does.
+      const helpPages = [
+        fixturePage(
+          "<article><h1>Проверка браузера: зачем сайты проверяют ваш браузер</h1>" +
+            story(
+              "Иногда сайт показывает страницу «Проверяем браузер» на несколько секунд. Так сайт убеждается, что " +
+                "запросы приходят от обычного браузера. Если проверка браузера не проходит, обновите страницу."
+            ) +
+            "<p><a href=\"/help\">Вся справка</a></p></article>",
+          "<title>Проверка браузера — Справка</title>"
+        ),
+        fixturePage(
+          "<article><h1>Warum Ihr Browser überprüft wird</h1>" +
+            story(
+              "Manche Websites zeigen kurz den Hinweis, dass Ihr Browser überprüft wird. Die Überprüfung Ihres " +
+                "Browsers dauert meist nur wenige Sekunden, danach öffnet sich die Seite wieder wie gewohnt."
+            ) +
+            "<p><a href=\"/hilfe\">Alle Hilfethemen</a></p></article>",
+          "<title>Hilfe: Browser-Überprüfung</title>"
+        ),
+        fixturePage(
+          "<article><h1>为什么网站会显示“正在检查您的浏览器”</h1>" +
+            story(
+              "有些网站在打开之前会显示正在检查您的浏览器的页面。这通常只需要几秒钟，之后页面会自动打开。" +
+                "如果页面一直没有打开，可以刷新页面或者稍后再试。"
+            ) +
+            "<p><a href=\"/help\">帮助中心</a></p></article>",
+          "<title>帮助中心</title>"
+        )
+      ]
+      for (const help of helpPages) {
+        const signals = yield* signalsOf(help)
+        assert.isAtLeast(signals.words, 100, help)
+        assert.isBelow(signals.links, 10, help)
+        assert.isTrue(signals.namesACheck, help)
+        assert.strictEqual(loaded(200, signals), "ok", help)
+      }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a notice that it detected unusual traffic or behavior as a block, and a long article about such notices as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // A refusal served with 403 under a long dialog about cookies, which takes it past thin, with a link or two.
+      const paused = yield* signalsOf(fixturePage(
+        "<h1>Your visit is on hold</h1>" +
+          "<p>We've detected unusual behavior on either your network or your browser.</p>" +
+          "<ul><li>Sign in if you haven't already</li><li>Try another network</li></ul>" +
+          "<div role=\"dialog\"><h2>Your privacy</h2>" +
+          story(
+            "We and our partners store and read cookies on your device to make the site work, to measure how it " +
+              "is used and to show you relevant offers. You can accept or refuse them in the settings below."
+          ) +
+          "<button>Accept all</button><button>Reject all</button><a href=\"/privacy\">Privacy policy</a></div>",
+        "<title>Your visit is on hold</title>"
+      ))
+      assert.isAtLeast(paused.words, 100)
+      assert.isBelow(paused.links, 10)
+      assert.strictEqual(loaded(403, paused), "blocked")
+      // Short notices that say so in another language, served with 200 or with 429: thin, and leading nowhere.
+      for (
+        const notice of [
+          "Мы обнаружили необычный трафик из вашей сети. Повторите попытку позже.",
+          "Ми виявили незвичний трафік з вашої мережі. Спробуйте пізніше.",
+          "Wir haben ungewöhnlichen Datenverkehr aus Ihrem Netzwerk festgestellt.",
+          "Nous avons détecté un trafic inhabituel provenant de votre réseau.",
+          "Hemos detectado tráfico inusual desde tu red.",
+          "Detectamos tráfego incomum na sua rede.",
+          "Abbiamo rilevato traffico insolito dalla tua rete.",
+          "Wykryliśmy nietypowy ruch z Twojej sieci.",
+          "Ağınızdan olağan dışı trafik tespit ettik.",
+          "我们检测到您的网络存在异常流量。",
+          "お使いのネットワークから通常と異なるトラフィックが検出されました。",
+          "네트워크에서 비정상적인 트래픽이 감지되었습니다."
+        ].map((words) => fixturePage(`<main><p>${words}</p><p><a href="/">Home</a></p></main>`))
+      ) {
+        const signals = yield* signalsOf(notice)
+        assert.isBelow(signals.words, 100, notice)
+        for (const status of [200, 429]) {
+          assert.strictEqual(loaded(status, signals), "blocked", `${status} ${notice}`)
+        }
+      }
+      // Articles about such notices, past thin, and leading nowhere.
+      for (
+        const article of [
+          fixturePage(
+            "<article><h1>Why a site says it detected unusual traffic</h1>" +
+              story(
+                "A notice that says a site detected unusual traffic or unusual behavior from your network often " +
+                  "follows many requests from one address. Waiting a few minutes usually lets you back in."
+              ) +
+              "<p><a href=\"/news\">All news</a></p></article>",
+            "<title>Why a site says it detected unusual traffic</title>"
+          ),
+          fixturePage(
+            "<article><h1>Что значит «необычный трафик из вашей сети»</h1>" +
+              story(
+                "Сообщение о том, что сайт обнаружил необычный трафик, обычно появляется после множества запросов " +
+                  "с одного адреса. Чаще всего достаточно подождать несколько минут и открыть страницу снова."
+              ) +
+              "<p><a href=\"/news\">Все новости</a></p></article>",
+            "<title>Что значит «необычный трафик»</title>"
+          )
+        ]
+      ) {
+        const signals = yield* signalsOf(article)
+        assert.isAtLeast(signals.words, 100, article)
+        assert.isBelow(signals.links, 10, article)
+        assert.isTrue(signals.namesARefusal, article)
+        assert.strictEqual(loaded(200, signals), "ok", article)
+      }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a page titled a CAPTCHA whose first heading says it checks its visitor as a CAPTCHA, at any length and with any links, and an article about CAPTCHAs as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // A CAPTCHA served with 200 in the site's frame: a notice, a heading that asks the visitor to show they are
+      // human, the pictures to pick from and their instructions past thin, and the site's menu.
+      const menu = `<nav>${
+        Array.from({ length: 12 }, (_, index) => `<a href="/section/${index}">Section ${index}</a>`).join("")
+      }</nav>`
+      const instructions = story(
+        "Pick every picture that shows a boat, then press the button to go on. If a picture is hard to see, ask for " +
+          "a new set. The pictures change each time, and the check takes only a moment."
+      )
+      for (
+        const heading of [
+          "Let's confirm you are human",
+          "Подтвердите, что вы не робот",
+          "Bitte bestätigen Sie, dass Sie kein Roboter sind",
+          "Проверка браузера"
+        ]
+      ) {
+        const captchaPage = fixturePage(
+          `${menu}<p>We saw a lot of traffic from your network.</p><h1>${heading}</h1>${instructions}` +
+            "<button>Verify</button>",
+          "<title>Example Shop Captcha</title>"
+        )
+        const signals = yield* signalsOf(captchaPage)
+        assert.isAtLeast(signals.words, 100, captchaPage)
+        assert.isAtLeast(signals.links, 10, captchaPage)
+        assert.isFalse(signals.captcha, captchaPage)
+        assert.strictEqual(loaded(200, signals), "captcha", captchaPage)
+      }
+      // Articles and help pages about CAPTCHAs, titled with the word, past thin and leading nowhere, which head
+      // themselves with their subject or a question, whatever a later heading says.
+      for (
+        const article of [
+          fixturePage(
+            "<article><h1>CAPTCHA</h1><h2>Proving you are human</h2>" +
+              story(
+                "A CAPTCHA is a test that tells people and programs apart. Sites show one when they are unsure of a " +
+                  "visitor, asking them to type distorted letters or to pick pictures that show a given object."
+              ) +
+              "<p><a href=\"/wiki\">Main page</a></p></article>",
+            "<title>CAPTCHA - Example Encyclopedia</title>"
+          ),
+          fixturePage(
+            "<article><h1>Why am I asked to show I'm not a robot?</h1>" +
+              story(
+                "Sites ask for this when many requests come from one address. Ticking the box or picking the " +
+                  "pictures it asks for is usually enough, and the page opens again as before."
+              ) +
+              "<p><a href=\"/help\">All help</a></p></article>",
+            "<title>Captcha Help | Example</title>"
+          )
+        ]
+      ) {
+        const signals = yield* signalsOf(article)
+        assert.isAtLeast(signals.words, 100, article)
+        assert.isBelow(signals.links, 10, article)
+        assert.isTrue(signals.namesACheck, article)
+        assert.strictEqual(loaded(200, signals), "ok", article)
+      }
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>

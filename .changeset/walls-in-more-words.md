@@ -1,0 +1,11 @@
+---
+"xrio-ai": patch
+---
+
+A Fetch now reads three more kinds of page served in place of the one asked for, which it returned as that page with the Verdict `ok`:
+
+- A check that says in another language than English that it is checking its visitor's browser, as "Проверяем браузер", "Проверка браузера", "Ihr Browser wird überprüft", "Vérification de votre navigateur", "Verificando tu navegador" or "正在检查您的浏览器", in the languages a check's claim that its visitor is not a robot is already read in: Russian, Ukrainian, German, French, Spanish, Portuguese, Italian, Polish, Turkish, Chinese, Japanese and Korean. These words are read anywhere in the page's title or text, as "checking your browser" is, and make a thin page that leads nowhere a `challenge`, whatever its status. A page that asks its visitor to check their own browser, as "Проверьте браузер" or "Überprüfen Sie Ihren Browser", names no check.
+- A notice that the site detected or noticed unusual behavior from its visitor, as "We've detected unusual behavior on either your network or your browser", and one that names unusual traffic or activity in those languages, as "необычный трафик", "ungewöhnlichen Datenverkehr", "trafic inhabituel" or "异常流量". These now read as a refusal, as "unusual traffic" already did: a page the server refused, with 401, 403, 405 or 429, or held back with 202, that leads nowhere is `blocked` at any length, as one whose cookie settings take it past a few lines is; and a thin page that leads nowhere is `blocked` with any status. Unusual behavior that no one says was detected or noticed, as an article about pets names it, is no refusal.
+- A page titled as a CAPTCHA, with a word that ends in "captcha" such as "Captcha" or "ShopCaptcha", whose first heading says, in no question, that it checks its visitor, as "Let's confirm you are human" or "Подтвердите, что вы не робот", is `captcha`, whatever its status, length and links, as when a site serves one among its own menus with status 200.
+
+The Retry Rules then treat each as any `challenge`, `blocked` or `captcha`. A long article or help page that only mentions these words stays the site's own page: served with 200 and past a few lines, what it says of browser checks or unusual traffic makes it no block, and an article about CAPTCHAs heads itself with its subject or a question.
