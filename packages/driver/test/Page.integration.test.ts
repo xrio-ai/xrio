@@ -1612,6 +1612,18 @@ const recording = (page: Page.Page, refuseStream = false) => {
   return { page: { ...page, send }, sent }
 }
 
+/** The test server's home page, as its body reads. */
+const homePage = "<!DOCTYPE html><html><head><title>Test</title></head><body><p id=\"marker\">Home</p></body></html>"
+
+/** A streamed document's tag and, when it loaded, its body as text, whichever way it was read. */
+const loadedTextOf = (document: Page.StreamedDocument) =>
+  document._tag === "Loaded"
+    ? [
+      "Loaded",
+      document.body._tag === "Served" ? Buffer.from(document.body.bytes).toString("utf8") : document.body.text
+    ]
+    : [document._tag]
+
 /** A streamed document as a tuple that reads in an assertion, its body as text. */
 const streamedOf = (document: Page.StreamedDocument) =>
   document._tag === "Loaded"
@@ -1672,34 +1684,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page.streamDocument", 
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reads the body of a small page whole from a new page, and from another site at the load's end, the page having moved to another renderer",
+    "reads the body of a small page whole from a new page, and from another site, the page having moved to another renderer",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
         // 127.0.0.1 and localhost are two sites, so the second navigation goes to another renderer.
         const otherSite = server.origin.replace("127.0.0.1", "localhost")
-        const { page, sent } = recording(yield* openPage())
-        // Whether each body was read at the load's end.
-        const readAtEnd: Array<boolean> = []
+        const page = yield* openPage()
+        // Which way the other site's body comes depends on timing: by the stream when the ask reaches the new
+        // renderer after it knows the request, otherwise whole at the load's end. The next case forces the second.
         for (const url of [`${server.origin}/`, `${otherSite}/`]) {
-          sent.length = 0
           const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
           yield* Page.navigate(page, url, { maxWait })
-          const document = yield* streamed
-          readAtEnd.push(sent.includes("Network.getResponseBody"))
-          assert.strictEqual(document._tag, "Loaded", url)
-          if (document._tag !== "Loaded") continue
-          const text = document.body._tag === "Served"
-            ? Buffer.from(document.body.bytes).toString("utf8")
-            : document.body.text
-          assert.strictEqual(
-            text,
-            "<!DOCTYPE html><html><head><title>Test</title></head><body><p id=\"marker\">Home</p></body></html>",
-            url
-          )
+          assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", homePage], url)
         }
-        // The renderer the page moved to for the other site did not know the request when it was sent.
-        assert.isTrue(readAtEnd[1])
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the body of a page that moved to another renderer whole at the load's end when its stream cannot be had",
+    () =>
+      Effect.gen(function*() {
+        const server = yield* makeTestServer
+        const otherSite = server.origin.replace("127.0.0.1", "localhost")
+        const { page, sent } = recording(yield* openPage(), true)
+        yield* Page.navigate(page, `${server.origin}/`, { maxWait })
+        const streamed = yield* Page.streamDocument(page, { maxBodyBytes })
+        yield* Page.navigate(page, `${otherSite}/`, { maxWait })
+        assert.deepStrictEqual(loadedTextOf(yield* streamed), ["Loaded", homePage])
+        assert.include(sent, "Network.streamResourceContent")
+        assert.include(sent, "Network.getResponseBody")
       }).pipe(Effect.scoped)
   )
 
