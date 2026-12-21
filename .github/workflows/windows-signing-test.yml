@@ -51,6 +51,14 @@ jobs:
         timeout-minutes: 15
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-sign-files.ps1
+      # Before the client is installed: while no account is signed in, the
+      # client answers any program that reaches its key provider, as making a
+      # certificate does, with a window asking for a sign-in, and the program
+      # waits on it (seen on the hosted runner, SimplySign Desktop 9.4.5.95).
+      - name: Make a certificate for this run alone
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
       - name: Install the signing client
         timeout-minutes: 5
         if: ${{ !cancelled() }}
@@ -60,16 +68,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: infra/release/windows/sign-in.ps1 -Locate
       # The trial with the real account runs these steps as they are here,
-      # with the release's certificate in place of one made here, and the
-      # sign-in in place of the locating above.
+      # with the release's certificate in place of the one made above, and
+      # the sign-in in place of the locating above.
       - name: Make stand-ins for the listed files
         timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: infra/release/windows/make-stand-ins.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt"
-      - name: Make a certificate for this run alone
-        timeout-minutes: 3
-        if: ${{ !cancelled() }}
-        run: infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
       - name: Sign and check the stand-ins
         timeout-minutes: 15
         if: ${{ !cancelled() }}
