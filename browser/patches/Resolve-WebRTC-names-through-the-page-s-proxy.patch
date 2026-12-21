@@ -129,7 +129,7 @@ index ebc6e1788b7a39f75e91842042778a6de4f87965..6a13abdaf61e31a8cdb7dc8712e4d424
    }
  
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 9cac604aeb4fce2f2d1b3f800d0e9832ee73da5d..443bdf52fb7d2c2acafece88e3c85d4e83da56b8 100644
+index 7b63c3a5be26482a13ce132104a41f714a8c1253..e9d2c50d2ed5be7525fb58fff4bb744d08427746 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
 @@ -3109,14 +3109,15 @@ void NetworkContext::CreateP2PSocketManager(
@@ -151,7 +151,7 @@ index 9cac604aeb4fce2f2d1b3f800d0e9832ee73da5d..443bdf52fb7d2c2acafece88e3c85d4e
  }
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index 6b2c3312febb605d682b8d8ad7dfd4ac2d9902e0..12c297a82884d502a66489d8a21bcabfb09c16fb 100644
+index 9f550b01b60e649fd4b28d2ff245fc46ad660b4b..75b59b2e500f11dafede04bcf4fee4aecceedfe8 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
 @@ -553,7 +553,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
@@ -165,10 +165,10 @@ index 6b2c3312febb605d682b8d8ad7dfd4ac2d9902e0..12c297a82884d502a66489d8a21bcabf
  #endif  // BUILDFLAG(IS_P2P_ENABLED)
    void CreateMdnsResponder(
 diff --git a/services/network/network_context_unittest.cc b/services/network/network_context_unittest.cc
-index 95b6888a2510e36462d5594148834c4478b5cfee..56fa6f7584f8c481e5912b644373701a162855be 100644
+index 49c9a680ab04e4e0935b63495efabaff5d7b5eff..a869d9037c74a5c36b9f65f0fa73e160dcdd426d 100644
 --- a/services/network/network_context_unittest.cc
 +++ b/services/network/network_context_unittest.cc
-@@ -3283,7 +3283,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
+@@ -3376,7 +3376,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
        trusted_socket_manager.BindNewPipeAndPassReceiver(),
@@ -178,7 +178,7 @@ index 95b6888a2510e36462d5594148834c4478b5cfee..56fa6f7584f8c481e5912b644373701a
  
    base::RunLoop run_loop;
    socket_manager->GetHostAddress(
-@@ -3354,7 +3355,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
+@@ -3447,7 +3448,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
    network_context_remote_->CreateP2PSocketManager(
        network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
        trusted_socket_manager.BindNewPipeAndPassReceiver(),

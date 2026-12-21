@@ -2,7 +2,7 @@
   "device": {
     "schemaVersion": 1,
     "id": "desktop-rtx4060-1080p-win11",
-    "browserVersion": "159.0.8154.59",
+    "browserVersion": "159.0.8154.112",
     "operatingSystem": {
       "name": "windows",
       "platformVersion": "19.0.0",
@@ -229,7 +229,7 @@
       "covers": [
         "media"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/media/gpu/windows/supported_profile_helpers.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/media/gpu/windows/supported_profile_helpers.cc"
     },
     {
       "kind": "judged",
@@ -243,14 +243,14 @@
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/content/browser/cpu_performance/cpu_performance.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/content/browser/cpu_performance/cpu_performance.cc"
     },
     {
       "kind": "documented",
       "covers": [
         "hardware"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/third_party/blink/common/device_memory/approximated_device_memory.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/third_party/blink/common/device_memory/approximated_device_memory.cc"
     },
     {
       "kind": "documented",
@@ -264,7 +264,7 @@
       "covers": [
         "display.identity"
       ],
-      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/display/win/screen_win.cc"
+      "reference": "https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/display/win/screen_win.cc"
     },
     {
       "kind": "judged",

@@ -89,10 +89,10 @@ index 30123b7b31916f0b12df4520ece588623ce33f59..a8023369266310a955e76cb030a40952
 +      xrio::CreateRefusingURLLoaderFactory());
  }
 diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
-index 7f37f244341554ec2f2280f19bb4e401710c2c21..43a5b615c8c7ba5433509816c4676d5af23c8cb3 100644
+index 2b29d9e544efc1c38c2fc405bd5bd6db017606d2..00477ab217f111ed6a3620ed7202dfa4db148ac3 100644
 --- a/chrome/browser/safe_browsing/BUILD.gn
 +++ b/chrome/browser/safe_browsing/BUILD.gn
-@@ -105,6 +105,7 @@ static_library("safe_browsing") {
+@@ -106,6 +106,7 @@ static_library("safe_browsing") {
      "//services/metrics/public/cpp:ukm_builders",
      "//services/preferences/public/cpp",
      "//ui/base",

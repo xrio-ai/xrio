@@ -34,10 +34,10 @@ index 3d7aad9140020e88f5c81a11416ce0aa1ce4d3a1..037cd9403c2faee8dbe1e27efe16427f
      "//xrio/common:session_graphics",
      "//xrio/common:session_hardware",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 5a759f51ffdb369249555f33e0da812e6a2837c5..9b7b54b5bef4257b7282d73df0c0cdf0b2d95267 100644
+index b10f0d53e3dfb0bff6f7c886543a4ec785e85806..2824924ea698779a14bf230871e1dd4f37fae532 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3883,6 +3883,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3889,6 +3889,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);

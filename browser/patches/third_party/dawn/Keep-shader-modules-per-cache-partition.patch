@@ -53,10 +53,10 @@ index 7ef40136542eca19e439d55854f87ab9581b2248..b5274accaf0febb722e6979ccb36f323
      },
      "texture": {
 diff --git a/src/dawn/native/Device.cpp b/src/dawn/native/Device.cpp
-index 24e07f9801879cb9101c402c6a65ce768f77406f..b3038349d7c6d396a13bce3695bc2f6660b22d23 100644
+index 6de4ed277b0d5fb40e79a23a81e0d0a01a9f3d21..f7b1b4ad24705572ce22aa1a852d875ec367a77b 100644
 --- a/src/dawn/native/Device.cpp
 +++ b/src/dawn/native/Device.cpp
-@@ -2318,16 +2318,18 @@ ResultOrUnknownError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
+@@ -2319,16 +2319,18 @@ ResultOrUnknownError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
                              descriptor);
  
      // A WGSL (xor SPIR-V, if enabled) subdescriptor is required, and a Dawn-specific SPIR-V

@@ -121,7 +121,7 @@ index 203ededeac9e57fa17a3a068a5c0120cc1b11671..92b23c3040592e89f9a9a146a99b7e09
  #endif
  
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index edc69c23920e381b1accb587844bd02063eaf305..a24c34a40e09846112705a0fb7813a490be40e3b 100644
+index 0200e8105b5e5ac74dbb2920114f7c608ff15c7b..857aa7cd62f282f3037964b0ac88a92a985042c5 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -237,6 +237,7 @@
@@ -132,7 +132,7 @@ index edc69c23920e381b1accb587844bd02063eaf305..a24c34a40e09846112705a0fb7813a49
  #include "xrio/browser/session_window.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -10175,6 +10176,8 @@ const blink::RendererPreferences& WebContentsImpl::GetRendererPrefs(
+@@ -10241,6 +10242,8 @@ const blink::RendererPreferences& WebContentsImpl::GetRendererPrefs(
      return guest->GetRendererPrefs();
    }
    RenderViewHostImpl::GetPlatformSpecificPrefs(&renderer_preferences_);

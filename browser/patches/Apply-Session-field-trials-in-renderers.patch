@@ -32,10 +32,10 @@ index 41f147f95cd7371ae92a04773c1c3aeeeeb27832..de9388db5bd5236ac8a0d805761aab7f
      "//xrio/common:session_hardware_validation",
      "//xrio/common:session_locale",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index d1cba541f1b00d107aa0d8652e750f33ec3608c2..c675e1066d25d333c008270018f932bbd97fb710 100644
+index d4d0d12d9f1d1089b26f66b714f3cd8fd4045b60..425a758aaf6512f05298a9da5fa59b645dd6772e 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3879,6 +3879,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3885,6 +3885,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                *command_line);
    xrio::SessionSettings::AppendHardwareSwitches(*GetBrowserContext(),
                                                 *command_line);

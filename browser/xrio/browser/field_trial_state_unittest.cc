@@ -10,6 +10,7 @@
 #include "base/metrics/field_trial.h"
 #include "base/strings/string_split.h"
 #include "base/test/scoped_feature_list.h"
+#include "content/public/common/content_features.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -60,11 +61,15 @@ TEST_F(FieldTrialStateTest, PresentsChromeStableState) {
       network::features::kDeprecateUnloadByBucket));
   // Without a Persona, the rollout's defaults deny every other host.
   EXPECT_EQ(network::features::kDeprecateUnloadPercent.GetWithoutCache(), 100);
+  EXPECT_FALSE(
+      base::FeatureList::IsEnabled(features::kFileChooserMinWindowSize));
 }
 
 TEST_F(FieldTrialStateTest, LaunchSwitchesKeepPrecedence) {
-  Present("FencedFrames", "DeprecateUnload");
+  Present("FencedFrames,FileChooserMinWindowSize", "DeprecateUnload");
   EXPECT_TRUE(base::FeatureList::IsEnabled(blink::features::kFencedFrames));
+  EXPECT_TRUE(
+      base::FeatureList::IsEnabled(features::kFileChooserMinWindowSize));
   EXPECT_FALSE(
       base::FeatureList::IsEnabled(network::features::kDeprecateUnload));
   EXPECT_TRUE(

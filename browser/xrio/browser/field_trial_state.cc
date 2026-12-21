@@ -6,6 +6,7 @@
 #include "base/feature_list.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
+#include "content/public/common/content_features.h"
 #include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/features.h"
 
@@ -84,6 +85,11 @@ void RegisterFieldTrialState(base::FeatureList& feature_list) {
            {{network::features::kDeprecateUnloadAllowlist.name, kUnloadHosts}});
   Register(feature_list, network::features::kDeprecateUnloadByBucket,
            base::FeatureList::OVERRIDE_ENABLE_FEATURE);
+  // A file picker opens in a window of any size: in one smaller than 400x300,
+  // `<input type=file>` and `showOpenFilePicker` and its siblings show it as
+  // in any other, with no console warning that the browser suppressed it.
+  Register(feature_list, features::kFileChooserMinWindowSize,
+           base::FeatureList::OVERRIDE_DISABLE_FEATURE);
 }
 
 }  // namespace xrio

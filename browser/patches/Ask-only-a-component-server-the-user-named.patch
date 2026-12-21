@@ -38,7 +38,7 @@ Verified-By: tests/parity/ComponentUpdate.test.ts, "with no server of the user's
  4 files changed, 29 insertions(+)
 
 diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
-index c0ab68c0b3bd7430b5a6c985de0c5c7cbc8b01af..d21648b0ca2a3cb50e2fc491edb34a101084e5ce 100644
+index bfbdeef85264836716f2a51fe905a58a06e8222a..6aaaffe1173a7bae5753056eff74de6653e04437 100644
 --- a/chrome/browser/component_updater/BUILD.gn
 +++ b/chrome/browser/component_updater/BUILD.gn
 @@ -192,6 +192,7 @@ source_set("impl") {
@@ -132,7 +132,7 @@ index 8e579559a928d54fcc6e04bf09886195eafbb14e..d06dc7b4aee4d38ed720d874f5c35d3f
    // In Chrome for Testing, the components we will use are explicitly specified
    // in configuration and are already on disk. Reporting max free space here
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index 63f78ec7844f12763e7ddd5c3b48a7fbcb2bdabb..40165b6cea327117fb599a3fefa19908bc634da1 100644
+index 35e7257585091bd1ea9d17ee973e1b594af72d2c..e45ba8401f9702851402b9a2b2d6a2ec1fa7493e 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
 @@ -126,6 +126,7 @@ source_set("optimization_guide_on_device_model_installer") {

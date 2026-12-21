@@ -46,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  13 files changed, 49 insertions(+), 14 deletions(-)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index c8a4aca3d64e5b25a085f00ea0346bffb4bf4d0a..213c55f5e4a530f237a9892c16bc22a65b9bb459 100644
+index 3e00cbe3a8f8677873ac593ed03accb6eaa5e39d..fbf112fcf44b31fa0fcab2efb8e29eedc2ba449b 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1453,6 +1453,7 @@ source_set("core") {
@@ -82,10 +82,10 @@ index 41b28743dfe526afd45efe1dda643e3750b28a11..288d0d9158277443befdad308e4fa21d
  
  #if BUILDFLAG(ENABLE_DOWNGRADE_PROCESSING)
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index fd6a84ae349f3587fe05cb3a3ed4fe8f7af3e3ab..7e273a871adbc4fbeafa6f5bce6d32db15721ce0 100644
+index d1d2f9cbc115e763883e015cbaeb29439bc125d6..0fd208a4aaa0f6c478025bb376bc95122e873b39 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -478,6 +478,7 @@
+@@ -479,6 +479,7 @@
  #include "xrio/browser/input_preferences.h"
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
@@ -93,7 +93,7 @@ index fd6a84ae349f3587fe05cb3a3ed4fe8f7af3e3ab..7e273a871adbc4fbeafa6f5bce6d32db
  #include "xrio/browser/session_settings.h"
  
  #if BUILDFLAG(IS_WIN)
-@@ -3957,6 +3958,10 @@ ChromeContentBrowserClient::GetGeneratedCodeCacheSettings(
+@@ -3959,6 +3960,10 @@ ChromeContentBrowserClient::GetGeneratedCodeCacheSettings(
        cache_path = disk_cache_dir.Append(cache_path.BaseName());
      }
    }
@@ -261,7 +261,7 @@ index ef1e76c8b91238f7025ab925e7f34146e149bfa3..3689e9f4233686d734d7effb8f32e0df
      CHECK(storage_partition_config.in_memory());
    }
 diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
-index 5866d697034d2a2ac2c4d50ca3fd06ea9a6ac92a..dc8b69c667c94131cd100cc48ab2db313c26b593 100644
+index 3255bca5c0626bc795315c780f2a5ef089ebcb63..89018e12d0ad4bdd106f5ee3c63c1b79b65fb31f 100644
 --- a/content/browser/storage_partition_impl.cc
 +++ b/content/browser/storage_partition_impl.cc
 @@ -169,6 +169,7 @@
@@ -272,7 +272,7 @@ index 5866d697034d2a2ac2c4d50ca3fd06ea9a6ac92a..dc8b69c667c94131cd100cc48ab2db31
  
  #if BUILDFLAG(IS_ANDROID)
  #include "content/public/browser/android/java_interfaces.h"
-@@ -1379,8 +1380,9 @@ std::unique_ptr<StoragePartitionImpl> StoragePartitionImpl::Create(
+@@ -1389,8 +1390,9 @@ std::unique_ptr<StoragePartitionImpl> StoragePartitionImpl::Create(
              !BrowserThread::IsThreadInitialized(BrowserThread::UI),
          base::NotFatalUntil::M159);
  
@@ -283,7 +283,7 @@ index 5866d697034d2a2ac2c4d50ca3fd06ea9a6ac92a..dc8b69c667c94131cd100cc48ab2db31
  
    return base::WrapUnique(new StoragePartitionImpl(
        context, config, partition_path, relative_partition_path,
-@@ -3426,7 +3428,7 @@ std::optional<base::FilePath> StoragePartitionImpl::GetStoragePartitionPath()
+@@ -3436,7 +3438,7 @@ std::optional<base::FilePath> StoragePartitionImpl::GetStoragePartitionPath()
    if (is_in_memory()) {
      return std::nullopt;
    }
@@ -292,7 +292,7 @@ index 5866d697034d2a2ac2c4d50ca3fd06ea9a6ac92a..dc8b69c667c94131cd100cc48ab2db31
  }
  
  // static
-@@ -3540,7 +3542,7 @@ void StoragePartitionImpl::GetQuotaSettings(
+@@ -3550,7 +3552,7 @@ void StoragePartitionImpl::GetQuotaSettings(
    }
  
    storage::GetNominalDynamicSettings(

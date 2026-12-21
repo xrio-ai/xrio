@@ -34,10 +34,10 @@ index ae345c9aa2668425f19af7ef39ffb6e9e4f72caf..b0322fa560abf5456c236c8f46242a84
      "//xrio/common:session_audio",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index a24c34a40e09846112705a0fb7813a490be40e3b..c6bffec203a18253329da4056e835fe95d0626aa 100644
+index 857aa7cd62f282f3037964b0ac88a92a985042c5..7584bb591e3abf483079b1d556a71e809623d10b 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -9070,7 +9070,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
+@@ -9136,7 +9136,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
      forced_colors = ui::ColorProviderKey::ForcedColors::kSystem;
    }
  
@@ -46,7 +46,7 @@ index a24c34a40e09846112705a0fb7813a490be40e3b..c6bffec203a18253329da4056e835fe9
        color_mode_source->GetRendererColorMap(
            ui::ColorProviderKey::ColorMode::kLight,
            ui::ColorProviderKey::ForcedColors::kNone),
-@@ -9079,6 +9079,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
+@@ -9145,6 +9145,11 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
            ui::ColorProviderKey::ForcedColors::kNone),
        forced_colors_source->GetRendererColorMap(
            forced_colors_source->GetColorMode(), forced_colors)};

@@ -67,18 +67,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 34 insertions(+)
 
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index 24da747c09c3ed47a68bc2921a0b82e95d5a559b..882eede03b70e5178a3f85e200445a5464b63128 100644
+index e1687580bc8591b69eaa0448b3bf6649d6c01d27..b7a43063f15fa9351023c1ff8fc84578e8edf704 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -237,6 +237,7 @@ if (!is_android && !is_mac) {
+@@ -238,6 +238,7 @@ if (!is_android && !is_mac) {
          "//sandbox/policy",
          "//sandbox/policy/mojom",
          "//third_party/crashpad/crashpad/util",
 +        "//xrio/common:windows_error_reporting",
        ]
  
-       data_deps += [
-@@ -468,6 +469,7 @@ if (is_win) {
+       if (has_compatible_versions) {
+@@ -473,6 +474,7 @@ if (is_win) {
        "//third_party/cld_3/src/src:cld_3",
        "//third_party/wtl",
        "//ui/views",

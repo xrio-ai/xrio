@@ -14,10 +14,10 @@ Co-Authored-By: Codex <noreply@openai.com>
  2 files changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index d53d42a72f939c331aaf2bc78af227a1090e102c..fd6a84ae349f3587fe05cb3a3ed4fe8f7af3e3ab 100644
+index a788a2642c9c74fbfebe81983edbe3c2ffde2557..d1d2f9cbc115e763883e015cbaeb29439bc125d6 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4189,7 +4189,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+@@ -4191,7 +4191,11 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
                : blink::mojom::PreferredColorScheme::kLight;
      }
    }
@@ -30,7 +30,7 @@ index d53d42a72f939c331aaf2bc78af227a1090e102c..fd6a84ae349f3587fe05cb3a3ed4fe8f
  }
  
  std::optional<SkColor> GetRootScrollbarThemeColor(WebContents* web_contents) {
-@@ -5084,6 +5088,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -5086,6 +5090,8 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
    if (headless::IsHeadlessMode()) {
      xrio::ApplyHeadlessDesktopInput(*web_prefs);
    }

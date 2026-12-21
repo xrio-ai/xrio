@@ -35,7 +35,7 @@ index 8ddb05eaad73c9c7f64aa05aed27e4ecbd2b17a5..07581bc7a3543c9d9d8eb4614eb7b354
    ]
  
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index d93e046c200b68f7230d2fed31a89d6bc24c2c91..cd47a5b9fe48dbf383c0fb6e9f4d6a9e3e41fc99 100644
+index 907a1289c98bff4b0d48e5bd5478bafcf6d638d1..b1aaed2fe1db519ef55fe2277a8e20842077d0cf 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -446,6 +446,7 @@ component("core") {

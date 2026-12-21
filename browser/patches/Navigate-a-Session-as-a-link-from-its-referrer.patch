@@ -74,7 +74,7 @@ index 5a2a450ea5a3f01d7bd21ef420ec0282dd7254a4..ff9be76e14f466d2923e1ed7ca03d2a4
      // When this agent has an initiator origin defined, ensure that its
      // navigations are considered renderer-initiated by that origin, such that
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 62f3b11ed8af793e45f3c67bbd3e52b4a26d7ec5..dc2fd751826464891bc0251ba3ef3aae904b410d 100644
+index 5c95598ad779dc76b3adfc97b75c67e31b1836b8..55ea9d3bd81db0bd374fc8a5b58e40712a99de1d 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
 @@ -2169,11 +2169,15 @@ NavigationRequest::NavigationRequest(
