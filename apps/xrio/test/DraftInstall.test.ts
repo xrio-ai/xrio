@@ -244,8 +244,8 @@ describe.skipIf(process.platform === "win32")("install-draft and xrio browser in
         ),
         JSON.parse(yield* fileSystem.readFileString(join(installs, defaultFile)))
       )
-      // The Session's step changes no file of the working folder and leaves no Engine running: the stand-in build
-      // reads no page, so the step is refused once the command, and its Engine, have ended.
+      // The Session's step leaves the working folder's own config and database as they were, and no Engine running:
+      // the stand-in build reads no page, so the step is refused once the command, and its Engine, have ended.
       const own = { "xrio.yaml": "# the user's own settings\n", "location.mmdb": "the user's own database\n" }
       for (const [name, text] of Object.entries(own)) yield* fileSystem.writeFileString(join(files.folder, name), text)
       const refusal = yield* Effect.flip(DraftInstall.sessionFrom(files.folder))

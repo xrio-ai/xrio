@@ -258,10 +258,10 @@ const xrioMain = fileURLToPath(new URL("../src/main.ts", import.meta.url))
  * is answered on 127.0.0.1 too, so that nothing it asks leaves the machine,
  * and its location database is one with no records, which places no address;
  * these and an empty config file are written in a temporary folder of their
- * own, so that no file of `folder` is changed. The Engine runs in the
- * command's own process (`--in-process`), so that none is left running once
- * it ends. Refused unless the page is read, with its status 200 and Verdict
- * `ok`.
+ * own, not in `folder`, whose files of those names are left as they are. The
+ * Engine runs in the command's own process (`--in-process`), so that none is
+ * left running once it ends. Refused unless the page is read, with its status
+ * 200 and Verdict `ok`.
  */
 export const sessionFrom = Effect.fn("DraftInstall.sessionFrom")(function*(folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
