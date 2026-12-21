@@ -5,6 +5,7 @@ import { Browser } from "@xrio-ai/driver"
 import {
   BrowserHealth,
   Cache,
+  CompleteReadScore,
   Engine,
   Guard,
   LocationDatabase,
@@ -152,6 +153,14 @@ describe("startProblem", () => {
       "On macOS, the Engine needs Node 26.12.1 or later, and this is Node v24.22.1: it learns which user each "
         + "connection to a Session's port comes from through Node's node:ffi, which this Node does not have, so that "
         + "another user of the machine cannot use a Session's proxy"
+    )
+  })
+
+  it("says that the package is incomplete when the score of complete reads cannot be read", () => {
+    assert.strictEqual(
+      startProblem(new CompleteReadScore.UnreadableScore({ reason: "complete-read.json: not found" }), input),
+      "The score that completeReadsInAuto decides by cannot be read, so the package is incomplete: "
+        + "complete-read.json: not found"
     )
   })
 
