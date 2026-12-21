@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import {
+  bytesAsRead,
+  caseless,
+  lengthOf,
+  readMarkup,
+  space,
+  textAsRead,
+  trim,
+  wordCountOf
+} from "@xrio-ai/content/CompleteReadPage"
 import type { Protocol } from "@xrio-ai/driver"
 import { Schema } from "effect"
 import { readFileSync } from "node:fs"
@@ -12,16 +22,6 @@ import {
   safeGateOpen,
   widestGateOpen
 } from "../src/CompleteReadInputs.ts"
-import {
-  bytesAsRead,
-  caseless,
-  lengthOf,
-  readMarkup,
-  space,
-  textAsRead,
-  trim,
-  wordCountOf
-} from "../src/CompleteReadPage.ts"
 import { CompleteReadScore } from "../src/CompleteReadScore.ts"
 import { completeReadScoreFile } from "../src/Files.ts"
 

@@ -51,7 +51,6 @@
     "@xrio-ai/content": "workspace:*",
     "@xrio-ai/driver": "workspace:*",
     "effect": "catalog:",
-    "entities": "catalog:",
     "mmdb-lib": "catalog:",
     "tldts": "catalog:",
     "xrio-contract": "workspace:*"

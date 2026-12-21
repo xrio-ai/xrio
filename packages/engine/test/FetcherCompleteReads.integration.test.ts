@@ -71,12 +71,21 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `history.replaceState`, and adds a link to `details`, which leads from
  * there; `/listed`, `/short` with a list of 3,000 bridges, whose layout
  * snapshot is longer than 64 KiB; `/fetching-later`, `/short` whose script
- * fetches the data `/fetching` does `fetchesAfterMs` after it runs; and the
- * IP echo endpoint. `pictureEnded` says whether the held picture's response
- * has ended.
+ * fetches the data `/fetching` does `fetchesAfterMs` after it runs;
+ * `/catalog`, the article with a picture the site holds for `heldMs`, served
+ * with a catalog of about 4 MB that its script takes out of the page as it
+ * loads, so that only its served document is that long; and the IP echo
+ * endpoint. `pictureEnded` says whether the held picture's response has
+ * ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  const catalog = Array.from(
+    { length: 40_000 },
+    (_, index) =>
+      `<li><a href="/items/${index}">Item ${index}, a ${["river", "bridge", "harbor", "valley"][index % 4]} print`
+      + ` that ships in ${index % 9} days</a></li>`
+  ).join("")
   const server = createServer((incoming, response) => {
     const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
     const answer = (body: string) => response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(body)
@@ -151,6 +160,14 @@ const completeSite = Effect.gen(function*() {
           `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div><ul>${bridges}</ul>`
             + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`
             + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/catalog") {
+      answer(
+        page(
+          `${article}<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
+            + `<img src="/held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
       )
@@ -491,6 +508,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.isTrue(yield* fileSystem.exists(`${marker}.fetched`))
         }),
       60_000 * timeScale
+    )
+
+    it.effect(
+      "reads the score's inputs of a large page's text off the Engine's thread, which a timer shows free meanwhile",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt() })
+          // The browser started, and its Session made, before the timer runs.
+          yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          // A timer due every 10 ms on the thread the Engine runs on, and the most it ran late while the page was read.
+          let lateMs = 0
+          let last = performance.now()
+          const ticks = setInterval(() => {
+            const now = performance.now()
+            lateMs = Math.max(lateMs, now - last - 10)
+            last = now
+          }, 10)
+          const { read, result } = yield* fetchLogged(origin, "/catalog").pipe(
+            Effect.provide(engine),
+            Effect.ensuring(Effect.sync(() => clearInterval(ticks)))
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isBelow(lateMs, 250 * timeScale)
+        }),
+      90_000 * timeScale
     )
 
     it.effect(

@@ -6033,26 +6033,39 @@ export const make = Effect.fn("Fetcher.make")(function*(
         }
         return { at, read: { value, kept: held.kept, released: held.released } }
       })
+    // The inputs a Content step reads from a read's text, in the turn, as numbers alone, so that a large page's
+    // holds no thread but a worker's: none, as `abandoned`, when it is no longer wanted as its turn comes, and
+    // Content's error's tag when it could not read them.
+    const textInputs = <A, E extends { readonly _tag: string }>(step: Effect.Effect<A, E>) =>
+      inTurn(step).pipe(
+        Effect.map((answer) => Option.isNone(answer) ? "abandoned" as const : answer.value),
+        Effect.catch((error) => Effect.succeed(error._tag))
+      )
     const decision = yield* Effect.gen(function*() {
       if (typeof read.value === "string") return read.value
       const { inspected, verdict, measured } = read.value
       if (verdict !== "ok") return verdict
       const { completeness, tooLong } = measured
-      const { inputs: documentInputs, context } = CompleteReadInputs.documentInputs({
+      const documentMarkdown = measured.rendered.markdown ?? ""
+      // The page's requests as they stand as the read has ended, before its text is read.
+      const documentRequests = CompleteReadInputs.documentRequestInputs({
         body,
         headers: response.headers,
         // A read the check finds complete whose Formats one result cannot hold is not complete: it cannot be returned.
         completeness: completeness._tag === "Complete" && tooLong ? undefined : completeness,
-        markdown: measured.rendered.markdown ?? "",
         lengths: measured.length,
         records: requests(),
         bodyAfterFetchMs
       })
+      const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
+      if (typeof documentText === "string") return documentText
+      const documentInputs = { ...documentText.inputs, ...documentRequests }
       if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
         return yield* complete("bodyEnd", { inspected, measured }, read, "document")
       }
       const inputs = { ...documentInputs }
-      let previousRuns = context.runs
+      // The Markdown of the read the next DOM read sets itself against, none while that is the document's.
+      let previousMarkdown: string | undefined
       for (const moment of CompleteReadSchedule.scoredMoments) {
         const dom = yield* scheduled(moment)
         if (dom === undefined) break
@@ -6071,24 +6084,33 @@ export const make = Effect.fn("Fetcher.make")(function*(
           continue
         }
         const records = requests()
-        const mark = CompleteReadInputs.markInputs(moment === 1_000 ? "1000" : "2000", {
-          t: dom.endedMs,
-          started: dom.startedMs,
+        const mark = moment === 1_000 ? "1000" : "2000"
+        const markdown = domRead.value.measured.rendered.markdown ?? ""
+        const markText = yield* textInputs(content.readMarkInputs(mark, {
           html: dom.html,
-          markdown: domRead.value.measured.rendered.markdown ?? "",
-          lengths: domRead.value.measured.length,
-          previousRuns,
-          document: context,
-          records
-        })
-        previousRuns = mark.runs
-        Object.assign(inputs, mark.inputs)
+          markdown,
+          ...(previousMarkdown === undefined ? {} : { previous: previousMarkdown }),
+          document: { markdown: documentMarkdown, length: documentText.length }
+        }))
+        // Inputs it could not read would leave the next DOM read's set against another: no read is returned.
+        if (typeof markText === "string") return markText
+        previousMarkdown = markdown
+        Object.assign(
+          inputs,
+          markText.inputs,
+          CompleteReadInputs.markRequestInputs(mark, {
+            t: dom.endedMs,
+            started: dom.startedMs,
+            lengths: domRead.value.measured.length,
+            records
+          })
+        )
         if (
           !CompleteReadInputs.widestGateOpen(records, dom.endedMs) || domRead.value.verdict !== "ok" ||
-          !returnsAt(score, moment === 1_000 ? "1000" : "2000", inputs)
+          !returnsAt(score, mark, inputs)
         ) continue
         // The longer of the two reads, as the score was measured on.
-        const domLonger = mark.runs.size >= context.runs.size
+        const domLonger = markText.runs >= documentText.runs
         const returned = domLonger ? domRead : read
         if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
         // No request the gate counts that started before the DOM's read ended, on the requests' clock, may still be

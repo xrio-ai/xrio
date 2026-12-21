@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * How the score that decides whether `auto` may return a complete read early
- * (`CompleteReadInputs`) reads a page's HTML and text: a linear tokenizer that
- * counts what the score's inputs need of the markup, and the text rules those
- * inputs are defined by.
+ * How the Engine's score that decides whether `auto` may return a complete
+ * read early reads a page's HTML and text, for the inputs Content computes of
+ * it (`CompleteReadText`): a linear tokenizer that counts what the score's
+ * inputs need of the markup, and the text rules those inputs are defined by.
  *
  * The score's trees split on the last unit of a count, so each rule here is
  * held to the definition the score was fitted on, not to the HTML standard's

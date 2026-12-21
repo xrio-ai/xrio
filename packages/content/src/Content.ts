@@ -8,6 +8,15 @@ import {
   type MeasuredRead,
   measuredReadOf
 } from "./Completeness.ts"
+import {
+  type DocumentBody,
+  type DocumentInputsRead,
+  documentInputsRead,
+  type Mark,
+  type MarkInputsAsked,
+  type MarkInputsRead,
+  markInputsRead
+} from "./CompleteReadText.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -25,6 +34,7 @@ import * as Workers from "./Workers.ts"
 export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
+export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -140,6 +150,23 @@ export class Content extends Context.Service<Content, {
    */
   readonly measureRead: (source: Source, formats: CheckedFormats) => Effect.Effect<MeasuredRead, ReadFailure>
   /**
+   * The inputs of the Engine's score that decides whether `auto` may return
+   * a read early that are read from the text of a page's main document: its
+   * body, as the Engine read it, and its read's Markdown as `measureRead`
+   * gives it (`CompleteReadText.documentTextInputs`), as numbers alone, with
+   * its markup's length and its read's count of runs. Read where a page's
+   * read is, in a worker for a page that would hold the calling thread.
+   */
+  readonly readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.Effect<DocumentInputsRead, ReadFailure>
+  /**
+   * The inputs of that score at the read of a page's DOM about `mark` ms
+   * after its body's end that are read from its text, set against the read
+   * before it and its document's (`CompleteReadText.markTextInputs`), as
+   * numbers alone, with its read's count of runs. Read where a page's read
+   * is, as `readDocumentInputs` is.
+   */
+  readonly readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.Effect<MarkInputsRead, ReadFailure>
+  /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its
    * text is laid out, with the title and the language it names. Text in
@@ -242,6 +269,8 @@ const inTheCallingProcess = {
     Effect.andThen(refuseUnparsable(source), completenessOf(source, formats)),
   measureRead: (source: Source, formats: CheckedFormats) =>
     Effect.andThen(refuseUnparsable(source), measuredReadOf(source, formats)),
+  readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.sync(() => documentInputsRead(body, markdown)),
+  readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.sync(() => markInputsRead(mark, asked)),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
       Effect.map((inspected): Inspected => {
@@ -334,7 +363,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
   Layer.effect(Content)(Effect.gen(function*() {
     const workers = yield* Workers.make(options)
     const pdfs = yield* pdfReaders
-    const small = (source: Source) => source.html.length < (options.smallPage ?? defaultSmallPage)
+    const small = (length: number) => length < (options.smallPage ?? defaultSmallPage)
     // One read on the calling thread at a time, each in a turn of the event
     // loop of its own. Fibers ready together run in one turn, so reads of
     // pages that arrive together would otherwise run back to back and hold
@@ -351,30 +380,47 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
     // there, when its worker would make it wait, and otherwise in a worker,
     // with `there`. Where a page goes is decided as its read runs, not as it
     // is built.
-    const hereOrInAWorker = <A, E, R>(source: Source, here: Effect.Effect<A, E, R>, there: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => small(source) && workers.wouldWait() ? inTurns(here) : there)
+    const hereOrInAWorker = <A, E, R>(length: number, here: Effect.Effect<A, E, R>, there: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => small(length) && workers.wouldWait() ? inTurns(here) : there)
     return Content.of({
       readPdf: pdfs.readPdf,
       render: (source, renderOptions) =>
         renderedBy(Effect.andThen(
           refuseUnparsable(source),
-          hereOrInAWorker(source, renderPage(source, renderOptions), workers.render(source, renderOptions))
+          hereOrInAWorker(source.html.length, renderPage(source, renderOptions), workers.render(source, renderOptions))
         )),
       checkCompleteness: (source, formats) =>
         Effect.andThen(
           refuseUnparsable(source),
-          hereOrInAWorker(source, completenessOf(source, formats), workers.checkCompleteness(source, formats))
+          hereOrInAWorker(
+            source.html.length,
+            completenessOf(source, formats),
+            workers.checkCompleteness(source, formats)
+          )
         ),
       measureRead: (source, formats) =>
         Effect.andThen(
           refuseUnparsable(source),
-          hereOrInAWorker(source, measuredReadOf(source, formats), workers.measureRead(source, formats))
+          hereOrInAWorker(source.html.length, measuredReadOf(source, formats), workers.measureRead(source, formats))
+        ),
+      // By the length of the page's markup, which the inputs read whole.
+      readDocumentInputs: (body, markdown) =>
+        hereOrInAWorker(
+          body._tag === "Served" ? body.bytes.length : body.text.length,
+          Effect.sync(() => documentInputsRead(body, markdown)),
+          workers.readDocumentInputs(body, markdown)
+        ),
+      readMarkInputs: (mark, asked) =>
+        hereOrInAWorker(
+          asked.html.length,
+          Effect.sync(() => markInputsRead(mark, asked)),
+          workers.readMarkInputs(mark, asked)
         ),
       inspect: (source, { mode }) =>
         Effect.andThen(
           refuseUnparsable(source),
           hereOrInAWorker(
-            source,
+            source.html.length,
             Effect.map(inspectPage(source, mode), (inspected) => heldInThisProcess(source, mode, inspected, inTurns)),
             workers.inspect(source, mode)
           )
