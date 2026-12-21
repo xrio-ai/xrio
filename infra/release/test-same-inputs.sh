@@ -27,6 +27,13 @@ fail() {
 repository=$work/repository
 git init -q "$repository"
 cp -R "$root/browser" "$repository/browser"
+# Longer names of files in browser/xrio than a pipe holds, so that picking
+# the input changed below holds however many files the browser has: a few
+# files under long folder names, which keep the repository quick to hash.
+padding=$repository/browser/xrio
+for _ in $(seq 14); do padding+=/$(printf 'padding%.0s' {1..35}); done
+mkdir -p "$padding"
+for number in $(seq 80); do : >"$padding/$number.txt"; done
 mkdir -p "$repository/infra/ci-runner"
 cp "$root/infra/ci-runner/browser-inputs.sh" "$repository/infra/ci-runner/"
 committed() { # <message>
@@ -39,7 +46,8 @@ git -C "$repository" tag v0.1.0
 echo "not an input" >"$repository/browser/tools/note.txt"
 outside=$(committed "a file beside the inputs")
 git -C "$repository" tag -a -m "annotated" browser-1.0.0.0-2
-input=$(find "$repository/browser/xrio" -type f | LC_ALL=C sort | head -n 1)
+inputs=$(find "$repository/browser/xrio" -type f | LC_ALL=C sort)
+input=${inputs%%$'\n'*}
 echo "// changed" >>"$input"
 changed=$(committed "an input changed")
 git -C "$repository" tag browser-2.0.0.0

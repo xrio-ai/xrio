@@ -152,7 +152,7 @@ for line in "${expected[@]}"; do
   sorted=$(tr , '\n' <<<"$shown" | sort | paste -sd , -)
   [[ $sorted == "$options" ]] || fail "${part#"$work"/} is signed with the options $shown, not $options"
   # An ad-hoc signature asks Apple's timestamp server nothing.
-  if codesign --display --verbose=2 "$part" 2>&1 | grep -q '^Timestamp='; then
+  if grep -q '^Timestamp=' <<<"$(codesign --display --verbose=2 "$part" 2>&1)"; then
     fail "${part#"$work"/}'s ad-hoc signature has a secure timestamp"
   fi
   granted=$(codesign --display --entitlements - --xml "$part" 2>/dev/null | python3 -I -c '

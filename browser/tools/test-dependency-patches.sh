@@ -413,7 +413,7 @@ check "it names each repository that differs, src first" series_says 3 "patches 
 git -C "$src" reset -q --hard "$src_xrio"
 git -C "$dependency" reset -q --hard "$dependency_xrio"
 dependency_series=$copy/patches/third_party/dep/series
-{ grep '^#' "$dependency_series"; grep -v '^#' "$dependency_series" | tail -n 1; grep -v '^#' "$dependency_series" | head -n 1; } \
+{ grep '^#' "$dependency_series"; grep -v '^#' "$dependency_series" | tail -n 1; grep -v -m1 '^#' "$dependency_series"; } \
   >"$work/reordered-series"
 cp "$work/reordered-series" "$dependency_series"
 check "it names a dependency whose series holds the patches in another order" series_says 3 "patches third_party/dep"

@@ -157,7 +157,7 @@ passes "the first release" main "$first" --open
 [[ $(field "$work/log/opened-1.json" 'JSON.stringify([value.title, value.head, value.base, value.draft])') == \
   '["chore: release v0.0.1","changeset-release/main","main",true]' ]] ||
   fail "the pull request is not opened as the release's draft: $(cat "$work/log/opened-1.json")"
-field "$work/log/opened-1.json" 'value.body' | grep -qF "$first" ||
+grep -qF -- "$first" <<<"$(field "$work/log/opened-1.json" 'value.body')" ||
   fail "the description does not name the commit the release is written from"
 grep -qF "pull request #12 opened" "$work/stdout" || fail "it does not say which pull request it opened"
 
@@ -172,9 +172,9 @@ passes "the release written again from a second note" main "$second" --open
 [[ ! -e $work/log/opened-2.json ]] || fail "a second pull request was opened"
 [[ $(version_on "$branch") == 0.1.0 ]] || fail "the branch does not hold the release v0.1.0"
 # Each note in the changelog of the package it names.
-git -C "$server" show "refs/heads/$branch:apps/xrio/CHANGELOG.md" | grep -qF "The note settings." ||
+grep -qF "The note settings." <<<"$(git -C "$server" show "refs/heads/$branch:apps/xrio/CHANGELOG.md")" ||
   fail "xrio-ai's changelog does not hold the first note"
-git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md" | grep -qF "The note launch." ||
+grep -qF "The note launch." <<<"$(git -C "$server" show "refs/heads/$branch:packages/sdk/CHANGELOG.md")" ||
   fail "xrio-sdk's changelog does not hold the second note"
 [[ $(field "$work/log/patched-1.json" 'value.title') == "chore: release v0.1.0" ]] ||
   fail "the pull request's title is not the new release's"

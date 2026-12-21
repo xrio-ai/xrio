@@ -443,8 +443,8 @@ grep -qF "$tag still names $commit from run 4242" "$work/stdout" ||
 
 draft_passes "a draft that holds what the run made"
 token_kept "a draft that passed" "$work/log/gh"
-tr '\n' ' ' <"$work/log/gh" |
-  grep -qF -- "$archive -R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit" ||
+grep -qF -- "$archive -R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit" \
+  <<<"$(tr '\n' ' ' <"$work/log/gh")" ||
   fail "The attestation was not asked for with the workflow, the tag and the run's commit"
 [[ $(wc -l <"$work/log/tag-reads") -eq 2 ]] || fail "The tag was not read at the start and at the end"
 [[ $(grep -c 'releases?per_page=100&page=1$' "$work/log/calls") -eq 2 ]] ||
