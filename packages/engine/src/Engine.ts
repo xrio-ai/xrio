@@ -384,16 +384,21 @@ export interface EngineOptions {
    * no document, script or fetch is pending but those to analytics,
    * advertising and monitoring hosts. Measured on 2026-12-21 on 3,402 pages
    * of 1,240 sites none of which it was fitted on, 99.28% of the reads it
-   * returned early held at least half of a browser's read of the same page
-   * (1,101 of 1,109; 95% interval 98.58% to 99.63%), and it returned 32.6%
-   * of reads early. Each read is decided on once the Engine has read it as
-   * `http` Mode does, so where the browser's read comes first that is
-   * returned instead: allowing for that time, estimated from its size,
-   * 99.15% of the reads the Engine itself returns early held half (928 of
-   * 936; 98.32% to 99.57%), 27.5% of reads. A page whose text arrives late
-   * with nothing pending can still be returned incomplete, and so can one
-   * whose request the browser reports only after a decision has counted the
-   * page's requests. The reads at fixed moments are its cost.
+   * decided to return early held at least half of a browser's read of the
+   * same page (1,101 of 1,109, observed; 95% interval 98.58% to 99.63%), and
+   * it decided to return 32.6% of reads early. Each read is decided on once
+   * the Engine has read it as `http` Mode does, so where the browser's read
+   * comes first that is returned instead: allowing for that time, judged
+   * from its size, an estimated 99.14% of the reads the Engine itself
+   * returns early held half (924 of 932; 98.32% to 99.56%). With the reads
+   * it also withholds while a request the page started is pending, an
+   * estimated 99.50% held half (791 of 795), at 23.4% of reads, taken at the
+   * worst case of the delay before the Engine has the page's body; that
+   * estimate was made after the reads that held less were known. A page
+   * whose text arrives late with nothing pending can still be returned
+   * incomplete, and so can one whose request the browser reports only after
+   * a decision has counted the page's requests. The reads at fixed moments
+   * are its cost.
    * Its Markdown and text then end with the drawn text its main content left
    * out, under a heading of their own, and its other Formats are as `http`
    * Mode makes them. A read of the main document, which none of its scripts
