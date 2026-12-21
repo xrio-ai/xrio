@@ -18,7 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { access, constants, open } from "node:fs/promises"
 import { connect as connectSocket, type Socket } from "node:net"
-import { basename } from "node:path"
+import { basename, posix, win32 } from "node:path"
 import * as CallerText from "./CallerText.ts"
 import * as Connection from "./Connection.ts"
 import { CdpTimeout } from "./Errors.ts"
@@ -317,6 +317,16 @@ export const temporaryEnvironment = Effect.fn("Browser.temporaryEnvironment")(fu
   return { [variable.name]: temporaryDirectory }
 })
 
+/**
+ * The path functions of `platform`, for a path the driver hands the browser,
+ * so that the path is in that system's own form. On Windows, Chromium does not
+ * take a `/` everywhere it takes a `\`: while the download folder in the
+ * profile's preferences held one, the first move of each download's file, from
+ * the name it is written under to the download's own name, failed with
+ * `E_INVALIDARG`, and the download ended interrupted.
+ */
+const pathsOn = (platform: NodeJS.Platform) => (platform === "win32" ? win32 : posix)
+
 /** Whether the browser runs on an X server of its own: with windows, on Linux, where a server has no screen. */
 const onVirtualDisplay = (options: LaunchOptions, platform: NodeJS.Platform) =>
   !options.headless && platform === "linux"
@@ -412,7 +422,7 @@ export const switches = (
   return [
     "--remote-debugging-pipe",
     `--user-data-dir=${userDataDir}`,
-    `--breakpad-dump-location=${userDataDir}/Crash Reports`,
+    `--breakpad-dump-location=${pathsOn(platform).join(userDataDir, "Crash Reports")}`,
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",
@@ -983,12 +993,28 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
 })
 
 /**
+ * The `Preferences` that `writePreferences` writes for the default profile of
+ * `userDataDir` on `platform`, with the download folder, `Downloads` in that
+ * directory, as that system's path (`pathsOn`).
+ */
+export const profilePreferences = (userDataDir: string, platform: NodeJS.Platform = process.platform) => {
+  const downloads = pathsOn(platform).join(userDataDir, "Downloads")
+  return {
+    profile: { password_manager_leak_detection: false },
+    alternate_error_pages: { enabled: false },
+    download: { default_directory: downloads },
+    savefile: { default_directory: downloads }
+  }
+}
+
+/**
  * Writes the `Preferences` of the default profile of a user data directory
  * the browser has not used yet, with the profile's settings no switch sets:
  *
  * - Downloads and saved pages go in that directory, so they leave with the
- *   browser instead of remaining in the host's Downloads folder. The directory
- *   exists before launch because downloads first write a temporary file there.
+ *   browser instead of remaining in the host's Downloads folder
+ *   (`profilePreferences`). The directory exists before launch because
+ *   downloads first write a temporary file there.
  * - `profile.password_manager_leak_detection` off: once a page's password
  *   form is submitted, the password manager no longer sends the credential's
  *   lookup to Google's leak-check server, which it did from the default
@@ -1025,18 +1051,10 @@ export const writeLocalState = Effect.fn("Browser.writeLocalState")(function*(
  */
 export const writePreferences = Effect.fn("Browser.writePreferences")(function*(userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
+  const preferences = profilePreferences(userDataDir)
   yield* fileSystem.makeDirectory(`${userDataDir}/Default`)
-  const downloads = `${userDataDir}/Downloads`
-  yield* fileSystem.makeDirectory(downloads)
-  yield* fileSystem.writeFileString(
-    `${userDataDir}/Default/Preferences`,
-    JSON.stringify({
-      profile: { password_manager_leak_detection: false },
-      alternate_error_pages: { enabled: false },
-      download: { default_directory: downloads },
-      savefile: { default_directory: downloads }
-    })
-  )
+  yield* fileSystem.makeDirectory(preferences.download.default_directory)
+  yield* fileSystem.writeFileString(`${userDataDir}/Default/Preferences`, JSON.stringify(preferences))
 })
 
 /**

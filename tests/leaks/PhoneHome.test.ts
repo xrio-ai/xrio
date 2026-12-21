@@ -899,13 +899,7 @@ layer(
         }
         assert.isNotEmpty(exit.targets, "The Session's page did not go through the exit")
         // The regular profile's download completed, through Chrome's download
-        // protection, which checks a download as it completes. On Windows,
-        // Chrome holds a `.exe` clicked on a site not visited before, as every
-        // site is to a new profile, until the user keeps it, after the check
-        // has started (`IsDownloadReadyForCompletion` starts
-        // `MaybeCheckClientDownload` before the hold, in
-        // `chrome_download_manager_delegate.cc`), and the held download ends
-        // canceled, as three runs on a hosted runner read it. A Session's is
+        // protection, which checks a download as it completes. A Session's is
         // canceled before it, by headless mode's save prompt, so that check
         // does not see it. A Session's download that ends otherwise may have
         // been handled by another delegate, as one DevTools puts in Chrome's
@@ -913,10 +907,9 @@ layer(
         // handled it, and whether download protection ran.
         assert.deepStrictEqual(
           { session: session.used.download, regular: regular.used.download },
-          { session: "canceled", regular: process.platform === "win32" ? "canceled" : "completed" },
+          { session: "canceled", regular: "completed" },
           "The downloads did not end as the case expects: the regular profile's completes through Chrome's " +
-            "download protection, or on Windows is held and canceled after its check, and a Session's, canceled " +
-            "before it, now ends otherwise; read which delegate " +
+            "download protection, and a Session's, canceled before it, now ends otherwise; read which delegate " +
             "handled it, and whether download protection ran"
         )
         // Each call the component updater answers reached the browser and

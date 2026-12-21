@@ -113,32 +113,25 @@ const fetchControl = Effect.fn("SafeBrowsing.fetchControl")(
 
 /**
  * Clicks `page`'s link to `executable` and waits until the regular profile
- * has received it whole in `userDataDir`, where the driver's preferences put
- * its downloads, then for `afterDownload`. Elsewhere it is saved as
- * `setup.exe`. On Windows, Chrome holds a `.exe` clicked on a site not visited
- * before today, as every site is to a new profile, in a file of another name
- * until the user keeps it. In Chromium's order, with Safe Browsing on: the URL
- * check's answer gives an .exe the danger type MAYBE_DANGEROUS_CONTENT
- * (CheckDownloadUrlDone in chrome_download_manager_delegate.cc), which holds
- * nothing; once all its data is saved, IsDownloadReadyForCompletion there
- * starts the download check (MaybeCheckClientDownload); and the hold comes
- * after that. What the case observes is a file of the download's size, and
- * then the requests of the next `afterDownload`.
+ * has saved it whole, as `setup.exe` in `userDataDir`'s `Downloads`, where the
+ * driver's preferences put its downloads, then for `afterDownload`. Chromium
+ * writes a download under names of its own first, as `{GUID}.tmp` on Windows,
+ * and gives the file its name only once the download is done: after the
+ * download check, which starts once all the data is saved
+ * (`IsDownloadReadyForCompletion` in `chrome_download_manager_delegate.cc`),
+ * has answered. A file of the download's size under another name can be one
+ * Chromium is about to remove, as it removes a download's file when the
+ * download fails.
  */
 const download = Effect.fn("SafeBrowsing.download")(function*(page: Page.Page, userDataDir: string) {
   const fileSystem = yield* FileSystem.FileSystem
   yield* page.send("Runtime.evaluate", { expression: `document.getElementById("get").click()` })
-  const downloads = `${userDataDir}/Downloads`
-  const names = process.platform === "win32"
-    ? fileSystem.readDirectory(downloads)
-    : Effect.succeed(["setup.exe"])
   yield* until(
-    names.pipe(
-      Effect.flatMap((found) => Effect.forEach(found, (name) => fileSystem.stat(`${downloads}/${name}`))),
-      Effect.map((infos) => infos.some((info) => Number(info.size) === executable.length)),
+    fileSystem.stat(`${userDataDir}/Downloads/setup.exe`).pipe(
+      Effect.map((info) => Number(info.size) === executable.length),
       Effect.orElseSucceed(() => false)
     ),
-    "the download, received whole",
+    "the download, saved whole as setup.exe",
     browserEventBound
   )
   yield* Effect.sleep(afterDownload)
@@ -193,10 +186,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
       const userDataDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-safe-browsing-" })
       yield* Browser.prepareUserDataDir(userDataDir)
       const connection = yield* launch(fixture.switches, userDataDir)
-      // On Windows a download from the page over HTTP was not received
-      // within 30 seconds, where the same over HTTPS was, as the case below
-      // shows; there the page comes over HTTPS.
-      const page = yield* openRegularPage(connection, process.platform === "win32" ? fixture.publicUrl : fixture.url)
+      const page = yield* openRegularPage(connection, fixture.url)
       yield* fetchControl(page, fixture.received, "sb-ssl.google.com")
       yield* download(page, userDataDir)
       yield* closeBrowser(connection)
