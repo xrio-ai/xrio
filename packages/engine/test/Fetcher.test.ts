@@ -3261,14 +3261,18 @@ describe("refusedPageOf", () => {
           Array.from({ length: 4_300 }, (_, index) => `<a href=${index.toString(36)}>`).join("")
         }</body>`
         const inspected = yield* content.inspect({ html: long, url }, { mode: "http" })
-        const tooLong = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: long, pdf: false }
+        const pastTheBound = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: long, pdf: false }
         const reasons: Array<unknown> = []
         const logger = Logger.make((options) => {
           reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
         })
         // With the request's defaults, which ask for the refused page.
         const asked = new FetchRequest({ url: Schema.decodeSync(HttpUrl)(url), formats: ["links"] })
-        const { page: carried } = yield* refusedPageOf(asked, tooLong, Monotonic.after(yield* Monotonic.now, 60_000))
+        const { page: carried } = yield* refusedPageOf(
+          asked,
+          pastTheBound,
+          Monotonic.after(yield* Monotonic.now, 60_000)
+        )
           .pipe(Effect.provide(Logger.layer([logger])))
         assert.isUndefined(carried)
         assert.deepStrictEqual(reasons, [
