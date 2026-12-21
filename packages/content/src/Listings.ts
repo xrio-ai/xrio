@@ -61,14 +61,32 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is, or holds, a title's link: a link that shows text, by
+ * Whether an element is a title's link: a link that shows text, by
  * `lengthOf`, outside any paragraph. A listed item's title links to the item;
  * a link in a paragraph's text is the prose's own, as an article's is.
  */
+const isTitleLink = (link: Element, lengthOf: (element: Element) => number): boolean =>
+  link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
+
+/** Whether an element is, or holds, a title's link (`isTitleLink`). */
 const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
-  [element, ...element.querySelectorAll("a[href]")].some((link) =>
-    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
-  )
+  [element, ...element.querySelectorAll("a[href]")].some((link) => isTitleLink(link, lengthOf))
+
+/**
+ * Where an item's first title link (`isTitleLink`) sits in it: the tag and
+ * classes of each element from the link up to the item, the item left out.
+ * Items of one template, as a feed's posts, hold their titles in the same
+ * place. Undefined when the item holds no title link.
+ */
+export const titlePlaceOf = (item: Element, lengthOf: (element: Element) => number): string | undefined => {
+  const link = [item, ...item.querySelectorAll("a[href]")].find((each) => isTitleLink(each, lengthOf))
+  if (link === undefined) return undefined
+  const steps: Array<string> = []
+  for (let node: Element | null = link; node !== null && node !== item; node = node.parentElement) {
+    steps.push([node.localName, ...classesOf(node).toSorted()].join("."))
+  }
+  return steps.join(" < ")
+}
 
 /** A group of alike items found among an element's children, with their kind. */
 interface Found extends Listing {

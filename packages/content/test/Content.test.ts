@@ -950,13 +950,19 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("gives every post of a feed whose longest post holds headings of its author's own, which name no page", () =>
     Effect.gen(function*() {
-      // Under its own title's heading, whatever words the page's title shares with them, and whatever the page's own heading.
+      // Under its own title's link, in a heading or not, whatever words the page's title shares with them, and
+      // whatever the page's own heading.
       for (const title of ["r/tidepools", "Tidepools: Community News and Updates"]) {
-        for (const pageHeading of ["h1", "h2", "none"] as const) {
+        for (
+          const [pageHeading, titleIn] of (["h1", "h2", "none"] as const).flatMap((level) =>
+            (["heading", "div"] as const).map((place) => [level, place] as const)
+          )
+        ) {
           for (const shape of Pages.listingShapes) {
             for (const mode of ["http", "headless"] as const) {
-              const label = `${shape.name}, titled ${title}, page heading ${pageHeading}, in ${mode}`
-              const options = { authorHeadings: true, title, pageHeading }
+              const label =
+                `${shape.name}, titled ${title}, page heading ${pageHeading}, title in ${titleIn}, in ${mode}`
+              const options = { authorHeadings: true, title, pageHeading, titleIn }
               const rendered = yield* mainContentOutcomes(
                 render(Pages.listingWithLongItem(shape, options), ["markdown", "text"], { mode })
               )
@@ -1199,7 +1205,7 @@ describe("Content.render, a listing's page", () => {
           ["How tides work", ""]
         ] as const
       ) {
-        for (const around of ["none", "section", "permalink"] as const) {
+        for (const around of ["none", "section", "sectionHeading", "permalink"] as const) {
           for (const logo of [false, true]) {
             for (const mode of ["http", "headless"] as const) {
               const label = `${heading}, titled "${title}", ${around} around it, logo ${logo}, in ${mode}`

@@ -12,6 +12,7 @@ import {
   markItems,
   pruneToItems,
   restoreItems,
+  titlePlaceOf,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
@@ -846,24 +847,31 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
   return lengths
 }
 
-const headingSelector = "h1, h2, h3, h4, h5, h6"
-
 /**
- * Whether an item of a listing holds the page's own content rather than
- * being one of its items: whether it holds a main region, or its first
- * heading of any level that shows text, by `lengthOf`, in the page's order,
- * is an `<h1>`. A layout that puts the article beside its other parts in
- * alike blocks opens the article's block with its heading, whatever link
- * stands above it, as one to its section, or around it, as its permalink,
- * while a post of a feed opens with its own title's heading, and the
- * `<h1>`s its author wrote in its text below that name no page.
+ * Whether an item of `items`, a listing's, holds the page's own content
+ * rather than being one of them: whether it holds a main region, or an
+ * `<h1>` that shows text, by `lengthOf`, when its first title link does not
+ * sit where those of at least half the other items do (`titlePlaceOf`, read
+ * once for each item into `places`). A post of a feed opens as the other
+ * posts do, with its title's link, so the `<h1>`s its author wrote below it
+ * name no page, while a layout that puts the article beside its other parts
+ * in alike blocks opens the article's block otherwise than the others, with
+ * its heading, a link to its section or its permalink.
  */
-const holdsPageHeading = (item: Element, lengthOf: (element: Element) => number): boolean => {
+const holdsPageHeading = (
+  item: Element,
+  items: ReadonlyArray<Element>,
+  places: ReadonlyMap<Element, string | undefined>,
+  lengthOf: (element: Element) => number
+): boolean => {
   if ([item, ...item.querySelectorAll("*")].some(isMainRegion)) return true
-  const heading = [item, ...item.querySelectorAll(headingSelector)].find((part) =>
-    part.matches(headingSelector) && lengthOf(part) > 0
-  )
-  return heading?.localName === "h1"
+  if (![item, ...item.querySelectorAll("h1")].some((part) => part.localName === "h1" && lengthOf(part) > 0)) {
+    return false
+  }
+  const place = places.get(item)
+  if (place === undefined) return true
+  const others = items.filter((other) => other !== item)
+  return others.filter((other) => places.get(other) === place).length * 2 < others.length
 }
 
 /** The listings of a page, how much text each of its elements shows, and how much the page shows. */
@@ -899,7 +907,8 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     !hasAncestor(element, isDialog)
   )
   const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const items = listing.items.filter((item) => !holdsPageHeading(item, lengthOf))
+    const places = new Map(listing.items.map((item) => [item, titlePlaceOf(item, lengthOf)]))
+    const items = listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
     return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
   return { listings, lengthOf, pageLength }

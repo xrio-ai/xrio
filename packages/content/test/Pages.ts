@@ -1124,6 +1124,8 @@ export interface ListingOptions {
   readonly title?: string
   /** The page's own heading in its header: an `<h1>`, by default, an `<h2>`, or none. */
   readonly pageHeading?: "h1" | "h2" | "none"
+  /** Each item's title link in an `<h3>`, by default, or in a `<div>` styled as a title. */
+  readonly titleIn?: "heading" | "div"
 }
 
 /**
@@ -1165,7 +1167,9 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       listedText(title, index, options.shortPickBesideDirectory === true, options.authorHeadings === true)
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
-    return `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+    const link = `<a href="/items/${index}">${title}</a>`
+    const titled = options.titleIn === "div" ? `<div class="title">${link}</div>` : `<h3>${link}</h3>`
+    return `${titled}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`
@@ -1415,17 +1419,19 @@ export const eventCalendar = (options: CalendarOptions = {}) => {
  * paragraphs, which makes its block an item of the blocks' listing; with
  * `heading` for its heading and `title` for the page's title, which a page
  * can write otherwise than its heading, `around` the heading a link to its
- * section above it, or its permalink, and with `logo`, above the article the
+ * section above it, alone or in an `<h2>`, or its permalink, and with `logo`, above the article the
  * site's name in an `<h1>` of its own, as some sites draw their logo.
  */
 export const bylinedArticleAmongAlikeBlocks = (
   heading: string,
   title: string,
-  around: "none" | "section" | "permalink" = "none",
+  around: "none" | "section" | "sectionHeading" | "permalink" = "none",
   logo = false
 ) => {
   const drawn = around === "section"
     ? `<a href="/science">Science</a><h1>${heading}</h1>`
+    : around === "sectionHeading"
+    ? `<h2><a href="/science">Science</a></h2><h1>${heading}</h1>`
     : around === "permalink"
     ? `<a href="/stories/tides"><h1>${heading}</h1></a>`
     : `<h1>${heading}</h1>`
