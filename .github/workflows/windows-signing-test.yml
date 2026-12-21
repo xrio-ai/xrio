@@ -32,6 +32,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: infra/release/windows
+      - name: Test the one-time code
+        run: infra/release/windows/test-one-time-code.ps1
       - name: Install the signing client
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
       - name: Study the signing client, with no account
