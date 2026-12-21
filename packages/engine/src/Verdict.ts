@@ -27,6 +27,13 @@ export type Attempt =
      * the address of any other document says nothing of a check.
      */
     readonly askedFor: string | undefined
+    /**
+     * Whether the document is an HTML page, by the media type its response
+     * names: not a PDF, an image, a drawing, XML, JSON or text, which a site
+     * serves as its own answer, as an API answers a request it cannot take,
+     * where it serves a page in place of the one asked for.
+     */
+    readonly htmlPage: boolean
     readonly status: number
     readonly signals: Content.PageSignals
     /** The delay of the response's `Refresh` header, when it has one (see `Content.refreshDelayOf`). */
@@ -60,6 +67,18 @@ const refusals = new Set([202, 401, 403, 405, 429])
 
 /** Whether a site answering with `status` refuses the page asked for, as a block's verdict reads it. */
 export const refusesBy = (status: number): boolean => refusals.has(status)
+
+/**
+ * Whether `status` says the page asked for was not served, without saying it
+ * does not exist: any client error but not found (404) and gone (410), with
+ * which a site answers for a page it has not or no longer has, under its own
+ * error page; and network authentication required (511), with which a
+ * network asks its visitor to sign in before it reaches any site. Not the
+ * server's errors, 500 to 504 among them, with which a site says it failed,
+ * not that it turned the visitor away.
+ */
+const turnsAwayBy = (status: number): boolean =>
+  (status >= 400 && status < 500 && status !== 404 && status !== 410) || status === 511
 
 // A page with fewer words than this is too thin to be a site's own page about
 // the refusal.
@@ -349,7 +368,7 @@ const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
 }
 
 /**
- * Whether the page stands in place of the site's own, in any of the four
+ * Whether the page stands in place of the site's own, in any of the five
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
@@ -362,6 +381,7 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (signals.passwordField) return false
   if (refusals.has(status) && signals.titleRefusesAccess) return true
   if (!leadsNowhere) return false
+  if (attempt.htmlPage && turnsAwayBy(status)) return true
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -416,7 +436,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of four ways:
+ * in one of five ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -447,9 +467,24 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   cookies. A page about HTTP statuses names others, or 403 again, or names
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
+ * - Answered with a status from 400 to 499 other than 404 and 410, or with
+ *   511, network authentication required, the page is an HTML page that
+ *   leads nowhere, at any length and whatever it says, in any language: a
+ *   site's own page served with such a status, as one that says a form could
+ *   not be sent, leads on into the site, while a page that turns its visitor
+ *   away offers a link or two, though a long notice about cookies may come
+ *   with it. Not found (404) and gone (410) say the page does not exist, and
+ *   a site's own page about that may lead nowhere; the server's errors, 500
+ *   to 504 among them, say the site failed, not that it turned the visitor
+ *   away. A document that is no HTML page, as an API's JSON answer to a
+ *   request it cannot take, is the site's own answer (`Attempt`'s
+ *   `htmlPage`). Its limits: a site's own page served so that leads nowhere,
+ *   as a bare page about a malformed request, is read as a block too, and so
+ *   tried again in another Session; and a page that turns its visitor away
+ *   among ten links or more is not read so.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
- * password field a block in these four ways: that is a sign-in page, which
+ * password field a block in these five ways: that is a sign-in page, which
  * may say access is restricted.
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,

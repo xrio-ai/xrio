@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
 import type { Verdict } from "xrio-contract"
 import { judge } from "../src/Verdict.ts"
 import {
+  badRequestPage,
   botSuspicionPage,
   checkoutStepPage,
   continuePage,
@@ -22,9 +23,11 @@ import {
   keyboardHelpPage,
   linkOnlyNoticePage,
   membersPage,
+  networkCaptchaPage,
   noErrorsPage,
   notARobotCheckPage,
   page as fixturePage,
+  pausedVisitPage,
   pressAndHoldPage,
   protectedCheckPage,
   refusalStatusPage,
@@ -83,6 +86,7 @@ const loaded = (
     _tag: "Loaded",
     url: asked,
     askedFor: asked,
+    htmlPage: true,
     status,
     signals: { ...sitesOwnPage, ...signals },
     refreshHeaderAfter,
@@ -101,6 +105,21 @@ const pageAt = (
     _tag: "Loaded",
     url,
     askedFor,
+    htmlPage: true,
+    status,
+    signals: { ...sitesOwnPage, ...signals },
+    refreshHeaderAfter: undefined,
+    asksForAuthentication: false
+  })
+
+// A document that is no HTML page, as an API's JSON answer shown as its text, served with `status`, at the address
+// asked for, which only an HTML page is judged as led to from.
+const otherDocument = (status: number, signals: Partial<Content.PageSignals>) =>
+  judge({
+    _tag: "Loaded",
+    url: asked,
+    askedFor: undefined,
+    htmlPage: false,
     status,
     signals: { ...sitesOwnPage, ...signals },
     refreshHeaderAfter: undefined,
@@ -125,6 +144,7 @@ const toSignIn = (asksForAuthentication: boolean, actionsToRun: boolean) =>
     _tag: "Loaded",
     url: "https://example.com/login",
     askedFor: "https://example.com/account",
+    htmlPage: true,
     status: asksForAuthentication ? 401 : 200,
     signals: { ...sitesOwnPage, passwordField: true, form: true },
     refreshHeaderAfter: undefined,
@@ -499,6 +519,7 @@ describe("judge", () => {
         _tag: "Loaded",
         url: "https://shop.test/private/reports?bot_check=1",
         askedFor: "https://shop.test/private/",
+        htmlPage: true,
         status: 401,
         signals: { ...sitesOwnPage, ...noResults },
         refreshHeaderAfter: undefined,
@@ -522,6 +543,7 @@ describe("judge", () => {
           _tag: "Loaded",
           url,
           askedFor,
+          htmlPage: true,
           status: 100 + (status % 500),
           signals: signals satisfies Content.PageSignals,
           refreshHeaderAfter: undefined,
@@ -769,6 +791,60 @@ describe("judge", () => {
     assert.strictEqual(loaded(202, { namesARefusal: true }), "ok")
   })
 
+  it("calls an HTML page that leads nowhere, answered with a client error other than 404 and 410 or with 511, a block at any length and whatever it says", () => {
+    for (const status of [400, 401, 402, 403, 408, 418, 422, 439, 451, 498, 499, 511]) {
+      // Past thin, as beside a long notice about cookies; thin; and showing nothing.
+      assert.strictEqual(loaded(status, { words: full, links: few }), "blocked", String(status))
+      assert.strictEqual(loaded(status, { words: thin, links: 0 }), "blocked", String(status))
+      assert.strictEqual(loaded(status, { words: 0, links: 0 }), "blocked", String(status))
+      // Its kind is read as any block's.
+      assert.strictEqual(loaded(status, { words: 120, links: 0, namesACheck: true }), "challenge", String(status))
+      assert.strictEqual(loaded(status, { words: 120, links: 0, captcha: true }), "captcha", String(status))
+      assert.strictEqual(loaded(status, { words: 120, links: 0 }, 5), "challenge", String(status))
+    }
+    // With one link fewer than a page that leads on.
+    assert.strictEqual(loaded(498, { words: full, links: Content.fewLinks - 1 }), "blocked")
+  })
+
+  it("keeps a page that leads on into the site, answered with a client error or with 511, the site's own", () => {
+    for (const status of [400, 402, 403, 418, 422, 439, 451, 498, 511]) {
+      assert.strictEqual(loaded(status, { words: full, links: Content.fewLinks }), "ok", String(status))
+      assert.strictEqual(loaded(status, { words: full, links: many }), "ok", String(status))
+      assert.strictEqual(loaded(status, { words: 40, links: many }), "ok", String(status))
+    }
+  })
+
+  it("reads a page that leads nowhere answered with 404, 410 or a server's error as before", () => {
+    for (const status of [404, 410, 500, 502, 503, 504]) {
+      assert.strictEqual(loaded(status, { words: full, links: few }), "ok", String(status))
+      assert.strictEqual(loaded(status, { words: thin, links: 0 }), "ok", String(status))
+      assert.strictEqual(loaded(status, { words: 0, links: 0 }), "empty", String(status))
+    }
+    // A real page served with 503 leads on, as before.
+    assert.strictEqual(loaded(503, { words: full, links: many }), "ok")
+  })
+
+  it("keeps a 401 that only asks for credentials, a page with a password field and a document that is no HTML page as before, answered with a client error", () => {
+    // A 401 that asks for HTTP authentication, and a sign-in page.
+    assert.strictEqual(loaded(401, { words: full, links: few }, undefined, true), "ok")
+    assert.strictEqual(loaded(401, { words: full, links: few, passwordField: true, form: true }), "ok")
+    for (const status of [400, 403, 422, 498, 511]) {
+      // A sign-in page past thin, which may say access is restricted.
+      assert.strictEqual(
+        loaded(status, { words: full, links: few, passwordField: true, form: true }),
+        "ok",
+        String(status)
+      )
+    }
+    for (const status of [400, 409, 422, 498, 511]) {
+      // An API's answer to a request it cannot take, and one that holds nothing.
+      assert.strictEqual(otherDocument(status, { words: 12, links: 0 }), "ok", String(status))
+      assert.strictEqual(otherDocument(status, { words: 0, links: 0 }), "empty", String(status))
+    }
+    // A thin refusal is a block whatever the document, as before.
+    assert.strictEqual(otherDocument(403, { words: 12, links: 0 }), "blocked")
+  })
+
   it("never calls a page blocked for signs that ordinary pages have too", () => {
     // A sign-in page with an invisible CAPTCHA, a "redirecting" notice, a
     // site's own short error and maintenance pages.
@@ -785,10 +861,8 @@ describe("judge", () => {
     assert.strictEqual(loaded(403, { words: 120, links: 1, namesARefusal: true }), "blocked")
     assert.strictEqual(loaded(429, { words: 180, links: 3, captcha: true }), "captcha")
     assert.strictEqual(loaded(405, { words: 61, links: 0, captcha: true }), "captcha")
-    // The site's own page about a refusal leads on into the site, or says
-    // nothing of a check or a refusal of access, however few its links.
+    // The site's own page about a refusal leads on into the site.
     assert.strictEqual(loaded(403, { words: 120, links: many, namesARefusal: true }), "ok")
-    assert.strictEqual(loaded(403, { words: 197, links: 0 }), "ok")
     // A long sign-in page, whatever it says; a thin refused one is still a block.
     assert.strictEqual(loaded(403, { words: 150, links: few, passwordField: true, namesARefusal: true }), "ok")
     assert.strictEqual(loaded(403, { words: 150, links: few, passwordField: true, captcha: true }), "ok")
@@ -829,8 +903,9 @@ describe("judge", () => {
     assert.strictEqual(loaded(403, { words: thin, links: few, namesAProtection: true }), "challenge")
     assert.strictEqual(loaded(403, { words: thin, links: 10, namesAProtection: true }), "blocked")
     // A site's own page that credits a service in its footer: past thin, or leading on into the site.
-    assert.strictEqual(loaded(403, { words: 132, links: 0, namesAProtection: true }), "ok")
     assert.strictEqual(loaded(200, { words: 132, links: 0, namesAProtection: true }), "ok")
+    // Refused and leading nowhere, past thin, it is a block by its status, and a plain refusal by its signs.
+    assert.strictEqual(loaded(403, { words: 132, links: 0, namesAProtection: true }), "blocked")
     assert.strictEqual(loaded(200, { words: thin, links: many, namesAProtection: true }), "ok")
   })
 
@@ -1181,6 +1256,29 @@ describe("judge", () => {
         assert.isBelow(signals.links, 10)
         assert.strictEqual(loaded(200, signals), verdict)
       }
+    }).pipe(Effect.provide(Content.layer)))
+
+  it.effect("reads a page answered with a client error or 511 that leads nowhere as a block, whatever it says, and one that leads on as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // Past thin beside its notice about cookies, leading nowhere, and naming nothing a block's signs read.
+      const paused = yield* signalsOf(pausedVisitPage)
+      assert.isAtLeast(paused.words, 100)
+      assert.isBelow(paused.links, Content.fewLinks)
+      assert.isFalse(paused.namesACheck || paused.namesARefusal || paused.titleRefusesAccess || paused.captcha)
+      for (const status of [403, 429, 439, 498, 511]) {
+        assert.strictEqual(loaded(status, paused), "blocked", String(status))
+      }
+      // Served as a success, as not found or gone, or as a server's error: the site's own, as before.
+      for (const status of [200, 404, 410, 503]) assert.strictEqual(loaded(status, paused), "ok", String(status))
+      // A CAPTCHA named in a short page, a network's sign-in.
+      const network = yield* signalsOf(networkCaptchaPage)
+      assert.isTrue(network.captcha)
+      assert.strictEqual(loaded(511, network), "captcha")
+      assert.strictEqual(loaded(503, network), "ok")
+      // The site's own short page about a request it could not take, among its menu and footer.
+      const badRequest = yield* signalsOf(badRequestPage)
+      assert.isAtLeast(badRequest.links, Content.fewLinks)
+      assert.strictEqual(loaded(400, badRequest), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
   it.effect("reads a page that says only that it failed as an error, and a status page that says no errors occurred as the site's own, from the HTML a server sends", () =>

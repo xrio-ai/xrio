@@ -4474,11 +4474,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * address its document was brought from, where that is not `source.url`,
    * as for a frame's document that renamed itself. `actionsToRun` says the
    * request's actions are still to run on the page (`Verdict.Attempt`'s).
+   * The response's media type says whether the document is an HTML page
+   * (`Verdict.Attempt`'s `htmlPage`).
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
     askedFor: string | undefined,
-    response: Pick<Protocol.Network.Response, "status" | "headers">,
+    response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>,
     { actionsToRun = false, judgedAt = source.url }: {
@@ -4492,6 +4494,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       _tag: "Loaded",
       url: judgedAt,
       askedFor,
+      htmlPage: htmlTypes.has(response.mimeType),
       status: response.status,
       signals: inspected.signals,
       refreshHeaderAfter: refreshHeader === undefined ? undefined : Content.refreshDelayOf(refreshHeader),
@@ -4506,7 +4509,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const judge = (
     source: Content.Source,
     askedFor: string | undefined,
-    response: Pick<Protocol.Network.Response, "status" | "headers">,
+    response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>
   ) => Effect.scoped(Effect.map(inspect(source, askedFor, response, mode, captchasDrawn), ({ verdict }) => verdict))
@@ -5918,7 +5921,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const measuredRead = Effect.fn("Fetcher.measuredRead")(function*(
     source: Content.Source,
     askedFor: string | undefined,
-    response: Pick<Protocol.Network.Response, "status" | "headers">,
+    response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     request: FetchRequest,
     keep: KeepRead,
     inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
@@ -6011,7 +6014,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       : { html: served.html, url }
     const { status } = response
     const asked = askedForAPage(served.mediaType, request.url)
-    const read = yield* measuredRead(source, asked, { status, headers: response.headers }, request, keep, inTurn).pipe(
+    // The response each read is judged with: the document's, its body read as its media type.
+    const answered = { status, headers: response.headers, mimeType: served.mediaType }
+    const read = yield* measuredRead(source, asked, answered, request, keep, inTurn).pipe(
       Effect.catch(unreadApart)
     )
     // Every parse held apart and not returned is let go once the decision is made.
@@ -6078,7 +6083,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const domRead = yield* measuredRead(
           { html: dom.html, url },
           asked,
-          { status, headers: response.headers },
+          answered,
           request,
           keep,
           inTurn
@@ -7000,7 +7005,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         : { html, url }
       // `http` Mode lays nothing out, so nothing is drawn.
       const ledFrom = served._tag === "Page" ? askedForAPage(served.mediaType, askedFor) : undefined
-      const { verdict, inspected } = yield* keep(inspect(source, ledFrom, { status, headers }, "http", []))
+      // A PDF is judged by the HTML made of its text, but is no HTML page.
+      const mimeType = served._tag === "Pdf" ? "application/pdf" : served.mediaType
+      const { verdict, inspected } = yield* keep(inspect(source, ledFrom, { status, headers, mimeType }, "http", []))
       yield* Effect.annotateCurrentSpan({ "fetch.status": status, "fetch.verdict": verdict })
       if (isBlock(verdict)) yield* refused({ url, status, verdict })
       if (served._tag === "NotAPage") {
