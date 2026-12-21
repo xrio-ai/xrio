@@ -18,9 +18,11 @@
 # 1. The browser releases are <saved>'s, and this tag's draft beside them:
 #    none published, removed or with its list replaced since the save.
 # 2. <run> is the release workflow's, run on the push of <tag>, completed,
-#    and every job of it passed, the attestation's among them, but the job
-#    that signs the macOS app, which is skipped when the release holds no
-#    macOS archive; and <tag> names the commit it ran on.
+#    and every job of it passed, the attestation's among them, but the jobs
+#    of a platform, which are skipped when the release holds no archive of
+#    it: the job that signs the macOS app, and the two of a Windows archive,
+#    the one that signs its files and the one that checks the signed archive
+#    on Windows; and <tag> names the commit it ran on.
 # 3. <tag>'s release is a draft whose every file was uploaded by the
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
@@ -29,7 +31,10 @@
 #    against GitHub's SHA-256. The draft holds the location database's
 #    credit and gives the credit's line in its text.
 # 4. A macOS archive, of a platform darwin-<processor>, is in the draft
-#    only if the job that signs the macOS app passed. SHA256SUMS names each
+#    only if the job that signs the macOS app passed, and a Windows archive,
+#    of a platform win32-<processor>, only if both of a Windows archive's
+#    jobs passed, so that no draft holds an archive whose files are not
+#    signed, or not checked on Windows once signed. SHA256SUMS names each
 #    browser archive, its notices and SPDX document, and the source parts.
 #    The files match their checksums, the notices and SPDX match their
 #    archives, and the parts assemble into a verified source archive.
@@ -103,9 +108,13 @@ source "$here/release-names.sh"
 
 workflow=.github/workflows/release.yml
 # The display names of the release workflow's job that attests the archives,
-# and of its job that signs the macOS app.
+# and of its jobs of a platform: the one that signs the macOS app, and the
+# two of a Windows archive, which sign its files and check the signed archive
+# on a Windows runner.
 attest_job="an attestation of each archive"
 macos_job="the macOS app, signed"
+windows_job="the Windows files, signed"
+windows_verify_job="the Windows archive, verified on Windows"
 # Who uploads a release run's files: the workflow's token.
 uploader="github-actions[bot]"
 
@@ -272,16 +281,18 @@ as_saved "$work/releases.json" "at the start"
 read_run
 github --fail-with-body --output "$work/jobs.json" "$api/repos/$repository/actions/runs/$run/jobs?per_page=100" ||
   die "the jobs of the run $run cannot be read"
-# Whether the macOS app was signed, or its job skipped, as step 4 reads it.
-macos=$(json '
-  const [attest, macos] = args
+# Whether each job of a platform passed or was skipped, as step 4 reads them,
+# in the order the arguments name them.
+states=$(json '
+  const [attest, ...platformed] = args
   const jobs = value.jobs
   if (!Array.isArray(jobs) || jobs.length === 0 || value.total_count !== jobs.length) return undefined
-  const passed = (job) => job.conclusion === "success" || (job.name === macos && job.conclusion === "skipped")
+  const passed = (job) => job.conclusion === "success" || (platformed.includes(job.name) && job.conclusion === "skipped")
   if (!jobs.every(passed) || !jobs.some((job) => job.name === attest)) return undefined
-  return jobs.some((job) => job.name === macos && job.conclusion === "success") ? "signed" : "skipped"
-' "$attest_job" "$macos_job" <"$work/jobs.json") ||
-  die "not every job of the run $run passed, \"$attest_job\" among them, but \"$macos_job\", skipped when the release holds no macOS archive: a run whose attestation was skipped or failed is not published"
+  return platformed.map((name) => jobs.some((job) => job.name === name && job.conclusion === "success") ? "passed" : "skipped").join(" ")
+' "$attest_job" "$macos_job" "$windows_job" "$windows_verify_job" <"$work/jobs.json") ||
+  die "not every job of the run $run passed, \"$attest_job\" among them, but those of a platform, skipped when the release holds no archive of it (\"$macos_job\", \"$windows_job\" and \"$windows_verify_job\"): a run whose attestation was skipped or failed is not published"
+read -r macos windows windows_verified <<<"$states"
 tag_on_run "at the start"
 
 # 3: the draft, each of its files uploaded by this run, and each downloaded once.
@@ -327,8 +338,12 @@ for file in "$folder"/*; do
 done
 ((${#archives[@]} > 0)) || die "the draft holds no archive"
 for entry in "${platformed[@]}"; do
-  [[ ${entry%%=*} != darwin-* || $macos == signed ]] ||
+  [[ ${entry%%=*} != darwin-* || $macos == passed ]] ||
     die "the draft holds ${entry##*/}, a macOS archive, and the run's job \"$macos_job\" was skipped: its app is not signed"
+  [[ ${entry%%=*} != win32-* || $windows == passed ]] ||
+    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_job\" was skipped: its files are not signed"
+  [[ ${entry%%=*} != win32-* || $windows_verified == passed ]] ||
+    die "the draft holds ${entry##*/}, a Windows archive, and the run's job \"$windows_verify_job\" was skipped: the signed archive was not checked on Windows"
 done
 ((${#databases[@]} == 1)) || die "the draft holds ${#databases[@]} location databases (.mmdb.gz), not one"
 [[ -f $folder/SHA256SUMS ]] || die "the draft holds no SHA256SUMS"

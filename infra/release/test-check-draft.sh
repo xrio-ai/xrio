@@ -293,6 +293,13 @@ macos_jobs_json() { # <conclusion>
   printf '{"total_count": 3, "jobs": [%s, {"name": "the macOS app, signed", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
     "$draft_job" "$1"
 }
+# The jobs of a run that held the two jobs of a Windows archive: the one that
+# signs its files, which ended <signing>, and the one that checks the signed
+# archive on Windows, which ended <check>.
+windows_jobs_json() { # <signing> <check>
+  printf '{"total_count": 4, "jobs": [%s, {"name": "the Windows files, signed", "conclusion": "%s"}, {"name": "the Windows archive, verified on Windows", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
+    "$draft_job" "$1" "$2"
+}
 
 # The saved releases: <earlier> published, unless R_PUBLISHED is "none", before the tag.
 save() {
@@ -538,6 +545,27 @@ if grep -qF "a macOS archive, and the run's job" "$work/stderr"; then
   fail "A macOS archive from a run that signed its app is refused as unsigned"
 fi
 rm "$work/draft/$darwin"
+# The Windows archive's two jobs: each is skipped when the release holds no
+# Windows archive, and a failed or cancelled one fails the run.
+FAKE_JOBS=$(windows_jobs_json failure skipped) draft_refused "not every job of the run 4242 passed" "a failed signing of the Windows files"
+FAKE_JOBS=$(windows_jobs_json success failure) draft_refused "not every job of the run 4242 passed" "a failed check of the Windows archive"
+FAKE_JOBS=$(windows_jobs_json success cancelled) draft_refused "not every job of the run 4242 passed" "a cancelled check of the Windows archive"
+FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_passes "the Windows archive's jobs skipped, with no Windows archive in the draft"
+# A Windows archive is in the draft only from a run that signed its files and
+# checked the signed archive on Windows.
+windows=xrio-browser-150.0.7800.12-win32-x64.tar.xz
+cp "$work/draft/$archive" "$work/draft/$windows"
+FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_refused \
+  "the draft holds $windows, a Windows archive, and the run's job \"the Windows files, signed\" was skipped" \
+  "a Windows archive from a run that skipped its signing"
+FAKE_JOBS=$(windows_jobs_json success skipped) draft_refused \
+  "the draft holds $windows, a Windows archive, and the run's job \"the Windows archive, verified on Windows\" was skipped" \
+  "a Windows archive from a run that signed it and skipped its check on Windows"
+FAKE_JOBS=$(windows_jobs_json success success) run || true
+if grep -qF "a Windows archive, and the run's job" "$work/stderr"; then
+  fail "A Windows archive from a run that signed and checked it is refused as unsigned or unchecked"
+fi
+rm "$work/draft/$windows"
 FAKE_TAG_SHAS=$moved draft_refused "$tag names $moved at the start, not $commit, the commit the run 4242 ran on" "a tag moved after the run"
 
 # 3: the draft's files, each uploaded by this run, and its text.
