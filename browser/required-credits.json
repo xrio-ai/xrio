@@ -55,9 +55,9 @@
     ]
   },
   "ffmpeg": {
-    "credits": "da59f1d15b847f3b3eb75e9a8bec427017ec5123591373f9109494a800556733",
+    "credits": "9d977df2439cdd843c8034082e3b769b6cb5740aa1b5a274ba3a81220bca03db",
     "spdx": [
-      "da59f1d15b847f3b3eb75e9a8bec427017ec5123591373f9109494a800556733"
+      "9d977df2439cdd843c8034082e3b769b6cb5740aa1b5a274ba3a81220bca03db"
     ]
   },
   "esbuild runtime": {
