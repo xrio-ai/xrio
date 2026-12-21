@@ -61,14 +61,32 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is, or holds, a title's link: a link that shows text, by
+ * Whether an element is a title's link: a link that shows text, by
  * `lengthOf`, outside any paragraph. A listed item's title links to the item;
  * a link in a paragraph's text is the prose's own, as an article's is.
  */
+const isTitleLink = (link: Element, lengthOf: (element: Element) => number): boolean =>
+  link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
+
+/** Whether an element is, or holds, a title's link (`isTitleLink`). */
 const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
-  [element, ...element.querySelectorAll("a[href]")].some((link) =>
-    link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
-  )
+  [element, ...element.querySelectorAll("a[href]")].some((link) => isTitleLink(link, lengthOf))
+
+/**
+ * Where an item's first title link (`isTitleLink`) sits in it: the tag and
+ * classes of each element from the link up to the item, the item left out.
+ * Items of one template, as a feed's posts, hold their titles in the same
+ * place. Undefined when the item holds no title link.
+ */
+export const titlePlaceOf = (item: Element, lengthOf: (element: Element) => number): string | undefined => {
+  const link = [item, ...item.querySelectorAll("a[href]")].find((each) => isTitleLink(each, lengthOf))
+  if (link === undefined) return undefined
+  const steps: Array<string> = []
+  for (let node: Element | null = link; node !== null && node !== item; node = node.parentElement) {
+    steps.push([node.localName, ...classesOf(node).toSorted()].join("."))
+  }
+  return steps.join(" < ")
+}
 
 /** A group of alike items found among an element's children, with their kind. */
 interface Found extends Listing {
@@ -134,7 +152,7 @@ const isSection = (element: Element): boolean =>
  * Whether an element is a part of the page beside its content, by its tag or
  * its role: an `<aside>`, as a box of recommendations, or a `<nav>`.
  */
-const isBesideContent = (element: Element): boolean =>
+export const isBesideContent = (element: Element): boolean =>
   element.localName === "aside" || element.localName === "nav" ||
   rolesOf(element).some((role) => role === "complementary" || role === "navigation")
 
@@ -238,17 +256,66 @@ const itemsMark = "data-xrio-items"
 
 const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 
-/** Gives every element of every item of `listings` its key (`itemsMark`). */
-export const markItems = (listings: ReadonlyArray<Listing>): void => {
-  listings.forEach((listing, listingIndex) =>
-    listing.items.forEach((item, itemIndex) => {
+/**
+ * The place of each text of a listing's container outside its items, as a
+ * notice above a calendar's events or between them: the listing's index and
+ * how many of its items come before the text in the page,
+ * `<listing>.<items before>`, a key for each listing it is in, so that an
+ * item given back to a pick that Readability built around the listing goes
+ * where the page shows it (`restoreItems`). Readability moves a page's text
+ * nodes without replacing them, while it puts text written straight in a
+ * container, or in a `<div>` of its own, in a paragraph it makes, which no
+ * mark on the page's elements would reach.
+ */
+export type BesideTexts = ReadonlyMap<Text, ReadonlyArray<string>>
+
+/** The elements that hold one of `items`, from each item's parent up to `container`, which holds them all. */
+const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<Element> => {
+  const holding = new Set<Element>()
+  for (const item of items) {
+    for (let node = item.parentElement; node !== null && !holding.has(node); node = node.parentElement) {
+      holding.add(node)
+      if (node === container) break
+    }
+  }
+  return holding
+}
+
+/**
+ * Gives every element of every item of `listings` its key (`itemsMark`),
+ * and returns the place among the items of each text of a listing's
+ * container outside them (`BesideTexts`).
+ */
+export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
+  const besideTexts = new Map<Text, Array<string>>()
+  listings.forEach((listing, listingIndex) => {
+    const indexes = new Map(listing.items.map((item, index) => [item, index]))
+    for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
       for (const element of [item, ...item.querySelectorAll("*")]) {
         const keys = element.getAttribute(itemsMark)
         element.setAttribute(itemsMark, keys === null ? key : `${keys} ${key}`)
       }
-    })
-  )
+    }
+    const holding = holdersOf(listing.items, listing.container)
+    let before = 0
+    const place = (text: Text): void => {
+      if (text.data.trim() === "") return
+      besideTexts.set(text, [...(besideTexts.get(text) ?? []), keyOf(listingIndex, before)])
+    }
+    const pending = childrenOf(listing.container).toReversed()
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (isText(node)) {
+        place(node)
+      } else if (isElement(node)) {
+        const index = indexes.get(node)
+        if (index !== undefined) before = index + 1
+        else if (holding.has(node)) pending.push(...childrenOf(node).toReversed())
+        else for (const text of descendantsOf(node)) if (isText(text)) place(text)
+      }
+    }
+  })
+  return besideTexts
 }
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
@@ -257,17 +324,72 @@ export const unmarkItems = (root: Element): void => {
 }
 
 /**
- * The listing whose single item `content`, Readability's pick from a page
- * whose items `markItems` marked, is mostly: the first of `listings` one of
- * whose items more than half of its text, each text node counted by its own
- * length, white space collapsed, comes from, as the marks show, when that
- * item shows less than half of the text its listing's items show, by
- * `lengthOf`. Readability can take one item of a listing for a page's main
- * content, as the post of a feed that has the most paragraphs, when the
+ * The outermost element of `content` around each text of `besideTexts` that
+ * a key of the listing `prefix` names, below every element that holds a part
+ * of an item (`holding`), or the text itself when its parent holds one, by
+ * how many of the listing's items come before it in the page, each once, in
+ * `content`'s order.
+ */
+const besideAnchorsOf = (
+  content: Element,
+  besideTexts: BesideTexts,
+  prefix: string,
+  holding: ReadonlySet<Element>
+): ReadonlyMap<number, ReadonlyArray<ChildNode>> => {
+  const anchors = new Map<number, Array<ChildNode>>()
+  const seen = new Set<ChildNode>()
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const key = besideTexts.get(node)?.find((each) => each.startsWith(prefix))
+    if (key === undefined) continue
+    let anchor: ChildNode = node
+    for (let parent = node.parentElement; parent !== null && parent !== content && !holding.has(parent);) {
+      anchor = parent
+      parent = parent.parentElement
+    }
+    if (seen.has(anchor)) continue
+    seen.add(anchor)
+    const before = Number(key.slice(prefix.length))
+    anchors.set(before, [...(anchors.get(before) ?? []), anchor])
+  }
+  return anchors
+}
+
+/**
+ * The outermost elements under `root` whose attribute `mark` holds a key of
+ * the listing `prefix` names, by the number each key holds after it: an
+ * element inside one with the same key adds nothing to it.
+ */
+const outermostMarked = (root: Element, mark: string, prefix: string): ReadonlyMap<number, ReadonlyArray<Element>> => {
+  const found = new Map<number, Array<Element>>()
+  for (const element of root.querySelectorAll(`[${mark}]`)) {
+    const above = element.parentElement?.getAttribute(mark)?.split(" ") ?? []
+    for (const key of (element.getAttribute(mark) ?? "").split(" ")) {
+      if (!key.startsWith(prefix) || above.includes(key)) continue
+      const number = Number(key.slice(prefix.length))
+      found.set(number, [...(found.get(number) ?? []), element])
+    }
+  }
+  return found
+}
+
+/**
+ * The listing `content`, Readability's pick from a page whose items
+ * `markItems` marked, was taken from, by where more than half of its text,
+ * each text node counted by its own length, white space collapsed, comes
+ * from, as the marks show. The first of `listings` whose single item is so,
+ * when that item shows less than half of the text its listing's items show,
+ * by `lengthOf`: Readability can take one item of a listing for a page's
+ * main content, as the post of a feed that has the most paragraphs, when the
  * page's content is the listing; an item that shows most of what its
  * listing does, as an article laid out beside a few short lists of links,
  * or a guide's long step among its short ones, is the content itself.
- * Undefined when no listing is so.
+ * Otherwise the first of `listings` several of whose items together are so,
+ * when they are fewer than half of its items, or what the pick holds of them
+ * is less than half of the text its items show: Readability can also build
+ * its pick around a listing and then leave out most of its items, or most of
+ * each item's text, as it leaves out blocks whose text is mostly links, when
+ * the page's content is that listing. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
@@ -276,25 +398,102 @@ export const listingPickedFrom = (
 ): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
+  const byListing = new Map<number, number>()
+  const itemsOf = new Map<number, Set<string>>()
   for (const node of descendantsOf(content)) {
     if (!isText(node)) continue
     const length = collapseWhiteSpace(node.data).length
     total += length
     const marked = node.parentElement?.closest(`[${itemsMark}]`)
+    // A text in items of several listings, one inside another, counts once for each listing.
+    const counted = new Set<number>()
     for (const key of (marked?.getAttribute(itemsMark) ?? "").split(" ")) {
-      if (key !== "") lengths.set(key, (lengths.get(key) ?? 0) + length)
+      if (key === "") continue
+      lengths.set(key, (lengths.get(key) ?? 0) + length)
+      const listing = Number(key.split(".")[0])
+      if (!counted.has(listing)) byListing.set(listing, (byListing.get(listing) ?? 0) + length)
+      counted.add(listing)
+      const items = itemsOf.get(listing) ?? new Set()
+      items.add(key)
+      itemsOf.set(listing, items)
     }
   }
+  const listedOf = (listing: Listing): number => listing.items.reduce((sum, each) => sum + lengthOf(each), 0)
   for (const [key, length] of lengths) {
     if (length * 2 <= total) continue
     const [listingIndex, itemIndex] = key.split(".").map(Number)
     const listing = listings[listingIndex ?? -1]
     const item = listing?.items[itemIndex ?? -1]
     if (listing === undefined || item === undefined) continue
-    const listed = listing.items.reduce((sum, each) => sum + lengthOf(each), 0)
-    if (lengthOf(item) * 2 < listed) return listing
+    if (lengthOf(item) * 2 < listedOf(listing)) return listing
+  }
+  for (const [listingIndex, length] of byListing) {
+    const listing = listings[listingIndex]
+    const picked = itemsOf.get(listingIndex)?.size ?? 0
+    if (listing === undefined || length * 2 <= total || picked < 2) continue
+    if (length * 2 < listedOf(listing) || picked * 2 < listing.items.length) return listing
   }
   return undefined
+}
+
+/**
+ * Gives `content`, Readability's pick from a page whose items `markItems`
+ * marked, every item of `listing`, one of `listings`, when the pick holds
+ * parts of several of its items: what each of `items`, by the item's index,
+ * holds, as its copy made ready to be read, in place of what the pick holds
+ * of the item, and for an item the pick holds nothing of, after what the
+ * pick holds that comes before it in the page, an item or a text beside the
+ * items (`besideTexts`), or before the first, so that the items and what
+ * the pick kept beside them keep the page's order. Such a pick was built
+ * around the listing, and left out most of its items, or most of each, while
+ * what it kept beside them, as a notice above a calendar's events or between
+ * them, is the page's content too, where the page shows it. False, changing
+ * nothing, when the pick holds parts of fewer than two of its items, and is
+ * then one item, whose listing is the content in its place.
+ */
+export const restoreItems = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  listing: Listing,
+  items: ReadonlyArray<Element | undefined>,
+  besideTexts: BesideTexts
+): boolean => {
+  const prefix = `${listings.indexOf(listing)}.`
+  const parts = outermostMarked(content, itemsMark, prefix)
+  if (parts.size < 2) return false
+  const beside = besideAnchorsOf(content, besideTexts, prefix, holdersOf([...parts.values()].flat(), content))
+  let before: Array<ChildNode> = []
+  let last: ChildNode | undefined
+  const passBeside = (count: number): void => {
+    for (const part of beside.get(count) ?? []) {
+      part.before(...before)
+      before = []
+      last = part
+    }
+  }
+  items.forEach((item, index) => {
+    passBeside(index)
+    // An item the copy no longer holds, as one a reader does not see, is given as the pick gives it.
+    const nodes = [...item?.childNodes ?? []]
+    const end = nodes.at(-1)
+    if (end === undefined) return
+    const [first, ...rest] = parts.get(index) ?? []
+    if (first === undefined && last === undefined) {
+      // Queued, still in the copy, so no anchor for the next item.
+      before.push(...nodes)
+      return
+    }
+    if (first === undefined) {
+      last?.after(...nodes)
+    } else {
+      first.replaceWith(...before, ...nodes)
+      for (const part of rest) part.remove()
+      before = []
+    }
+    last = end
+  })
+  passBeside(items.length)
+  return true
 }
 
 /**
@@ -364,6 +563,8 @@ const elementAt = (
 export interface ListingCopy {
   readonly container: Element
   readonly items: ReadonlySet<Element>
+  /** The copy of each of the listing's items, by its index among them; undefined for one not found in the copy. */
+  readonly byIndex: ReadonlyArray<Element | undefined>
 }
 
 /**
@@ -395,10 +596,9 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
       copies.set(outermost, copy)
     }
     const container = elementAt(copy, pathTo(outermost, listing.container, indexOf), copiedChildren)
-    const items = listing.items.flatMap((item) =>
-      elementAt(copy, pathTo(outermost, item, indexOf), copiedChildren) ?? []
-    )
-    if (container !== undefined) result.set(listing, { container, items: new Set(items) })
+    const byIndex = listing.items.map((item) => elementAt(copy, pathTo(outermost, item, indexOf), copiedChildren))
+    const items = byIndex.flatMap((item) => item ?? [])
+    if (container !== undefined) result.set(listing, { container, items: new Set(items), byIndex })
   }
   return result
 }
@@ -438,13 +638,7 @@ const holdsContentBlock = (element: Element): boolean => {
  * box of recommended posts between them, whatever it holds.
  */
 export const pruneToItems = (copy: ListingCopy): void => {
-  const holding = new Set<Element>()
-  for (const item of copy.items) {
-    for (let node = item.parentElement; node !== null && !holding.has(node); node = node.parentElement) {
-      holding.add(node)
-      if (node === copy.container) break
-    }
-  }
+  const holding = holdersOf(copy.items, copy.container)
   const pending: Array<Element> = [copy.container]
   for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
     for (const child of childrenOf(element)) {
