@@ -1466,8 +1466,10 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
  * the most of its own name, the first where the page shows it twice, as
  * one for wide screens and one for narrow; none where another that says as
  * much says it otherwise, since the rule cannot tell which of them is the
- * page's. A heading that says only the site's name, as a masthead's, or a
- * heading over a list that the site's name ends the title with, is never it.
+ * page's. A heading that says only the part of the title after its last
+ * separator, as a site's name often is, is never it; a masthead whose name's
+ * words are also more than half of the words before it, wherever they stand
+ * there, can be.
  */
 const pageHeadingOf = (page: Document, title: string): Element | undefined => {
   let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
@@ -1599,9 +1601,9 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * which Markdown and text put back above it, with them where the region does
  * not show it. That places the pick's parts; that every block of the pick is
  * in what Markdown and text give is held where they are made
- * (`withBlocksOf`). `regionLength` is the region's shown text before the
- * pick's parts are given beside it, and `source` the part of `page` it was
- * copied from.
+ * (`withBlocksOf`). `regionLength` is the text the region shows before the
+ * pick's parts are given beside it, a modal dialog's left out
+ * (`modalTextLengthOf`), as the whole page's is measured.
  */
 export const headingRegionOf = (
   main: MainContent,
@@ -1610,7 +1612,7 @@ export const headingRegionOf = (
   copy: (element: Element) => Node,
   base: URL,
   takenOutHeading?: string
-): { readonly element: Element; readonly regionLength: number; readonly source: Element } | undefined => {
+): { readonly element: Element; readonly regionLength: number } | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
   const { heading, mains, pickLength } = found
@@ -1626,8 +1628,8 @@ export const headingRegionOf = (
   if (region === undefined || inFrame(region)) return undefined
   const copied = regionCopyOf(region, [heading, ...placed], copy, shownTextOf(main.element))
   if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
-  // Measured before the pick's parts are given beside it.
-  const regionLength = shownTextLengthOf(copied)
+  // Measured before the pick's parts are given beside it, a modal dialog's text left out, as the whole page's is.
+  const regionLength = shownTextLengthOf(copied) - modalTextLengthOf(copied)
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
@@ -1644,7 +1646,7 @@ export const headingRegionOf = (
   }
   content.prepend(...before)
   content.append(...after)
-  return { element: content, regionLength, source: region }
+  return { element: content, regionLength }
 }
 
 /** A copy of a part of the pick, without the marks of its places (`markPlaces`). */

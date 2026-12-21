@@ -2269,22 +2269,32 @@ describe("Content.render, the region of the page's own heading", () => {
           }</ul>\n<footer>`
         )
       // The event's page with its seat map's text again in an open modal dialog in its block, and 23 shows listed
-      // after its region: the region shows less than half of the page as the whole page is measured, its modal's
-      // text left out, though more as its copy shows it.
-      const modal = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
-        `<p>${Pages.seatMapNote}</p>`,
-        `<p>${Pages.seatMapNote}</p><dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
-      ).replace(
-        "</div></body>",
-        `</div><ul class="shows">${
-          Array.from({ length: 23 }, (_, index) => `<li>Apr ${index + 1}, Tidewater Trio, Harbor Hall</li>`).join("")
-        }</ul></body>`
+      // after its region: the region shows less than half of the page, its modal's text left out on both sides.
+      const modal = eventWithModal(23)
+      // The same with a menu beside the heading, which the region's copy leaves out: the region is measured as it
+      // is given, its modal's text left out, not as its part of the page shows.
+      const withMenu = eventWithModal(
+        20,
+        `<nav>${
+          [
+            "Buy tickets by phone with the box office",
+            "Browse season ticket packages and memberships",
+            "Find information about concert tickets and discounts"
+          ].map((label, index) => `<a href="/menu/${index}">${label}</a>`).join(" ")
+        }</nav>`
+      )
+      const withLink = eventWithModal(
+        17,
+        `<nav><ul><li><a href="/venue">Visit our venue: travel and parking guide 1</a></li></ul></nav>`
       )
       for (
-        const [name, html] of [["ferry with routes", ferry], ["home with sales", home], [
-          "event with a modal",
-          modal
-        ]] as const
+        const [name, html] of [
+          ["ferry with routes", ferry],
+          ["home with sales", home],
+          ["event with a modal", modal],
+          ["event with a modal and a menu", withMenu],
+          ["event with a modal and a link", withLink]
+        ] as const
       ) {
         const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
         assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, name)
@@ -2415,6 +2425,21 @@ describe("Content.render, the region of the page's own heading", () => {
     { arbitrary: { runs: 60 } }
   )
 })
+
+/**
+ * The event's page with its seat map's text again in an open modal dialog in its block, `menu` after its heading,
+ * and `shows` listed after the region around its heading.
+ */
+const eventWithModal = (shows: number, menu = "") =>
+  Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+    `<p>${Pages.seatMapNote}</p>`,
+    `<p>${Pages.seatMapNote}</p><dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
+  ).replace("</h1>", `</h1>${menu}`).replace(
+    "</div></body>",
+    `</div><ul class="shows">${
+      Array.from({ length: shows }, (_, index) => `<li>Apr ${index + 1}, Tidewater Trio, Harbor Hall</li>`).join("")
+    }</ul></body>`
+  )
 
 /** The event's page with `count` short notes in a list after the region around its heading. */
 const eventWithNotes = (count: number) =>
