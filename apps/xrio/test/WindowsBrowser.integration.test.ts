@@ -6,11 +6,11 @@ import { assert, beforeEach, describe, it } from "@effect/vitest"
 import { AccessList, SessionPool } from "@xrio-ai/engine"
 import { maxMindDb, temporaryFile } from "@xrio-ai/engine/test/MaxMindDb"
 import { Effect, Option, Schema } from "effect"
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join, win32 } from "node:path"
-import { ErrorBody, FetchResponse } from "xrio-contract"
+import { ErrorBody, FetchResponse, isFullyQualifiedOn } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { ownLocalAppData } from "./OwnLocalAppData.ts"
@@ -69,10 +69,13 @@ describe.runIf(process.platform === "win32" && executablePath !== undefined)("a 
     "starts from the build the browser directory's default names, where no setting names a browser",
     ({ onTestFinished }) =>
       Effect.gen(function*() {
-        // Named whole, as the Windows job names it, so that an empty or relative path fails here, before its folder,
-        // which would be the working directory, is copied.
+        // A file named from a drive's root, as the Windows job names it, so that a path that names no file, or one
+        // read from the working directory or the current drive's root, fails here before its folder is copied.
         const browser = executablePath ?? assert.fail("no browser named")
-        assert.isTrue(win32.isAbsolute(browser), `XRIO_BROWSER_PATH, ${JSON.stringify(browser)}, is no whole path`)
+        assert.isTrue(
+          isFullyQualifiedOn("win32", browser) && statSync(browser, { throwIfNoEntry: false })?.isFile() === true,
+          `XRIO_BROWSER_PATH, ${JSON.stringify(browser)}, names no file from a drive's root`
+        )
         const scratch = mkdtempSync(join(tmpdir(), "xrio-windows-session-"))
         onTestFinished(() => rmSync(scratch, { recursive: true, force: true }))
         const { origin } = yield* site
@@ -100,11 +103,14 @@ describe.runIf(process.platform === "win32" && executablePath !== undefined)("a 
         const refused = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(none.stdout.trim())
         assert.include(refused.error.message, nameTheBrowser)
         // The build as an install leaves it: its files in a folder named by its version, which inherits the
-        // directory's access list, and the default file naming its executable.
+        // directory's access list, and the default file naming the executable the variable names.
         cpSync(dirname(browser), join(directory, library), { recursive: true })
         const defaultFile = BrowserBuilds.currentName(yield* SessionPool.runnableBuilds())
           ?? assert.fail("this release is made for no version")
-        writeFileSync(join(directory, defaultFile), JSON.stringify({ version: library, executable: "chrome.exe" }))
+        writeFileSync(
+          join(directory, defaultFile),
+          JSON.stringify({ version: library, executable: win32.basename(browser) })
+        )
         const ran = yield* fetch
         assert.strictEqual(ran.code, 0, ran.stderr)
         const response = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FetchResponse))(ran.stdout.trim())
