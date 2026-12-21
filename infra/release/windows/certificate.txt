@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The certificate a release signs Xrio Browser for Windows with, as its
+# signature shows it, and the time stamp server its signatures are dated by.
+# sign-files.ps1 signs only with the certificate of this SHA-1 thumbprint, and
+# checks each file it signed with Signing.psm1's Assert-SignedBy, which passes
+# a file only when its signer is this certificate, matched by both thumbprints
+# and its subject and issuer as Windows writes them. It expires at
+# 2027-12-21 10:44:23 UTC: after that, no certificate of this thumbprint can
+# sign, so a release's signing fails until this file names the next one.
+# Files signed before then stay valid by their time stamps.
+sha1=EA2CBAD1E171C939F51866385993E47CC400E1E3
+sha256=8831757570A22C56E37B9B5495492736231DD0EC38C9F1FF343EBEDE69353454
+subject=CN=Abdallah Abu-Elezz, O=Abdallah Abu-Elezz, L=Amman, S=Amman, C=JO
+issuer=CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL
+timestamp=http://time.certum.pl

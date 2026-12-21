@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Windows signing test
+
+# The Windows release signing's scripts, tested on the kind of runner the
+# release's signing job is to use, with everything real but the account. The workflow
+# installs the signing vendor's client, once its pinned SHA-256 and publisher
+# signature are checked, and starts it with no account to locate its sign-in
+# window, filling nothing; the sign-in itself is tested against a stand-in
+# window, and the signing with a certificate made in the job and trusted on
+# this runner alone, against the vendor's real time stamp server. It holds no
+# secret and names no environment, so a fork's pull request may run it.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-signing-test.yml
+      - infra/release/windows/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-signing-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Windows signing, without an account
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # Windows PowerShell, with no profile and never waiting for input, so
+    # that a script that would ask for a value fails instead of hanging.
+    defaults:
+      run:
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    # Each step runs whatever the one before it ended with, so that one run
+    # lists every failure, and the job fails if any step did. Each has a time
+    # limit, so that one that waits on a window ends as a failure of its own.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/windows
+      - name: Test the one-time code
+        timeout-minutes: 2
+        run: infra/release/windows/test-one-time-code.ps1
+      - name: Test the parsers, with generated cases
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-parsers.ps1
+      - name: Test the sign-in, against a stand-in window
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-sign-in.ps1
+      - name: Test the signing, with a certificate made here
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-sign-files.ps1
+      - name: Test the client's install refusals, and the sign-out after them
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-install-client.ps1
+      # Before the client is installed: while no account is signed in, the
+      # client answers any program that reaches its key provider, as making a
+      # certificate does, with a window asking for a sign-in, and the program
+      # waits on it (seen on the hosted runner, SimplySign Desktop 9.4.5.95).
+      - name: Make a certificate for this run alone
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
+      - name: Install the signing client
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      - name: Locate the client's sign-in window, filling nothing
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/sign-in.ps1 -Locate
+      # The trial with the real account runs these steps as they are here,
+      # with the release's certificate in place of the one made above, and
+      # the sign-in in place of the locating above.
+      - name: Make stand-ins for the listed files
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/make-stand-ins.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt"
+      - name: Sign and check the stand-ins
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt" -Certificate "$env:RUNNER_TEMP\certificate.txt"
+      # Always, so that a step that ran out of time shows what was in front.
+      - name: Show the desktop's windows
+        timeout-minutes: 3
+        if: always()
+        run: infra/release/windows/show-windows.ps1
+      - name: Stop and uninstall the client
+        timeout-minutes: 5
+        if: always()
+        run: infra/release/windows/sign-out.ps1

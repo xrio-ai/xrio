@@ -359,6 +359,9 @@ describe("license lines", () => {
       "tools/slashed.py": "// SPDX-License-Identifier: MIT\n",
       "tools/c-block.sh": "/*\n * SPDX-License-Identifier: MIT\n */\n",
       "tools/unstated": "#!/usr/bin/env bash\necho\n",
+      "tools/stated.psm1": "# SPDX-License-Identifier: AGPL-3.0-only\nSet-StrictMode -Version 3.0\n",
+      "tools/unstated.psm1": "Set-StrictMode -Version 3.0\n",
+      "tools/slashed.psm1": "// SPDX-License-Identifier: MIT\n",
       "Dockerfile": "FROM scratch\n",
       ".gitignore": "node_modules/\n",
       ".node-version": "26\n",
@@ -447,7 +450,9 @@ describe("license lines", () => {
       "tests/reference/detectors/unlicensed/lib.js: does not start with an SPDX-License-Identifier line",
       "tests/reference/detectors/untracked-license/lib.js: does not start with an SPDX-License-Identifier line",
       "tools/c-block.sh: does not start with an SPDX-License-Identifier line",
+      "tools/slashed.psm1: does not start with an SPDX-License-Identifier line",
       "tools/slashed.py: does not start with an SPDX-License-Identifier line",
+      "tools/unstated.psm1: does not start with an SPDX-License-Identifier line",
       "tools/unstated: does not start with an SPDX-License-Identifier line"
     ])
   })
