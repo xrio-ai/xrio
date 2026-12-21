@@ -1140,7 +1140,13 @@ describe("Content.inspect", () => {
           `<body><h1>브라우저를 확인하는 방법</h1></body>`,
           // Searches that found nothing for those words, which they quote.
           `<body><h1>По запросу «проверка браузера» ничего не найдено</h1></body>`,
-          `<body><p>Aucun résultat pour <q>vérification du navigateur</q></p></body>`
+          `<body><p>Aucun résultat pour <q>vérification du navigateur</q></p></body>`,
+          `<body><h1>По запросу 'проверка браузера' ничего не найдено</h1></body>`,
+          // Words a reader does not see: in a dialog left closed, in a hidden element, or folded in a closed
+          // <details>, beside the results a search shows.
+          `<body><h1>Ничего не найдено</h1><dialog><p>Проверяем браузер</p></dialog></body>`,
+          `<body><h1>Ничего не найдено</h1><div hidden><p>Проверяем браузер</p></div></body>`,
+          `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)
@@ -1153,6 +1159,8 @@ describe("Content.inspect", () => {
         const page of [
           `<body><p>We've detected unusual behavior on either your network or your browser.</p></body>`,
           `<body><p>We noticed unusual behaviour from your device.</p></body>`,
+          // The dots of an address end no sentence.
+          `<body><p>We’ve detected unusual behavior from IP address 192.0.2.20 on your network.</p></body>`,
           `<body><p>Мы обнаружили необычный трафик из вашей сети.</p></body>`,
           `<body><p>Зафиксирована необычная активность с вашего устройства.</p></body>`,
           `<body><p>Ми виявили незвичний трафік з вашої мережі.</p></body>`,
@@ -1184,7 +1192,14 @@ describe("Content.inspect", () => {
           `<body><p>Необычный дизайн и много трафика.</p></body>`,
           `<body><p>Ein ungewöhnlicher Tag im Verkehr.</p></body>`,
           `<body><p>Aucun résultat pour « trafic inhabituel » sur votre réseau</p></body>`,
-          `<body><p>Нет результатов по запросу <q>необычный трафик из вашей сети</q></p></body>`
+          `<body><p>Нет результатов по запросу <q>необычный трафик из вашей сети</q></p></body>`,
+          `<body><p>Aucun résultat pour 'trafic inhabituel sur votre réseau'</p></body>`,
+          // A network's report: it negates, or its words sit in two blocks, a row's cells or two cards.
+          `<body><p>Aucun trafic inhabituel n’a été détecté sur votre réseau.</p></body>`,
+          `<body><p>Aucun trafic inhabituel sur votre réseau</p></body>`,
+          `<body><p>We have not noticed unusual behavior on your network.</p></body>`,
+          `<body><h1>Votre réseau</h1><table><tr><td>Trafic inhabituel</td><td>0</td></tr></table></body>`,
+          `<body><div><h3>Trafic inhabituel</h3><p>0</p></div><div><h3>Votre réseau</h3><p>OK</p></div></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesARefusal, page)
@@ -1198,7 +1213,9 @@ describe("Content.inspect", () => {
           `<head><title>Example Shop Captcha</title></head><body><p>We saw a lot of traffic from your network.</p>` +
           `<h1>Let's confirm you are human</h1><p>Select all the pictures with boats.</p></body>`,
           `<head><title>ImageCaptcha</title></head><body><h2>Подтвердите, что вы не робот</h2></body>`,
-          `<head><title>Captcha - Example</title></head><body><h1>Проверка браузера</h1></body>`,
+          // A heading in a closed <details>'s summary, which a reader sees.
+          `<head><title>Shop Captcha</title></head><body><details><summary><h2>Let's confirm you are human</h2>` +
+          `</summary><p>Why?</p></details></body>`,
           // A menu's heading a style hides comes before the check's, which is the first a reader sees.
           `<head><title>Shop Captcha</title></head><body><nav style="display:none"><h2>Menu</h2></nav>` +
           `<h1>Let's confirm you are human</h1></body>`,
@@ -1222,6 +1239,22 @@ describe("Content.inspect", () => {
           `<head><title>Captcha Help</title></head><body><h1>What to do when you see ` +
           `“Let’s confirm you are human”</h1></body>`,
           `<head><title>Captcha Help</title></head><body><h1>Как пройти проверку браузера</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><h1>ロボットではないことを確認する方法</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><h1>로봇이 아님을 확인하는 방법</h1></body>`,
+          `<head><title>Ayuda con CAPTCHA</title></head><body><h1>¿Cómo demostrar que no eres un robot? Guía rápida</h1>` +
+          `</body>`,
+          // A guide to setting one up, headed with the check's name.
+          `<head><title>Configure CAPTCHA</title></head><body><h1>Human verification settings</h1></body>`,
+          // A heading that only names a check, in another language: "Browser check".
+          `<head><title>Captcha - Example</title></head><body><h1>Проверка браузера</h1></body>`,
+          // A check's heading folded in a closed <details>, or hidden by a style inside the page's own heading.
+          `<head><title>Captcha Help</title></head><body><details><summary>FAQ</summary>` +
+          `<h2>Let's confirm you are human</h2></details><h1>Captcha Help</h1></body>`,
+          `<head><title>Captcha Help</title></head><body><h1><span style="display:none">Let's confirm you are human` +
+          `</span> Support</h1></body>`,
+          // A contact form's own step, headed in the form that asks for a name, an address and a message.
+          `<head><title>Contact Support | ImageCaptcha</title></head><body><form><h2>Confirm you are human</h2>` +
+          `<input name="name"><input type="email" name="email"><textarea name="message"></textarea></form></body>`,
           // A check's heading in a dialog left closed, or hidden by a style, before the page's own.
           `<head><title>Captcha Help</title></head><body><dialog><h2>Human verification</h2></dialog>` +
           `<h1>Captcha Help</h1></body>`,

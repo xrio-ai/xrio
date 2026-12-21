@@ -453,9 +453,9 @@ const blockOf = (attempt: Loaded): Verdict => {
  * - With any status, at any length and with any links, the page is headed as
  *   a CAPTCHA (`PageSignals.headedAsACaptcha`): its title holds a word that
  *   ends in "captcha", as "Captcha" or "ImageCaptcha", and the first heading a
- *   reader sees says, unquoted, that it checks its visitor, neither asking
- *   nor saying how, as "Let's confirm you are human" or "Подтвердите, что
- *   вы не робот". A site titles a page so where it serves a CAPTCHA in place
+ *   reader sees, outside a form to fill in, says to its visitor, unquoted,
+ *   that it checks the visitor is a person, neither asking nor saying how, as
+ *   "Let's confirm you are human" or "Подтвердите, что вы не робот". A site titles a page so where it serves a CAPTCHA in place
  *   of the page asked for, whatever menus and instructions it draws around
  *   it; an article or a help page about CAPTCHAs heads itself with its
  *   subject, a question or how to do something. Its limits are

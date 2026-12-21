@@ -1193,6 +1193,14 @@ describe("judge", () => {
       assert.isAtLeast(paused.words, 100)
       assert.isBelow(paused.links, 10)
       assert.strictEqual(loaded(403, paused), "blocked")
+      // The same refusal that names the visitor's address, whose dots end no sentence.
+      const pausedAt = yield* signalsOf(fixturePage(
+        "<h1>Your visit is on hold</h1><p>We've detected unusual behavior from IP address 192.0.2.20 on your network.</p>" +
+          story("We and our partners store and read cookies on your device to make the site work and measure it."),
+        "<title>Your visit is on hold</title>"
+      ))
+      assert.isAtLeast(pausedAt.words, 100)
+      assert.strictEqual(loaded(403, pausedAt), "blocked")
       // Short notices that say so in another language, served with 200 or with 429: thin, and leading nowhere.
       for (
         const notice of [
@@ -1262,8 +1270,7 @@ describe("judge", () => {
         const heading of [
           "Let's confirm you are human",
           "Подтвердите, что вы не робот",
-          "Bitte bestätigen Sie, dass Sie kein Roboter sind",
-          "Проверка браузера"
+          "Bitte bestätigen Sie, dass Sie kein Roboter sind"
         ]
       ) {
         const captchaPage = fixturePage(
