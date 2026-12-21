@@ -2268,7 +2268,24 @@ describe("Content.render, the region of the page's own heading", () => {
               .join("")
           }</ul>\n<footer>`
         )
-      for (const [name, html] of [["ferry with routes", ferry], ["home with sales", home]] as const) {
+      // The event's page with its seat map's text again in an open modal dialog in its block, and 23 shows listed
+      // after its region: the region shows less than half of the page as the whole page is measured, its modal's
+      // text left out, though more as its copy shows it.
+      const modal = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        `<p>${Pages.seatMapNote}</p>`,
+        `<p>${Pages.seatMapNote}</p><dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
+      ).replace(
+        "</div></body>",
+        `</div><ul class="shows">${
+          Array.from({ length: 23 }, (_, index) => `<li>Apr ${index + 1}, Tidewater Trio, Harbor Hall</li>`).join("")
+        }</ul></body>`
+      )
+      for (
+        const [name, html] of [["ferry with routes", ferry], ["home with sales", home], [
+          "event with a modal",
+          modal
+        ]] as const
+      ) {
         const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
         assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, name)
         const result = yield* renderPage({ html, url: pageUrl }, options)
@@ -2330,6 +2347,16 @@ describe("Content.render, the region of the page's own heading", () => {
         `${seats}<div role="dialog" aria-label="Entrance instructions">${passText}</div>`
       )
       pages["event, text in a div"] = event.replace(seats, `${seats}<div>${passText}</div>`)
+      // A block of the pick that is also a part of another block, in the header.
+      pages["event, a block inside another"] = event.replace(
+        seats,
+        `${seats}<div role="dialog">Use the east entrance after 8 PM.<button>Close</button></div>`
+      ).replace("No re-entry", "Superseded instruction: Use the east entrance after 8 PM.")
+      // The heading over the results that Readability takes out is the page's title, word for word.
+      pages["home, a heading that is the title"] = Pages.homeBesideResults.replace(
+        "<h2>Homes in Fernvale</h2>",
+        "<h2>48 Quarry Road, Fernvale | Homes</h2>"
+      )
       pages["home, as it is"] = Pages.homeBesideResults
       pages["home, its own header"] = Pages.homeBesideResults.replace(
         `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
@@ -2341,7 +2368,7 @@ describe("Content.render, the region of the page's own heading", () => {
       )
       const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
       for (const [name, html] of Object.entries(pages)) {
-        // With no second search, the pick is Readability's, as before the heading's region was given.
+        // With no second search, what is given is what was given before the heading's region, by the same code.
         const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
         const result = yield* renderPage({ html, url: pageUrl }, options)
         if (pick.mainContent?._tag === "Outcome" && pick.mainContent.outcome === "found") {
@@ -2375,11 +2402,15 @@ describe("Content.render, the region of the page's own heading", () => {
           mastheads
         }
         const html = Pages.articleUnderSiteName(page)
-        // Read where no script ran, the region of the page's heading is never taken, and the pick is Readability's.
-        const pick = yield* render(html, ["text"], { mode: "http" })
-        const rendered = yield* render(html, ["markdown", "text"])
-        assertHoldsBlocks(rendered.text, pick.text, JSON.stringify(page))
-        assert.include(rendered.markdown, "Forty cyclists met at the harbor", JSON.stringify(page))
+        // With no second search, what is given is what was given before the heading's region, by the same code.
+        const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        const rendered = yield* renderPage({ html, url: pageUrl }, options)
+        if (pick.mainContent?._tag === "Outcome" && pick.mainContent.outcome === "found") {
+          assertHoldsBlocks(rendered.rendered.text, pick.rendered.text, JSON.stringify(page))
+          assertHoldsBlocks(rendered.rendered.markdown, pick.rendered.markdown, JSON.stringify(page))
+        }
+        assert.include(rendered.rendered.markdown, "Forty cyclists met at the harbor", JSON.stringify(page))
       }),
     { arbitrary: { runs: 60 } }
   )
@@ -2399,12 +2430,17 @@ const textBlocksOf = (text: string): Array<string> =>
   text.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
 
 /**
- * Asserts that every block of `pick`, Markdown or text, is in `result`, its runs of white space made one space:
- * what `renderPage` holds where it makes them.
+ * Asserts that every block of `given`, Markdown or text as it was given with the rule switched off, is a block of
+ * `result`, as often as `given` has it (`textBlocksOf`): what `renderPage` holds where it makes them.
  */
-const assertHoldsBlocks = (result: string | undefined, pick: string | undefined, message: string): void => {
-  const within = (result ?? "").replace(/\s+/g, " ")
-  for (const block of textBlocksOf(pick ?? "")) assert.include(within, block, message)
+const assertHoldsBlocks = (result: string | undefined, given: string | undefined, message: string): void => {
+  const left = new Map<string, number>()
+  for (const block of textBlocksOf(result ?? "")) left.set(block, (left.get(block) ?? 0) + 1)
+  for (const block of textBlocksOf(given ?? "")) {
+    const count = left.get(block) ?? 0
+    assert.isAbove(count, 0, `${message}: ${block}`)
+    left.set(block, count - 1)
+  }
 }
 
 // How many times `effect` copies a whole document, through linkedom's

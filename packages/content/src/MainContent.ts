@@ -540,7 +540,7 @@ const removeModals = (document: Document): number => {
  * How much text the modal dialogs a reader sees in `document` show
  * (`isShownModal`), each counted once, a dialog inside another with it.
  */
-export const modalTextLengthOf = (document: Document): number =>
+export const modalTextLengthOf = (document: Document | Element): number =>
   [...document.querySelectorAll("*")]
     .filter((modal) => isShownModal(modal) && !hasAncestor(modal, isShownModal))
     .reduce((sum, modal) => sum + shownTextLengthOf(modal), 0)
@@ -1600,7 +1600,8 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * not show it. That places the pick's parts; that every block of the pick is
  * in what Markdown and text give is held where they are made
  * (`withBlocksOf`). `regionLength` is the region's shown text before the
- * pick's parts are given beside it.
+ * pick's parts are given beside it, and `source` the part of `page` it was
+ * copied from.
  */
 export const headingRegionOf = (
   main: MainContent,
@@ -1609,7 +1610,7 @@ export const headingRegionOf = (
   copy: (element: Element) => Node,
   base: URL,
   takenOutHeading?: string
-): { readonly element: Element; readonly regionLength: number } | undefined => {
+): { readonly element: Element; readonly regionLength: number; readonly source: Element } | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
   const { heading, mains, pickLength } = found
@@ -1643,7 +1644,7 @@ export const headingRegionOf = (
   }
   content.prepend(...before)
   content.append(...after)
-  return { element: content, regionLength }
+  return { element: content, regionLength, source: region }
 }
 
 /** A copy of a part of the pick, without the marks of its places (`markPlaces`). */

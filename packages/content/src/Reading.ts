@@ -214,53 +214,88 @@ const unreadable = (error: unknown) =>
 export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<>]/g, "\\$&")
 
 /**
- * The heading to put on top of the main content, or undefined when it shows
- * its own. When Readability took out a heading for repeating its title, that
- * heading goes back; otherwise the title goes on top of content without an
- * `<h1>`. `document` is the page before Readability changed it.
+ * The heading to put on top of the main content, and where it comes from,
+ * or undefined when it shows its own. When Readability took out a heading for
+ * repeating its title, that heading goes back (`takenOut`); otherwise the
+ * title goes on top of content without an `<h1>` (`title`). `document` is the
+ * page before Readability changed it.
  */
-const headingFor = (document: Document, main: MainContent): string | undefined => {
+const headingOf = (
+  document: Document,
+  main: MainContent
+): { readonly text: string; readonly from: "takenOut" | "title" } | undefined => {
   if (main.title === undefined) return undefined
   const removed = removedHeadingOf(document, main.title)
-  if (removed === undefined) return main.element.querySelector("h1") === null ? main.title : undefined
+  if (removed === undefined) {
+    return main.element.querySelector("h1") === null ? { text: main.title, from: "title" } : undefined
+  }
   const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
     .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
-  return shown ? undefined : removed
+  return shown ? undefined : { text: removed, from: "takenOut" }
 }
 
+/** The heading to put on top of the main content, as `headingOf` gives it, or undefined. */
+const headingFor = (document: Document, main: MainContent): string | undefined => headingOf(document, main)?.text
+
 /**
- * The heading Readability took out of `main`, its pick, for repeating the
- * title, which Markdown and text put back above the pick (`headingFor`);
- * undefined when it took none out, or the pick shows it.
+ * The heading Readability took out of `main`, its pick, which Markdown and
+ * text put back above it (`headingOf`), known by where it came from, never
+ * by its text; undefined when it took none out, or the pick shows it.
  */
 const takenOutHeadingOf = (document: Document, main: MainContent): string | undefined => {
-  const heading = headingFor(document, main)
-  return heading !== undefined && heading !== main.title ? heading : undefined
+  const heading = headingOf(document, main)
+  return heading?.from === "takenOut" ? heading.text : undefined
 }
+
+/** `root`'s Markdown, under `top` as a heading; undefined when its HTML is too long to write out. */
+const markdownOf = (root: Element, top: string | undefined, scripting: boolean): string | undefined => {
+  const html = serializeWithin(root, { scripting }, maxFormatsLength)
+  return html === undefined
+    ? undefined
+    : withHeading(htmlToMarkdown(html).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
+}
+
+/** `root`'s text, under `top`. */
+const textFor = (root: Element, top: string | undefined): string => withHeading(textOf(root), top)
+
+/**
+ * The text the region of the page's heading shows, for its share of the page
+ * where the pick is too little: the less of what its copy shows, before the
+ * pick is given beside it, and what its part of the page shows measured as
+ * the whole page is, a modal dialog's text left out and what the page hides
+ * behind it counted (`behindModalOf`, `modalTextLengthOf`).
+ */
+const regionShare = (region: { readonly regionLength: number; readonly source: Element }, page: Document) =>
+  Math.min(
+    region.regionLength,
+    shownTextLengthOf(region.source, behindModalOf(page)) - modalTextLengthOf(region.source)
+  )
 
 /** `text` with each run of white space made one space, and none at its ends. */
 const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim()
 
+/** `text`'s blocks, what blank lines part, each `collapsed`, the empty ones left out. */
+const blocksOf = (text: string): Array<string> => text.split(/\n{2,}/).map(collapsed).filter((block) => block !== "")
+
 /**
- * `result`, Markdown or text, with each block of `pick`, the same Format of
- * Readability's pick, that it lacks added at its end, in the pick's order:
- * the step that holds that the region of the page's own heading is given
- * together with the pick, whatever placed the pick's parts in it. A block is
- * what blank lines part, and is in `result` when it is, its runs of white
- * space made one space; each is looked for from where the one before it was
- * found, and then from the start.
+ * `result`, Markdown or text, with each block of `given` that is no block of
+ * it added at its end, in `given`'s order, where `given` is the same Format
+ * as it was given before the region of the page's own heading, made by the
+ * same functions: the step that holds that the region is given together with
+ * what was given before, whatever placed its parts. A block is what blank
+ * lines part, its runs of white space made one space, and is in `result` only
+ * as a block of it, as often as `given` has it.
  */
-const withBlocksOf = (result: string, pick: string): string => {
-  const within = collapsed(result)
+const withBlocksOf = (result: string, given: string): string => {
+  const left = new Map<string, number>()
+  for (const block of blocksOf(result)) left.set(block, (left.get(block) ?? 0) + 1)
   const missing: Array<string> = []
-  let from = 0
-  for (const block of pick.split(/\n{2,}/)) {
+  for (const block of given.split(/\n{2,}/)) {
     const wanted = collapsed(block)
     if (wanted === "") continue
-    const found = within.indexOf(wanted, from)
-    const at = found === -1 ? within.indexOf(wanted) : found
-    if (at === -1) missing.push(block.trim())
-    else from = at + wanted.length
+    const count = left.get(wanted) ?? 0
+    if (count > 0) left.set(wanted, count - 1)
+    else missing.push(block.trim())
   }
   return missing.length === 0 ? result : [result, ...missing].join("\n\n")
 }
@@ -373,13 +408,16 @@ const coverOf = (
   // too little to be taken, which gives the whole page, the region is taken only when it holds a fair share of it.
   if (
     region !== undefined &&
-    (!tooLittle || region.regionLength >= leastRegionShareOfWholePage * (pageLength ?? 0))
+    (!tooLittle || regionShare(region, page) >= leastRegionShareOfWholePage * (pageLength ?? 0))
   ) {
     return {
       main: { ...main, element: region.element },
       outcome: { _tag: "Outcome", outcome: "found" } as const,
       holdsHeading: true,
-      pick: { element: main.element, heading: takenOut }
+      // What was given before, Readability's pick under its heading, but for the title put above a pick with no
+      // heading, whose place the region's own heading takes; none for a pick too little to be given, whose share
+      // is held above.
+      before: tooLittle ? undefined : { element: main.element, heading: takenOut }
     } as const
   }
   return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
@@ -626,40 +664,31 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const { main } = found
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
-  // Readability's pick, where the region of the page's heading is given with it.
-  const pick = "pick" in found ? found.pick : undefined
+  // What was given before the region of the page's heading, where the region is given with it.
+  const before = "before" in found ? found.before : undefined
   if (wantsMarkdown) {
-    const html = yield* Effect.try({
-      try: () => serializeWithin(element, { scripting: scriptsRan }, maxFormatsLength),
+    const made = yield* Effect.try({
+      try: () => markdownOf(element, heading, scriptsRan),
       catch: madeTooLong("markdown")
     })
-    if (html === undefined) return yield* tooLong("markdown")
-    const markdown = yield* Effect.try({ try: () => htmlToMarkdown(html).trim(), catch: madeTooLong("markdown") })
-    const withTitle = yield* Effect.try({
-      try: () => withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`),
+    if (made === undefined) return yield* tooLong("markdown")
+    // What was given before, made by the same function, only to hold that each of its blocks is in what is given.
+    // Markdown too long to be written out before failed as too long: it gave none.
+    const markdown = before === undefined ? made : yield* Effect.try({
+      try: () => {
+        const given = markdownOf(before.element, before.heading, scriptsRan)
+        return given === undefined ? made : withBlocksOf(made, given)
+      },
       catch: madeTooLong("markdown")
     })
-    // The pick's Markdown, as it gives it, made only to hold that each of its blocks is in what is given.
-    const complete = pick !== undefined
-      ? yield* Effect.try({
-        try: () => {
-          const pickHtml = serializeWithin(pick.element, { scripting: scriptsRan }, maxFormatsLength)
-          // A pick too long to be written out is one whose Markdown fails as too long, as before: it gives none.
-          if (pickHtml === undefined) return withTitle
-          const top = pick.heading === undefined ? undefined : `# ${escapeMarkdown(pick.heading)}`
-          return withBlocksOf(withTitle, withHeading(htmlToMarkdown(pickHtml).trim(), top))
-        },
-        catch: madeTooLong("markdown")
-      })
-      : withTitle
-    yield* budget.take("markdown", jsonLength(complete))
-    rendered.markdown = complete
+    yield* budget.take("markdown", jsonLength(markdown))
+    rendered.markdown = markdown
   }
   if (wantsText) {
     const text = yield* Effect.try({
       try: () => {
-        const given = withHeading(textOf(element), heading)
-        return pick === undefined ? given : withBlocksOf(given, withHeading(textOf(pick.element), pick.heading))
+        const made = textFor(element, heading)
+        return before === undefined ? made : withBlocksOf(made, textFor(before.element, before.heading))
       },
       catch: madeTooLong("text")
     })
