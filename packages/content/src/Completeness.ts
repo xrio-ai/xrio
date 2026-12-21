@@ -6,6 +6,7 @@ import { notContentNames } from "./Cleaning.ts"
 import { FormatsTooLong, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { isHidden, leastMainContentCharacters, leastMainContentShare } from "./MainContent.ts"
+import { linksAsText } from "./MarkdownLinks.ts"
 import {
   baseOf,
   baseUrlOf,
@@ -76,17 +77,6 @@ const incomplete = (reason: Incompleteness): Completeness => ({ _tag: "Incomplet
 
 // The heading the drawn text the main content left out goes under.
 const leftOutHeading = "The page's other text"
-
-// A Markdown image, then a Markdown link, each read as its text alone. A
-// label holds what the renderer escaped, such as `\[PDF\]`, and an address
-// the renderer wrote in angle brackets, as it does one with parentheses, or
-// with parentheses two deep; a link around an image is read once the image
-// is.
-const markdownImage = /!\[((?:\\[\s\S]|[^\\\]])*)\]\((?:<[^<>\n]*>|(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g
-const markdownLink = /\[((?:\\[\s\S]|[^\\\]])*)\]\((?:<[^<>\n]*>|(?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g
-
-/** Markdown with each image and link read as its text. */
-const linksAsText = (markdown: string): string => markdown.replace(markdownImage, "$1").replace(markdownLink, "$1")
 
 // Text a page leaves for its scripts to fill, which a browser would show
 // filled: `{{ name }}`, a tag escaped as text (`\<div\>`, a custom
