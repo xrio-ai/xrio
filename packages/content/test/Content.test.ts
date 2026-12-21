@@ -2047,7 +2047,7 @@ describe("Content.render, the region of the page's own heading", () => {
 
   it.effect("keeps a pick in the main region beside an introduction under the page's heading, of paragraphs", () =>
     Effect.gen(function*() {
-      // The banner a plain `<div>`, which is no frame: its paragraphs are text Readability scores, and passed over.
+      // The banner a plain `<div>`, which is no frame: whatever of it is given, the departures, the pick, stay.
       const hero = Pages.timetableUnderBanner.replace("<header>", `<div class="hero">`).replace("</header>", "</div>")
       const layouts = {
         "in a hero": hero,
