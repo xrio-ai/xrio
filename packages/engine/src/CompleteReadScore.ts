@@ -15,9 +15,10 @@
  * reads on.
  *
  * The trees are data, in the file `completeReadScoreFile` names, read once
- * when the Fetcher is made with the switch on. They are walked here exactly
- * as the trainer walks them, so that a page's score is the trainer's to the
- * last bit, and the same every time for the same inputs.
+ * when the Engine starts with the switch on. They are walked here as the
+ * trainer walks them, so that a page's score is the trainer's within 1e-9,
+ * though not always to the last bit, and the same every time for the same
+ * inputs.
  */
 import { Effect, FileSystem, Schema } from "effect"
 
@@ -97,7 +98,7 @@ const leafOf = (tree: ScoreTree, values: Float64Array): number => {
   }
 }
 
-/** A model's score: the sum of its trees' leaves, added in order, as the trainer adds them. */
+/** A model's score: the sum of its trees' leaves, added in order. */
 export const scoreOf = (model: ScoreModel, values: Float64Array): number => {
   let sum = 0
   for (const tree of model.trees) sum += leafOf(tree, values)
@@ -122,26 +123,51 @@ export const returnsAt = (
   return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
 }
 
-const decodeScore = Schema.decodeUnknownEffect(Schema.fromJsonString(CompleteReadScore), { onExcessProperty: "error" })
+const decodeText = Schema.decodeUnknownEffect(Schema.fromJsonString(CompleteReadScore), { onExcessProperty: "error" })
+const decodeValue = Schema.decodeUnknownEffect(CompleteReadScore, { onExcessProperty: "error" })
 
 /**
- * Reads the score from `file`, refusing one whose trees name an input or a
- * node it does not have, so that a page is never scored by a broken tree.
+ * Reads the score from `file`, refusing one that is not a score, or whose
+ * trees cannot be walked (`checkScore`).
  */
 export const readScore = Effect.fn("CompleteReadScore.readScore")(function*(file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(file).pipe(
     Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
   )
-  const score = yield* decodeScore(text).pipe(
+  const score = yield* decodeText(text).pipe(
     Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
   )
-  const broken = brokenTreeOf(score)
-  if (broken !== undefined) return yield* new UnreadableScore({ reason: `${file}: ${broken}` })
-  return score
+  return yield* walkable(score, file)
 })
 
-/** Why a tree of `score` cannot be walked, or none when every one can. */
+/**
+ * Checks a score given as a value, `from` naming where it came from, as
+ * `readScore` checks one it reads: refused unless it is a score whose every
+ * tree can be walked, so that a page is never scored by a broken tree, nor
+ * by one whose walk would not end.
+ */
+export const checkScore = Effect.fn("CompleteReadScore.checkScore")(function*(given: unknown, from: string) {
+  const score = yield* decodeValue(given).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${from}: ${error.message}` }))
+  )
+  return yield* walkable(score, from)
+})
+
+const walkable = (score: CompleteReadScore, from: string): Effect.Effect<CompleteReadScore, UnreadableScore> => {
+  const broken = brokenTreeOf(score)
+  return broken === undefined
+    ? Effect.succeed(score)
+    : Effect.fail(new UnreadableScore({ reason: `${from}: ${broken}` }))
+}
+
+/**
+ * Why a tree of `score` cannot be walked, or none when every one can: its
+ * arrays differ in length, or it names an input, a node or a leaf it does
+ * not have, or its nodes are not one tree from node 0, each reached once,
+ * as a node that leads back to one before it would be, whose walk never
+ * ends.
+ */
 const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
   for (const model of score.models) {
     for (const [index, tree] of model.trees.entries()) {
@@ -154,9 +180,29 @@ const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
       if (
         !sameLength || leaves !== (nodes === 0 ? 1 : nodes + 1) ||
         tree.feature.some((input) => input < 0 || input >= score.inputs.length) ||
-        !tree.left.every(reaches) || !tree.right.every(reaches)
+        !tree.left.every(reaches) || !tree.right.every(reaches) || !isOneTree(tree)
       ) return `the ${model.moment} model's tree ${index} cannot be walked`
     }
   }
   return undefined
+}
+
+/**
+ * Whether every node of `tree`, whose children are all nodes or leaves it
+ * has, is reached from node 0 once and once only, so that each walk passes
+ * at most every node once.
+ */
+const isOneTree = (tree: ScoreTree): boolean => {
+  const nodes = tree.feature.length
+  if (nodes === 0) return true
+  const reached = new Uint8Array(nodes)
+  const next = [0]
+  let count = 0
+  for (let node = next.pop(); node !== undefined; node = next.pop()) {
+    if (reached[node] === 1) return false
+    reached[node] = 1
+    count++
+    for (const child of [tree.left[node]!, tree.right[node]!]) if (child >= 0) next.push(child)
+  }
+  return count === nodes
 }

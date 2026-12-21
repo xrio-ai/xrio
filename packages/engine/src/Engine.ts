@@ -8,7 +8,7 @@ import { EngineOutdated, maxBatchPageRequestBytes, maxBatchPageResultBytes } fro
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
-import { type CompleteReadScore, readScore, type UnreadableScore } from "./CompleteReadScore.ts"
+import { checkScore, type CompleteReadScore, readScore, type UnreadableScore } from "./CompleteReadScore.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
 import * as Crawler from "./Crawler.ts"
@@ -703,29 +703,29 @@ export const layer = (
     Cache.layer(directory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
-    Layer.unwrap(Effect.map(
-      // The score is read only with the switch on, so that an Engine without it reads nothing more as it starts.
-      options.completeReadsInAuto === true
-        ? Effect.map(
-          options.completeReadScore === undefined
-            ? readScore(completeReadScoreFile)
-            : Effect.succeed(options.completeReadScore),
-          (completeReadScore) => ({ completeReadsInAuto: true, completeReadScore })
-        )
-        : Effect.succeed({}),
-      (completeReads) => Fetcher.layer({ rates, maxBodyBytes: maxBodyMiB * Fetcher.mebibyte, ...completeReads })
-    )).pipe(
+  const fetcher = (
+    directory: string,
+    rates: Cost.Rates,
+    maxBodyMiB: number,
+    floor: Storage.Floor | undefined,
+    completeReadScore: CompleteReadScore | undefined
+  ) =>
+    Fetcher.layer({
+      rates,
+      maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
+      ...(completeReadScore === undefined ? {} : { completeReadsInAuto: true, completeReadScore })
+    }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
-  // The job settings, the rates and the longest body are read before
-  // anything starts. The job queue is built after the Fetcher, so closed
-  // before it: no page of a job is left running in a browser that has
-  // stopped. Storage is opened first, so that a state directory it cannot use
-  // stops the Engine before the browser starts, and closed last.
+  // The job settings, the rates, the longest body and the complete reads'
+  // score are read before anything starts. The job queue is built after the
+  // Fetcher, so closed before it: no page of a job is left running in a
+  // browser that has stopped. Storage is opened first, so that a state
+  // directory it cannot use stops the Engine before the browser starts, and
+  // closed last.
   return Layer.unwrap(
     Effect.all([
       Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
@@ -744,9 +744,16 @@ export const layer = (
       // anything starts.
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
-      )
+      ),
+      // Read only with the switch on, so that an Engine without it reads nothing more as it starts; a score given
+      // is checked as the file is.
+      options.completeReadsInAuto !== true
+        ? Effect.succeed(undefined)
+        : options.completeReadScore === undefined
+        ? readScore(completeReadScoreFile)
+        : checkScore(options.completeReadScore, "completeReadScore")
     ]).pipe(
-      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes]) =>
+      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReadScore]) =>
         Layer.unwrap(Effect.gen(function*() {
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
@@ -763,7 +770,7 @@ export const layer = (
             Searcher.layer(options.search, rates).pipe(Layer.provide(Layer.merge(guard, relay))),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
-            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
+            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReadScore)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
           // On the Fetcher's own pool, which the build shares, so that it
