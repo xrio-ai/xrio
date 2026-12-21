@@ -5,19 +5,22 @@
 # output directory the run makes, so that the archive holds only what this
 # build made, from the checkout as it built it:
 #
-#   browser/tools/release-build.sh [--location-database] CHROMIUM_SRC FOLDER
+#   browser/tools/release-build.sh [--location-database] [--target-os win] CHROMIUM_SRC FOLDER
 #
 # Run it from the copy of this repository the release is made from, on the
 # machine whose system the build is for: Linux, or macOS on Apple silicon,
-# with what build.sh and pack.py need on PATH. A Windows build has no
-# release yet: the release list's writer refuses its archive. It builds
-# chrome of the release variant with build.sh --out into
+# with what build.sh and pack.py need on PATH. With --target-os win, it
+# builds for Windows x64 instead, cross-compiled on Linux x64 alone, as
+# build.sh --target-os win is, with Microsoft's toolchain in the folder
+# XRIO_WIN_TOOLCHAIN names; its platform is win32-x64, as Node names
+# Windows x64, which an Engine on Windows looks for in the release list. It
+# builds chrome of the release variant with build.sh --out into
 # CHROMIUM_SRC/out/release-<run>, a folder it makes, packs it with pack.py
 # in that folder, so that a pack ended halfway leaves nothing in FOLDER,
 # moves the archive into FOLDER, which it makes if it does not exist, as
 # xrio-browser-<version>-<platform>.tar.xz, and writes beside the archive its
-# record, xrio-browser-<version>-<platform>.record.json, by which
-# infra/release/release-files.sh takes the archive into a release:
+# record, xrio-browser-<version>-<platform>.record.json, which
+# infra/release/release-files.sh reads as it gathers a release's files:
 # - archive and sha256: the archive's name and SHA-256;
 # - run: the run, after which its output directory is named;
 # - outputMade, buildStarted, buildEnded, packStarted and packEnded: when it
@@ -58,9 +61,10 @@
 # for the release's checks, which name it in XRIO_LOCATION_DATABASE. FOLDER
 # must hold no database before it, and FOLDER.mmdb, where it exists, must be
 # a regular file, which the database replaces. On the build server, FOLDER
-# is the release's own, ~/xrio/ci/releases/<tag>; a macOS build's run names
-# a folder of the Mac's and takes no database, and its archive and record
-# are copied into the release's folder.
+# is the release's own, ~/xrio/ci/releases/<tag>, for a Linux and a Windows
+# build alike, each from the commit the release is made from; a macOS
+# build's run names a folder of the Mac's and takes no database, and its
+# archive and record are copied into the release's folder.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
@@ -70,12 +74,22 @@ source "$(dirname "$0")/common.sh"
 tools=$browser_dir/tools
 repo=$(cd "$browser_dir/.." && pwd)
 
-usage="usage: release-build.sh [--location-database] CHROMIUM_SRC FOLDER"
+usage="usage: release-build.sh [--location-database] [--target-os win] CHROMIUM_SRC FOLDER"
 fetch_database=false
-if [[ ${1:-} == --location-database ]]; then
-  fetch_database=true
+target_os=
+while (($# > 0)); do
+  case $1 in
+    --location-database) fetch_database=true ;;
+    --target-os)
+      (($# >= 2)) || die "$usage"
+      [[ $2 == win ]] || die "--target-os takes win alone, a Windows release cross-compiled on Linux x64: not '$2'"
+      target_os=win
+      shift
+      ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 (($# == 2)) || die "$usage"
 src=$(chromium_src "$1")
 # Absolute, so that no command reads it as an option, and without its
@@ -89,12 +103,16 @@ case ${folder##*/} in
   "" | . | ..) die "$2 does not end in a folder's own name: name the release's folder itself, not . or .." ;;
 esac
 
-case $(uname -s)-$(uname -m) in
-  Linux-x86_64) platform=linux-x64 ;;
-  Linux-aarch64) platform=linux-arm64 ;;
-  Darwin-arm64) platform=darwin-arm64 ;;
+case $target_os-$(uname -s)-$(uname -m) in
+  -Linux-x86_64) platform=linux-x64 ;;
+  -Linux-aarch64) platform=linux-arm64 ;;
+  -Darwin-arm64) platform=darwin-arm64 ;;
+  win-Linux-x86_64) platform=win32-x64 ;;
+  win-*) die "no Windows release is built on $(uname -s) $(uname -m): only on Linux x64" ;;
   *) die "no release is built on $(uname -s) $(uname -m): only on Linux, or macOS on Apple silicon" ;;
 esac
+target=()
+if [[ -n $target_os ]]; then target=(--target-os "$target_os"); fi
 version=$(pinned_version)
 name=xrio-browser-$version-$platform
 archive=$folder/$name.tar.xz
@@ -147,7 +165,7 @@ fi
 mkdir -p "$folder"
 
 build_started=$(now)
-"$tools/build.sh" --source-manifest --out "$output_name" "$src" release chrome
+"$tools/build.sh" --source-manifest ${target[@]+"${target[@]}"} --out "$output_name" "$src" release chrome
 build_ended=$(now)
 
 pack_started=$(now)

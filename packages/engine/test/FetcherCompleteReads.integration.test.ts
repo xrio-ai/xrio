@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { Connection } from "@xrio-ai/driver"
-import { Context, Effect, FileSystem, Layer, Logger, References } from "effect"
+import { Context, Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { createServer } from "node:http"
 import * as Cache from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
@@ -526,28 +526,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "reads the score's inputs of a large page's text off the Engine's thread, which a timer shows free meanwhile",
+      "reads the score's inputs of a large page's text off the Engine's thread, in a Content worker",
       () =>
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt() })
-          // The browser started, and its Session made, before the timer runs.
-          yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
-          // A timer due every 10 ms on the thread the Engine runs on, and the most it ran late while the page was read.
-          let lateMs = 0
-          let last = performance.now()
-          const ticks = setInterval(() => {
-            const now = performance.now()
-            lateMs = Math.max(lateMs, now - last - 10)
-            last = now
-          }, 10)
+          // Every span the Fetch starts, Content's reads among them, each of which records where it ran.
+          const spans: Array<Tracer.Span> = []
+          const tracer = Tracer.make({
+            span(options) {
+              const span = Tracer.nativeTracer.span(options)
+              spans.push(span)
+              return span
+            }
+          })
           const { read, result } = yield* fetchLogged(origin, "/catalog").pipe(
             Effect.provide(engine),
-            Effect.ensuring(Effect.sync(() => clearInterval(ticks)))
+            Effect.provideService(Tracer.Tracer, tracer)
           )
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
-          assert.isBelow(lateMs, 100 * timeScale)
+          // Where the work ran, which no load on the machine changes, rather than how late a timer ran: the
+          // document's inputs and those of the DOM's reads at 1,000 and 2,000 ms, each read once, each in a worker.
+          // A read made on the Engine's thread, through Content or around it, changes this list.
+          const inputs = spans.filter((span) => span.name.startsWith("Content.read") && span.name.endsWith("Inputs"))
+          assert.deepStrictEqual(inputs.map((span) => [span.name, span.attributes.get("content.ranIn")]), [
+            ["Content.readDocumentInputs", "worker"],
+            ["Content.readMarkInputs", "worker"],
+            ["Content.readMarkInputs", "worker"]
+          ])
         }),
       90_000 * timeScale
     )

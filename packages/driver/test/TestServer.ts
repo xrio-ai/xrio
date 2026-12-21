@@ -894,6 +894,9 @@ const route = (records: Records) => (request: IncomingMessage, response: ServerR
   switch (target) {
     case "/":
       return send(response, 200, "<p id=\"marker\">Home</p>")
+    // A page as small as the home page with a body of its own, for a test that loads both.
+    case "/elsewhere":
+      return send(response, 200, "<p id=\"marker\">Elsewhere</p>")
     case "/declared-large":
       // Headers that give a gigabyte's length, and then no body: one the reader refuses by its length alone.
       // A type the browser does not sniff, which it would wait for the body's first bytes to do.

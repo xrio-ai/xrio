@@ -809,68 +809,13 @@ if [[ $(uname -s) != Linux ]]; then
   exit 0
 fi
 
-# A Windows build. Microsoft's toolchain stands in as a folder laid out as
-# depot_tools lays it out, and the tools that mount it and check it as
-# scripts that record what they were asked: ciopfs, mountpoint and fusermount
-# share one file of what is mounted, and depot_tools' script and Chromium's
-# vs_toolchain.py are stood in for in the checkout, where the build runs them.
+# A Windows build, with stand-ins for Microsoft's toolchain and the tools
+# that mount and check it (fixtures/windows-toolchain.sh).
 win_home=$toolchain_work/home
-toolchain=$toolchain_work/toolchain
-mounts=$toolchain_work/mounts.txt
-mkdir -p "$win_home" "$toolchain/vs_files.ciopfs" "$toolchain/vs_files/0123456789"
-chmod 700 "$toolchain"
-: >"$mounts"
-mkdir -p "$src/build/toolchain/win/rc/linux64" "$src/third_party/depot_tools/win_toolchain"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$src/build/toolchain/win/rc/linux64/rc"
-cat >"$src/build/ciopfs" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-# The lock's descriptor must not reach the mount's process.
-[[ -z $(find /proc/$$/fd -lname "$XRIO_TEST_TOOLCHAIN/lock") ]] || exit 3
-[[ $* == "-o use_ino vs_files.ciopfs vs_files" ]] || exit 4
-# It holds a file open for each one a compiler has open through it.
-[[ $(ulimit -n) == "$(ulimit -Hn)" ]] || exit 5
-echo "$(pwd -P)/vs_files" >>"$XRIO_TEST_MOUNTS"
-STUB
-cat >"$work/bin/mountpoint" <<'STUB'
-#!/usr/bin/env bash
-[[ $1 == -q ]] && grep -qxF "$2" "$XRIO_TEST_MOUNTS"
-STUB
-cat >"$work/bin/fusermount" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ $1 == -u ]] && grep -qxF "$2" "$XRIO_TEST_MOUNTS"
-# A mount still busy, as a process left running in it keeps it.
-[[ -z ${XRIO_TEST_UNMOUNT_FAILS:-} ]] || { echo "fusermount: $2: Device or resource busy" >&2; exit 1; }
-grep -vxF "$2" "$XRIO_TEST_MOUNTS" >"$XRIO_TEST_MOUNTS.new" || true
-mv "$XRIO_TEST_MOUNTS.new" "$XRIO_TEST_MOUNTS"
-STUB
-cat >"$src/third_party/depot_tools/win_toolchain/get_toolchain_if_necessary.py" <<'STUB'
-import json, os, sys
-args = sys.argv[1:]
-with open(os.environ["XRIO_TEST_TOOLCHAIN_CALL"], "w") as f:
-    f.write(os.getcwd() + "\n" + " ".join(args) + "\n")
-with open(args[args.index("--output-json") + 1], "w") as f:
-    json.dump({"version": "2026"}, f)
-STUB
-cat >"$src/build/vs_toolchain.py" <<'STUB'
-import json, os
-def ShouldUpdateToolchain():
-    with open(os.path.join(os.path.dirname(__file__), "win_toolchain.json")) as f:
-        return json.load(f)["version"] != os.environ.get("XRIO_TEST_VS_VERSION", "2026")
-STUB
-# stat as the system's, but for one directory that answers as another, as a
-# bind mount of that other one would: XRIO_TEST_BIND is <path>:<path it shows>.
-cat >"$work/bin/stat" <<STUB
-#!/usr/bin/env bash
-arguments=("\$@")
-if [[ -n \${XRIO_TEST_BIND:-} && \${arguments[-1]} == "\${XRIO_TEST_BIND%%:*}" ]]; then
-  arguments[-1]=\${XRIO_TEST_BIND#*:}
-fi
-exec "$(command -v stat)" "\${arguments[@]}"
-STUB
-chmod +x "$src/build/ciopfs" "$src/build/toolchain/win/rc/linux64/rc" "$work/bin/mountpoint" "$work/bin/fusermount" "$work/bin/stat"
-export XRIO_TEST_MOUNTS=$mounts XRIO_TEST_TOOLCHAIN=$toolchain XRIO_TEST_TOOLCHAIN_CALL=$toolchain_work/call.txt
+mkdir -p "$win_home"
+# shellcheck source=fixtures/windows-toolchain.sh
+source "$browser_dir/tools/fixtures/windows-toolchain.sh"
+windows_toolchain_stand_ins "$src" "$work/bin" "$toolchain_work"
 # Below the hard limit, as the usual soft limit of 1024 is, so that a build
 # that left ciopfs at it would show.
 (( $(ulimit -Hn) > 256 )) || die "run this test where more than 256 files may be open"
