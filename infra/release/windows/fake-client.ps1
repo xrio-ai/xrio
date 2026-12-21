@@ -20,6 +20,8 @@ param(
   [string]$PfxPassword
 )
 $ErrorActionPreference = 'Stop'
+# What failed goes beside Out, for the test to show, since this console is hidden.
+trap { [System.IO.File]::WriteAllText("$Out.error", ($_ | Out-String)); exit 1 }
 Add-Type -AssemblyName System.Windows.Forms
 # The stand-in is started in a console of its own, which test-sign-in.ps1
 # leaves shown, since a hidden start hides a Windows Forms window's first
@@ -43,16 +45,16 @@ function Add-Control($control, [int]$x, [int]$y, [int]$width, [int]$height, [str
   $form.Controls.Add($control)
   $control
 }
-$null = Add-Control (New-Object System.Windows.Forms.Label) 20, 20, 60, 14 'Login'
-$null = Add-Control (New-Object System.Windows.Forms.Label) 20, 262, 30, 14 'ID:'
-$login = Add-Control (New-Object System.Windows.Forms.TextBox) 190, 260, 250, 20 ''
+$null = Add-Control (New-Object System.Windows.Forms.Label) 20 20 60 14 'Login'
+$null = Add-Control (New-Object System.Windows.Forms.Label) 20 262 30 14 'ID:'
+$login = Add-Control (New-Object System.Windows.Forms.TextBox) 190 260 250 20 ''
 if ($Mode -ne 'no-code') {
-  $null = Add-Control (New-Object System.Windows.Forms.Label) 20, 315, 90, 14 'One-time code:'
-  $code = Add-Control (New-Object System.Windows.Forms.TextBox) 190, 313, 250, 20 ''
+  $null = Add-Control (New-Object System.Windows.Forms.Label) 20 315 90 14 'One-time code:'
+  $code = Add-Control (New-Object System.Windows.Forms.TextBox) 190 313 250 20 ''
   $code.UseSystemPasswordChar = $true
 }
-$ok = Add-Control (New-Object System.Windows.Forms.Button) 250, 345, 75, 23 '&Ok'
-$null = Add-Control (New-Object System.Windows.Forms.Button) 365, 345, 75, 23 '&Cancel'
+$ok = Add-Control (New-Object System.Windows.Forms.Button) 250 345 75 23 '&Ok'
+$null = Add-Control (New-Object System.Windows.Forms.Button) 365 345 75 23 '&Cancel'
 
 $ok.Add_Click({
   [System.IO.File]::WriteAllLines($Out, @($login.Text, $(if ($Mode -ne 'no-code') { $code.Text } else { '' })))

@@ -37,12 +37,15 @@ Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($made.Thumbprint)" -DeleteKey
 
 function Start-Fake([string]$mode) {
   $out = Join-Path $folder "$mode.txt"
-  Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $out, "$out.error" -ErrorAction SilentlyContinue
   $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'fake-client.ps1')`"", $mode, "`"$out`"", "`"$pfx`"", $pfxPassword)
   $process = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $arguments -PassThru
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
-  while ([XrioSigning.Windows]::TopLevelOf([uint32]$process.Id).Count -eq 0) {
-    if ([DateTime]::UtcNow -gt $deadline) { throw "the stand-in in mode $mode showed no window in 30 s" }
+  while (@([XrioSigning.Windows]::TopLevelOf([uint32]$process.Id) | Where-Object { [XrioSigning.Windows]::Describe($_).Text -ceq 'SimplySign Desktop' }).Count -eq 0) {
+    if ([DateTime]::UtcNow -gt $deadline -or $process.HasExited) {
+      $failed = if ([System.IO.File]::Exists("$out.error")) { [System.IO.File]::ReadAllText("$out.error") } else { 'no error written' }
+      throw "the stand-in in mode $mode showed no window: $failed"
+    }
     Start-Sleep -Milliseconds 200
   }
   Start-Sleep -Milliseconds 500
