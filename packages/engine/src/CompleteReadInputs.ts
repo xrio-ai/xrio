@@ -273,6 +273,15 @@ const isPendingAt = (record: RequestRecord, t: number): boolean => {
   return record.endMs === undefined ? !isFailed(record) : record.endMs > t
 }
 
+/**
+ * Whether `record` is pending at some moment from `from` to `to`, both
+ * included, as `isPendingAt` reads each of them.
+ */
+const isPendingWithin = (record: RequestRecord, from: number, to: number): boolean => {
+  if (record.startMs > to) return false
+  return record.endMs === undefined ? !isFailed(record) : record.endMs > from
+}
+
 const requestClasses = [
   "data_same",
   "data_other",
@@ -572,9 +581,30 @@ const beaconTypes = new Set(["XHR", "Fetch", "EventSource", "Script"])
  * advertising host not counted, which a page's own text rarely waits on.
  */
 export const widestGateOpen = (records: ReadonlyArray<RequestRecord>, t: number): boolean =>
+  !records.some((record) => isPendingAt(record, t) && countedByWidestGate(record))
+
+/** Whether the widest gate counts `record` when it is pending. */
+const countedByWidestGate = (record: RequestRecord): boolean =>
+  contentTypes.has(record.type ?? "") && !(beaconTypes.has(record.type ?? "") && isBeacon(record.url))
+
+/**
+ * Whether a DOM read taken from `read.startedMs` to `read.endedMs` after the
+ * body's end, as the Engine's clock reads them, may still be returned by the
+ * widest gate as the requests in `records` stand: none it counts may have
+ * been pending at any moment of the read, on the requests' clock, which runs
+ * `bodyReadAfterEndMs` ahead. The gate the score was fitted with is read at
+ * one moment, and a request it counts that is pending while the DOM's HTML
+ * is captured, or the layout snapshot after it is taken, can change the page
+ * after that, whether it has ended since or not. It can only withhold a read.
+ */
+export const widestGateOpenThroughRead = (
+  records: ReadonlyArray<RequestRecord>,
+  read: { readonly startedMs: number; readonly endedMs: number },
+  bodyReadAfterEndMs: number
+): boolean =>
   !records.some((record) =>
-    isPendingAt(record, t) && contentTypes.has(record.type ?? "") &&
-    !(beaconTypes.has(record.type ?? "") && isBeacon(record.url))
+    isPendingWithin(record, read.startedMs + bodyReadAfterEndMs, read.endedMs + bodyReadAfterEndMs) &&
+    countedByWidestGate(record)
   )
 
 /**

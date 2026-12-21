@@ -20,7 +20,8 @@ import {
   RequestLog,
   type RequestRecord,
   safeGateOpen,
-  widestGateOpen
+  widestGateOpen,
+  widestGateOpenThroughRead
 } from "../src/CompleteReadInputs.ts"
 import { CompleteReadScore } from "../src/CompleteReadScore.ts"
 import { completeReadScoreFile } from "../src/Files.ts"
@@ -312,6 +313,27 @@ describe("the gates", () => {
     assert.isFalse(
       widestGateOpen([request({ startMs: 100, type: "Document", url: "https://script.hotjar.com/" })], 1000)
     )
+  })
+
+  it("withholds a DOM read while a fetch it counts was pending at any moment of the read, though it ended before its end", () => {
+    // The Engine had the body 200 ms after the browser's report of its end: the DOM's read at 1,000 ms ran from 1,200
+    // to 1,250 ms on the requests' clock, its HTML captured first and its layout snapshot after it.
+    const read = { startedMs: 1000, endedMs: 1050 }
+    const fetchAt = (startMs: number, endMs: number) => [request({ startMs, endMs, type: "Fetch" })]
+    // Pending as the HTML was captured, ended during the snapshot: open at the read's end, and at the gate's cutoff.
+    assert.isTrue(widestGateOpen(fetchAt(1150, 1225), 1250))
+    assert.isTrue(widestGateOpen(fetchAt(1150, 1225), 1050))
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1150, 1225), read, 200))
+    // Pending as the read ended, ended at the decision.
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1240, 1400), read, 200))
+    // Started and ended during the read.
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1210, 1220), read, 200))
+    // Ended as the read started, or started once it had ended: not pending during it.
+    assert.isTrue(widestGateOpenThroughRead(fetchAt(900, 1200), read, 200))
+    assert.isTrue(widestGateOpenThroughRead(fetchAt(1251, 1300), read, 200))
+    // What the widest gate does not count withholds nothing.
+    assert.isTrue(widestGateOpenThroughRead([request({ startMs: 1150, endMs: 1225, type: "Image" })], read, 200))
+    assert.isTrue(widestGateOpenThroughRead([request({ startMs: 1150, failed: "net::ERR_ABORTED" })], read, 200))
   })
 })
 

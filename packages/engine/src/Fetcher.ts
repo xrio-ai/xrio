@@ -6118,10 +6118,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const domLonger = markText.runs >= documentText.runs
         const returned = domLonger ? domRead : read
         if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
-        // The gate read again at the DOM's read's end on the requests' clock, as the requests stand at the decision:
-        // no request it counts that started by then may have been pending then, whether it has ended since or not.
-        // One still pending at the decision had not ended by then either.
-        if (!CompleteReadInputs.widestGateOpen(records, dom.endedMs + bodyReadAfterEndMs)) return "pending" as const
+        // The gate read again over the whole of the DOM's read on the requests' clock, as the requests stood once
+        // the read had ended: no request it counts may have been pending at any moment of it, whether it has ended
+        // since or not. One still pending then had not ended by the read's end either. A request that starts and
+        // ends while the inputs are read, after `records` was taken, is seen by neither this check nor the one as
+        // the read is served; it started after the DOM's HTML was read.
+        if (!CompleteReadInputs.widestGateOpenThroughRead(records, dom, bodyReadAfterEndMs)) return "pending" as const
         return yield* complete(moment, returned.value, returned, domLonger ? "dom" : "document")
       }
       return "notConfident" as const
