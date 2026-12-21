@@ -378,31 +378,30 @@ export interface EngineOptions {
    * snapshot, and once more when nothing it waits for is pending after the
    * 1,000 ms read, unless that moment is close to one of those or leaves no
    * time for the read before the next. A score fitted on pairs of reads of
-   * real pages
-   * (`completeReadScore`) says how sure the Engine is that the read in hand
-   * holds the page, from the document, its requests and, at 1,000 and 2,000
-   * ms, the DOM; a read judged `ok` is returned at the first of those moments
-   * where the score reaches its threshold, at 1,000 and 2,000 ms only while
-   * no document, script or fetch is pending but those to analytics,
-   * advertising and monitoring hosts, of the requests the page's own
-   * DevTools session reports: a frame in a process of its own, as a
-   * cross-site frame can be, is not seen. Measured on 2026-12-21 on 3,402 pages
-   * of 1,240 sites none of which it was fitted on, 99.28% of the reads it
-   * decided to return early held at least half of a browser's read of the
-   * same page (1,101 of 1,109, observed; 95% interval 98.58% to 99.63%), and
-   * it decided to return 32.6% of reads early. Each read is decided on once
-   * the Engine has read it as `http` Mode does, so where the browser's read
-   * comes first that is returned instead: allowing for that time, judged
-   * from its size, an estimated 99.14% of the reads the Engine itself
-   * returns early held half (924 of 932; 98.32% to 99.56%). With the reads
-   * it also withholds while a request the page started is pending, an
-   * estimated 99.50% held half (791 of 795), at 23.4% of reads, taken at the
-   * worst case of the delay before the Engine has the page's body; that
-   * estimate was made after the reads that held less were known. A page
-   * whose text arrives late with nothing pending can still be returned
-   * incomplete, and so can one whose request the browser reports only after
-   * a decision has counted the page's requests. The reads at fixed moments
-   * are its cost.
+   * real pages (`completeReadScore`) says how sure the Engine is that the read
+   * in hand holds the page, from the document, its requests and, at 1,000 and
+   * 2,000 ms, the DOM; a read judged `ok` is returned at the first of those
+   * moments where the score reaches its threshold, at 1,000 and 2,000 ms only
+   * while no document, script or fetch is pending, nor was at any moment of
+   * the DOM's read, but those to analytics, advertising and monitoring hosts,
+   * of the requests the page's own DevTools session reports: a frame in a
+   * process of its own, as a cross-site frame can be, is not seen. Each read
+   * is decided on once the Engine has read it as `http` Mode does, and where
+   * the browser's read comes first that is returned instead. Measured on
+   * 2026-12-21 on 3,402 pages of 1,240 sites it was not fitted on, the share
+   * of early reads that held at least half of a browser's read of the same
+   * page was 99.28% for the reads it decided to return early (1,101 of 1,109,
+   * observed; 95% interval 98.58% to 99.63%; 32.6% of reads), an estimated
+   * 99.14% for the reads the Engine returned early by the rules fixed before
+   * the reads that held less were known (924 of 932; 98.32% to 99.56%; 27.4%
+   * of reads), and an estimated 99.86% for the reads this returns early (691
+   * of 692; 99.19% to 99.97%; about 20% of reads), with checks added after
+   * those reads were known that withhold a DOM read while a request the page
+   * started was pending during it or as it is returned. A page whose document
+   * reads whole and is then rewritten by its scripts can still be returned
+   * early, and so can one whose request the browser reports only after a
+   * decision has counted the page's requests. The reads at fixed moments are
+   * its cost.
    * Its Markdown and text then end with the drawn text its main content left
    * out, under a heading of their own, and its other Formats are as `http`
    * Mode makes them. A read of the main document, which none of its scripts
