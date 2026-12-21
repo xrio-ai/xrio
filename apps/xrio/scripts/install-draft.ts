@@ -11,9 +11,11 @@
  * PLATFORM, such as `win32-x64`, which must be this machine's: it must be
  * the download the list's newest build gives for PLATFORM, by its length and
  * SHA-256. The build is installed into FOLDER's browser directory, with
- * FOLDER's own state directory, and `xrio fetch`, run from this checkout's
- * source with its Engine in its own process, starts a Session from it that
- * reads a page served on 127.0.0.1; no file of FOLDER's own is changed. It
+ * FOLDER's own state directory, neither of which may be there yet, and
+ * `xrio fetch`, run from this checkout's source with its Engine in its own
+ * process, starts a Session from it that reads a page served on 127.0.0.1;
+ * the Session's config and location database are written in a temporary
+ * folder of their own, not in FOLDER. It
  * needs no token and reads none. It exits 0 only when the build installed
  * and the Session read the page, and otherwise prints why and exits 1.
  *

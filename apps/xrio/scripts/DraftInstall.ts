@@ -36,10 +36,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { createServer } from "node:http"
-import { join, resolve } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { FetchResponse } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
+import { joinedAsWritten } from "../src/Folders.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
 /** The draft's build is refused, or could not be installed or run, and why. */
@@ -124,25 +125,36 @@ export interface DraftFiles {
   readonly archive: string
   /** The platform the archive is for, as the list names a download's, such as `win32-x64`: this machine's. */
   readonly platform: string
-  /** A folder for the browser directory and the state directory, made where it is missing. */
+  /**
+   * A folder for the browser directory and the state directory, made where it
+   * is missing, which holds neither yet.
+   */
   readonly folder: string
 }
 
 /**
  * The browser directory and the state directory in the working folder
- * `folder`, read from the working directory where it is relative: the
+ * `folder`, read from the working directory where it is relative, as the
+ * command reads a relative path, joined as written (`joinedAsWritten`), so
+ * that a `..` after a symbolic link goes up from where the link leads: the
  * Engine's storage refuses a path that names no drive on Windows.
  */
-export const foldersIn = (folder: string) => ({
-  browserDirectory: resolve(folder, "browsers"),
-  stateDirectory: resolve(folder, "state")
-})
+export const foldersIn = (folder: string) => {
+  const absolute = isAbsolute(folder) ? folder : joinedAsWritten(process.cwd(), folder)
+  return {
+    browserDirectory: joinedAsWritten(absolute, "browsers"),
+    stateDirectory: joinedAsWritten(absolute, "state")
+  }
+}
 
 /**
  * Installs the newest build of the draft's list for `files.platform` from
  * `files.archive`, as `xrio browser install` installs the build a release
  * pins, into the browser directory of `files.folder`, and makes it the
- * default there: the list read as the install reads it, against this
+ * default there. A folder that holds either directory already is refused, so
+ * that a build an earlier run left there is never the one the Session starts
+ * from, nor a list an earlier run kept the one this list is judged against.
+ * Then: the list read as the install reads it, against this
  * checkout's keys and a state directory of the folder's own, which keeps no
  * earlier list; the build one this checkout runs; its download picked as the
  * install picks the pinned build's, by its identifier, and its length and
@@ -155,6 +167,13 @@ export const installDraft = Effect.fn("DraftInstall.installDraft")(function*(fil
   const { platform } = files
   const here = ReleaseList.thisPlatform()
   if (platform !== here) return yield* refused(`This machine is ${here}, not ${platform}: its build cannot run here`)
+  const { browserDirectory, stateDirectory } = foldersIn(files.folder)
+  for (const directory of [browserDirectory, stateDirectory]) {
+    const used = yield* fileSystem.exists(directory).pipe(
+      Effect.mapError((error) => refused(`${directory} cannot be read: ${error.message}`))
+    )
+    if (used) return yield* refused(`${directory} is there already, from an earlier run: give a new folder`)
+  }
   const served = yield* fileSystem.readFile(files.list).pipe(
     Effect.mapError((error) => refused(`${files.list} cannot be read: ${error.message}`))
   )
@@ -170,7 +189,6 @@ export const installDraft = Effect.fn("DraftInstall.installDraft")(function*(fil
   const runnable = yield* SessionPool.runnableBuilds().pipe(
     Effect.mapError((error) => refused(BrowserBuilds.ownLibraryUnreadable(error)))
   )
-  const { browserDirectory, stateDirectory } = foldersIn(files.folder)
   const { list } = yield* VerifiedLists.readNewer(address).pipe(
     Effect.provide(Storage.layer(stateDirectory)),
     Effect.mapError((error) =>

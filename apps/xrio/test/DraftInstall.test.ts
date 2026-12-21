@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { SessionPool } from "@xrio-ai/engine"
 import { signedList, trusting } from "@xrio-ai/engine/test/ReleaseSigning"
 import { Effect, FileSystem, Option, Tracer } from "effect"
-import { isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join, resolve, sep } from "node:path"
 import * as DraftInstall from "../scripts/DraftInstall.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { archiveOf, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
@@ -97,7 +97,35 @@ describe("DraftInstall.installDraft", () => {
     const { browserDirectory, stateDirectory } = DraftInstall.foldersIn("work")
     assert.isTrue(isAbsolute(browserDirectory) && isAbsolute(stateDirectory))
     assert.strictEqual(stateDirectory, resolve("work", "state"))
+    // A `..` is kept as written, so that after a symbolic link the system reads it from where the link leads.
+    assert.include(DraftInstall.foldersIn(["link", "..", "work"].join(sep)).stateDirectory, `${sep}..${sep}`)
   })
+
+  it.effect("refuses a draft whose newest build this checkout does not run, installing nothing", () =>
+    Effect.gen(function*() {
+      const archive = Buffer.from("a".repeat(1_000))
+      const [major = 0] = library.split(".").map(Number)
+      const beyond = `${major + 1}.0.0.0`
+      const files = yield* draftOf(listText([{ version: beyond, archive, url: draftUrl }]), archive)
+      assert.include(
+        yield* refusalOf(files),
+        `The draft's newest build, Xrio Browser ${beyond}, is not one this checkout is made to run`
+      )
+      assert.isFalse(yield* browserDirectoryMade(files))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("refuses a working folder an earlier run used, before reading anything", () =>
+    Effect.gen(function*() {
+      const fileSystem = yield* FileSystem.FileSystem
+      const archive = Buffer.from("a".repeat(1_000))
+      const files = yield* draftOf(listText([{ version: library, archive, url: draftUrl }]), archive)
+      const { browserDirectory, stateDirectory } = DraftInstall.foldersIn(files.folder)
+      for (const directory of [browserDirectory, stateDirectory]) {
+        yield* fileSystem.makeDirectory(directory, { recursive: true })
+        assert.include(yield* refusalOf(files), `${directory} is there already, from an earlier run: give a new folder`)
+        yield* fileSystem.remove(directory, { recursive: true })
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 /** A tracer that keeps each span it starts in `spans`, started as the native tracer starts it. */
@@ -205,6 +233,8 @@ describe.skipIf(process.platform === "win32")("install-draft and xrio browser in
         assert.include(script, step)
       }
       assert.deepStrictEqual(script, command)
+      // The script's own steps are traced too, as every operation is.
+      assert.include(scriptSpans.map(({ name }) => name), "DraftInstall.loopback")
       // The same build, the pinned one and not the rebuild listed before it.
       const defaultFile = BrowserBuilds.currentName(yield* SessionPool.runnableBuilds())
         ?? assert.fail("this release is made for no version")
