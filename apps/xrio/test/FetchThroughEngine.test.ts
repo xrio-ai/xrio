@@ -504,6 +504,31 @@ describe("xrio fetch through an Engine's REST API", () => {
       }
     }))
 
+  it.effect("cuts a URL's query and user info from a refused page it writes to standard error, as from its own lines, and leaves the page whole where it was asked for", () =>
+    Effect.gen(function*() {
+      const markdown = "Sign in at [the members' page](https://a.test/login?token=SECRET123) to read it."
+      const blocked = toErrorBody(
+        new Blocked({
+          message: "The site refused the page",
+          verdict: "blocked",
+          status: 403,
+          attempts: 1,
+          page: { url: "https://a.test/", markdown }
+        })
+      )
+      const engine = yield* standIn(answering(502, blocked))
+      const options = { engine: { url: engine.url, key } }
+      const unset = yield* xrio(["fetch", "https://a.test/"], options)
+      assert.strictEqual(unset.code, exitCodes.blocked, unset.stderr)
+      assert.notInclude(unset.stderr, "SECRET123")
+      assert.include(unset.stderr, "Sign in at [the members' page](https://a.test/login [cut:")
+      // On standard output with --blocked-page, and in the error with --json, the page is the caller's, given whole.
+      const given = yield* xrio(["fetch", "https://a.test/", "--blocked-page"], options)
+      assert.strictEqual(given.stdout, `${markdown}\n`)
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], options)
+      assert.strictEqual(JSON.parse(json.stdout).error.details.page.markdown, markdown)
+    }))
+
   it.effect("writes an error of a newer Engine as it was given, and exits as an internal failure", () =>
     Effect.gen(function*() {
       const newer = {

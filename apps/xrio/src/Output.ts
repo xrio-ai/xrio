@@ -455,15 +455,18 @@ export const refusedPageEnd = "xrio: end of what the site answered"
  * between lines that say it is what the site answered in place of the page
  * asked for (`refusedPageStart`, `refusedPageEnd`), so that neither a reader
  * nor a program that reads standard output takes it for the page's content.
- * Its control and format characters are escaped (`printable`), as another
- * program's lines are there. A page with no content in that Format, as a
- * refusal without a body, writes nothing.
+ * It is cleaned as `xrio`'s own text there is ({@link cleanedOwnText}), as a
+ * script's error is: its control and format characters escaped
+ * (`printable`), and each URL's query and user info cut, since standard
+ * error is where `xrio` promises to write none, and a page can link with a
+ * token in its query. A page with no content in that Format, as a refusal
+ * without a body, writes nothing.
  */
 export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(function*(data: Content, format: Format) {
   const text = plain(data, format)
   if (text === "") return
   yield* writeLine("stderr", refusedPageStart)
-  yield* writeLine("stderr", printable(text))
+  yield* writeLine("stderr", yield* cleanedOwnText(text, printable))
   yield* writeLine("stderr", refusedPageEnd)
 })
 
