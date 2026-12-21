@@ -147,7 +147,7 @@ export const PageSignals = Schema.Struct({
    * a search that found nothing for those words quotes them. A block is the
    * text of a paragraph, a heading, a list's item, a cell, a `<div>` or any
    * other element a browser lays out on lines of its own, its inline markup
-   * read through; a reader does not see text in an element with the `hidden`
+   * read through, a `<br>` or an `<hr>` ending a line as a block does; a reader does not see text in an element with the `hidden`
    * attribute, a `<dialog>` left closed, an element an inline style hides, or
    * what a closed `<details>` folds (`seenBlocksOf`). Not what a page
    * asks its visitor to do, as "Проверьте браузер", "Überprüfen Sie Ihren
@@ -233,7 +233,8 @@ export const PageSignals = Schema.Struct({
    * network", "из вашей сети", "de votre réseau" or "您的网络", as "We've
    * detected unusual behavior on either your network or your browser"; in a
    * sentence that negates nothing, as a network's report says "Aucun trafic
-   * inhabituel sur votre réseau" (`negation`); and outside quotations and
+   * inhabituel sur votre réseau", "No se detectó tráfico inusual en tu red" or
+   * "We haven't detected unusual behavior on your network" (`negation`); and outside quotations and
    * `<q>`s, as `namesACheck` reads a browser's check. A sentence ends at ".",
    * "!" or "?" before white space or the block's end, so the dots of an
    * address end none, or at "。", "！" or "？". Korean names the network with
@@ -406,8 +407,10 @@ export const PageSignals = Schema.Struct({
    * in "captcha", as "Captcha" or "ImageCaptcha" do, with no letter or digit
    * after it; and the first heading a reader sees (`<h1>` to `<h6>`, or an
    * element whose `role` attribute holds the word `heading`, in any case),
-   * outside a form with two fields or more to type in, whose heading names a
-   * step of that form, says to its visitor, outside its quotations and
+   * outside a form that asks for more than a CAPTCHA's answer, two fields or
+   * more to type in, or an address, a password, a telephone number, a link or
+   * a message, as a newsletter's sign-up or a feedback form does, whose
+   * heading names a step of that form, says to its visitor, outside its quotations and
    * `<q>`s, that it checks the visitor is a person, and neither asks nor says
    * how. A reader does not see a heading that is or sits inside an element
    * with the `hidden` attribute, a `<dialog>` left closed, an element an
@@ -421,7 +424,8 @@ export const PageSignals = Schema.Struct({
    * starts with a word for "how", "what", "why", "when", "where", "which" or
    * "who" in English or the languages `namesACheck` reads, or ends with a
    * word for "the way to", as Japanese and Korean put it last, "方法" or
-   * "방법" (`askingHeading`). A site titles a page so where it serves a
+   * "방법", or puts that word before a subtitle, after a colon, a dash, a bar
+   * or a bracket (`askingHeading`). A site titles a page so where it serves a
    * CAPTCHA in place of the page asked for, at whatever length it explains
    * it. An article or a help page about CAPTCHAs heads itself with its
    * subject, a question or how to do something, or quotes the check, as
@@ -1163,13 +1167,15 @@ const visitorsNetworkAnywhere = new RegExp(visitorsNetwork, "u")
 // "Aucun trafic inhabituel sur votre réseau", "No unusual traffic was
 // detected on your network": a word that negates, in English and the
 // languages above, and the negating endings of Turkish, Chinese, Japanese and
-// Korean, which come after the verb. "no" is left out, since Portuguese
-// writes "no seu computador" for "on your computer".
+// Korean, which come after the verb. English's "n't" counts, as "haven't".
+// Spanish "no" counts only before a verb, as "no se detectó" or "no hemos
+// detectado", since Portuguese writes "no seu computador" for "on your
+// computer".
 const negation = new RegExp(
   [
-    "not|never|none|without",
+    "not|never|none|without|\\p{L}+n't",
     "aucun\\p{L}*|pas|sans|jamais",
-    "ningún|ninguna|ninguno|sin|nunca",
+    "ningún|ninguna|ninguno|sin|nunca|no (?:se|hemos|ha|han|hay|fue|fueron|detectamos|encontramos)",
     "nenhum\\p{L}*|não|sem",
     "nessun\\p{L}*|non|senza",
     "kein\\p{L}*|nicht|ohne|nie",
@@ -1291,7 +1297,8 @@ const blockAround = (node: Node): Node | null => {
  * title's text nodes are `title`: the title, then the text of each block
  * element (`blockNames`), in document order, its text nodes joined with a
  * space, so that a phrase inline markup splits is read whole and two blocks'
- * words never run together. Text a reader does not see (`isUnseen`) is left
+ * words never run together; a `<br>` or an `<hr>` ends a line as a block
+ * does. Text a reader does not see (`isUnseen`) is left
  * out, as is what a page never shows and a fallback holds, as for
  * `characters`, and what a `<q>` quotes.
  */
@@ -1306,6 +1313,13 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
       isUnseen(node)
   )
   for (const node of nodes) {
+    // A line break, or a rule, ends a line as a block does: "Votre réseau<br>Trafic inhabituel : 0" is two lines.
+    if (isElement(node) && (node.localName === "br" || node.localName === "hr")) {
+      if (texts.length > 0) blocks.push(texts.join(" "))
+      texts = []
+      block = node
+      continue
+    }
     if (!isText(node)) continue
     const around = blockAround(node)
     if (around !== block) {
@@ -1318,6 +1332,22 @@ const seenBlocksOf = (body: Node, title: ReadonlyArray<Text>): Array<string> => 
   if (texts.length > 0) blocks.push(texts.join(" "))
   return blocks
 }
+
+// The fields with which a form asks its visitor for something of their own,
+// which a CAPTCHA's form never asks for: an address, a password, a telephone
+// number, a link or a message.
+const ownAnswerSelector = "input[type=email i], input[type=password i], input[type=tel i], input[type=url i], textarea"
+
+/**
+ * Whether `heading` is in a form that asks for more than a CAPTCHA's answer:
+ * one with two fields or more to type in (`inAFormToFillIn`), or one that
+ * asks for an address, a password, a telephone number, a link or a message
+ * (`ownAnswerSelector`), as a newsletter's sign-up or a feedback form does,
+ * whose own step a heading in it names. A CAPTCHA's form asks for one answer
+ * at most, typed characters or none.
+ */
+const inAFormThatAsksForMore = (heading: Element): boolean =>
+  inAFormToFillIn(heading) || (heading.closest("form")?.querySelector(ownAnswerSelector) ?? null) !== null
 
 // A word of a title that names a CAPTCHA: one that ends in "captcha", as
 // "Captcha" or "ImageCaptcha" do, with no letter or digit after it,
@@ -1339,7 +1369,9 @@ const checkAddressingTheVisitor =
 // "which" or "who", in English and the languages above, as "How to verify
 // you are human", "Как пройти проверку" or "如何证明您不是机器人"; and one that
 // ends with a word for "how to" or "the way to", as Japanese and Korean put
-// it last, "ロボットではないことを確認する方法", "로봇이 아님을 확인하는 방법".
+// it last, "ロボットではないことを確認する方法", "로봇이 아님을 확인하는 방법", or
+// puts it before a subtitle, after a colon, a dash, a bar or a bracket,
+// "로봇이 아님을 확인하는 방법: 문제 해결".
 const askingHeading = new RegExp(
   "[?？¿]|^(?:" + [
     "how|what|why|when|where|which|who",
@@ -1353,7 +1385,7 @@ const askingHeading = new RegExp(
     "jak|co|dlaczego|kiedy|gdzie",
     "nasıl|neden|niçin|ne zaman|nerede"
   ].join("|") + `)${wordEnd}|^(?:如何|怎么|怎樣|怎样|为什么|為什麼|什么|什麼|どう|なぜ|어떻게|왜)` +
-    "|(?:方法|やり方|手順|방법|하는 법)$",
+    "|(?:方法|やり方|手順|방법|하는 법)(?=\\s*(?:$|[:：\\-–—|(（「『]))",
   "u"
 )
 
@@ -1375,13 +1407,14 @@ const headingNamesACheck = (heading: string): boolean => {
  * and whose shown elements are `elements`, in document order, is headed as a
  * CAPTCHA, as `PageSignals.headedAsACaptcha` reads it: its title holds a word
  * that names one (`captchaWord`), and the first heading a reader sees
- * (`isSeen`), outside a form to fill in (`inAFormToFillIn`), whose heading
- * names a step of that form, says it checks its visitor (`headingNamesACheck`).
+ * (`isSeen`), outside a form that asks for more than a CAPTCHA's answer
+ * (`inAFormThatAsksForMore`), whose heading names a step of that form, says
+ * it checks its visitor (`headingNamesACheck`).
  */
 const headedAsACaptchaIn = (title: string, elements: ReadonlyArray<Element>): boolean => {
   if (!captchaWord.test(title)) return false
   const heading = elements.find((element) =>
-    element.matches(headingSelector) && isSeen(element) && !inAFormToFillIn(element)
+    element.matches(headingSelector) && isSeen(element) && !inAFormThatAsksForMore(element)
   )
   return heading !== undefined && headingNamesACheck(headingTextOf(heading))
 }

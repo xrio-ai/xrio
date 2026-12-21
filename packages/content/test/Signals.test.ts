@@ -1199,7 +1199,13 @@ describe("Content.inspect", () => {
           `<body><p>Aucun trafic inhabituel sur votre réseau</p></body>`,
           `<body><p>We have not noticed unusual behavior on your network.</p></body>`,
           `<body><h1>Votre réseau</h1><table><tr><td>Trafic inhabituel</td><td>0</td></tr></table></body>`,
-          `<body><div><h3>Trafic inhabituel</h3><p>0</p></div><div><h3>Votre réseau</h3><p>OK</p></div></body>`
+          `<body><div><h3>Trafic inhabituel</h3><p>0</p></div><div><h3>Votre réseau</h3><p>OK</p></div></body>`,
+          // Two lines of one block, split by a line break.
+          `<body><p>Trafic inhabituel : 0<br>Votre réseau : opérationnel</p></body>`,
+          `<body><div>Votre réseau<br>Trafic inhabituel: 0</div></body>`,
+          // Negations in Spanish, before a verb, and in English, run on into their verb.
+          `<body><p>No se detectó tráfico inusual en tu red.</p></body>`,
+          `<body><p>We haven’t detected unusual behavior on your network.</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesARefusal, page)
@@ -1219,6 +1225,9 @@ describe("Content.inspect", () => {
           // A menu's heading a style hides comes before the check's, which is the first a reader sees.
           `<head><title>Shop Captcha</title></head><body><nav style="display:none"><h2>Menu</h2></nav>` +
           `<h1>Let's confirm you are human</h1></body>`,
+          // A CAPTCHA whose form asks for the characters it shows, one answer.
+          `<head><title>Shop Captcha</title></head><body><form><h1>Confirm you are human</h1>` +
+          `<img src="/code.png" alt=""><input name="answer"><button>Verify</button></form></body>`,
           // A dialog shown open is seen.
           `<head><title>Shop Captcha</title></head><body><dialog open><h2>Let's confirm you are human</h2></dialog>` +
           `<h1>Welcome</h1></body>`
@@ -1241,6 +1250,15 @@ describe("Content.inspect", () => {
           `<head><title>Captcha Help</title></head><body><h1>Как пройти проверку браузера</h1></body>`,
           `<head><title>Captcha Help</title></head><body><h1>ロボットではないことを確認する方法</h1></body>`,
           `<head><title>Captcha Help</title></head><body><h1>로봇이 아님을 확인하는 방법</h1></body>`,
+          // The same, before a subtitle.
+          `<head><title>Captcha Help</title></head><body><h1>로봇이 아님을 확인하는 방법: 문제 해결</h1></body>`,
+          `<head><title>CAPTCHA ヘルプ</title></head><body><h1>ロボットではないことを確認する方法：画像が表示されない場合</h1></body>`,
+          // A newsletter's sign-up and a feedback form, each with one field of the visitor's own, headed with their
+          // own verification step.
+          `<head><title>Subscribe | ImageCaptcha</title></head><body><form><h2>Confirm you are human</h2>` +
+          `<input type="email" name="email"><button>Subscribe</button></form></body>`,
+          `<head><title>Send Feedback | ImageCaptcha</title></head><body><form><h2>Confirm you are human</h2>` +
+          `<textarea name="feedback"></textarea><button>Send</button></form></body>`,
           `<head><title>Ayuda con CAPTCHA</title></head><body><h1>¿Cómo demostrar que no eres un robot? Guía rápida</h1>` +
           `</body>`,
           // A guide to setting one up, headed with the check's name.

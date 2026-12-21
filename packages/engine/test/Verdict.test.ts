@@ -1284,6 +1284,16 @@ describe("judge", () => {
         assert.isFalse(signals.captcha, captchaPage)
         assert.strictEqual(loaded(200, signals), "captcha", captchaPage)
       }
+      // A newsletter's sign-up page among the site's menu, past thin, whose form asks for an address under its own
+      // verification step: the site's own page.
+      const newsletter = yield* signalsOf(fixturePage(
+        `${menu}<form><h2>Confirm you are human</h2><input type="email" name="email"><button>Subscribe</button></form>` +
+          instructions,
+        "<title>Subscribe | ImageCaptcha</title>"
+      ))
+      assert.isAtLeast(newsletter.words, 100)
+      assert.isFalse(newsletter.headedAsACaptcha)
+      assert.strictEqual(loaded(200, newsletter), "ok")
       // Articles and help pages about CAPTCHAs, titled with the word, past thin and leading nowhere, which head
       // themselves with their subject or a question, whatever a later heading says.
       for (
