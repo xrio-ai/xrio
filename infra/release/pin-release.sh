@@ -105,7 +105,9 @@ github --fail-with-body "$api/repos/$repository/actions/runs/$run_id/attempts/$r
     if (!Array.isArray(jobs) || jobs.length !== value.total_count) return undefined
     const attestation = "an attestation of each archive"
     const upload = "the signed list, uploaded to the draft release"
-    const maySkip = (name) => name === "the macOS app, signed" || (name === attestation && visibility !== "public")
+    // The jobs of a platform, skipped when the release holds no archive of it.
+    const platformed = ["the macOS app, signed", "the Windows files, signed", "the Windows archive, verified on Windows"]
+    const maySkip = (name) => platformed.includes(name) || (name === attestation && visibility !== "public")
     if (jobs.some((job) => job.name === upload && job.conclusion === "success")
       && jobs.some((job) => job.name === attestation)
       && jobs.every((job) => job.conclusion === "success" || (job.conclusion === "skipped" && maySkip(job.name)))) return ""
