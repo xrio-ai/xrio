@@ -540,7 +540,7 @@ const removeModals = (document: Document): number => {
  * How much text the modal dialogs a reader sees in `document` show
  * (`isShownModal`), each counted once, a dialog inside another with it.
  */
-export const modalTextLengthOf = (document: Document | Element): number =>
+export const modalTextLengthOf = (document: Document): number =>
   [...document.querySelectorAll("*")]
     .filter((modal) => isShownModal(modal) && !hasAncestor(modal, isShownModal))
     .reduce((sum, modal) => sum + shownTextLengthOf(modal), 0)
@@ -1450,9 +1450,10 @@ const ownNameOf = (title: string): string => {
 
 /**
  * How much of the page's own name in `title` (`ownNameOf`) a heading whose
- * shown text is `text` says, as `sharedWords` measures it: none for a
- * heading that does not repeat the title (`headingRepeats`), or that says
- * only the site's name after the title's last separator, as a masthead.
+ * shown text is `text` says, as `sharedWords` measures it, by the length of
+ * the words it shares with that name, in any order: none for a heading that
+ * does not repeat the title (`headingRepeats`), and none for one whose words
+ * stand only after the title's last separator, as a site's name often does.
  */
 const saysOfOwnName = (title: string, text: string): number =>
   headingRepeats(title, text) ? sharedWords(text, ownNameOf(title)) : 0
@@ -1468,8 +1469,8 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
  * much says it otherwise, since the rule cannot tell which of them is the
  * page's. A heading that says only the part of the title after its last
  * separator, as a site's name often is, is never it; a masthead whose name's
- * words are also more than half of the words before it, wherever they stand
- * there, can be.
+ * words also make up more than half of the part before it, by their length,
+ * wherever they stand there, can be.
  */
 const pageHeadingOf = (page: Document, title: string): Element | undefined => {
   let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
@@ -1601,9 +1602,7 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * which Markdown and text put back above it, with them where the region does
  * not show it. That places the pick's parts; that every block of the pick is
  * in what Markdown and text give is held where they are made
- * (`withBlocksOf`). `regionLength` is the text the region shows before the
- * pick's parts are given beside it, a modal dialog's left out
- * (`modalTextLengthOf`), as the whole page's is measured.
+ * (`withBlocksOf`).
  */
 export const headingRegionOf = (
   main: MainContent,
@@ -1612,7 +1611,7 @@ export const headingRegionOf = (
   copy: (element: Element) => Node,
   base: URL,
   takenOutHeading?: string
-): { readonly element: Element; readonly regionLength: number } | undefined => {
+): Element | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
   const { heading, mains, pickLength } = found
@@ -1628,8 +1627,6 @@ export const headingRegionOf = (
   if (region === undefined || inFrame(region)) return undefined
   const copied = regionCopyOf(region, [heading, ...placed], copy, shownTextOf(main.element))
   if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
-  // Measured before the pick's parts are given beside it, a modal dialog's text left out, as the whole page's is.
-  const regionLength = shownTextLengthOf(copied) - modalTextLengthOf(copied)
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
@@ -1646,7 +1643,7 @@ export const headingRegionOf = (
   }
   content.prepend(...before)
   content.append(...after)
-  return { element: content, regionLength }
+  return content
 }
 
 /** A copy of a part of the pick, without the marks of its places (`markPlaces`). */

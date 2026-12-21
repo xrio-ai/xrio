@@ -161,14 +161,6 @@ const deepestPageForMainContent = 128
 // largest holds 5,035.
 export const mostElementsForPlaces = 250_000
 
-// Where Readability's pick is too little of the page to be taken, so that
-// Markdown and text give the whole page, the region of the page's own heading
-// is given in its place only when it shows at least this share of the
-// page's text: a small region around the heading is no stand-in for the
-// whole page. Of the content corpus and the saved pages measured, the one
-// region taken in this case, a product page's, showed 54% of its page's text.
-export const leastRegionShareOfWholePage = 0.5
-
 /**
  * Whether `root` holds more than `most` elements, counted without recursion
  * and stopped at the first past it.
@@ -384,32 +376,24 @@ const coverOf = (
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const takenOut = takenOutHeadingOf(page, main)
-  const region = headingRegionOf(main, page, places, copyPart, base, takenOut)
-  if (places.length > 0) unmarkPlaces(main.element)
   const length = shownTextLengthOf(main.element)
   // Read only for a pick short enough to be too little.
-  const pageLength = length < leastMainContentCharacters
-    ? shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page)
-    : undefined
-  const tooLittle = pageLength !== undefined && length < leastMainContentShare * pageLength
-  // The region holds the page's own heading where the page shows it, so no heading is put above it. For a pick
-  // too little to be taken, which gives the whole page, the region is taken only when, as it will be given, it
-  // shows at least `leastRegionShareOfWholePage` of what the page shows. Both sides count alike: the region, its
-  // copy before the pick is given beside it, less a modal dialog's text (`regionLength`); the page, its body as
-  // a reader sees it behind a modal dialog, less the modal's text (`pageLength`).
-  if (
-    region !== undefined &&
-    (!tooLittle || region.regionLength >= leastRegionShareOfWholePage * (pageLength ?? 0))
-  ) {
+  const tooLittle = length < leastMainContentCharacters &&
+    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
+  // A pick too little to be taken gives the whole page, as it did before, and no region of the heading.
+  const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
+  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut)
+  if (places.length > 0) unmarkPlaces(main.element)
+  // The region holds the page's own heading where the page shows it, so no heading is put above it.
+  if (region !== undefined) {
     return {
-      main: { ...main, element: region.element },
+      main: { ...main, element: region },
       outcome: { _tag: "Outcome", outcome: "found" } as const,
       holdsHeading: true,
-      // What was given before, Readability's pick under its heading, but for a heading made from the page's title
-      // as Readability reads it, put above a pick with no heading, whose place the region's own heading takes;
-      // none for a pick too little to be given, whose share is held above.
-      before: tooLittle ? undefined : { element: main.element, heading: takenOut }
+      // What was given before, Readability's pick under the heading Readability took out of it, but for a heading
+      // made from the page's title as Readability reads it, put above a pick with no `<h1>` where it took none
+      // out, whose place the region's own heading takes.
+      before: { element: main.element, heading: takenOut }
     } as const
   }
   return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }

@@ -1940,13 +1940,6 @@ describe("Content.render, the region of the page's own heading", () => {
       "without a wrapper"
     ))
 
-  it.effect("keeps the pick's side panel in the region around the page's heading, though Readability leaves it out", () =>
-    eventLayouts(
-      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<section class="seats">`, `<aside class="seats">`)
-        .replace("</section>", "</aside>"),
-      "with the seat map in an aside"
-    ))
-
   it.effect("reads the page's heading by the words a reader sees of it", () =>
     eventLayouts(
       Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
@@ -2236,12 +2229,12 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.include(home.markdown, "Listing information is provided")
     }))
 
-  it.effect("gives the region beside a pick too little of the page only where it shows half the page or more", () =>
+  it.effect("gives the whole page, as before, wherever the pick is too little of the page, whatever the region", () =>
     Effect.gen(function*() {
-      // The event's page with a list of short notes outside the region around its heading, which Readability
-      // scores none of: its seat map is then too little of the page to be taken, so the whole page is given,
-      // unless the region shows at least half of it.
-      const options = { formats: ["text"], fullPage: false, mode: "headless" } as const
+      // Pages whose pick is too little of the page to be taken, so that the whole page was given: what is given is
+      // what was given before, the same code with the rule switched off, exactly, however large the region of the
+      // page's heading would be.
+      const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
       // The ferry's notes as a list in a plain `<div>`, with a list of routes after the page's main region; and the
       // home's page without its first note, with a list of sales nearby after the home's details. Their regions
       // show less than half of the page, though with the pick given beside them they would show more.
@@ -2287,33 +2280,38 @@ describe("Content.render, the region of the page's own heading", () => {
         17,
         `<nav><ul><li><a href="/venue">Visit our venue: travel and parking guide 1</a></li></ul></nav>`
       )
-      for (
-        const [name, html] of [
-          ["ferry with routes", ferry],
-          ["home with sales", home],
-          ["event with a modal", modal],
-          ["event with a modal and a menu", withMenu],
-          ["event with a modal and a link", withLink]
-        ] as const
-      ) {
+      // The seat map's text again in a `<noscript>`, and in a dialog opened as a modal, which a browser writes out
+      // with `open` alone, beside three items of event information after the heading.
+      const withNoscript = eventWithModal(23, "", `<noscript>${Pages.seatMapNote}</noscript>`)
+      const withNativeModal = eventWithModal(
+        20,
+        `<ul>${
+          [1, 2, 3].map((entrance) => `<li>Event information, entrance ${entrance}</li>`).join("")
+        }</ul><nav><ul><li><a href="/venue">Visit our venue: travel and parking guide 1</a></li></ul></nav>`,
+        `<dialog open><p>${Pages.seatMapNote}</p></dialog>`
+      )
+      const pages: Array<readonly [string, string]> = [
+        ["ferry with routes", ferry],
+        ["home with sales", home],
+        ["event with a modal", modal],
+        ["event with a modal and a menu", withMenu],
+        ["event with a modal and a link", withLink],
+        ["event with a noscript", withNoscript],
+        ["event with a native modal", withNativeModal],
+        // With the seat map in an `<aside>`, which Readability leaves out of its pick, the notice alone.
+        [
+          "event with the seat map in an aside",
+          Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<section class="seats">`, `<aside class="seats">`)
+            .replace("</section>", "</aside>")
+        ],
+        ["event with 40 notes", eventWithNotes(40)],
+        ["event with 160 notes", eventWithNotes(160)]
+      ]
+      for (const [name, html] of pages) {
         const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
         assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, name)
         const result = yield* renderPage({ html, url: pageUrl }, options)
-        assert.deepStrictEqual(result.rendered, pick.rendered, name)
-      }
-      for (const [count, region] of [[40, true], [160, false]] as const) {
-        const html = eventWithNotes(count)
-        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
-        assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, `${count} notes`)
-        const result = yield* renderPage({ html, url: pageUrl }, options)
-        if (region) {
-          assert.deepStrictEqual(result.mainContent, { _tag: "Outcome", outcome: "found" }, `${count} notes`)
-          assert.include(result.rendered.text, "Sat, Mar 14, 8:00 PM")
-          assert.notInclude(result.rendered.text, "Note 0, kept")
-        } else {
-          // Under half: the whole page, as before the heading's region was given.
-          assert.deepStrictEqual(result.rendered, pick.rendered, `${count} notes`)
-        }
+        assert.deepStrictEqual(result, pick, name)
       }
     }))
 
@@ -2427,13 +2425,17 @@ describe("Content.render, the region of the page's own heading", () => {
 })
 
 /**
- * The event's page with its seat map's text again in an open modal dialog in its block, `menu` after its heading,
- * and `shows` listed after the region around its heading.
+ * The event's page with its seat map's text again in `modal`, by default an open modal dialog, in its block,
+ * `menu` after its heading, and `shows` listed after the region around its heading.
  */
-const eventWithModal = (shows: number, menu = "") =>
+const eventWithModal = (
+  shows: number,
+  menu = "",
+  modal = `<dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
+) =>
   Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
     `<p>${Pages.seatMapNote}</p>`,
-    `<p>${Pages.seatMapNote}</p><dialog open aria-modal="true"><p>${Pages.seatMapNote}</p></dialog>`
+    `<p>${Pages.seatMapNote}</p>${modal}`
   ).replace("</h1>", `</h1>${menu}`).replace(
     "</div></body>",
     `</div><ul class="shows">${
