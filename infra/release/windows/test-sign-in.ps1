@@ -15,7 +15,9 @@ $failures = 0
 $folder = Join-Path $env:RUNNER_TEMP 'test-sign-in'
 $null = New-Item -ItemType Directory -Path $folder -Force
 $login = 'someone@example.invalid'
-$link = 'otpauth://totp/Certum:someone%40example.invalid?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Certum&algorithm=SHA256&digits=6&period=30'
+# RFC 6238's SHA-256 key, the ASCII text "12345678901234567890123456789012",
+# in Base32 with its padding, as the account's link gives its key.
+$link = 'otpauth://totp/Certum:someone%40example.invalid?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====&issuer=Certum&algorithm=SHA256&digits=6&period=30'
 # 1111111111 is 29 seconds before its period ends, so no wait; RFC 6238 gives
 # 67062674 for it with SHA-256, of which six digits are 062674.
 $now = { 1111111111 }
