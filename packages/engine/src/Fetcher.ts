@@ -5861,15 +5861,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * `abandoned`, for a read no longer wanted as its turn comes. Its parse is
    * held apart (`KeepRead.apart`), for it to be returned.
    */
-  const measuredRead = (
+  const measuredRead = Effect.fn("Fetcher.measuredRead")(function*(
     source: Content.Source,
     askedFor: string | undefined,
     response: Pick<Protocol.Network.Response, "status" | "headers">,
     request: FetchRequest,
     keep: KeepRead,
     inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
-  ) =>
-    keep.apart(Effect.gen(function*() {
+  ) {
+    return yield* keep.apart(Effect.gen(function*() {
       const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", []))
       if (Option.isNone(judgedRead)) return "abandoned" as const
       const { inspected, verdict } = judgedRead.value
@@ -5885,6 +5885,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       if (Option.isNone(measured)) return "abandoned" as const
       return { inspected, verdict, measured: measured.value }
     }))
+  })
 
   /**
    * Whether a page should return a read before the browser's, by `score`,
