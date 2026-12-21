@@ -867,78 +867,82 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect.prop(
+  it.effect(
     "reads a request to click a button to continue in any letter case and in common languages, and never a link to read on",
-    [
-      Schema.Literals([
-        "To continue, please click the \u201cContinue\u201d button below.",
-        "Click the button below to continue.",
-        "Press the button to continue",
-        "Please tap here to continue!",
-        "Click to continue.",
-        "Click the button below to proceed.",
-        "Tap here to go on.",
-        "Continue shopping",
-        "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
-        "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
-        "Klicken Sie auf \u201eWeiter\u201c.",
-        "Weiter einkaufen",
-        "Cliquez sur le bouton ci-dessous pour continuer.",
-        "Pour continuer, veuillez cliquer sur le bouton.",
-        "Continuer mes achats",
-        "Haga clic en el bot\u00f3n para continuar.",
-        "Para continuar, haga clic en el bot\u00f3n.",
-        "Seguir comprando",
-        "Clique no bot\u00e3o abaixo para continuar.",
-        "Continuar comprando",
-        "Fai clic sul pulsante per continuare.",
-        "Continua lo shopping",
-        "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
-        "\u70b9\u51fb\u7ee7\u7eed",
-        "\u7ee7\u7eed\u8d2d\u7269",
-        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
-        "\u8cb7\u3044\u7269\u3092\u7d9a\u3051\u308b"
-      ]),
-      Schema.Literals([
-        "Continue reading",
-        "Click here to continue reading.",
-        "Press and hold the button to continue.",
-        "Press & hold to continue",
-        "Weiter lesen",
-        "Continuer la lecture",
-        "Seguir leyendo",
-        "Haga clic aqu\u00ed para continuar leyendo.",
-        "Cliquez ici pour continuer la lecture.",
-        "Click the button below to continue reading.",
-        "Click the button below to download your invoice.",
-        "To download your invoice, click the button below.",
-        "Click the button below, then save your invoice.",
-        "Click on the button below.",
-        "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
-        "Appuyez et maintenez le bouton pour continuer.",
-        "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
-        "To continue, press and hold the button.",
-        "To continue reading, click the button below.",
-        "Click the button below if you want to continue reading.",
-        "To continue, press the button and hold it for three seconds.",
-        "Pour continuer, appuyez sur le bouton et maintenez-le enfonc\u00e9.",
-        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u9577\u62bc\u3057\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
-        "Click the link in your confirmation email to continue.",
-        "Cliquez sur \u00ab Continuer la lecture \u00bb",
-        "Klicken Sie auf \u201eWeiter lesen\u201c",
-        "\u7ee7\u7eed\u9605\u8bfb",
-        "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
-        "Your order is on its way."
-      ]),
-      Schema.Literals(["as written", "upper", "lower"]),
-      Schema.Literals(["", "Your visit has paused. "])
-    ],
-    ([asking, notAsking, letterCase, before]) =>
+    () =>
       Effect.gen(function*() {
-        const asks = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, asking)}`, "OK"))
-        assert.isTrue(asks.asksToContinue, asking)
-        const doesNotAsk = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, notAsking)}`, "OK"))
-        assert.isFalse(doesNotAsk.asksToContinue, notAsking)
+        const asking = [
+          "To continue, please click the \u201cContinue\u201d button below.",
+          "Click the button below to continue.",
+          "Press the button to continue",
+          "Please tap here to continue!",
+          "Click to continue.",
+          "Click the button below to proceed.",
+          "Tap here to go on.",
+          "Continue shopping",
+          "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
+          "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
+          "Klicken Sie auf \u201eWeiter\u201c.",
+          "Weiter einkaufen",
+          "Cliquez sur le bouton ci-dessous pour continuer.",
+          "Pour continuer, veuillez cliquer sur le bouton.",
+          "Continuer mes achats",
+          "Haga clic en el bot\u00f3n para continuar.",
+          "Para continuar, haga clic en el bot\u00f3n.",
+          "Seguir comprando",
+          "Clique no bot\u00e3o abaixo para continuar.",
+          "Continuar comprando",
+          "Fai clic sul pulsante per continuare.",
+          "Continua lo shopping",
+          "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
+          "\u70b9\u51fb\u7ee7\u7eed",
+          "\u7ee7\u7eed\u8d2d\u7269",
+          "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+          "\u8cb7\u3044\u7269\u3092\u7d9a\u3051\u308b"
+        ]
+        const notAsking = [
+          "Continue reading",
+          "Click here to continue reading.",
+          "Press and hold the button to continue.",
+          "Press & hold to continue",
+          "Weiter lesen",
+          "Continuer la lecture",
+          "Seguir leyendo",
+          "Haga clic aqu\u00ed para continuar leyendo.",
+          "Cliquez ici pour continuer la lecture.",
+          "Click the button below to continue reading.",
+          "Click the button below to download your invoice.",
+          "To download your invoice, click the button below.",
+          "Click the button below, then save your invoice.",
+          "Click on the button below.",
+          "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
+          "Appuyez et maintenez le bouton pour continuer.",
+          "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
+          "To continue, press and hold the button.",
+          "To continue reading, click the button below.",
+          "Click the button below if you want to continue reading.",
+          "To continue, press the button and hold it for three seconds.",
+          "Pour continuer, appuyez sur le bouton et maintenez-le enfonc\u00e9.",
+          "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u9577\u62bc\u3057\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+          "Click the link in your confirmation email to continue.",
+          "Cliquez sur \u00ab Continuer la lecture \u00bb",
+          "Klicken Sie auf \u201eWeiter lesen\u201c",
+          "\u7ee7\u7eed\u9605\u8bfb",
+          "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
+          "Your order is on its way."
+        ]
+        // Every phrase once a run, since each read of this page takes about 10 ms. The letter case and the lead-in
+        // turn with the phrase, so that each list meets all six of their pairs.
+        const letterCases = ["as written", "upper", "lower"] as const
+        const leadIns = ["", "Your visit has paused. "] as const
+        for (const [phrases, asks] of [[asking, true], [notAsking, false]] as const) {
+          for (const [index, phrase] of phrases.entries()) {
+            const letterCase = letterCases[index % letterCases.length] ?? "as written"
+            const before = leadIns[Math.floor(index / letterCases.length) % leadIns.length] ?? ""
+            const signals = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, phrase)}`, "OK"))
+            assert.strictEqual(signals.asksToContinue, asks, `${letterCase}, "${before}": ${phrase}`)
+          }
+        }
       })
   )
 
