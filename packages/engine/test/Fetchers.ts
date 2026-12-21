@@ -39,7 +39,10 @@ export const executablePath = process.env["XRIO_BROWSER_PATH"]
 export const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
-/** A site's menu, which leads on into the site, as the site's own pages do. */
+/**
+ * A site's menu of twelve links, as the site's own pages have. The Verdict counts
+ * the links without following them, so they need no page behind them.
+ */
 const siteMenu = `<nav>${
   Array.from({ length: 12 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
 }</nav>`
@@ -589,12 +592,19 @@ export const site = makeTextSite({
     403,
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1500)</script>")
   ),
-  // Pages that replace themselves but are no block: an article, and a site's
-  // own long page for a refusal, among a menu that leads on into the site.
+  // Pages that replace themselves but are no block: an article, and an
+  // article with the site's menu, which the Verdict reads as a page that leads
+  // on, served with 403 as some sites serve their own pages.
   "/diagnostic-self-replace": html(200, page(`<h1>First article</h1><p>${paragraph}</p>${selfReplace}`)),
+  "/diagnostic-self-replace-403": html(
+    403,
+    page(`${siteMenu}<h1>First article</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+  ),
+  // A site's own long page for a refusal that replaces itself, served with 403
+  // and leading nowhere, so a block whose own navigation the Fetch waits for.
   "/diagnostic-long-refusal": html(
     403,
-    page(`${siteMenu}<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+    page(`<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
   ),
   "/diagnostic-text": html(
     200,

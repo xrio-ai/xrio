@@ -381,12 +381,22 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
           for (
-            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
+            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-self-replace-403", 403]] as const
           ) {
             // It navigates within its time, so only a wait after it would read the page it brings.
             const { data, meta } = yield* fetchPath(path)
             assert.deepStrictEqual([data.url, meta.status, meta.verdict], [`${origin}${path}`, status, "ok"], path)
           }
+          // A page that turns its visitor away is a block, so the Fetch waits for the page it brings, in its own
+          // Session.
+          const { data, meta } = yield* fetchPath("/diagnostic-long-refusal")
+          assert.deepStrictEqual([data.url, meta.status, meta.verdict, meta.attempts], [
+            `${origin}/diagnostic-final`,
+            201,
+            "ok",
+            1
+          ])
+          assert.include(data.markdown ?? "", "Visible destination content")
         }))
 
       it.effect("returns Blocked when a refusal's wait expires or Chrome shows its own error page", () =>
