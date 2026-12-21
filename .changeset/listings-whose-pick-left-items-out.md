@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+A Fetch's main content gives a listing page's items in two more cases where it gave only some of them. When the main content found on such a page is built around the listing and then leaves most of its items out, or most of each item's text, as it leaves out cards whose text is mostly their link and keeps the few with a description, every item is now given whole, with its title's link, in its place among what the main content held, so that a notice above the items, between them or between two groups of them stays where the page shows it, and a card that is one link is given too. A box of related links inside an item is left out of it, while a note inside it that is not mostly links, as how to reach the venue, is kept. And a post of a feed that holds headings of its author's own, such as "Original" and "Update", no longer counts as the page's own article, so a feed whose longest post holds them gives the feed's posts, not that one post. An item still counts as the page's own article when it holds a main region, or an `<h1>` while it does not open as the listing's other items do, as an article laid out among alike blocks does.

@@ -59,16 +59,21 @@ describe("check-build-library", () => {
     assert.include(ran.stdout, `passes this Engine's checks for Xrio Browser ${version}: `)
   })
 
-  it("fails on each library the Engine refuses as the build starts, naming why", () => {
-    for (
-      const [carried, why] of [
-        // A field this Engine does not know, which the packer, taking entries by version and schema, lets through.
-        [(entry: EntryJson) => ({ ...entry, laterField: true }), "laterField"],
-        [forVersion(other), `the device is for Chrome ${other}, not ${version}`],
-        ["empty", "it holds no entries"],
-        ["none", "there is no such folder"]
-      ] as const
-    ) {
+  // Each case is a test of its own, since each starts the command, which loads the Engine, once.
+  for (
+    const [refused, carried, why] of [
+      // Which the packer, taking entries by version and schema, lets through.
+      [
+        "an entry with a field this Engine does not know",
+        (entry: EntryJson) => ({ ...entry, laterField: true }),
+        "laterField"
+      ],
+      ["a device for another version", forVersion(other), `the device is for Chrome ${other}, not ${version}`],
+      ["an empty library", "empty", "it holds no entries"],
+      ["no library", "none", "there is no such folder"]
+    ] as const
+  ) {
+    it(`fails on ${refused}, which the Engine refuses as the build starts, naming why`, () => {
       const ran = checked(carried)
       assert.strictEqual(ran.status, 1, `${why}: ${ran.stdout}`)
       const library = join(ran.folder, "personas")
@@ -77,42 +82,44 @@ describe("check-build-library", () => {
         `check-build-library: The Persona library ${library} is refused for Xrio Browser ${version}: `
       )
       assert.include(ran.stderr, why)
-    }
-  })
+    })
+  }
 
-  it("fails, before loading the library, where the archive's xrio-build.json gives another Persona schema or none", () => {
-    const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
-    for (
-      const [buildFile, why] of [
-        [
-          { version, build: "0".repeat(16), personaSchema: schema + 1 },
-          `xrio-build.json gives Persona schema ${schema + 1}, and this Engine reads schema ${schema}: ${advice}`
-        ],
-        [
-          { version, build: "0".repeat(16) },
-          `xrio-build.json gives no Persona schema, and this Engine reads schema ${schema}: ${advice}: `
-        ]
-      ] as const
-    ) {
+  const advice = "check it from a checkout whose Engine reads the archive's schema, as the commit it was packed from"
+  for (
+    const [given, buildFile, why] of [
+      [
+        "another Persona schema",
+        { version, build: "0".repeat(16), personaSchema: schema + 1 },
+        `xrio-build.json gives Persona schema ${schema + 1}, and this Engine reads schema ${schema}: ${advice}`
+      ],
+      [
+        "no Persona schema",
+        { version, build: "0".repeat(16) },
+        `xrio-build.json gives no Persona schema, and this Engine reads schema ${schema}: ${advice}: `
+      ]
+    ] as const
+  ) {
+    it(`fails, before loading the library, where the archive's xrio-build.json gives ${given}`, () => {
       // A library this Engine refuses, which the schema's refusal comes before.
       const ran = checked(forVersion(other), JSON.stringify(buildFile))
       assert.strictEqual(ran.status, 1, ran.stdout)
       assert.include(ran.stderr, why)
       assert.notInclude(ran.stderr, "is refused for Xrio Browser")
-    }
-  })
+    })
+  }
 
-  it("fails where the archive's xrio-build.json is missing or gives no version", () => {
-    for (
-      const [buildFile, why] of [
-        [false, "xrio-build.json cannot be read: "],
-        ["{}", "xrio-build.json gives no build version: "],
-        ["not json", "xrio-build.json gives no build version: "]
-      ] as const
-    ) {
+  for (
+    const [state, buildFile, why] of [
+      ["is missing", false, "xrio-build.json cannot be read: "],
+      ["gives no version", "{}", "xrio-build.json gives no build version: "],
+      ["is not JSON", "not json", "xrio-build.json gives no build version: "]
+    ] as const
+  ) {
+    it(`fails where the archive's xrio-build.json ${state}`, () => {
       const ran = checked(undefined, buildFile)
       assert.strictEqual(ran.status, 1, ran.stdout)
       assert.include(ran.stderr, why)
-    }
-  })
+    })
+  }
 })

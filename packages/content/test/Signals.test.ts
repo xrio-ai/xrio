@@ -867,78 +867,82 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect.prop(
+  it.effect(
     "reads a request to click a button to continue in any letter case and in common languages, and never a link to read on",
-    [
-      Schema.Literals([
-        "To continue, please click the \u201cContinue\u201d button below.",
-        "Click the button below to continue.",
-        "Press the button to continue",
-        "Please tap here to continue!",
-        "Click to continue.",
-        "Click the button below to proceed.",
-        "Tap here to go on.",
-        "Continue shopping",
-        "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
-        "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
-        "Klicken Sie auf \u201eWeiter\u201c.",
-        "Weiter einkaufen",
-        "Cliquez sur le bouton ci-dessous pour continuer.",
-        "Pour continuer, veuillez cliquer sur le bouton.",
-        "Continuer mes achats",
-        "Haga clic en el bot\u00f3n para continuar.",
-        "Para continuar, haga clic en el bot\u00f3n.",
-        "Seguir comprando",
-        "Clique no bot\u00e3o abaixo para continuar.",
-        "Continuar comprando",
-        "Fai clic sul pulsante per continuare.",
-        "Continua lo shopping",
-        "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
-        "\u70b9\u51fb\u7ee7\u7eed",
-        "\u7ee7\u7eed\u8d2d\u7269",
-        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
-        "\u8cb7\u3044\u7269\u3092\u7d9a\u3051\u308b"
-      ]),
-      Schema.Literals([
-        "Continue reading",
-        "Click here to continue reading.",
-        "Press and hold the button to continue.",
-        "Press & hold to continue",
-        "Weiter lesen",
-        "Continuer la lecture",
-        "Seguir leyendo",
-        "Haga clic aqu\u00ed para continuar leyendo.",
-        "Cliquez ici pour continuer la lecture.",
-        "Click the button below to continue reading.",
-        "Click the button below to download your invoice.",
-        "To download your invoice, click the button below.",
-        "Click the button below, then save your invoice.",
-        "Click on the button below.",
-        "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
-        "Appuyez et maintenez le bouton pour continuer.",
-        "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
-        "To continue, press and hold the button.",
-        "To continue reading, click the button below.",
-        "Click the button below if you want to continue reading.",
-        "To continue, press the button and hold it for three seconds.",
-        "Pour continuer, appuyez sur le bouton et maintenez-le enfonc\u00e9.",
-        "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u9577\u62bc\u3057\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
-        "Click the link in your confirmation email to continue.",
-        "Cliquez sur \u00ab Continuer la lecture \u00bb",
-        "Klicken Sie auf \u201eWeiter lesen\u201c",
-        "\u7ee7\u7eed\u9605\u8bfb",
-        "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
-        "Your order is on its way."
-      ]),
-      Schema.Literals(["as written", "upper", "lower"]),
-      Schema.Literals(["", "Your visit has paused. "])
-    ],
-    ([asking, notAsking, letterCase, before]) =>
+    () =>
       Effect.gen(function*() {
-        const asks = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, asking)}`, "OK"))
-        assert.isTrue(asks.asksToContinue, asking)
-        const doesNotAsk = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, notAsking)}`, "OK"))
-        assert.isFalse(doesNotAsk.asksToContinue, notAsking)
+        const asking = [
+          "To continue, please click the \u201cContinue\u201d button below.",
+          "Click the button below to continue.",
+          "Press the button to continue",
+          "Please tap here to continue!",
+          "Click to continue.",
+          "Click the button below to proceed.",
+          "Tap here to go on.",
+          "Continue shopping",
+          "Klicken Sie auf die Schaltfl\u00e4che unten, um fortzufahren.",
+          "Um fortzufahren, klicken Sie bitte auf die Schaltfl\u00e4che.",
+          "Klicken Sie auf \u201eWeiter\u201c.",
+          "Weiter einkaufen",
+          "Cliquez sur le bouton ci-dessous pour continuer.",
+          "Pour continuer, veuillez cliquer sur le bouton.",
+          "Continuer mes achats",
+          "Haga clic en el bot\u00f3n para continuar.",
+          "Para continuar, haga clic en el bot\u00f3n.",
+          "Seguir comprando",
+          "Clique no bot\u00e3o abaixo para continuar.",
+          "Continuar comprando",
+          "Fai clic sul pulsante per continuare.",
+          "Continua lo shopping",
+          "\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u7ee7\u7eed\u3002",
+          "\u70b9\u51fb\u7ee7\u7eed",
+          "\u7ee7\u7eed\u8d2d\u7269",
+          "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+          "\u8cb7\u3044\u7269\u3092\u7d9a\u3051\u308b"
+        ]
+        const notAsking = [
+          "Continue reading",
+          "Click here to continue reading.",
+          "Press and hold the button to continue.",
+          "Press & hold to continue",
+          "Weiter lesen",
+          "Continuer la lecture",
+          "Seguir leyendo",
+          "Haga clic aqu\u00ed para continuar leyendo.",
+          "Cliquez ici pour continuer la lecture.",
+          "Click the button below to continue reading.",
+          "Click the button below to download your invoice.",
+          "To download your invoice, click the button below.",
+          "Click the button below, then save your invoice.",
+          "Click on the button below.",
+          "Pour continuer, appuyez et maintenez le bouton enfonc\u00e9.",
+          "Appuyez et maintenez le bouton pour continuer.",
+          "Um fortzufahren, dr\u00fccken und halten Sie die Taste.",
+          "To continue, press and hold the button.",
+          "To continue reading, click the button below.",
+          "Click the button below if you want to continue reading.",
+          "To continue, press the button and hold it for three seconds.",
+          "Pour continuer, appuyez sur le bouton et maintenez-le enfonc\u00e9.",
+          "\u7d9a\u884c\u3059\u308b\u306b\u306f\u3001\u4e0b\u306e\u30dc\u30bf\u30f3\u3092\u9577\u62bc\u3057\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+          "Click the link in your confirmation email to continue.",
+          "Cliquez sur \u00ab Continuer la lecture \u00bb",
+          "Klicken Sie auf \u201eWeiter lesen\u201c",
+          "\u7ee7\u7eed\u9605\u8bfb",
+          "\u70b9\u51fb\u7ee7\u7eed\u9605\u8bfb",
+          "Your order is on its way."
+        ]
+        // Every phrase once a run, since each read of this page takes about 10 ms. The letter case and the lead-in
+        // turn with the phrase, so that each list meets all six of their pairs.
+        const letterCases = ["as written", "upper", "lower"] as const
+        const leadIns = ["", "Your visit has paused. "] as const
+        for (const [phrases, asks] of [[asking, true], [notAsking, false]] as const) {
+          for (const [index, phrase] of phrases.entries()) {
+            const letterCase = letterCases[index % letterCases.length] ?? "as written"
+            const before = leadIns[Math.floor(index / letterCases.length) % leadIns.length] ?? ""
+            const signals = yield* inspect(Pages.continueNotice(`${before}${casedAs(letterCase, phrase)}`, "OK"))
+            assert.strictEqual(signals.asksToContinue, asks, `${letterCase}, "${before}": ${phrase}`)
+          }
+        }
       })
   )
 
@@ -1075,6 +1079,86 @@ describe("Content.inspect", () => {
           `<body><h1>如果您不是机器人，该怎么办？</h1></body>`,
           // A heading kept hidden until it is needed.
           `<body><h1 hidden>Проверяем, что вы не робот</h1><p>Добро пожаловать.</p></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).namesACheck, page)
+      }
+    }))
+
+  it.effect("notices a page that says, in another language than English, that it is checking its visitor's browser, wherever it says so", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          // A check that says so in a paragraph of its own under a title that says nothing, as it draws a spinner.
+          `<head><title>...</title></head><body><div><p>Проверяем браузер</p><div class="spinner"></div></div></body>`,
+          `<head><title>Доступ ограничен</title></head><body><h1>Нужна небольшая проверка браузера</h1></body>`,
+          `<body><p>Проверка вашего браузера перед переходом на сайт.</p></body>`,
+          `<body><p>Перевіряємо ваш браузер</p></body>`,
+          `<body><p>Перевірка браузера</p></body>`,
+          `<body><p>Ihr Browser wird überprüft.</p></body>`,
+          `<body><p>Überprüfung Ihres Browsers</p></body>`,
+          `<body><p>Wir überprüfen Ihren Browser, bevor Sie fortfahren.</p></body>`,
+          `<body><p>Vérification de votre navigateur</p></body>`,
+          `<body><p>Nous vérifions votre navigateur.</p></body>`,
+          `<body><p>Verificando tu navegador</p></body>`,
+          `<body><p>Comprobando el navegador antes de continuar.</p></body>`,
+          `<body><p>Verificación del navegador</p></body>`,
+          `<body><p>Verificando seu navegador</p></body>`,
+          `<body><p>A verificar o seu navegador</p></body>`,
+          `<body><p>Verificação do navegador</p></body>`,
+          `<body><p>Verifica del browser</p></body>`,
+          `<body><p>Stiamo verificando il tuo browser.</p></body>`,
+          `<body><p>Sprawdzanie przeglądarki</p></body>`,
+          `<body><p>Sprawdzamy twoją przeglądarkę.</p></body>`,
+          `<body><p>Tarayıcınız kontrol ediliyor</p></body>`,
+          // In Turkish capitals, the dotless ı is written I, which reads in lower case as "i".
+          `<body><p>TARAYICINIZ KONTROL EDİLİYOR</p></body>`,
+          `<body><p>正在检查您的浏览器</p></body>`,
+          `<body><p>正在檢查您的瀏覽器</p></body>`,
+          `<body><p>ブラウザを確認しています</p></body>`,
+          `<body><p>브라우저를 확인하는 중입니다</p></body>`,
+          // Inline markup in Chinese, which joins no space between its words.
+          `<body><p>正在检查<strong>您的浏览器</strong></p></body>`,
+          // A line break between Chinese words, which a reader reads through as no space.
+          `<body><h1>正在检查<br>您的浏览器</h1></body>`,
+          // A heading broken in two lines, as a check draws it.
+          `<body><h1>Проверяем<br>браузер</h1></body>`,
+          // Beside a quotation elsewhere on the page.
+          `<body><h1>«Безопасность»</h1><p>Проверяем браузер</p></body>`
+        ]
+      ) {
+        const signals = yield* inspect(page)
+        assert.isTrue(signals.namesACheck, page)
+        assert.isFalse(signals.namesARefusal, page)
+      }
+      // Words that ask the visitor to check or update their browser, or say it is not supported, name no check.
+      for (
+        const page of [
+          `<body><p>Проверьте настройки браузера.</p></body>`,
+          `<body><p>Ваш браузер устарел. Обновите браузер.</p></body>`,
+          `<body><p>Überprüfen Sie Ihren Browser.</p></body>`,
+          `<body><p>Vérifiez votre navigateur.</p></body>`,
+          `<body><p>Comprueba tu navegador.</p></body>`,
+          `<body><p>Verifica il tuo browser.</p></body>`,
+          `<body><p>请检查您的浏览器设置。</p></body>`,
+          `<body><p>ブラウザを確認してください。</p></body>`,
+          `<body><p>브라우저를 확인해 주세요.</p></body>`,
+          // A help page's heading on how to check a browser.
+          `<body><h1>브라우저를 확인하는 방법</h1></body>`,
+          // Searches that found nothing for those words, which they quote.
+          `<body><h1>По запросу «проверка браузера» ничего не найдено</h1></body>`,
+          `<body><p>Aucun résultat pour <q>vérification du navigateur</q></p></body>`,
+          `<body><h1>По запросу 'проверка браузера' ничего не найдено</h1></body>`,
+          // Words a reader does not see: in a dialog left closed, in a hidden element, or folded in a closed
+          // <details>, beside the results a search shows.
+          `<body><h1>Ничего не найдено</h1><dialog><p>Проверяем браузер</p></dialog></body>`,
+          `<body><h1>Ничего не найдено</h1><div hidden><p>Проверяем браузер</p></div></body>`,
+          `<body><h1>Ничего не найдено</h1><details><summary>Справка</summary><p>Проверяем браузер</p></details></body>`,
+          // A quotation broken across two lines.
+          `<body><p>Справка: «Проверка браузера<br>перед входом на сайт»</p></body>`,
+          // A short help page that quotes such a check in a block quotation.
+          `<head><title>Справка</title></head><body><h1>Что это за страница?</h1>` +
+          `<blockquote><p>Проверяем браузер</p></blockquote><p>Подождите несколько секунд.</p></body>`
         ]
       ) {
         assert.isFalse((yield* inspect(page)).namesACheck, page)

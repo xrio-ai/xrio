@@ -1071,15 +1071,18 @@ export const listingShapes: ReadonlyArray<ListingShape> = [
  * The text a listed item shows below its title: four paragraphs for the
  * first, or three when it is `shortened`, and one for the others.
  */
-const listedText = (title: string, index: number, shortened: boolean) =>
-  index === 0
-    ? [
-      paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
-      paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
-      paragraph("Wind from the west, held for two days or more, raised every reading I took."),
-      paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
-    ].slice(0, shortened ? 3 : 4).join("")
-    : paragraph(`A short note on ${title.toLowerCase()}.`)
+const listedText = (title: string, index: number, shortened: boolean, authorHeadings = false) => {
+  if (index > 0) return paragraph(`A short note on ${title.toLowerCase()}.`)
+  const paragraphs = [
+    paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
+    paragraph("The readings differ from the published tables by up to ten centimeters, mostly at neap tides."),
+    paragraph("Wind from the west, held for two days or more, raised every reading I took."),
+    paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
+  ].slice(0, shortened ? 3 : 4)
+  return authorHeadings
+    ? `<h1>Original</h1>${paragraphs.slice(0, 2).join("")}<h1>News</h1>${paragraphs.slice(2).join("")}`
+    : paragraphs.join("")
+}
 
 /** How a listing's items are drawn, beside the listing's shape. */
 export interface ListingOptions {
@@ -1115,6 +1118,14 @@ export interface ListingOptions {
    * shows more than the listing.
    */
   readonly shortPickBesideDirectory?: boolean
+  /** The first item's text in two parts under `<h1>`s of its author's own, as a post's body can hold, which name no page. */
+  readonly authorHeadings?: boolean
+  /** The page's title, `r/tidepools` by default. */
+  readonly title?: string
+  /** The page's own heading in its header: an `<h1>`, by default, an `<h2>`, or none. */
+  readonly pageHeading?: "h1" | "h2" | "none"
+  /** Each item's title link in an `<h3>`, by default, or in a `<div>` styled as a title. */
+  readonly titleIn?: "heading" | "div"
 }
 
 /**
@@ -1153,10 +1164,12 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
   const text = options.summaries === true && index > 0
     ? `<div class="summary">${listedText(title, index, false).replace(/<\/?p>/g, "")}</div>`
     : `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
-      listedText(title, index, options.shortPickBesideDirectory === true)
+      listedText(title, index, options.shortPickBesideDirectory === true, options.authorHeadings === true)
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
-    return `<h3><a href="/items/${index}">${title}</a></h3>${byline}${picture}${text}${details}`
+    const link = `<a href="/items/${index}">${title}</a>`
+    const titled = options.titleIn === "div" ? `<div class="title">${link}</div>` : `<h3>${link}</h3>`
+    return `${titled}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`
@@ -1250,11 +1263,184 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
       recommendedTitles.map((title, index) => listedItem(shape, title, 10 + index, options)).join("")
     }${box.close}`
   const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
-  return `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
-<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
+  const level = options.pageHeading ?? "h1"
+  const pageHeading = level === "none" ? "" : `<${level}>r/tidepools</${level}>`
+  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav>${pageHeading}</header>
 ${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
 </body></html>`
+}
+
+/** The names of the fifty events a calendar lists (`eventCalendar`). */
+export const calendarEvents = Array.from(
+  { length: 50 },
+  (_, index) => `${["Shanty night", "Tide pool walk", "Lantern regatta", "Net mending class"][index % 4]} ${index + 1}`
+)
+
+/** How a calendar's page of events is drawn (`eventCalendar`). */
+export interface CalendarOptions {
+  /**
+   * How the first events describe themselves: three with two paragraphs
+   * each, by default; three with two paragraphs each much longer, so that
+   * the three show more than the other forty-seven together; or four with
+   * two short ones each, so that no one card is long, though together they
+   * are.
+   */
+  readonly descriptions?: "long" | "longer" | "short"
+  /**
+   * Where the page's notices (`calendarNotices`) are: above the events and
+   * below them; above them and between the second and third card; or above
+   * them and between two groups of cards, the first four and the rest, as a
+   * page that loads its later events into an element of their own.
+   */
+  readonly notices?: "around" | "between" | "split"
+  /** The cards and the notices, each in a plain `<div>`, as the main region's own children, with no element around them. */
+  readonly flat?: boolean
+  /** Each described card ends in a box of eight links to related events, an `<aside>`. */
+  readonly related?: boolean
+  /** With `notices: "between"`, the card the second notice comes just before, by its index: the third, by default. */
+  readonly noticeBefore?: number
+  /** A card among the described ones left without its description, by its index. */
+  readonly undescribed?: number
+  /** Each card is one link around its heading, date and description, as a clickable card is. */
+  readonly cardLinks?: boolean
+  /**
+   * The second and the eighth cards say below their title, in an `<aside>`,
+   * how to reach their stage without steps: in a sentence (`accessNote`)
+   * beside a booking link (`accessLink`), or, `compact`, in two words beside
+   * it, so that the link is most of the note's text.
+   */
+  readonly accessNotes?: "sentence" | "compact"
+  /** The second notice between the cards as plain text, or in a plain `<div>`, in place of a paragraph. */
+  readonly noticeAs?: "text" | "div"
+  /** The fourth to sixth cards, which have no description, come first, and the listing's heading is above its container. */
+  readonly undescribedFirst?: boolean
+}
+
+/** The notices a calendar's page shows beside its events (`CalendarOptions.notices`). */
+export const calendarNotices = [
+  "Tonight's regatta is cancelled for the gale, and every ticket is refunded to the card that paid for it.",
+  "Ferries to the north jetty run every twenty minutes from the old quay while the harbor road is closed."
+]
+
+/** What a related events box links to (`CalendarOptions.related`). */
+export const relatedEvent = "Another night on the north jetty stage"
+
+/** What the card of the event named `name` says of its stage's access (`CalendarOptions.accessNotes`). */
+export const accessNote = (name: string) => `${name} is on a stage with no step-free entrance.`
+
+/** The link beside an access note (`accessNote`). */
+export const accessLink = "Reserve accessible seating"
+
+/** What a compact access note says beside its link (`CalendarOptions.accessNotes`). */
+export const compactAccessNote = "No lift."
+
+const calendarDescription = (name: string, descriptions: "long" | "longer" | "short") => {
+  if (descriptions === "short") {
+    return `<p>${name} gathers the harbor's crews on the north jetty, whatever the weather.</p>` +
+      "<p>Doors open an hour before, and the bar serves until the last boat is in.</p>"
+  }
+  const more = descriptions === "longer"
+    ? " Bring a coat, since the wind off the water turns cold after dark, and a lantern if you mean to walk home" +
+      " along the harbor wall, where the lamps are few and the stones are slick with spray at every high tide."
+    : ""
+  return `${paragraph(`${name} gathers the harbor's crews on the north jetty.${more}`)}${
+    paragraph(`Doors open an hour before, and the bar serves until the last boat is in.${more}`)
+  }`
+}
+
+const calendarCard = (name: string, index: number, options: CalendarOptions) => {
+  const descriptions = options.descriptions ?? "long"
+  const isDescribed = index < (descriptions === "short" ? 4 : 3) && index !== options.undescribed
+  const related = options.related === true && isDescribed
+    ? `<aside><h4>Related</h4><ul>${
+      Array.from({ length: 8 }, (_, link) =>
+        `<li><a href="/events/${index}/related/${link}">${relatedEvent} ${link}</a></li>`)
+        .join("")
+    }</ul></aside>`
+    : ""
+  const note = options.accessNotes === "compact" ? compactAccessNote : accessNote(name)
+  const access = options.accessNotes !== undefined && (index === 1 || index === 7)
+    ? `<aside><h4>Access</h4><p>${note} <a href="/events/${index}/access">${accessLink}</a></p></aside>`
+    : ""
+  const details = `<span>June ${String((index % 28) + 1)}, 8 pm, north jetty stage</span>${
+    isDescribed ? calendarDescription(name, descriptions) : ""
+  }${related}`
+  return options.cardLinks === true
+    ? `<a class="event" href="/events/${index}"><h3>${name}</h3>${access}${details}</a>`
+    : `<div class="event"><h3><a href="/events/${index}">${name}</a></h3>${access}${details}</div>`
+}
+
+/**
+ * A calendar's page of events, as a venue's or a ticket seller's lists them:
+ * each event a card with its name as a link, its date and its stage, the
+ * first few with a description too (`CalendarOptions`). Readability builds
+ * its pick around the listing, since its described cards are alike, and then
+ * leaves out every card whose text is mostly its link, so its pick is the
+ * few described events of fifty.
+ */
+export const eventCalendar = (options: CalendarOptions = {}) => {
+  const block = (text: string) => options.flat === true ? `<div>${text}</div>` : `<p>${text}</p>`
+  const [first = "", second = ""] = options.notices === undefined ? [] : calendarNotices.map(block)
+  const between = options.noticeAs === "text"
+    ? calendarNotices[1]
+    : options.noticeAs === "div"
+    ? `<div>${calendarNotices[1]}</div>`
+    : second
+  const cards = calendarEvents.map((name, index) =>
+    `${options.notices === "between" && index === (options.noticeBefore ?? 2) ? between : ""}${
+      calendarCard(name, index, options)
+    }`
+  )
+  const ordered = options.undescribedFirst === true
+    ? [...cards.slice(3, 6), ...cards.slice(0, 3), ...cards.slice(6)]
+    : cards
+  const heading = `<h2>All events, ${calendarEvents.length} results</h2>`
+  const listing = options.flat === true
+    ? `${heading}${ordered.join("\n")}`
+    : options.notices === "split"
+    ? `<div class="events">${heading}${ordered.slice(0, 4).join("\n")}</div>${second}<div class="events">${
+      ordered.slice(4).join("\n")
+    }</div>`
+    : options.undescribedFirst === true
+    ? `${heading}<div class="events">${ordered.join("\n")}</div>`
+    : `<div class="events">${heading}${ordered.join("\n")}</div>`
+  return `<!DOCTYPE html><html><head><title>Events - Harbor Hall</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/venues">Venues</a></nav><h1>Events</h1></header>
+<main>${first}${listing}${options.notices === "around" ? second : ""}</main>
+<footer>Copyright Harbor Hall. <a href="/about">About</a></footer>
+</body></html>`
+}
+
+/**
+ * `articleAmongAlikeBlocks` with its heading in the article's block, stories
+ * with previews, and the article's byline linked to its author outside its
+ * paragraphs, which makes its block an item of the blocks' listing; with
+ * `heading` for its heading and `title` for the page's title, which a page
+ * can write otherwise than its heading, `around` the heading a link to its
+ * section above it, alone or in an `<h2>`, or its permalink, and with `logo`, above the article the
+ * site's name in an `<h1>` of its own, as some sites draw their logo.
+ */
+export const bylinedArticleAmongAlikeBlocks = (
+  heading: string,
+  title: string,
+  around: "none" | "section" | "sectionHeading" | "permalink" = "none",
+  logo = false
+) => {
+  const drawn = around === "section"
+    ? `<a href="/science">Science</a><h1>${heading}</h1>`
+    : around === "sectionHeading"
+    ? `<h2><a href="/science">Science</a></h2><h1>${heading}</h1>`
+    : around === "permalink"
+    ? `<a href="/stories/tides"><h1>${heading}</h1></a>`
+    : `<h1>${heading}</h1>`
+  const page = articleAmongAlikeBlocks(true, true, true)
+    .replace("<title>How tides work</title>", `<title>${title}</title>`)
+    .replace("<h1>How tides work</h1>", drawn)
+  return logo
+    ? page.replace("<main>", `<header><h1><a href="/">Coastal Notes</a></h1></header><main>`)
+    : page
 }
 
 /**
@@ -1295,17 +1481,18 @@ ${paragraph("Compare your readings with the published tables at the end of each 
  * site. With `headingInBlock`, the article's block holds the page's heading;
  * otherwise the heading is in the page's header, above the blocks. With
  * `previews`, each story shows a sentence of its text, so that the stories
- * together show more than the article.
+ * together show more than the article. With `byline`, the article's block
+ * names its author by a link outside its paragraphs.
  */
-export const articleAmongAlikeBlocks = (headingInBlock: boolean, previews = false) =>
+export const articleAmongAlikeBlocks = (headingInBlock: boolean, previews = false, byline = false) =>
   `<!DOCTYPE html><html><head><title>How tides work</title></head><body>
 ${headingInBlock ? "" : "<header><h1>How tides work</h1></header>"}
 <main><div class="layout">
 <div class="block lead">${headingInBlock ? "<h1>How tides work</h1>" : ""}${
-    paragraph("The Moon pulls on the oceans.")
-  }${paragraph("The Sun pulls too, about half as strongly.")}${paragraph("Local geography shapes every tide.")}${
-    paragraph("Storms add a surge on top.")
-  }<p>See <a href="/moon">the Moon</a>.</p></div>
+    byline ? `<div class="byline">By <a href="/authors/em">Eleanor Morgan</a></div>` : ""
+  }${paragraph("The Moon pulls on the oceans.")}${paragraph("The Sun pulls too, about half as strongly.")}${
+    paragraph("Local geography shapes every tide.")
+  }${paragraph("Storms add a surge on top.")}<p>See <a href="/moon">the Moon</a>.</p></div>
 ${
     ["Latest", "Popular", "From the archive", "Elsewhere"].map((name, block) =>
       `<div class="block"><h2>${name}</h2><ul>${

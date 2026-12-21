@@ -33,8 +33,8 @@
 # - no archive, or an archive of a version other than <version>;
 # - an archive whose xrio-build.json names a version other than its name's,
 #   or inputs other than <repository>'s browser/, as browser-inputs.sh hashes
-#   them, so that a release's archives are those of the commit it is made
-#   from;
+#   them for the archive's platform, a Windows one's with win, so that a
+#   release's archives are those of the commit it is made from;
 # - an archive without its record, or whose record does not show that it was
 #   built from an empty output directory and packed in the same run: one
 #   that is not JSON of exactly the fields release-build.sh writes, or does
@@ -136,6 +136,11 @@ done
 [[ -n $security ]] || die "$folder holds no file security that says yes or no"
 database_sha256=$(sha256sum <"$out/${databases[0]}") || die "${databases[0]} cannot be read"
 database_named=0
+# A Windows build's inputs also cover the settings it alone is built with,
+# browser/args/win.gn, so its archive names another hash than the others'.
+# It is hashed at the first Windows archive, so that a release without one
+# reads browser/ as it did before.
+windows_inputs=
 summed=()
 source_records=()
 
@@ -143,14 +148,28 @@ for archive in "${archives[@]}"; do
   name=${archive%=*}
   platform=${archive#*=}
   [[ -n ${records[$platform]+set} ]] || die "$name has no record beside it, ${name%.tar.xz}.record.json: build and pack it with browser/tools/release-build.sh"
+  # The platform's folder in the Corresponding Source archive, as
+  # source-archive.py names it, and the inputs its build is of.
+  case ${platform%%-*} in
+    linux) system=linux platform_inputs=$inputs ;;
+    darwin) system=mac platform_inputs=$inputs ;;
+    win32)
+      if [[ -z $windows_inputs ]]; then
+        windows_inputs=$(bash "$here/../ci-runner/browser-inputs.sh" "$repository" release win) ||
+          die "the Windows browser inputs of $repository cannot be hashed"
+      fi
+      system=win platform_inputs=$windows_inputs
+      ;;
+    *) die "no Corresponding Source platform for $platform" ;;
+  esac
   notices=${name%.tar.xz}.notices.html
   spdx=${name%.tar.xz}.spdx.json
   fields=$(python3 -I "$here/read-browser-archive.py" "$out/$name" "$out/$notices" "$out/$spdx") || exit 1
   summed+=("$name" "$notices" "$spdx")
   { read -r built_version && read -r built_inputs && read -r notices_hash && read -r spdx_hash; } <<<"$fields"
   [[ $built_version == "$version" ]] || die "$name holds a build of version $built_version, not $version as named"
-  [[ $built_inputs == "$inputs" ]] ||
-    die "$name was built from the inputs $built_inputs, not $repository's browser/, $inputs: pack the build of this commit"
+  [[ $built_inputs == "$platform_inputs" ]] ||
+    die "$name was built from the inputs $built_inputs, not $repository's browser/, $platform_inputs: pack the build of this commit"
   sha256=$(sha256sum <"$out/$name") || die "$name cannot be read"
   # Node reads the record strictly, and prints why it does not show the
   # archive built and packed so, or nothing; then whether it names the
@@ -163,17 +182,23 @@ for archive in "${archives[@]}"; do
     const fields = ["archive", "sha256", "run", ...times, "chromeBuild", "locationDatabase"]
     const hex = (length) => `[0-9a-f]{${length}}`
     // build.sh writes these lines, as browser/tools/common.sh has it: the
-    // inputs, the variant, the revisions compiled, the two license outputs,
-    // and what identifies the browser: the app and its packaging folder on macOS.
+    // inputs, the variant, for a Windows build its target system, the
+    // revisions compiled, the two license outputs, and what identifies the
+    // browser: the app and its packaging folder on macOS, and on Windows
+    // chrome.exe and chrome.dll, which holds the code of the browser.
+    const windows = platform.startsWith("win32-")
+    const target = windows ? "target_os win\n" : ""
     const licenses = `notices ${hex(64)}\nspdx ${hex(64)}\n`
     const identity = platform.startsWith("darwin-")
       ? `chrome_app ${hex(64)}\nchrome_packaging ${hex(64)}`
+      : windows
+      ? `chrome ${hex(64)}\nchrome_dll ${hex(64)}`
       : `chrome ${hex(64)}`
     const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     const revisions = dependencies.split("\n").filter((path) => path !== "")
       .map((path) => `dependency ${literal(path)} ${hex(40)}\n`).join("")
     const chromeBuild = new RegExp(
-      `^inputs ${inputs}\nvariant release\nsource ${hex(40)}\n${revisions}${licenses}${identity}\n?$`,
+      `^inputs ${inputs}\nvariant release\n${target}source ${hex(40)}\n${revisions}${licenses}${identity}\n?$`,
     )
     let record
     try { record = JSON.parse(text) } catch { record = undefined }
@@ -207,11 +232,6 @@ for archive in "${archives[@]}"; do
   [[ -z $why ]] || die "the record of $name $why: build and pack it with browser/tools/release-build.sh"
   { read -r _ && read -r names_database && read -r source_record; } <<<"$read_record" ||
     die "the record of $name lacks its Corresponding Source identity"
-  case ${platform%%-*} in
-    linux) system=linux ;;
-    darwin) system=mac ;;
-    *) die "no Corresponding Source platform for $platform" ;;
-  esac
   source_records+=(--record "$system" "$source_record")
   [[ $names_database == no ]] || database_named=$((database_named + 1))
   unset "records[$platform]"

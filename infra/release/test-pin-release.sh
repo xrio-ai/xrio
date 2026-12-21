@@ -113,13 +113,15 @@ run() { # <visibility> [<standard input>]
     console.log(JSON.stringify({ total_count: workflow_runs.length, workflow_runs }))
   ' "${RUN_COMMIT:-$commit}" "${RUN_CONCLUSION:-success}")
   jobs=$(node -e '
-    const [attestation, upload] = process.argv.slice(1)
-    console.log(JSON.stringify({ total_count: 3, jobs: [
+    const [attestation, upload, windows] = process.argv.slice(1)
+    console.log(JSON.stringify({ total_count: 5, jobs: [
       { name: "the signed list, uploaded to the draft release", conclusion: upload },
       { name: "the macOS app, signed", conclusion: "skipped" },
+      { name: "the Windows files, signed", conclusion: windows },
+      { name: "the Windows archive, verified on Windows", conclusion: windows },
       { name: "an attestation of each archive", conclusion: attestation }
     ] }))
-  ' "$([[ $1 == public ]] && echo success || echo skipped)" "${UPLOAD_CONCLUSION:-success}")
+  ' "$([[ $1 == public ]] && echo success || echo skipped)" "${UPLOAD_CONCLUSION:-success}" "${WINDOWS_CONCLUSION:-skipped}")
   PATH=$work/bin:$PATH FAKE_LOG=$work/log FAKE_ASSETS_DIR=$work/assets GITHUB_TOKEN=$token GITHUB_API_URL=https://api.example \
     FAKE_RUNS=$runs FAKE_JOBS=$jobs bash "$here/pin-release.sh" o/r "$1" "$work/out" <<<"${2-$given}" >"$work/stdout" 2>"$work/stderr"
 }
@@ -157,6 +159,9 @@ FAKE_TAG_SHAS="$commit dddddddddddddddddddddddddddddddddddddddd" refused "browse
 RUN_COMMIT=dddddddddddddddddddddddddddddddddddddddd refused "no completed, passed browser release run" "a moved tag whose run was at another commit" private
 RUN_CONCLUSION=failure refused "no completed, passed browser release run" "a failed run" private
 UPLOAD_CONCLUSION=skipped refused "not every required job" "the signed list upload was skipped" private
+# A Windows archive's two jobs are skipped when the release holds none, and a
+# failed one fails the run.
+WINDOWS_CONCLUSION=failure refused "not every required job" "a failed job of the Windows archive" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.splice(1, 1)
   console.log(JSON.stringify(releases))' "$FAKE_RELEASES") refused "including release-list.json" "a draft without a signed list" private
 FAKE_RELEASES=$(node -e 'const releases = JSON.parse(process.argv[1]); releases[1].assets.pop()

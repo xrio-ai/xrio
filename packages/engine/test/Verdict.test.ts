@@ -1097,6 +1097,76 @@ describe("judge", () => {
       assert.strictEqual(loaded(200, helpHeaded), "ok")
     }).pipe(Effect.provide(Content.layer)))
 
+  it.effect("reads a check that says in another language that it is checking its visitor's browser as a challenge, and a long help page about such checks as the site's own, from the HTML a server sends", () =>
+    Effect.gen(function*() {
+      // A check that says so in a paragraph of its own beside a spinner, under a title that says nothing; and one
+      // that says so in its heading. Each is thin and leads nowhere, whatever status the site serves it with.
+      const checks = [
+        "Проверяем браузер",
+        "Нужна небольшая проверка браузера",
+        "Перевіряємо ваш браузер",
+        "Ihr Browser wird überprüft",
+        "Vérification de votre navigateur",
+        "Verificando tu navegador",
+        "Verificando seu navegador",
+        "Stiamo verificando il tuo browser",
+        "Sprawdzanie przeglądarki",
+        "Tarayıcınız kontrol ediliyor",
+        "正在检查您的浏览器",
+        "ブラウザを確認しています",
+        "브라우저를 확인하는 중입니다"
+      ].flatMap((words) => [
+        fixturePage(`<div><p>${words}</p><div class="spinner"></div></div>`, "<title>...</title>"),
+        fixturePage(`<h1>${words}</h1><p><a href="/help">?</a></p>`)
+      ])
+      for (const check of checks) {
+        const signals = yield* signalsOf(check)
+        assert.isBelow(signals.words, 100, check)
+        assert.isBelow(signals.links, 10, check)
+        for (const status of [200, 403, 498]) {
+          assert.strictEqual(loaded(status, signals), "challenge", `${status} ${check}`)
+        }
+      }
+      // Help pages and articles about such checks, past thin, and leading nowhere, as a page read in `http` Mode
+      // whose menu a script builds does.
+      const helpPages = [
+        fixturePage(
+          "<article><h1>Проверка браузера: зачем сайты проверяют ваш браузер</h1>" +
+            story(
+              "Иногда сайт показывает страницу «Проверяем браузер» на несколько секунд. Так сайт убеждается, что " +
+                "запросы приходят от обычного браузера. Если проверка браузера не проходит, обновите страницу."
+            ) +
+            "<p><a href=\"/help\">Вся справка</a></p></article>",
+          "<title>Проверка браузера — Справка</title>"
+        ),
+        fixturePage(
+          "<article><h1>Warum Ihr Browser überprüft wird</h1>" +
+            story(
+              "Manche Websites zeigen kurz den Hinweis, dass Ihr Browser überprüft wird. Die Überprüfung Ihres " +
+                "Browsers dauert meist nur wenige Sekunden, danach öffnet sich die Seite wieder wie gewohnt."
+            ) +
+            "<p><a href=\"/hilfe\">Alle Hilfethemen</a></p></article>",
+          "<title>Hilfe: Browser-Überprüfung</title>"
+        ),
+        fixturePage(
+          "<article><h1>为什么网站会显示“正在检查您的浏览器”</h1>" +
+            story(
+              "有些网站在打开之前会显示正在检查您的浏览器的页面。这通常只需要几秒钟，之后页面会自动打开。" +
+                "如果页面一直没有打开，可以刷新页面或者稍后再试。"
+            ) +
+            "<p><a href=\"/help\">帮助中心</a></p></article>",
+          "<title>帮助中心</title>"
+        )
+      ]
+      for (const help of helpPages) {
+        const signals = yield* signalsOf(help)
+        assert.isAtLeast(signals.words, 100, help)
+        assert.isBelow(signals.links, 10, help)
+        assert.isTrue(signals.namesACheck, help)
+        assert.strictEqual(loaded(200, signals), "ok", help)
+      }
+    }).pipe(Effect.provide(Content.layer)))
+
   it.effect("reads a refusal served with 200 that states its status beside a long notice, and no page about HTTP statuses, from the HTML a server sends", () =>
     Effect.gen(function*() {
       const pages: ReadonlyArray<readonly [string, Verdict]> = [

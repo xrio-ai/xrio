@@ -12,7 +12,8 @@
 # version. The linux64 archive is also the parity harness's reference, which
 # REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin;
 # test-fetch-chrome-for-testing.sh checks that both pins name the same archive,
-# and that this file pins browser/chromium_version.txt's version for linux64
-# and mac-arm64.
+# and that this file pins browser/chromium_version.txt's version for linux64,
+# mac-arm64 and win64.
 159.0.8154.59 linux64 90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423
 159.0.8154.59 mac-arm64 f5ee4cd641f1c3b0b15ec3f5126881fc08a9bf61a35c84b869379c842b6da0b4
+159.0.8154.59 win64 111c3b64dde36b711af2b676d7a36ed224f7de9cce7f59690b272e5809b7716d
