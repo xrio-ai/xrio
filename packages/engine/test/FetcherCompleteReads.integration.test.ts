@@ -3,14 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Logger, References } from "effect"
+import { Content } from "@xrio-ai/content"
+import { Connection } from "@xrio-ai/driver"
+import { Context, Effect, FileSystem, Layer, Logger, References } from "effect"
 import { createServer } from "node:http"
-import type { CompleteReadScore, ScoreMoment } from "../src/CompleteReadScore.ts"
+import * as Cache from "../src/Cache.ts"
+import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
+import * as Politeness from "../src/Politeness.ts"
+import * as Storage from "../src/Storage.ts"
 import { page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
-import { browserReadingThrough, engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
+import { browserReadingThrough, engineLayer, executablePath, paragraph, request, unlimited } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -59,8 +65,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * holds for half as long again as its picture; `/landing`, `/short` whose
  * script moves the page to `/products/42/` within its document, by
  * `history.replaceState`, and adds a link to `details`, which leads from
- * there; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
- * has ended.
+ * there; `/listed`, `/short` with a list of 3,000 bridges, whose layout
+ * snapshot is longer than 64 KiB; and the IP echo endpoint. `pictureEnded`
+ * says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
@@ -116,6 +123,16 @@ const completeSite = Effect.gen(function*() {
             + ` document.getElementById("app").innerHTML = ${
               JSON.stringify(`${article}<p><a href="details">The bridges in detail</a></p>`)
             }</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/listed") {
+      const bridges = Array.from({ length: 3_000 }, (_, index) => `<li>Bridge number ${index + 1}</li>`).join("")
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div><ul>${bridges}</ul>`
+            + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`
             + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
@@ -188,6 +205,29 @@ const engineBeside = (
       })
     )
     return { ...site, engine }
+  })
+
+/**
+ * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
+ * `options` and the Engine's other services as the tests' Engine has them
+ * but for Content, read in the calling process, and its cache, empty: for
+ * an option the Engine does not let its settings give.
+ */
+const fetcherOver = <S>(engine: Context.Context<S>, options: Fetcher.FetcherOptions) =>
+  Effect.gen(function*() {
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const built = yield* Layer.build(
+      Fetcher.layer(options).pipe(
+        Layer.provide(Layer.mergeAll(
+          Content.layer,
+          Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
+          Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
+          Politeness.layer(unlimited),
+          Layer.succeedContext(engine)
+        ))
+      )
+    )
+    return Context.get(built, Fetcher.Fetcher)
   })
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser and complete reads", () => {
@@ -324,6 +364,32 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.include(result.data.markdown ?? "", "old stone bridges")
           assert.notStrictEqual(read?.["complete"], true)
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read at a moment whose layout snapshot's answer is longer than the Fetcher reads",
+      () =>
+        Effect.gen(function*() {
+          const score = scoreReturningAt("1000")
+          const { engine, origin } = yield* engineBeside(true, { score })
+          // The page is returned at 1,000 ms by the Engine's own Fetcher, whose snapshots may be 256 MiB long.
+          const unbounded = yield* fetchLogged(origin, "/listed").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([unbounded.read?.["complete"], unbounded.read?.["returnedAt"]], [true, 1_000])
+          // By one whose snapshots may be 64 KiB long, less than the page's, it is returned at no moment.
+          const bounded = yield* fetcherOver(engine, {
+            completeReadsInAuto: true,
+            completeReadScore: yield* checkScore(score, "score"),
+            maxSnapshotAnswerBytes: Connection.MessageBytes.make(64 * 1024)
+          })
+          const { read, result, returned } = yield* fetchLogged(origin, "/listed").pipe(
+            Effect.provideService(Fetcher.Fetcher, bounded)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
           assert.isUndefined(returned)
         }),
       60_000 * timeScale

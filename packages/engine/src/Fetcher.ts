@@ -6,6 +6,7 @@ import {
   CdpConnectionClosed,
   type CdpError,
   CdpTargetGone,
+  Connection,
   Page,
   type Protocol,
   Targets
@@ -4311,6 +4312,18 @@ export class InvalidMaxBodyBytes extends Schema.TaggedError<InvalidMaxBodyBytes>
   reason: Schema.String
 }) {}
 
+/**
+ * The longest answer of the browser's the Engine reads for a layout snapshot
+ * of a page's DOM on the complete reads' schedule (`CompleteReadSchedule`),
+ * 256 MiB, so that a page cannot make each scheduled read hold and decode
+ * up to the connection's own bound on a message, 500 MiB: one longer gives
+ * no read at that moment, as a DOM past the HTML's bound gives none. It is
+ * above that bound (`maxHtmlAnswerBytes`, about 192 MiB), since a snapshot
+ * holds, beside the page's text, the layout of each of its nodes and text
+ * boxes.
+ */
+const maxSnapshotAnswerBytes = Connection.MessageBytes.make(256 * mebibyte)
+
 /** How to build the Fetcher. */
 export interface FetcherOptions {
   /**
@@ -4348,6 +4361,12 @@ export interface FetcherOptions {
    * gives its own.
    */
   readonly completeReadScore?: CheckedScore
+  /**
+   * The longest answer of a layout snapshot on the complete reads' schedule
+   * it reads, in bytes: `maxSnapshotAnswerBytes`, 256 MiB, unless given,
+   * which the Engine leaves it at. One longer gives no read at that moment.
+   */
+  readonly maxSnapshotAnswerBytes?: Connection.MessageBytes
 }
 
 /**
@@ -4409,6 +4428,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     completeReadsInAuto = false,
     completeReadScore,
     maxBodyBytes: given = defaultMaxBodyMiB * mebibyte,
+    maxSnapshotAnswerBytes: maxSnapshotBytes = maxSnapshotAnswerBytes,
     rates = {}
   }: FetcherOptions = {}
 ) {
@@ -5803,9 +5823,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
           // that fails gives none.
           html: Page.contentWithin(page, maxHtmlAnswerBytes),
-          snapshot: Effect.map(
-            page.send("DOMSnapshot.captureSnapshot", CompleteReadSchedule.snapshotParameters),
-            CompleteReadSchedule.laidOutTextOf
+          snapshot: page.send("DOMSnapshot.captureSnapshot", CompleteReadSchedule.snapshotParameters, {
+            maxBytes: maxSnapshotBytes
+          }).pipe(
+            Effect.map(CompleteReadSchedule.laidOutTextOf),
+            Effect.catchTag(
+              "CdpMessageTooLarge",
+              (error) => Effect.fail(new CompleteReadSchedule.SnapshotTooLarge({ maxBytes: error.maxBytes }))
+            )
           ),
           pending: () => requests.contentPending(),
           onRequestEnd: (listener) => requests.onEnd(listener),

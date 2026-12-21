@@ -19,7 +19,7 @@
  * inputs were measured at.
  */
 import type { Protocol } from "@xrio-ai/driver"
-import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Schema, Scope } from "effect"
 import * as Monotonic from "./Monotonic.ts"
 
 /** The moments of the schedule, in milliseconds after the body's end. */
@@ -43,7 +43,8 @@ const stepLimit = Duration.seconds(5)
 /**
  * One read of the page's DOM on the schedule: when it started and ended, in
  * milliseconds after the body's end, rounded, and the page's HTML, unless
- * that could not be read.
+ * that could not be read, or its layout snapshot's answer was longer than it
+ * may be (`SnapshotTooLarge`).
  */
 export interface ScheduledRead {
   readonly moment: ScoredMoment
@@ -53,15 +54,25 @@ export interface ScheduledRead {
 }
 
 /**
+ * A layout snapshot's answer was longer than its reader takes, `maxBytes`,
+ * so none of it was kept.
+ */
+export class SnapshotTooLarge extends Schema.TaggedError<SnapshotTooLarge>()("SnapshotTooLarge", {
+  /** The bound it passed, in bytes. */
+  maxBytes: Schema.Number
+}) {}
+
+/**
  * What the schedule reads of a page, narrow so that it can be tested
- * without a browser: its DOM; the layout snapshot after it; how many
+ * without a browser: its DOM; the layout snapshot after it, which fails
+ * with `SnapshotTooLarge` for an answer longer than it may be; how many
  * documents, scripts and fetches are pending now; `onRequestEnd`, which
  * tells its listener as each request's end, finished or failed, is seen,
  * from then on; and the page's end.
  */
 export interface SchedulePage {
   readonly html: Effect.Effect<string, unknown>
-  readonly snapshot: Effect.Effect<unknown, unknown>
+  readonly snapshot: Effect.Effect<unknown, SnapshotTooLarge | { readonly _tag: string }>
   readonly pending: () => number
   readonly onRequestEnd: (listener: () => void) => void
   readonly ended: Effect.Effect<void>
@@ -92,9 +103,14 @@ export const startSchedule = Effect.fn("CompleteReadSchedule.startSchedule")(fun
   const readAt = Effect.fn("CompleteReadSchedule.readAt")(function*(moment: number) {
     const startedMs = Math.round(yield* sinceBodyEnd)
     const html = yield* page.html.pipe(Effect.timeout(stepLimit), Effect.option)
-    if (Option.isSome(html)) yield* Effect.ignore(Effect.timeout(page.snapshot, stepLimit))
+    // A snapshot whose answer was longer than it may be gives no read, as an HTML that could not be read gives none;
+    // a snapshot that failed otherwise is taken for its time alone, as every snapshot is.
+    const laidOut = Option.isNone(html) || (yield* page.snapshot.pipe(
+      Effect.timeout(stepLimit),
+      Effect.match({ onFailure: (error) => error._tag !== "SnapshotTooLarge", onSuccess: () => true })
+    ))
     const endedMs = Math.round(yield* sinceBodyEnd)
-    return { moment, startedMs, endedMs, html: Option.getOrUndefined(html) }
+    return { moment, startedMs, endedMs, html: laidOut ? Option.getOrUndefined(html) : undefined }
   })
   // The extra read's watch: armed as the 1,000 ms read ends with something pending, then when it first saw none.
   let armed = false

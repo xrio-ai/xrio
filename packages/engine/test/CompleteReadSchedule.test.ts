@@ -2,19 +2,21 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Duration, Effect, Exit, Fiber, Scope } from "effect"
 import { TestClock } from "effect/testing"
-import { type SchedulePage, startSchedule } from "../src/CompleteReadSchedule.ts"
+import { type SchedulePage, SnapshotTooLarge, startSchedule } from "../src/CompleteReadSchedule.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 
 /**
  * A page whose DOM read takes `readMs(n)` for its `n`th read, and its
- * snapshot `snapshotMs`, with `pending` documents, scripts and fetches until
+ * snapshot `snapshotMs`, then fails as `snapshotFailure(n)` gives, if it
+ * gives a failure, with `pending` documents, scripts and fetches until
  * `endRequests` is run, which ends them all. Each read's start is recorded,
  * in milliseconds after the body's end.
  */
 const standIn = Effect.fnUntraced(function*(
-  { pending = 0, readMs = () => 10, snapshotMs = 5 }: {
+  { pending = 0, readMs = () => 10, snapshotFailure = () => undefined, snapshotMs = 5 }: {
     readonly pending?: number
     readonly readMs?: (read: number) => number
+    readonly snapshotFailure?: (read: number) => SnapshotTooLarge | { readonly _tag: string } | undefined
     readonly snapshotMs?: number
   } = {}
 ) {
@@ -30,7 +32,10 @@ const standIn = Effect.fnUntraced(function*(
       yield* Effect.sleep(Duration.millis(readMs(starts.length)))
       return `<p>read ${starts.length}</p>`
     }),
-    snapshot: Effect.sleep(Duration.millis(snapshotMs)),
+    snapshot: Effect.andThen(Effect.sleep(Duration.millis(snapshotMs)), () => {
+      const failure = snapshotFailure(starts.length)
+      return failure === undefined ? Effect.void : Effect.fail(failure)
+    }),
     pending: () => left,
     onRequestEnd: (listener) => void listeners.push(listener),
     ended: Deferred.await(gone),
@@ -73,6 +78,29 @@ describe("CompleteReadSchedule", () => {
         endedMs: 1_185,
         html: "<p>read 4</p>"
       })
+    }).pipe(Effect.scoped))
+
+  it.effect("gives no HTML at a moment whose snapshot's answer was too long, and the HTML at one whose snapshot failed otherwise", () =>
+    Effect.gen(function*() {
+      const { page, bodyEndedAt, starts } = yield* standIn({
+        snapshotFailure: (read) =>
+          read === 4
+            ? new SnapshotTooLarge({ maxBytes: 65_536 })
+            : read === 5
+            ? { _tag: "CdpTimeout" }
+            : undefined
+      })
+      const schedule = yield* startSchedule(page, bodyEndedAt)
+      yield* TestClock.adjust(Duration.seconds(3))
+      // Each read on its moment all the same, as the schedule was measured on.
+      assert.deepStrictEqual(starts, [0, 250, 500, 1_000, 2_000])
+      assert.deepStrictEqual(yield* schedule.at(1_000), {
+        moment: 1_000,
+        startedMs: 1_000,
+        endedMs: 1_015,
+        html: undefined
+      })
+      assert.strictEqual((yield* schedule.at(2_000))?.html, "<p>read 5</p>")
     }).pipe(Effect.scoped))
 
   it.effect("reads once more when nothing is pending any more after the 1,000 ms read", () =>
