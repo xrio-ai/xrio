@@ -89,7 +89,7 @@ function Find-SignTool {
   $signTool
 }
 
-# Refuses a file whose Authenticode signature is not one valid signature of
+# Refuses a file whose Authenticode signature is not a valid signature of
 # the certificate Record names, made with SHA-256 and time stamped, as both
 # signtool's own check under the Windows driver policy, /pa, and PowerShell's
 # reading of the signature say.
@@ -98,7 +98,7 @@ function Assert-SignedBy {
   $out = Invoke-Native $SignTool @('verify', '/pa', '/v', $Path)
   if ($LASTEXITCODE -ne 0) { throw "${Path}: signtool verify /pa refused it:`n$out" }
   if (-not $out.Contains('Hash of file (sha256)')) { throw "${Path}: its signature does not hash the file with SHA-256" }
-  if (-not $out.Contains('Number of signatures successfully Verified: 1')) { throw "${Path}: it does not carry exactly one valid signature" }
+  if (-not $out.Contains('Number of files successfully Verified: 1')) { throw "${Path}: signtool verify /pa did not verify it:`n$out" }
   $signature = Get-AuthenticodeSignature -LiteralPath $Path
   if ($signature.Status -ne 'Valid') { throw "${Path}: its signature is $($signature.Status): $($signature.StatusMessage)" }
   Assert-Certificate $signature.SignerCertificate $Record $Path

@@ -21,6 +21,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
+# The stand-in is started in a console of its own, which test-sign-in.ps1
+# leaves shown, since a hidden start hides a Windows Forms window's first
+# showing too; the console is hidden here, so that the sign-in window is the
+# process's one visible window, as the client's is.
+Add-Type -Namespace XrioTest -Name Console -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hwnd, int show);
+'@
+$null = [XrioTest.Console]::ShowWindow([XrioTest.Console]::GetConsoleWindow(), 0)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'SimplySign Desktop'

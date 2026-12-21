@@ -39,7 +39,7 @@ function Start-Fake([string]$mode) {
   $out = Join-Path $folder "$mode.txt"
   Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
   $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'fake-client.ps1')`"", $mode, "`"$out`"", "`"$pfx`"", $pfxPassword)
-  $process = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
+  $process = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $arguments -PassThru
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while ([XrioSigning.Windows]::TopLevelOf([uint32]$process.Id).Count -eq 0) {
     if ([DateTime]::UtcNow -gt $deadline) { throw "the stand-in in mode $mode showed no window in 30 s" }
