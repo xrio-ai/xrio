@@ -10,7 +10,8 @@
 //    contents alone, to make the draft and upload to it; attest holds
 //    id-token and attestations alone, and no other job holds either;
 //    upload-list writes contents alone; remove-artifacts and
-//    windows-approval write actions alone, and no other job holds it;
+//    windows-approval write actions and read contents alone, the second to
+//    check out remove-artifacts.sh, and no other job holds actions;
 // 3. attest runs only when the repository is public, after draft, once draft
 //    has passed, whether macos ran or was skipped, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
@@ -89,7 +90,8 @@
 //    condition, the Developer ID's while the repository is public and the
 //    ad-hoc one otherwise, so that a run signs once, and the step that gives
 //    the signed app on; and it keeps Apple's answer and log whatever the
-//    answer, unless the run was cancelled, while the repository is public;
+//    answer, the run's cancel among what can end it, while the repository
+//    is public;
 // 12. the macOS archive goes from files to macos as the artifact
 //    macos-unsigned, with its name and SHA-256 as files' outputs macos and
 //    macos-sha256, and the signed app from macos to list as macos-signed,
@@ -102,15 +104,15 @@
 //    place only from it, by place-signed-mac.sh, given the gathered files,
 //    the name files gave and the checked app.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos,
-//    windows, list and draft, whatever they did, and runs one step, no
-//    action and so no checkout, which deletes the run's five artifacts that
-//    hold the release's archives or their files, the two macOS ones, the two
-//    Windows ones and release-files, then lists each name again until none
-//    is listed: run here against a stand-in for gh, it deletes all five;
-//    when listing or deleting one fails, still
-//    deletes the others, and ends in failure; passes when a deleted artifact
-//    is still listed for a while; and fails when one is listed after every
-//    read;
+//    windows, list and draft, whatever they did, checks out
+//    remove-artifacts.sh alone and runs it, by one step and no other
+//    action. The script deletes the run's five artifacts that hold the
+//    release's archives or their files, the two macOS ones, the two Windows
+//    ones and release-files, then lists each name again until none is
+//    listed: run here against a stand-in for gh, it deletes all five; when
+//    listing or deleting one fails, still deletes the others, and ends in
+//    failure; passes when a deleted artifact is still listed for a while;
+//    and fails when one is listed after every read;
 // 14. the job that can write the repository's contents takes the release
 //    from the job that installs as data alone: list, on our own runner,
 //    reads contents alone and hands draft every file draft uploads, with
@@ -176,15 +178,30 @@
 //    files are not the list;
 // 18. windows-approval bounds the wait for windows' approval: it runs after
 //    files, only when files names a Windows archive, on a runner GitHub
-//    hosts, with no action, so no checkout, and one step, given the token as
-//    GITHUB_TOKEN, whose window, in minutes, is its first line,
-//    window=<minutes>. Run here against a stand-in for gh that answers this
-//    run's calls alone, it ends at once without cancelling when windows has
-//    started or ended, after the reads it took when windows was waiting and
-//    then started, and when windows has not started within the window, or
-//    its state cannot be read, it cancels this run once, after reading once
-//    a minute for the window, and fails. remove-artifacts runs whatever the
-//    run's end, a cancel's among them, by its always(), rule 13.
+//    hosts, with no action but checkout, of remove-artifacts.sh alone, and
+//    one step, given the token as GITHUB_TOKEN, whose window, in minutes, is
+//    its first line, window=<minutes>. Run here against a stand-in for gh
+//    that answers this run's calls alone, and a stand-in clock that the
+//    reads and sleeps move on: it ends at once without deleting or
+//    cancelling when windows has started or ended, after the reads it took
+//    when windows was waiting and then started; and when windows has not
+//    started by the window's end, or its state cannot be read, it deletes
+//    the five artifacts by remove-artifacts.sh, then asks for the run's
+//    cancel, asked again every 30 seconds while GitHub refuses it, ten times
+//    in all, and fails. The window is a deadline on the clock: whatever the
+//    reads take, its first deletion comes no sooner than the window's end
+//    and no later than a minute's sleep and a read of 20 seconds after it,
+//    since each read is cut at 20 seconds; and it ends within the job's time
+//    limit when every read hangs and every cancel is refused, and all five
+//    are deleted then too, so that the files stop being downloadable at the
+//    window's end whether or not GitHub takes the cancel. A windows approved
+//    after that deletion finds no files: it downloads windows-unsigned by
+//    its name, which fails when the artifact is gone, before every other
+//    step but its checkout, with no condition and no other input but its
+//    path, and each step that signs or gives files on runs only when every
+//    step before it passed, so it signs nothing. remove-artifacts runs
+//    whatever the run's end, a cancel's among them, by its always(), rule
+//    13.
 // Rules 1 to 9 and 11 to 18 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { execFileSync, spawnSync } from "node:child_process"
@@ -371,8 +388,10 @@ const hosted = (job, system = "ubuntu") =>
 const artifact = (job, action, name) =>
   (job.steps ?? []).filter((step) => step.uses?.startsWith(`actions/${action}-artifact@`) && step.with?.name === name)
 
-// A stand-in for gh, for the step of remove-artifacts, which answers the
-// exact calls alone, of the run o/r's run 7, and fails any other: each
+// remove-artifacts.sh, which remove-artifacts and windows-approval run.
+const removeScript = readFileSync(fileURLToPath(new URL("remove-artifacts.sh", import.meta.url)), "utf8")
+// A stand-in for gh, for remove-artifacts.sh, which answers the exact calls
+// alone, of the run o/r's run 7, and fails any other: each
 // artifact's name lists one id of this run's, 1 for macos-unsigned, 2 for
 // macos-signed, 3 for release-files, 4 for windows-unsigned and 5 for
 // windows-signed, until it is deleted; a deletion
@@ -411,9 +430,9 @@ writeFileSync(
 chmodSync(join(standIns, "gh"), 0o755)
 writeFileSync(join(standIns, "sleep"), "#!/usr/bin/env bash\n")
 chmodSync(join(standIns, "sleep"), 0o755)
-// The step's script <run>, as GitHub runs it, under bash -e, with the
-// stand-in's <fake> settings: the ids it deleted, joined, and its status.
-// Each is run once, since most edits leave the step's text as it is.
+// The script's text <run>, under bash -e, with the stand-in's <fake>
+// settings: the ids it deleted, joined, and its status. Each is run once,
+// since most edits leave the script's text as it is.
 const deletionRuns = new Map()
 const deletionRun = (run, fake) => {
   const key = JSON.stringify([run, fake])
@@ -444,7 +463,7 @@ const freshDeletionRun = (run, fake) => {
   }
   return { deleted: ids, status: result.status }
 }
-// Each case of the step: the stand-in's settings, the ids then deleted, and its status.
+// Each case of the script: the stand-in's settings, the ids then deleted, and its status.
 const deletions = [
   { fake: {}, deleted: "1,2,4,5,3", status: 0 },
   { fake: { fails: "artifacts/1$" }, deleted: "2,4,5,3", status: 1 },
@@ -574,48 +593,86 @@ const freshHandOffProblems = (write, check) => {
   return found
 }
 
-// A stand-in for gh, for windows-approval's step, which answers the exact
-// calls alone, of the run o/r's run 7, and fails any other: a read of the
-// run's jobs, filtered to windows' state, gives the next of FAKE_STATES'
-// comma-separated states, the last again once they run out, and fails for
-// the state "fail"; a cancel of the run is recorded in FAKE_CALLS, as each
-// read is, and fails, as GitHub's API can for a moment, while the cancels
-// made are no more than FAKE_CANCEL_FAILS. The stand-in for sleep records
-// its seconds.
+// Stand-ins for windows-approval's step, on a clock of their own, the
+// seconds in FAKE_CLOCK, which date +%s reads. gh answers the exact calls
+// alone, of the run o/r's run 7, and fails any other, recording each in
+// FAKE_CALLS with the clock's time: a read of the run's jobs, filtered to
+// windows' state, gives the next of FAKE_STATES' comma-separated states, the
+// last again once they run out, and fails for the state "fail"; it takes
+// FAKE_READ_SECONDS on the clock, or, under timeout, at most its limit, and
+// then fails as timeout's limit does. A cancel of the run fails, as GitHub's
+// API can for a moment, while the cancels made are no more than
+// FAKE_CANCEL_FAILS. Each artifact's name lists one id, as for
+// remove-artifacts.sh above, until a deletion of it. timeout passes its
+// limit on to gh; sleep records its seconds and moves the clock on.
 const approvalStandIns = join(standIns, "approval-stand-in")
 mkdirSync(approvalStandIns)
-writeFileSync(
-  join(approvalStandIns, "gh"),
-  [
+const approvalStandInScripts = {
+  gh: [
     "#!/usr/bin/env bash",
+    "now=$(<\"$FAKE_CLOCK\")",
+    "record() { echo \"$1 $now\" >>\"$FAKE_CALLS\"; }",
     "read_filter='.jobs[] | select(.name == \"the Windows files, signed\") | .status'",
     "case \"$*\" in",
     "  \"api repos/o/r/actions/runs/7/jobs?per_page=100 --jq $read_filter\")",
-    "    echo read >>\"$FAKE_CALLS\"",
+    "    record read",
+    "    took=${FAKE_READ_SECONDS:-0}",
+    "    if [[ -n ${FAKE_TIMEOUT:-} ]] && ((took > FAKE_TIMEOUT)); then",
+    "      echo $((now + FAKE_TIMEOUT)) >\"$FAKE_CLOCK\"",
+    "      exit 124",
+    "    fi",
+    "    echo $((now + took)) >\"$FAKE_CLOCK\"",
     "    IFS=, read -ra states <<<\"$FAKE_STATES\"",
-    "    reads=$(grep -cx read \"$FAKE_CALLS\")",
+    "    reads=$(grep -c '^read ' \"$FAKE_CALLS\")",
     "    state=${states[reads - 1]:-${states[-1]:-}}",
     "    if [[ $state == fail ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
     "    echo \"$state\"",
     "    ;;",
     "  \"api -X POST repos/o/r/actions/runs/7/cancel\")",
-    "    echo cancel >>\"$FAKE_CALLS\"",
-    "    if (($(grep -cx cancel \"$FAKE_CALLS\") <= ${FAKE_CANCEL_FAILS:-0})); then echo \"HTTP 503\" >&2; exit 1; fi",
+    "    record cancel",
+    "    if (($(grep -c '^cancel ' \"$FAKE_CALLS\") <= ${FAKE_CANCEL_FAILS:-0})); then echo \"HTTP 503\" >&2; exit 1; fi",
     "    ;;",
+    "  \"api repos/o/r/actions/runs/7/artifacts?name=\"*\" --jq .artifacts[].id\")",
+    "    name=${2#*name=}",
+    "    ids=(macos-unsigned macos-signed release-files windows-unsigned windows-signed)",
+    "    for at in \"${!ids[@]}\"; do",
+    "      if [[ ${ids[at]} == \"$name\" ]] && ! grep -qx \"delete $((at + 1)) .*\" \"$FAKE_CALLS\"; then echo $((at + 1)); fi",
+    "    done",
+    "    ;;",
+    "  \"api -X DELETE repos/o/r/actions/artifacts/\"[12345]) record \"delete ${4##*/}\" ;;",
     "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
     "esac",
     ""
-  ].join("\n")
-)
-chmodSync(join(approvalStandIns, "gh"), 0o755)
-writeFileSync(join(approvalStandIns, "sleep"), "#!/usr/bin/env bash\necho \"$1\" >>\"$FAKE_SLEPT\"\n")
-chmodSync(join(approvalStandIns, "sleep"), 0o755)
-// Each case of the step: windows' states as read in turn, and how many
-// cancels GitHub refuses first; how many reads it makes, how many cancels
-// it asks for, its status, and the seconds it sleeps, for a window of 60
-// minutes: a read at the start and one a minute after, to the window's end,
-// then a cancel, asked again every 30 seconds while refused, ten times in
-// all. An empty state is a run with no such job.
+  ],
+  date: [
+    "#!/usr/bin/env bash",
+    "if [[ $* != +%s ]]; then echo \"date: a call the step does not make: $*\" >&2; exit 1; fi",
+    "cat \"$FAKE_CLOCK\"",
+    ""
+  ],
+  timeout: ["#!/usr/bin/env bash", "FAKE_TIMEOUT=$1 exec \"${@:2}\"", ""],
+  sleep: [
+    "#!/usr/bin/env bash",
+    "echo \"$1\" >>\"$FAKE_SLEPT\"",
+    "echo $(($(<\"$FAKE_CLOCK\") + $1)) >\"$FAKE_CLOCK\"",
+    ""
+  ]
+}
+for (const [name, lines] of Object.entries(approvalStandInScripts)) {
+  writeFileSync(join(approvalStandIns, name), lines.join("\n"))
+  chmodSync(join(approvalStandIns, name), 0o755)
+}
+// The clock's time when the step starts.
+const approvalStart = 1_800_000_000
+// A read that hangs, cut by the step's own limit on a read.
+const hangs = 100_000
+// Each case of the step: windows' states as read in turn, how many cancels
+// GitHub refuses first, and the seconds each read takes; how many reads it
+// makes, how many cancels it asks for, its status, and the seconds it
+// sleeps, for a window of 60 minutes: a read at the start and one a minute
+// after, to the window's end, then the five artifacts deleted and a cancel,
+// asked again every 30 seconds while refused, ten times in all. An empty
+// state is a run with no such job.
 const approvals = [
   { states: "in_progress", reads: 1, cancels: 0, status: 0, slept: 0 },
   { states: "completed", reads: 1, cancels: 0, status: 0, slept: 0 },
@@ -635,50 +692,83 @@ const approvals = [
   { states: "", reads: 61, cancels: 1, status: 1, slept: 3600 },
   // A cancel refused twice is taken on the third ask; one refused every time is asked ten times.
   { states: "waiting", cancelFails: 2, reads: 61, cancels: 3, status: 1, slept: 3600 + 60 },
-  { states: "waiting", cancelFails: 10, reads: 61, cancels: 10, status: 1, slept: 3600 + 300 }
+  { states: "waiting", cancelFails: 10, reads: 61, cancels: 10, status: 1, slept: 3600 + 300 },
+  // Reads of 15 seconds: one every 75, the 49th ending past the window's end.
+  { states: "waiting", readSeconds: 15, reads: 49, cancels: 1, status: 1, slept: 48 * 60 },
+  // Reads that hang, each cut at 20 seconds, and every cancel refused.
+  { states: "waiting", readSeconds: hangs, cancelFails: 10, reads: 46, cancels: 10, status: 1, slept: 45 * 60 + 300 }
 ]
 const approvalRuns = new Map()
-const approvalProblems = (run) => {
-  if (!approvalRuns.has(run)) approvalRuns.set(run, freshApprovalProblems(run))
-  return approvalRuns.get(run)
+const approvalProblems = (run, script, limit) => {
+  const key = JSON.stringify([run, script, limit])
+  if (!approvalRuns.has(key)) approvalRuns.set(key, freshApprovalProblems(run, script, limit))
+  return approvalRuns.get(key)
 }
-const freshApprovalProblems = (run) => {
+// What rule 18 finds when the step <run> is run with <script> as
+// remove-artifacts.sh, in a job whose time limit is <limit> minutes.
+const freshApprovalProblems = (run, script, limit) => {
   const found = []
   for (const expected of approvals) {
     const temp = mkdtempSync(join(standIns, "approval-"))
     const calls = join(temp, "calls")
     const sleeps = join(temp, "slept")
+    const clock = join(temp, "clock")
     writeFileSync(calls, "")
     writeFileSync(sleeps, "")
+    writeFileSync(clock, `${approvalStart}\n`)
+    mkdirSync(join(temp, "infra", "release"), { recursive: true })
+    writeFileSync(join(temp, "infra", "release", "remove-artifacts.sh"), script)
     const ran = spawnSync("bash", ["-e", "-c", run], {
+      cwd: temp,
       env: {
         PATH: `${approvalStandIns}:${process.env.PATH}`,
         GITHUB_REPOSITORY: "o/r",
         GITHUB_RUN_ID: "7",
         FAKE_STATES: expected.states,
         FAKE_CANCEL_FAILS: String(expected.cancelFails ?? 0),
+        FAKE_READ_SECONDS: String(expected.readSeconds ?? 0),
         FAKE_CALLS: calls,
-        FAKE_SLEPT: sleeps
+        FAKE_SLEPT: sleeps,
+        FAKE_CLOCK: clock
       },
       encoding: "utf8"
     })
-    const made = readFileSync(calls, "utf8").split("\n").filter(Boolean)
+    const made = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => {
+      const [what, at] = [line.slice(0, line.lastIndexOf(" ")), Number(line.slice(line.lastIndexOf(" ") + 1))]
+      return { what, at: at - approvalStart }
+    })
+    const ended = Number(readFileSync(clock, "utf8")) - approvalStart
     const slept = readFileSync(sleeps, "utf8").split("\n").filter(Boolean).reduce((sum, each) => sum + Number(each), 0)
+    const deleted = made.filter(({ what }) => what.startsWith("delete ")).map(({ what }) => what.slice(7))
     const actual = {
-      reads: made.filter((call) => call === "read").length,
-      cancels: made.filter((call) => call === "cancel").length,
+      reads: made.filter(({ what }) => what === "read").length,
+      cancels: made.filter(({ what }) => what === "cancel").length,
       status: ran.status,
-      slept
+      slept,
+      deleted: deleted.toSorted().join(",")
     }
-    const held = { reads: expected.reads, cancels: expected.cancels, status: expected.status, slept: expected.slept }
-    // Every cancel comes after the last read.
-    const cancelsLast = made.indexOf("cancel") === -1 ||
-      made.slice(made.indexOf("cancel")).every((call) => call === "cancel")
-    if (JSON.stringify(actual) !== JSON.stringify(held) || !cancelsLast) {
+    const timedOut = expected.cancels > 0
+    const held = {
+      reads: expected.reads,
+      cancels: expected.cancels,
+      status: expected.status,
+      slept: expected.slept,
+      deleted: timedOut ? "1,2,3,4,5" : ""
+    }
+    // Every deletion comes after the last read, and every cancel after the last deletion.
+    const order = made.map(({ what }) => what === "read" ? 0 : what === "cancel" ? 2 : 1)
+    const inOrder = order.every((rank, at) => at === 0 || rank >= order[at - 1])
+    // The window's end, on the clock, then at most a minute's sleep and a read of 20 seconds.
+    const first = made.find(({ what }) => what !== "read")
+    const onTime = first === undefined || (first.at >= 3600 && first.at <= 3600 + 60 + 20)
+    if (JSON.stringify(actual) !== JSON.stringify(held) || !inOrder || !onTime || ended > limit * 60) {
       found.push(
-        `18: windows-approval, with windows ${JSON.stringify(expected.states)} and ${
+        `18: windows-approval, with windows ${JSON.stringify(expected.states)}, ${
           expected.cancelFails ?? 0
-        } cancels refused, gave ${JSON.stringify(actual)}, not ${JSON.stringify(held)}, or read after a cancel`
+        } cancels refused and reads of ${expected.readSeconds ?? 0} s, gave ${JSON.stringify(actual)}, not ${
+          JSON.stringify(held)
+        }, or called out of order, began deleting or cancelling at ${first?.at ?? "no"} s, not within 80 s `
+          + `of the window's end, or ended at ${ended} s, past the job's limit of ${limit} minutes`
       )
     }
   }
@@ -750,7 +840,21 @@ const freshWindowsTakeProblems = (run) => {
   return found
 }
 
-const problems = (text) => {
+// Whether <step> checks out remove-artifacts.sh alone, keeping the token
+// out of Git's settings; and whether <step> runs it, with the token as
+// GITHUB_TOKEN alone.
+const scriptCheckedOut = (step) =>
+  step?.uses?.startsWith("actions/checkout@") && JSON.stringify(step.with) === JSON.stringify({
+      "persist-credentials": false,
+      "sparse-checkout": "infra/release/remove-artifacts.sh",
+      "sparse-checkout-cone-mode": false
+    })
+const runsScript = (step) =>
+  step?.run?.trim() === "bash infra/release/remove-artifacts.sh"
+  && JSON.stringify(step.env) === JSON.stringify({ GITHUB_TOKEN: "${{ github.token }}" })
+// What breaks the rules in the workflow's text <text>, with <script> as
+// remove-artifacts.sh.
+const problems = (text, script = removeScript) => {
   const found = []
   const workflow = parse(text)
   const jobs = workflow.jobs ?? {}
@@ -810,11 +914,10 @@ const problems = (text) => {
     const held = job.permissions ?? {}
     if ("id-token" in held || "attestations" in held) found.push(`2: ${name} holds id-token or attestations`)
   }
-  if (permissions("remove-artifacts") !== JSON.stringify({ "actions": "write" })) {
-    found.push("2: remove-artifacts holds other permissions than actions: write")
-  }
-  if (permissions("windows-approval") !== JSON.stringify({ "actions": "write" })) {
-    found.push("2: windows-approval holds other permissions than actions: write")
+  for (const name of ["remove-artifacts", "windows-approval"]) {
+    if (permissions(name) !== JSON.stringify({ "actions": "write", "contents": "read" })) {
+      found.push(`2: ${name} holds other permissions than actions: write and contents: read`)
+    }
   }
   for (const [name, job] of Object.entries(jobs)) {
     if (!["remove-artifacts", "windows-approval"].includes(name) && "actions" in (job.permissions ?? {})) {
@@ -1127,11 +1230,11 @@ const problems = (text) => {
   }
   const notarization = artifact(macos, "upload", "macos-notarization")
   if (
-    notarization.length !== 1 || notarization[0].if !== `\${{ !cancelled() && ${isPublic} }}`
+    notarization.length !== 1 || notarization[0].if !== `\${{ always() && ${isPublic} }}`
     || notarization[0].with.path !== "${{ runner.temp }}/signed/notary-*.json"
     || macosSteps.indexOf(notarization[0]) !== macosSteps.indexOf(adHoc) + 1
   ) {
-    found.push("11: macos does not keep Apple's answer and log whatever the answer")
+    found.push("11: macos does not keep Apple's answer and log whatever the answer, after a cancel too")
   }
 
   // 12. The macOS archive's hand-off.
@@ -1200,13 +1303,15 @@ const problems = (text) => {
         + "whatever they did"
     )
   }
-  const deletion = removeSteps[0]?.run ?? ""
-  if (removeSteps.length !== 1 || "uses" in removeSteps[0] || "if" in removeSteps[0]) {
-    found.push("13: remove-artifacts runs more than one step, or an action")
+  if (
+    removeSteps.length !== 2 || !scriptCheckedOut(removeSteps[0]) || !runsScript(removeSteps[1])
+    || "if" in removeSteps[1]
+  ) {
+    found.push("13: remove-artifacts runs other than remove-artifacts.sh, checked out alone, by one step")
   }
-  // What the step does, run as GitHub runs it, against the stand-in gh.
+  // What the script does, against the stand-in gh.
   for (const { fake, deleted, status } of deletions) {
-    const ran = deletionRun(deletion, fake)
+    const ran = deletionRun(script, fake)
     if (ran.deleted !== deleted || ran.status !== status) {
       found.push(
         `13: remove-artifacts, with the stand-in's ${JSON.stringify(fake)}, deleted ${
@@ -1392,17 +1497,34 @@ const problems = (text) => {
       "18: windows-approval runs other than after files, when files names a Windows archive, on a runner GitHub hosts"
     )
   }
-  const waited = approvalSteps[0] ?? {}
+  const waited = approvalSteps.find((step) => step.run !== undefined) ?? {}
   if (
-    approvalSteps.length !== 1 || "uses" in waited || "if" in waited
+    approvalSteps.length !== 2 || !scriptCheckedOut(approvalSteps[0]) || approvalSteps[1] !== waited || "if" in waited
     || JSON.stringify(waited.env) !== JSON.stringify({ GITHUB_TOKEN: "${{ github.token }}" })
     || !(waited.run ?? "").startsWith("window=60\n")
   ) {
     found.push(
-      "18: windows-approval runs more than one step, or an action, or names its window other than first, as 60"
+      "18: windows-approval runs other than one step after a checkout of remove-artifacts.sh alone, or names its "
+        + "window other than first, as 60"
     )
   }
-  found.push(...approvalProblems(waited.run ?? ""))
+  found.push(...approvalProblems(waited.run ?? "", script, approval["timeout-minutes"]))
+  // A windows approved after the deletion fails at the download and signs nothing.
+  const download = takenFiles[0] ?? {}
+  const afterDownload = windowsSteps.slice(windowsSteps.indexOf(download) + 1)
+  const signsOrGives = afterDownload.filter((step) =>
+    step.uses?.startsWith("actions/upload-artifact@") || /sign-in\.ps1|sign-files\.ps1|tar\.exe/u.test(step.run ?? "")
+  )
+  if (
+    windowsSteps.indexOf(download) !== 1 || "if" in download
+    || JSON.stringify(Object.keys(download.with ?? {})) !== JSON.stringify(["name", "path"])
+    || signsOrGives.length !== 4 || signsOrGives.some((step) => "if" in step)
+  ) {
+    found.push(
+      "18: windows takes windows-unsigned other than by its name, first, with no condition, or signs or gives "
+        + "files on after a step before failed"
+    )
+  }
   return found
 }
 
@@ -1689,7 +1811,7 @@ const edits = [
   ["11", "          python-version: \"3.13\"\n", "          python-version: \"3.9\"\n"],
   ["11", "            infra/release/mac-signing-scripts.txt\n", ""],
   ["11", "            infra/release/mac-rehearsal-entitlements.plist\n", ""],
-  ["2", "      # To delete the run's artifacts.\n      actions: write", "      actions: write\n      contents: read"],
+  ["2", "      # To delete the run's artifacts.\n      actions: write", "      actions: write\n      packages: read"],
   [
     "2",
     "      # To check out sign-list.mjs while the repository is private.\n      contents: read",
@@ -1712,15 +1834,13 @@ const edits = [
   ],
   [
     "13",
-    "          names=(macos-unsigned macos-signed windows-unsigned windows-signed release-files)",
-    "          names=(macos-unsigned macos-signed release-files)"
+    "        run: bash infra/release/remove-artifacts.sh\n",
+    "        run: bash infra/release/remove-artifacts.sh || true\n"
   ],
-  ["13", "              ((try == 7)) || sleep 10\n", "              break\n"],
-  ["13", "                continue 2\n", "                break\n"],
   [
     "13",
-    "            echo \"::error::An artifact named $name is still listed",
-    "            continue\n            echo \"::error::An artifact named $name is still listed"
+    "          sparse-checkout: infra/release/remove-artifacts.sh\n          sparse-checkout-cone-mode: false\n      - name: Delete the artifacts that hold",
+    "          sparse-checkout: infra/release\n          sparse-checkout-cone-mode: false\n      - name: Delete the artifacts that hold"
   ],
   [
     "14",
@@ -1768,11 +1888,6 @@ const edits = [
     "    if: always()\n    runs-on: ubuntu-24.04",
     "    if: always()\n    runs-on: [self-hosted, linux, x64, xrio-bench]"
   ],
-  ["13", "                failed=1\n              fi", "                exit 1\n              fi"],
-  ["13", "              failed=1\n              continue", "              exit 1"],
-  ["13", "          exit \"$failed\"", "          exit 0"],
-  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1", "/actions/artifacts?name=$1"],
-  ["13", "if ids=$(ids_of \"$name\") && [[ -z $ids ]]; then", "if ids=$(ids_of \"$name\"); then"],
   [
     "14",
     "        if: failure() && steps.take.outcome == 'failure'\n",
@@ -1796,14 +1911,8 @@ const edits = [
   ],
   [
     "13",
-    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",
-    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/artifacts/$id\""
-  ],
-  ["13", " --jq '.artifacts[].id'", ""],
-  [
-    "13",
-    "      - name: Delete the artifacts that hold the release's archives\n",
-    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Delete the artifacts that hold the release's archives\n"
+    "    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n          sparse-checkout: infra/release/remove-artifacts.sh\n          sparse-checkout-cone-mode: false\n      - name: Delete the artifacts that hold",
+    "    steps:\n      - name: Delete the artifacts that hold"
   ],
   ["11", "| shasum --algorithm 256 --check --strict\n", "| shasum --algorithm 256 --check --strict || true\n"],
   [
@@ -1823,8 +1932,13 @@ const edits = [
   ],
   [
     "11",
-    "        if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}\n",
+    "        if: ${{ always() && github.event.repository.visibility == 'public' }}\n",
     "        if: github.event.repository.visibility == 'public'\n"
+  ],
+  [
+    "11",
+    "        if: ${{ always() && github.event.repository.visibility == 'public' }}\n",
+    "        if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}\n"
   ],
   [
     "11",
@@ -1997,8 +2111,8 @@ const edits = [
   ],
   [
     "2",
-    "      # To read the run's jobs and cancel the run.\n      actions: write",
-    "      actions: write\n      contents: write"
+    "      # To read the run's jobs, delete its artifacts and cancel it.\n      actions: write",
+    "      actions: write\n      packages: read"
   ],
   ["5", "  windows-approval:\n", "  windows-approval:\n    env:\n      GITHUB_TOKEN: ${{ github.token }}\n"],
   ["15", "  windows-approval:\n", "  windows-approval:\n    environment: windows-signing\n"],
@@ -2009,33 +2123,71 @@ const edits = [
   ],
   [
     "18",
-    "    needs: files\n    if: needs.files.outputs.windows != ''\n    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n",
-    "    needs: files\n    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n"
+    "    needs: files\n    if: needs.files.outputs.windows != ''\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90\n",
+    "    needs: files\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90\n"
   ],
   [
     "18",
-    "    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n",
-    "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 75\n"
+    "    runs-on: ubuntu-24.04\n    timeout-minutes: 90\n",
+    "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 90\n"
   ],
   ["18", "          window=60\n", "          window=600\n"],
   ["18", "          window=60\n          job=", "          job="],
   ["18", "            sleep 60\n", "            sleep 600\n"],
   ["18", "[[ $state == in_progress || $state == completed ]]", "[[ $state != waiting ]]"],
-  ["18", "            gh api -X POST \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 1\n", ""],
-  ["18", "          for _ in $(seq 10); do\n", "          for _ in $(seq 1); do\n"],
-  ["18", "            sleep 30\n", ""],
-  ["18", "/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 1\n", "/actions/runs/$GITHUB_RUN_ID/cancel\" && exit 0\n"],
   [
     "18",
-    "remove-artifacts deletes the release's artifacts.\"\n          exit 1\n",
-    "remove-artifacts deletes the release's artifacts.\"\n          exit 0\n"
+    "                if gh api -X POST \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel\"; then",
+    "                if false; then"
+  ],
+  ["18", "              for _ in $(seq 10); do\n", "              for _ in $(seq 1); do\n"],
+  ["18", "                sleep 30\n", ""],
+  [
+    "18",
+    "asks for the approval again.\"\n                  exit 1\n",
+    "asks for the approval again.\"\n                  exit 0\n"
+  ],
+  [
+    "18",
+    "asks for the approval again.\"\n              exit 1\n",
+    "asks for the approval again.\"\n              exit 0\n"
+  ],
+  ["18", "state=$(timeout 20 gh api", "state=$(gh api"],
+  ["18", "state=$(timeout 20 gh api", "state=$(timeout 200 gh api"],
+  ["18", "          deadline=$(($(date +%s) + window * 60))\n", "          deadline=$(($(date +%s) + window * 75))\n"],
+  [
+    "18",
+    "            if (($(date +%s) >= deadline)); then\n",
+    "            if (($(date +%s) >= deadline + 60)); then\n"
+  ],
+  ["18", "              if bash infra/release/remove-artifacts.sh; then\n", "              if true; then\n"],
+  [
+    "18",
+    "    timeout-minutes: 90\n    permissions:\n      # To read the run's jobs",
+    "    timeout-minutes: 60\n    permissions:\n      # To read the run's jobs"
   ],
   ["18", "/actions/runs/$GITHUB_RUN_ID/cancel\"", "/actions/runs/1/cancel\""],
   ["18", "          job=\"the Windows files, signed\"\n", "          job=\"the Windows files\"\n"],
   [
     "18",
-    "      - name: Cancel the run when windows has not started within the window\n",
-    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Cancel the run when windows has not started within the window\n"
+    "          sparse-checkout: infra/release/remove-artifacts.sh\n          sparse-checkout-cone-mode: false\n      - name: Delete the artifacts and cancel",
+    "          sparse-checkout: infra/release\n          sparse-checkout-cone-mode: false\n      - name: Delete the artifacts and cancel"
+  ],
+  // A windows approved after the deletion: its download made to pass without the artifact, or signing past a failure.
+  [
+    "18",
+    "          name: windows-unsigned\n          path: ${{ runner.temp }}/unsigned\n",
+    "          pattern: windows-unsigned*\n          path: ${{ runner.temp }}/unsigned\n"
+  ],
+  [
+    "18",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: windows-unsigned\n",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        if: always()\n        with:\n          name: windows-unsigned\n"
+  ],
+  [
+    "18",
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: windows-signed\n",
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        if: always()\n        with:\n          name: windows-signed\n"
   ],
   ["17", "      windows: ${{ steps.windows.outputs.name }}\n", ""],
   ["17", "      windows-manifest: ${{ steps.windows.outputs.manifest }}\n", ""],
@@ -2089,6 +2241,36 @@ const edits = [
   ]
 ]
 
+// Each edit of remove-artifacts.sh, as the rule it must break, the text it
+// replaces and its replacement.
+const scriptEdits = [
+  [
+    "13",
+    "names=(macos-unsigned macos-signed windows-unsigned windows-signed release-files)",
+    "names=(macos-unsigned macos-signed release-files)"
+  ],
+  ["13", "    ((try == 7)) || sleep 10\n", "    break\n"],
+  ["13", "      continue 2\n", "      break\n"],
+  [
+    "13",
+    "  echo \"::error::An artifact named $name is still listed",
+    "  continue\n  echo \"::error::An artifact named $name"
+  ],
+  ["13", "      failed=1\n    fi", "      exit 1\n    fi"],
+  ["13", "    failed=1\n    continue", "    exit 1"],
+  ["13", "exit \"$failed\"", "exit 0"],
+  ["13", "/actions/runs/$GITHUB_RUN_ID/artifacts?name=$1", "/actions/artifacts?name=$1"],
+  ["13", "if ids=$(ids_of \"$name\") && [[ -z $ids ]]; then", "if ids=$(ids_of \"$name\"); then"],
+  [
+    "13",
+    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/actions/artifacts/$id\"",
+    "gh api -X DELETE \"repos/$GITHUB_REPOSITORY/artifacts/$id\""
+  ],
+  ["13", " --jq '.artifacts[].id'", ""],
+  // The deletions cut short: windows-approval then cancels with artifacts left.
+  ["18", "for name in \"${names[@]}\"; do\n  if ! ids", "for name in macos-unsigned; do\n  if ! ids"]
+]
+
 const failures = problems(source).map((problem) => `release.yml: ${problem}`)
 const ancestryRun = parse(source).jobs.files.steps.find((step) => step.name === ancestryStepName)?.run
 if (ancestryRun) {
@@ -2128,6 +2310,16 @@ for (const [index, [rule, from, to]] of edits.entries()) {
     continue
   }
   if (!problems(source.replace(from, to)).some((problem) => problem.startsWith(`${rule}:`))) {
+    failures.push(`${named}: it passes, though it breaks the rule`)
+  }
+}
+for (const [index, [rule, from, to]] of scriptEdits.entries()) {
+  const named = `remove-artifacts.sh's edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
+  if (!removeScript.includes(from)) {
+    failures.push(`${named}: its text is no longer in the script`)
+    continue
+  }
+  if (!problems(source, removeScript.replace(from, to)).some((problem) => problem.startsWith(`${rule}:`))) {
     failures.push(`${named}: it passes, though it breaks the rule`)
   }
 }
@@ -2206,7 +2398,8 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its eighteen rules, and each of ${edits.length} edits breaks the one it is written to; `
+  `release.yml holds its eighteen rules, and each of ${edits.length} edits of it and ${scriptEdits.length} of `
+    + "remove-artifacts.sh breaks the one it is written to; "
     + `no other of ${others.length} workflows reaches one of its eight secrets or the environment windows-signing, `
     + `and each of ${slips.length} slips is found\n`
 )
