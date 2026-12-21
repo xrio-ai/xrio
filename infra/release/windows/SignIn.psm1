@@ -76,4 +76,4 @@ function Invoke-SignIn {
   throw "the store holds no certificate $($Record.sha1) $Wait s after the sign-in: the account is not signed in"
 }
 
-Export-ModuleMember -Function Invoke-SignIn
+Export-ModuleMember -Function Invoke-SignIn, Get-ShownTexts

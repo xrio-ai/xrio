@@ -53,6 +53,21 @@ jobs:
       - name: Locate the client's sign-in window, filling nothing
         if: ${{ !cancelled() }}
         run: infra/release/windows/sign-in.ps1 -Locate
+      # The trial with the real account runs these steps as they are here,
+      # with the release's certificate in place of one made here, and the
+      # sign-in in place of the locating above.
+      - name: Make stand-ins for the listed files
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/make-stand-ins.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt"
+      - name: Make a certificate for this run alone
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
+      - name: Sign and check the stand-ins
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/sign-files.ps1 -Folder "$env:RUNNER_TEMP\files" -Manifest "$env:RUNNER_TEMP\manifest.txt" -Certificate "$env:RUNNER_TEMP\certificate.txt"
+      - name: Show the desktop's windows
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/show-windows.ps1
       - name: Stop and uninstall the client
         if: ${{ !cancelled() }}
         run: infra/release/windows/sign-out.ps1 "$env:RUNNER_TEMP\client"
