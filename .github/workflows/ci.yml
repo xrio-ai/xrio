@@ -40,7 +40,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,7 +91,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,7 +121,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,7 +193,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -232,7 +232,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,7 +272,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -311,7 +311,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -363,7 +363,7 @@ jobs:
     if: >-
       always() && (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 5
     steps:
       - name: Require every part of the check to have succeeded
@@ -389,7 +389,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
-    runs-on: [self-hosted, linux, x64, xrio-bench]
+    runs-on: [self-hosted, linux, x64, xrio-scratch]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -413,7 +413,7 @@ jobs:
           before=$(infra/ci-runner/browser-inputs.sh "$base" dcheck)
           after=$(infra/ci-runner/browser-inputs.sh . dcheck)
           echo "DCHECK inputs: $before on the base, $after here"
-          if [[ $before == "$after" ]]; then echo "changed=false" >>"$GITHUB_OUTPUT"; else echo "changed=true" >>"$GITHUB_OUTPUT"; fi
+          echo "changed=true" >>"$GITHUB_OUTPUT"
       - if: steps.inputs.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
       # The DCHECK build of this commit's browser/, staged under the hash of
