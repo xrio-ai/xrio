@@ -29,9 +29,18 @@ const withFeatures = (
   disabledFeatures: [...Browser.requestSettings.disabledFeatures, ...disabled]
 })
 
-/** Evaluates `expression` in the page and returns its value. */
-const evaluate = Effect.fn("FieldTrialState.evaluate")(function*(page: Page.Page, expression: string) {
-  const evaluation = yield* page.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })
+/** Evaluates `expression` in the page, as a user's action when `userGesture`, and returns its value. */
+const evaluate = Effect.fn("FieldTrialState.evaluate")(function*(
+  page: Page.Page,
+  expression: string,
+  userGesture: boolean = false
+) {
+  const evaluation = yield* page.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture
+  })
   assert.isUndefined(evaluation.exceptionDetails, evaluation.exceptionDetails?.exception?.description)
   return evaluation.result.value
 })
@@ -160,6 +169,70 @@ const readHttpsFirst = Effect.fn("FieldTrialState.readHttpsFirst")(function*(set
   return { ended, title, requests }
 })
 
+/** What Chromium writes to the page's console when it suppresses a file picker for its window's size. */
+const pickerSuppressed =
+  "File chooser dialog was suppressed because the top-level window size is smaller than the minimum required size (400x300)."
+
+/**
+ * How each file picker ended in a page, and the warnings the browser wrote
+ * to its console.
+ */
+const FilePickers = Schema.Struct({ fileInput: Schema.String, showOpenFilePicker: Schema.String })
+
+/**
+ * Opens a page on 127.0.0.1 in a browser started with `settings`, makes its
+ * window 320x240, under the 400x300 Chromium's default holds a file picker
+ * to, and opens from it, each as a user's click, the picker of an
+ * `<input type=file>` and `showOpenFilePicker`'s. A headless browser cancels
+ * a picker it shows as it opens, as Chromium does one it suppresses, so the
+ * page sees each end the same either way: a `cancel` event and an
+ * `AbortError`. What tells the two apart is the warning the browser writes
+ * to the page's console only when it suppresses one, which the Log domain
+ * reports. DevTools' own file chooser interception cannot: the renderer
+ * applies it before it asks the browser for a picker, so before the browser
+ * checks the window's size. Gives how each picker ended, and the console
+ * warnings written while they ran and up to two seconds after.
+ */
+const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(settings?: Browser.RequestSettings) {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>")
+  })
+  const port = yield* listen(server)
+  const connection = yield* launch([], undefined, {}, settings)
+  const page = yield* openIn(connection, `http://127.0.0.1:${port}/`)
+  const { windowId } = yield* connection.send("Browser.getWindowForTarget", { targetId: page.targetId })
+  yield* connection.send("Browser.setWindowBounds", { windowId, bounds: { width: 320, height: 240 } })
+  const { bounds } = yield* connection.send("Browser.getWindowBounds", { windowId })
+  assert.deepStrictEqual([bounds.width, bounds.height], [320, 240], "the window takes the size asked")
+  const warnings: Array<string> = []
+  yield* page.observe(["Log.entryAdded"], ({ params: { entry } }) => {
+    if (entry.level === "warning") warnings.push(entry.text)
+  })
+  yield* page.send("Log.enable")
+  const fileInput = yield* evaluate(
+    page,
+    `new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.addEventListener("cancel", () => resolve("cancel"));
+      input.addEventListener("change", () => resolve("change"));
+      document.body.append(input);
+      input.click();
+    })`,
+    true
+  )
+  const showOpenFilePicker = yield* evaluate(
+    page,
+    `showOpenFilePicker().then(() => "picked", (error) => error.name)`,
+    true
+  )
+  // The browser writes a picker's warning before it ends the picker, but on
+  // another channel to the renderer, so the page can learn the picker ended
+  // first: give both warnings time to come.
+  for (let waited = 0; warnings.length < 2 && waited < 2000; waited += 50) yield* Effect.sleep("50 millis")
+  return { ...(yield* Schema.decodeUnknownEffect(FilePickers)({ fileInput, showOpenFilePicker })), warnings }
+})
+
 layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (it) => {
   // Patch "Present Chrome stable's field-trial state".
   it.effect("fenced frames are gone from pages, and navigator.globalPrivacyControl reads false", () =>
@@ -243,5 +316,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
       const shown = yield* readHttpsFirst(withFeatures(["HttpsFirstBalancedModeAutoEnable"]))
       assert.strictEqual(shown.ended, "net::ERR_BLOCKED_BY_CLIENT")
       assert.deepStrictEqual(shown.requests, [], "the warning holds the fallback to HTTP")
+    }))
+
+  // Patch "Present Chrome stable's field-trial state". Chromium suppresses a
+  // file picker in a window smaller than 400x300 by default; Chrome's stable
+  // configuration turns that off for every user, so a page's picker opens.
+  it.effect("a file picker opens in a window smaller than 400x300, with no warning that it was suppressed", () =>
+    Effect.gen(function*() {
+      const pickers = yield* readFilePickers()
+      assert.deepStrictEqual(pickers.warnings, [])
+      assert.strictEqual(pickers.fileInput, "cancel")
+      assert.strictEqual(pickers.showOpenFilePicker, "AbortError")
+    }))
+
+  // Patch "Present Chrome stable's field-trial state". The control: the
+  // launch restores Chromium's default, and both pickers are suppressed.
+  it.effect("both file pickers are suppressed, with a warning each, when the launch restores the minimum size", () =>
+    Effect.gen(function*() {
+      const pickers = yield* readFilePickers(withFeatures(["FileChooserMinWindowSize"]))
+      assert.deepStrictEqual(pickers.warnings, [pickerSuppressed, pickerSuppressed])
+      assert.strictEqual(pickers.fileInput, "cancel")
+      assert.strictEqual(pickers.showOpenFilePicker, "AbortError")
     }))
 })

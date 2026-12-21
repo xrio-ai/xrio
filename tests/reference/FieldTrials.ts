@@ -91,12 +91,18 @@ export const featureParameter = (value: string) =>
   value.replace(/[%:/.,]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
 
 /**
- * The features this state turns off: fenced frames, and HTTPS-First's
- * balanced mode turning itself on, which Chromium does by default from 159
- * and Xrio Browser does not, so that a fetch of an HTTP-only site gets no
- * warning page.
+ * The features this state turns off: fenced frames; HTTPS-First's balanced
+ * mode turning itself on, which Chromium does by default from 159 and Xrio
+ * Browser does not, so that a fetch of an HTTP-only site gets no warning
+ * page; and the minimum window size for a file picker, under which Chromium
+ * suppresses the picker with a console warning, which Chrome's stable
+ * configuration turns off for every user.
  */
-const disabledFeatures: ReadonlyArray<string> = ["FencedFrames", "HttpsFirstBalancedModeAutoEnable"]
+const disabledFeatures: ReadonlyArray<string> = [
+  "FencedFrames",
+  "HttpsFirstBalancedModeAutoEnable",
+  "FileChooserMinWindowSize"
+]
 
 /**
  * The features this state turns on or sets: `navigator.globalPrivacyControl`,
