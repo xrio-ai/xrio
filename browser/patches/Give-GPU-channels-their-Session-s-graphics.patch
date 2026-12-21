@@ -224,10 +224,10 @@ index f40436b7c0e7a4e7ef7cd5ae11c60e35bb861eea..484f878af5d8925b9c4496974ac9d401
            &BrowserGpuChannelHostFactory::EstablishRequest::OnEstablished, this,
            std::move(pipe.handle0)));
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index ac73bfe5c3a811b3ff483b4fad5c428b1de67925..5a759f51ffdb369249555f33e0da812e6a2837c5 100644
+index 40fcb2e7066d5b1abb99697fe429da72281e9164..b10f0d53e3dfb0bff6f7c886543a4ec785e85806 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -1815,6 +1815,8 @@ RenderProcessHostImpl::RenderProcessHostImpl(
+@@ -1821,6 +1821,8 @@ RenderProcessHostImpl::RenderProcessHostImpl(
        tracing_id, viz::mojom::GpuClientType::kRenderer,
        GetUIThreadTaskRunner({}));
    gpu_client_->SetBrowserContextToken(browser_context->UniqueToken());

@@ -18,7 +18,7 @@ Verified-By: content_unittests --gtest_filter=SessionDecodeHistoryTest.*
  2 files changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
-index c115a493a2e267c7ccb6e0e8baf8e2c94526cb20..19a7537d004b487778e63e0c5870b110db288381 100644
+index 045b0c97ff6277f698cc6c5868399d59b6ea3f51..4a36456d1c39ef4e00da5a7b4443d7c60a8bb80e 100644
 --- a/content/browser/browser_context_impl.cc
 +++ b/content/browser/browser_context_impl.cc
 @@ -45,6 +45,8 @@

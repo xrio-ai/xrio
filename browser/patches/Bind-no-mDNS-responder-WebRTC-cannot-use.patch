@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 13 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index e1e301c646e8ca728396801d76475d8e876557c5..7a240c37073582116523eb483750349e1a358225 100644
+index 71d681df0897272027b3e152dff023b0f1f3b308..9c0d20aa3c441e2986d6b50f37c0c0c17d777a90 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -305,6 +305,7 @@
@@ -42,7 +42,7 @@ index e1e301c646e8ca728396801d76475d8e876557c5..7a240c37073582116523eb483750349e
  #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom.h"
  #include "third_party/blink/public/mojom/storage_key/ancestor_chain_bit.mojom.h"
  #include "third_party/blink/public/mojom/timing/resource_timing.mojom.h"
-@@ -20520,6 +20522,17 @@ void RenderFrameHostImpl::CreateMdnsResponder(
+@@ -20604,6 +20606,17 @@ void RenderFrameHostImpl::CreateMdnsResponder(
      return;
    }
  

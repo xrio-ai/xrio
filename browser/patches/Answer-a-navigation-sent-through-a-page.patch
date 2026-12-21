@@ -182,7 +182,7 @@ index 01574a377bd1aad4717a6ad885fbfb0d0b4fba2c..a41770f01e39af32d00068e78b4f16b6
    // Don't send Accept: application/signed-exchange for fallback redirects.
    // This is also applied to `resource_request().headers` via
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index dc2fd751826464891bc0251ba3ef3aae904b410d..63ecf0b325279e25b98d0ab4616d9f77766deba2 100644
+index 55ea9d3bd81db0bd374fc8a5b58e40712a99de1d..e96154008b5727b9512ad10275ce83be0bf52d9b 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
 @@ -2275,7 +2275,14 @@ NavigationRequest::NavigationRequest(
@@ -215,7 +215,7 @@ index 79cb2ad16cdf3682db44e5c2b18ef7810bf23d29..08a130e88bca975c65935fc90222e582
      "//xrio/browser/code_integrity_libraries_unittest.cc",
      "//xrio/browser/early_hints_tests.inc",
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index 67db0dea153d1b0344de2f2b6b1a663f207ea136..1dfb32774d1910ebead80ebd35fc5da75ba3003a 100644
+index 5a36a90a6c4e7d8fd54bd8a344b123a0eb273b6a..c6b8eb705838f316cb5fd375ffa681c742f2d9a6 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
 @@ -1280,6 +1280,7 @@ component("net") {

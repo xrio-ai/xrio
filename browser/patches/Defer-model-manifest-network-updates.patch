@@ -120,7 +120,7 @@ index 23bcf6890233512031b98765061340fb70d712e6..8e579559a928d54fcc6e04bf09886195
                              callback) const override {
      GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index bcf833e6acf81cac645770fd973ce3501369e2dc..63f78ec7844f12763e7ddd5c3b48a7fbcb2bdabb 100644
+index 17e1b576888e2a667f9b7f6664fd4587473ffbec..35e7257585091bd1ea9d17ee973e1b594af72d2c 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
 @@ -126,6 +126,7 @@ source_set("optimization_guide_on_device_model_installer") {

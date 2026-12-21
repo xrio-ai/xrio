@@ -13,7 +13,7 @@ Verified-By: tests/parity/DesktopInput.test.ts
  2 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5386c5281d85247270dedcfe6f7b78a38646b7fb..a7bef3306bc4ff55bf2686a771438cc34e7a58a8 100644
+index 147d152e516a6d6e68681bc468d4a1d0452d74d7..766059dc7d406a5a396d83a77f4747d77aaf1cfe 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1451,6 +1451,7 @@ source_set("core") {
@@ -25,10 +25,10 @@ index 5386c5281d85247270dedcfe6f7b78a38646b7fb..a7bef3306bc4ff55bf2686a771438cc3
  
    if (enable_webui_ntp) {
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 2437a87460c0861438e737e62f55cfea984c5958..bd25b4e844c9a045c05f78c3b5a4ce2c3e46deab 100644
+index 1289aceab092fc63029505440315fb241c4f5c1c..f6815e5fc193aa8067051ca7f3f73dea0e21a7a5 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -475,6 +475,7 @@
+@@ -476,6 +476,7 @@
  #include "ui/webui/buildflags.h"
  #include "url/gurl.h"
  #include "url/origin.h"
@@ -36,7 +36,7 @@ index 2437a87460c0861438e737e62f55cfea984c5958..bd25b4e844c9a045c05f78c3b5a4ce2c
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
  
-@@ -5079,6 +5080,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -5081,6 +5082,10 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
        prefs->GetBoolean(prefs::kWebXRImmersiveArEnabled);
  #endif
  

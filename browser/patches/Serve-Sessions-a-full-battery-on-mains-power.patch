@@ -30,7 +30,7 @@ index de9388db5bd5236ac8a0d805761aab7f86698e43..2d847805221c8ffe49da2abe7003cd1c
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/browser_interface_binders.cc b/content/browser/browser_interface_binders.cc
-index 6f52a293d2203c5e860a53de8e54dcf9c7550a00..0aaee3f0c0c0417b0da9bef4b5eeb9cb7950e95a 100644
+index 937378e819d0637789200a3cd5c72d307c6dae29..da0108ea91ff9cc66c02bc7f923a1300a1958c77 100644
 --- a/content/browser/browser_interface_binders.cc
 +++ b/content/browser/browser_interface_binders.cc
 @@ -216,6 +216,8 @@

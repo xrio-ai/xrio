@@ -35,7 +35,7 @@ index 2d847805221c8ffe49da2abe7003cd1cce1e5d1d..a396abca66c86e9e729ab739b6caa97c
  
    if (is_android) {
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 6f98b9114e3f6db3da9cedd7ab459b9febe2b1e7..965192ba6026988268f0589460ab2599b59a66bb 100644
+index 196fec77cac9e7acc65310f66d28850273f1282b..dc50f24e82e9b0a0befb6e09f1421139cce09e2c 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
 @@ -167,6 +167,7 @@
@@ -93,7 +93,7 @@ index 3b1710d3f3a87ee6f0349e2b4a36fc43375ec5af..79df11e4e06db76ad3581cbcb93eb950
  
  void RenderWidgetHostViewAura::WheelEventAck(
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 861b89ba9b5a3f991bf72064fdc244551550998b..edc69c23920e381b1accb587844bd02063eaf305 100644
+index cc09f29d95d07215189fcd7f3cc9d7d4ca41f5ff..0200e8105b5e5ac74dbb2920114f7c608ff15c7b 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -237,6 +237,7 @@
@@ -104,15 +104,15 @@ index 861b89ba9b5a3f991bf72064fdc244551550998b..edc69c23920e381b1accb587844bd020
  
  #if BUILDFLAG(IS_WIN)
  #include "base/threading/thread_restrictions.h"
-@@ -5083,6 +5084,7 @@ void WebContentsImpl::EnterFullscreenMode(
-   // or if the site has been granted the Automatic Fullscreen content setting.
-   // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
-   Activate();
+@@ -5119,6 +5120,7 @@ void WebContentsImpl::EnterFullscreenMode(
+   if (!weak_ptr) {
+     return;
+   }
 +  xrio::SetSessionFullscreen(*this, true);
  
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
-@@ -5113,6 +5115,7 @@ void WebContentsImpl::EnterFullscreenMode(
+@@ -5146,6 +5148,7 @@ void WebContentsImpl::EnterFullscreenMode(
  void WebContentsImpl::ExitFullscreenMode(bool will_cause_resize) {
    OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::ExitFullscreenMode",
                          "will_cause_resize", will_cause_resize);
@@ -120,7 +120,7 @@ index 861b89ba9b5a3f991bf72064fdc244551550998b..edc69c23920e381b1accb587844bd020
    // When WebView is the `delegate_` we can end up with VisualProperties changes
    // synchronously. Notify the view ahead so it can handle the transition.
    if (auto* view = GetRenderWidgetHostView()) {
-@@ -12028,7 +12031,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
+@@ -12115,7 +12118,7 @@ gfx::Size WebContentsImpl::GetSizeForMainFrame() {
      return device_emulation_size_;
    }
  
@@ -130,7 +130,7 @@ index 861b89ba9b5a3f991bf72064fdc244551550998b..edc69c23920e381b1accb587844bd020
  
  void WebContentsImpl::OnFrameTreeNodeDestroyed(FrameTreeNode* node) {
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index cca6a287c7b2f341b6f9ee15dfd6db52b44bc5ee..089ba76385d4c8ab063f78a5dc8ab6691b471084 100644
+index 1a392001afc32bcfb153bf5b6883945e85d34fca..3393851f35337de80ab8a671ac0c6b345911a66b 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
 @@ -93,6 +93,7 @@
@@ -141,7 +141,7 @@ index cca6a287c7b2f341b6f9ee15dfd6db52b44bc5ee..089ba76385d4c8ab063f78a5dc8ab669
  
  namespace content {
  
-@@ -1424,7 +1425,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
+@@ -1429,7 +1430,7 @@ void WebContentsViewAura::OnBoundsChanged(const gfx::Rect& old_bounds,
                                            const gfx::Rect& new_bounds) {
    RenderWidgetHostView* rwhv = web_contents_->GetRenderWidgetHostView();
    if (rwhv)

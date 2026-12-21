@@ -29,10 +29,10 @@ index e302e3f07c08080133a0b4d4b196686f5515955c..4037d794fa80e1bba0e081f9d3696865
    SetHeaderToDouble(headers,
                      use_deprecated_version ? WebClientHintsType::kDpr_DEPRECATED
 diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
-index bf8351302045e233b73960d0fda6293a7e8a02cc..4b874b5cdfb6320cb82ce4fdaff91cc54d60154f 100644
+index 543d077acf51e9459d732dc3880122f6a6f49cff..6eadc451f600aba576ddb64f1cca31dc54834eef 100644
 --- a/content/browser/renderer_host/render_widget_host_view_base.cc
 +++ b/content/browser/renderer_host/render_widget_host_view_base.cc
-@@ -58,6 +58,7 @@
+@@ -59,6 +59,7 @@
  #include "ui/gfx/geometry/point_conversions.h"
  #include "ui/gfx/geometry/size_conversions.h"
  #include "ui/gfx/geometry/size_f.h"
@@ -40,7 +40,7 @@ index bf8351302045e233b73960d0fda6293a7e8a02cc..4b874b5cdfb6320cb82ce4fdaff91cc5
  
  #if BUILDFLAG(IS_OZONE)
  #include "ui/ozone/public/ozone_platform.h"
-@@ -1038,6 +1039,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
+@@ -1055,6 +1056,10 @@ display::ScreenInfos RenderWidgetHostViewBase::GetNewScreenInfosForUpdate() {
    // display.
    screen_infos.system_cursor_size = system_cursor_size_;
  

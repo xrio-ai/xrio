@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 7 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 9b7b54b5bef4257b7282d73df0c0cdf0b2d95267..949c4f217c39a640ff024a267b24a8fbe91e10b3 100644
+index 2824924ea698779a14bf230871e1dd4f37fae532..2b6c4c50fdb56a711083e92fc8a14de2fd1584d6 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3883,6 +3883,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3889,6 +3889,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);

@@ -26,7 +26,7 @@ Verified-By: tests/reference/Parity.test.ts, "finds nothing a page or server see
  1 file changed, 18 insertions(+)
 
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 354d660745ef3cb4641568c03cb51ec111a80bae..62f3b11ed8af793e45f3c67bbd3e52b4a26d7ec5 100644
+index 1922a0f3e2453a8347f8d7e4ef1f40aa8b08e208..5c95598ad779dc76b3adfc97b75c67e31b1836b8 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
 @@ -256,6 +256,7 @@

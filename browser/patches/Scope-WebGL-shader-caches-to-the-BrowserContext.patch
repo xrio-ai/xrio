@@ -308,10 +308,10 @@ index 431366b4fd0ed2a6bb8c947c16c77134e8f6e2ea..f40436b7c0e7a4e7ef7cd5ae11c60e35
            &BrowserGpuChannelHostFactory::EstablishRequest::OnEstablished, this,
            std::move(pipe.handle0)));
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 03bdfa57e214d96f132a9cc8e75a05f5b6d48135..42b2f983d6e151ebbff0de70c88937dbf955ca1d 100644
+index a9e732228000e5e08649263f1c4474506bce7aa7..e765601af7544b3b5192234fa9eff27a337932bc 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -1813,6 +1813,7 @@ RenderProcessHostImpl::RenderProcessHostImpl(
+@@ -1819,6 +1819,7 @@ RenderProcessHostImpl::RenderProcessHostImpl(
        std::make_unique<BrowserGpuClientDelegate>(), id.GetUnsafeValue(),
        tracing_id, viz::mojom::GpuClientType::kRenderer,
        GetUIThreadTaskRunner({}));

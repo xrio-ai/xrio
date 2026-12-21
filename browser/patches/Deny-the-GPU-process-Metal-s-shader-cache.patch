@@ -187,10 +187,10 @@ index 1a0b38b4734d9f052278288966c6ec7bdbdedbc4..f03e76db6689acc71616343b5176e628
        base::BindOnce(
            [](const std::string& bundle_id,
 diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
-index 4617544302d3479a80da0b18f8fa8f2859774099..c88ed549fac086b9371f73b2d9b1ea2005d6f3ca 100644
+index 9110a1f372620eff40c066243682fd3e546b9948..72cb858de8a448118bb4b7c0bf897d5b2ccc3bee 100644
 --- a/sandbox/policy/mac/gpu.sb
 +++ b/sandbox/policy/mac/gpu.sb
-@@ -168,3 +168,28 @@
+@@ -173,3 +173,28 @@
        (allow file-read* file-write*
          (subpath helper-bundle-cache-dir)
  )))

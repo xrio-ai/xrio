@@ -137,7 +137,7 @@ index 3a7d42b24f3dc5474652ad0781fad47bc8369974..271c925c905b858f0abcd60eb04cd4af
    void GetPeakMemoryUsage(uint32_t sequence_num,
                            GetPeakMemoryUsageCallback callback) override;
 diff --git a/content/browser/browser_context_impl.cc b/content/browser/browser_context_impl.cc
-index 19a7537d004b487778e63e0c5870b110db288381..3c80709feeb4c763d51371af1f889bbefb58692d 100644
+index 4a36456d1c39ef4e00da5a7b4443d7c60a8bb80e..5db74b084adf8279afe29584d090d092c4ae89d5 100644
 --- a/content/browser/browser_context_impl.cc
 +++ b/content/browser/browser_context_impl.cc
 @@ -16,10 +16,12 @@
