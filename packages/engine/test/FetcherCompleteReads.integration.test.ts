@@ -74,12 +74,18 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * fetches the data `/fetching` does `fetchesAfterMs` after it runs;
  * `/catalog`, the article with a picture the site holds for `heldMs`, served
  * with a catalog of about 4 MB that its script takes out of the page as it
- * loads, so that only its served document is that long; and the IP echo
- * endpoint. `pictureEnded` says whether the held picture's response has
- * ended.
+ * loads, so that only its served document is that long;
+ * `/catalog-fetching`, `/catalog` whose script fetches `/released-data`
+ * `fetchesAfterMs` after it runs, which the site answers once `releaseData`
+ * is run; and the IP echo endpoint. `pictureEnded` says whether the held
+ * picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  let releaseData: () => void = () => undefined
+  const dataReleased = new Promise<void>((resolve) => {
+    releaseData = resolve
+  })
   const catalog = Array.from(
     { length: 40_000 },
     (_, index) =>
@@ -171,6 +177,16 @@ const completeSite = Effect.gen(function*() {
           "<title>Rivers of Europe</title>"
         )
       )
+    } else if (pathname === "/catalog-fetching") {
+      answer(
+        page(
+          `${article}<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove();`
+            + ` setTimeout(() => fetch("/released-data"), ${fetchesAfterMs})</script><img src="/held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/released-data") {
+      void dataReleased.then(() => response.writeHead(200, { "content-type": "application/json" }).end("{}"))
     } else if (pathname === "/held-data") {
       const timer = setTimeout(
         () => response.writeHead(200, { "content-type": "application/json" }).end("{}"),
@@ -189,7 +205,7 @@ const completeSite = Effect.gen(function*() {
     } else response.writeHead(404).end()
   })
   const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-  return { origin, pictureEnded: () => pictureEnded }
+  return { origin, pictureEnded: () => pictureEnded, releaseData: () => releaseData() }
 })
 
 /** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
@@ -533,6 +549,53 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
           assert.isBelow(lateMs, 250 * timeScale)
+        }),
+      90_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read when a fetch the page started before the read was pending as it ended, though it has ended since",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
+          // has it 600 ms after the browser's report of that end: the DOM's read at 1,000 ms ends about 1,600 ms after
+          // it, as the page's requests are timed, after the page's fetch at about 1,300 ms, which the gate at 1,000 ms
+          // leaves out. The fetch is answered 100 ms after that read's layout snapshot, the fourth, is asked for, as
+          // the Engine still reads the page's long served document, before it decides on the DOM's read.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $delayed = 0;",
+            "my $snapshots = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+            String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
+            "    $delayed = 1;",
+            "    select(undef, undef, undef, 0.6);",
+            "  }",
+            String
+              .raw`  if ($message =~ /"method":"DOMSnapshot\.captureSnapshot"/ && ++$snapshots == 4) { mark("$ARGV[0].read"); }`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin, releaseData } = yield* engineBeside(true, {
+            browser,
+            score: scoreReturningAt("1000")
+          })
+          const release = Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.read`))) yield* Effect.sleep("5 millis")
+            yield* Effect.sleep("100 millis")
+            releaseData()
+          })
+          yield* Effect.forkScoped(release)
+          const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
+          assert.isUndefined(returned)
         }),
       90_000 * timeScale
     )

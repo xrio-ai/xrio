@@ -5953,12 +5953,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
    * `requests` as they stood as each read ended. A read that would be
    * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a
-   * request that gate counts started before the DOM's read ended, on the
+   * request that gate counts was pending as the DOM's read ended, on the
    * requests' clock, which counts from the browser's report that the body's
-   * load ended, `bodyReadAfterEndMs` before the schedule's, and is still
-   * pending: the gate, at its moment as the score was measured, can leave out
-   * a request that started after that moment and before the DOM was read
-   * when the body was read only after its load ended (`pending`). A read to
+   * load ended, `bodyReadAfterEndMs` before the schedule's, though it may have
+   * ended since: the gate, at its moment as the score was measured, can leave
+   * out a request that started after that moment and before the DOM was read
+   * when the body was read only after its load ended, and whose answer the
+   * DOM read may not hold (`pending`). A read to
    * be returned is then `serving`, told whether the gate holds it, as it
    * does at 1,000 and 2,000 ms, which says whether it is, or why not: a
    * request the gate counts pending as it is served holds it (`pending`).
@@ -6113,11 +6114,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const domLonger = markText.runs >= documentText.runs
         const returned = domLonger ? domRead : read
         if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
-        // No request the gate counts that started before the DOM's read ended, on the requests' clock, may still be
-        // pending: the gate read past every time the requests hold counts each one whose end has not come.
-        const readEndedMs = dom.endedMs + bodyReadAfterEndMs
-        const startedBefore = records.filter((record) => record.startMs <= readEndedMs)
-        if (!CompleteReadInputs.widestGateOpen(startedBefore, Number.POSITIVE_INFINITY)) return "pending" as const
+        // The gate read again at the DOM's read's end on the requests' clock, as the requests stand at the decision:
+        // no request it counts that started by then may have been pending then, whether it has ended since or not.
+        // One still pending at the decision had not ended by then either.
+        if (!CompleteReadInputs.widestGateOpen(records, dom.endedMs + bodyReadAfterEndMs)) return "pending" as const
         return yield* complete(moment, returned.value, returned, domLonger ? "dom" : "document")
       }
       return "notConfident" as const
