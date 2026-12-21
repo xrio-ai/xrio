@@ -69,12 +69,15 @@ name: Release
 # builds nothing, and asks for the approval again. A stated limit: while the
 # approval waits, for up to that window, the unsigned Windows files and the
 # signed macOS app of a release in progress, which is about to be
-# published, can be downloaded by any signed-in GitHub user. One case is
-# not covered: when GitHub refuses every cancel windows-approval asks for
-# while macos is still signing, macos uploads macos-signed after the
-# deletion, and it stays downloadable until a person cancels the run, which
-# lets remove-artifacts delete it, or until its day of retention ends; the
-# job's log says the cancel was not taken and what to do. Until the job
+# published, can be downloaded by any signed-in GitHub user. Two cases are
+# not covered, each needing GitHub's API to refuse every retry: when GitHub
+# refuses every cancel windows-approval asks for while macos is still
+# signing, macos uploads macos-signed after the deletion; and when it
+# refuses deletions and cancels alike for longer than the deletion's minute
+# of retries, an artifact is left. Either stays downloadable until a person
+# cancels the run, which lets remove-artifacts delete it, or until its day
+# of retention ends; the job's log says what was not done and what to do.
+# Until the job
 # list puts the signed files in place of the archive's own, it refuses a
 # release that holds a Windows archive, so that no draft holds one
 # unsigned.
