@@ -59,10 +59,10 @@ export type Attempt =
 
 // The statuses with which a site refuses a page: unauthorized, which a site's
 // check in the browser answers with too; forbidden; method not allowed, which
-// a site has no reason to answer a page's GET with; and too many requests. And
-// accepted, with which sites hold a page back while their check in the browser
-// runs: it means a request still being processed, which an ordinary page is
-// rarely answered with.
+// a page's GET is rarely answered with, though a page that takes only a form's
+// post answers one so; and too many requests. And accepted, with which sites
+// hold a page back while their check in the browser runs: it means a request
+// still being processed, which an ordinary page is rarely answered with.
 const refusals = new Set([202, 401, 403, 405, 429])
 
 /** Whether a site answering with `status` refuses the page asked for, as a block's verdict reads it. */
@@ -105,10 +105,9 @@ const namedClientErrors: ReadonlySet<number> = new Set([
  * Whether a site answering with `status` turns its visitor away, as a page
  * that leads nowhere served with it reads (`judge`): a client error with
  * which a site refuses its visitor (401, 402, 403, 429 or 451), any other
- * client error no standard or widely used server names, as 418, 439 or 498,
- * which a site's own page about a bad request has no reason to be answered
- * with, and network authentication required (511), with which a network asks
- * its visitor to sign in before it reaches any site. Not a client error named
+ * client error but those named below, as 418, 439, 463, 464 or 498, and
+ * network authentication required (511), with which a network asks its
+ * visitor to sign in before it reaches any site. Not a client error named
  * for what was wrong with the request, the page asked for or the visitor's
  * own session, as bad request (400), method not allowed (405), which a page
  * that takes only a form's post answers, a form's unprocessable content
@@ -508,8 +507,8 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
  * - Answered with a status with which a site turns its visitor away
- *   (`turnsAwayBy`): 401, 402, 403, 429 or 451, a client error no standard
- *   or widely used server names, as 418, 439 or 498, or 511, network
+ *   (`turnsAwayBy`): 401, 402, 403, 429 or 451, any other client error but
+ *   those named below, as 418, 439, 463, 464 or 498, or 511, network
  *   authentication required, the page is an HTML page that leads nowhere,
  *   at any length and whatever it says, in any language. A site's own page
  *   served with such a status leads on into the site, while a page that
