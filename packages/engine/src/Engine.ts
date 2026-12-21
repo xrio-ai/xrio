@@ -395,8 +395,12 @@ export interface EngineOptions {
    * whose request the browser reports only after a decision has counted the
    * page's requests. The reads at fixed moments are its cost.
    * Its Markdown and text then end with the drawn text its main content left
-   * out, under a heading of their own, its other Formats are as `http` Mode
-   * makes them, and its `meta.mode` is `http`. Any other page is read by the
+   * out, under a heading of their own, and its other Formats are as `http`
+   * Mode makes them. A read of the main document, which none of its scripts
+   * ran on, has the `meta.mode` `http` and the served markup as its
+   * `rawHtml`; a read of the DOM, which its scripts built, has the
+   * `meta.mode` `headless` and that DOM's HTML as its `rawHtml`, as a
+   * `headless` read gives it. Any other page is read by the
    * browser in the same navigation, as without this, and so is every page
    * through a Proxy Source, a request with a wait condition, actions, a
    * Screenshot or `fullPage`, and an attempt in `headed`. Off unless given.

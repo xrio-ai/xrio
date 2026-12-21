@@ -312,7 +312,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
           const { read, result, returned } = yield* fetchLogged(origin, "/short").pipe(Effect.provide(engine))
-          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["http", "ok", 1])
+          // In the attempt's Mode, since the page's script built what was read.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], [
+            "headless",
+            "ok",
+            1
+          ])
           // The text the page's script wrote, which the document's read did not hold.
           assert.include(result.data.markdown ?? "", "old stone bridges")
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, 1_000])
@@ -323,18 +328,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "gives the served markup as the raw HTML of a DOM's read it returns, as http Mode gives it",
+      "gives the DOM's HTML as the raw HTML of a DOM's read it returns, as a headless read gives it",
       () =>
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
-          const { read, result } = yield* fetchLogged(origin, "/short", { formats: ["markdown", "rawHtml"] }).pipe(
-            Effect.provide(engine)
-          )
-          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", 1_000])
-          // The DOM's read, which holds the text the page's script wrote; and the markup the site served, before it ran.
+          const { read, result, returned } = yield* fetchLogged(origin, "/short", { formats: ["markdown", "rawHtml"] })
+            .pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["headless", 1_000])
+          assert.isDefined(returned)
+          // The DOM's read, which holds the text the page's script wrote, in its Markdown and its raw HTML alike.
           assert.include(result.data.markdown ?? "", "old stone bridges")
-          assert.include(result.data.rawHtml ?? "", `<div id="app"></div><script>`)
-          assert.notInclude(result.data.rawHtml ?? "", `<div id="app"><article>`)
+          assert.include(result.data.rawHtml ?? "", `<div id="app"><article>`)
         }),
       60_000 * timeScale
     )

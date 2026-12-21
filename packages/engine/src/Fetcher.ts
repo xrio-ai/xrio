@@ -543,7 +543,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * `auto` for a Site pinned to `headed`, fail with `InvalidRequest`, naming
    * Xvfb, before the cache is read, as the command line refuses the first.
    * `meta.mode` is the Mode that read the page: the attempt's, or `http` for
-   * a body a browser Mode read as `http` Mode reads one, as below. `headed`
+   * a body a browser Mode read as `http` Mode reads one, as below, or for a
+   * page's main document returned early as such a read
+   * (`FetcherOptions.completeReadsInAuto`). `headed`
    * loads a page as `headless` does, in a browser with windows.
    *
    * In `http` Mode the Session's page navigates with its document held at
@@ -2732,8 +2734,9 @@ interface Fetched {
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
    * to the browser (`Page.maxHandBackBytes`), so that none of it ran, or a
-   * complete read of its main document returned at its body's end
-   * (`FetcherOptions.completeReadsInAuto`).
+   * complete read of its main document, read before any of its scripts ran
+   * (`FetcherOptions.completeReadsInAuto`). A complete read of the page's DOM
+   * is the attempt's Mode's, as its scripts built the page.
    */
   readonly readAs?: "http"
   /**
@@ -2744,12 +2747,14 @@ interface Fetched {
 }
 
 /**
- * A complete read of a page's main document at its body's end
- * (`FetcherOptions.completeReadsInAuto`), to return as its attempt's page:
- * read as `http` Mode reads a body, judged `ok`, and in the request's
- * Formats, its Markdown and text with the drawn text its main content left
- * out. `kept` makes its
- * parse the Fetch's latest read, as the attempt returns it; it is let go
+ * A complete read of a page (`FetcherOptions.completeReadsInAuto`), to
+ * return as its attempt's page: of its main document, at its body's end or
+ * later, or of its DOM, read as `http` Mode reads a body, judged `ok`, and in
+ * the request's Formats, its Markdown and text with the drawn text its main
+ * content left out. `readAs` is `http` for a read of the main document, as
+ * the server sent it, which none of its scripts ran on, and none for a read
+ * of the DOM, which the browser built, its `rawHtml` that DOM. `kept` makes
+ * its parse the Fetch's latest read, as the attempt returns it; it is let go
  * otherwise. `startedAt` is when its document began to be read, before the
  * page was asked for.
  */
@@ -2758,6 +2763,7 @@ interface CompleteRead {
   readonly status: number
   readonly inspected: Content.Inspected
   readonly rendered: Content.Rendered
+  readonly readAs?: "http"
   readonly shownAsText?: true
   readonly startedAt: Monotonic.Moment
   readonly kept: Effect.Effect<void>
@@ -4351,8 +4357,11 @@ export interface FetcherOptions {
    * main content left out. The browser's navigation is the same one, which
    * goes on to the browser's read of the page otherwise, or when the
    * browser's read ends first (`readsCompleteAtBodyEnd` says which requests
-   * may take it). Off unless given, and with no score, nothing is returned
-   * early.
+   * may take it). A read of the main document is returned as `http` Mode
+   * reads one, none of its scripts having run, and its `meta.mode` is `http`;
+   * a read of the DOM, which the page's scripts built, is returned in the
+   * attempt's Mode, `headless`, its `rawHtml` the DOM's HTML at that read.
+   * Off unless given, and with no score, nothing is returned early.
    */
   readonly completeReadsInAuto?: boolean
   /**
@@ -5974,11 +5983,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
     )
     // Every parse held apart and not returned is let go once the decision is made.
     const releases: Array<Effect.Effect<void>> = [read.released]
-    // The read `chosen`, to be returned at `at` once it is served, its parse `held` then kept from the releases.
+    // The read `chosen`, to be returned at `at` once it is served, its parse `held` then kept from the releases: the
+    // main document's, as `http` Mode reads it, or the DOM's, which the browser built.
     const complete = (
       at: "bodyEnd" | CompleteReadSchedule.ScoredMoment,
       chosen: { readonly inspected: Content.Inspected; readonly measured: Content.MeasuredRead },
-      held: ReadApart<unknown>
+      held: ReadApart<unknown>,
+      of: "document" | "dom"
     ) =>
       Effect.gen(function*() {
         const whether = yield* serving
@@ -5989,6 +6000,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           status,
           inspected: chosen.inspected,
           rendered: Struct.pick(chosen.measured.rendered, request.formats),
+          ...(of === "document" ? { readAs: "http" as const } : {}),
           ...(served.shownAsText ? { shownAsText: true as const } : {})
         }
         return { at, read: { value, kept: held.kept, released: held.released } }
@@ -6009,7 +6021,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         bodyAfterFetchMs
       })
       if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
-        return yield* complete("bodyEnd", { inspected, measured }, read)
+        return yield* complete("bodyEnd", { inspected, measured }, read, "document")
       }
       const inputs = { ...documentInputs }
       let previousRuns = context.runs
@@ -6018,8 +6030,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (dom === undefined) break
         if (dom.html === undefined) continue
         const domRead = yield* measuredRead(
-          // A result in `http` Mode gives the served response's HTML as its `rawHtml`, whichever read it returns.
-          request.formats.includes("rawHtml") ? { html: dom.html, url, rawHtml: served.text } : { html: dom.html, url },
+          { html: dom.html, url },
           asked,
           { status, headers: response.headers },
           request,
@@ -6052,7 +6063,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const domLonger = mark.runs.size >= context.runs.size
         const returned = domLonger ? domRead : read
         if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
-        return yield* complete(moment, returned.value, returned)
+        return yield* complete(moment, returned.value, returned, domLonger ? "dom" : "document")
       }
       return "notConfident" as const
     })
@@ -6981,13 +6992,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const learnOnce = <A extends Learned, E extends { readonly _tag: string }>(exit: Exit.Exit<A, E>) =>
         learning.learn(exit)
       /**
-       * A complete read of the page's main document at its body's end,
-       * returned as the attempt's page, read as `http` Mode reads a body: its
+       * A complete read of the page, returned as the attempt's page, read as
+       * `http` Mode reads a body, in the Mode its read says (`readAs`): its
        * parse made the Fetch's latest read, and the Site's Playbook taught,
        * as the read the attempt returns, that the attempt's Mode got a page
        * judged `ok`, without how much it shows, since no browser drew what
-       * was read. Its log line says when it was
-       * returned, from when its document began to be read.
+       * was read. Its log line says when it was returned, from when its
+       * document began to be read.
        */
       const servedComplete = Effect.fn("Fetcher.servedComplete")(function*(read: CompleteRead) {
         yield* read.kept
@@ -7003,7 +7014,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           inspected: read.inspected,
           rendered: read.rendered,
           pdf: false,
-          readAs: "http",
+          ...(read.readAs === undefined ? {} : { readAs: read.readAs }),
           ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText })
         }
         return fetched
