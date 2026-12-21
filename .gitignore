@@ -10,6 +10,7 @@ node_modules/
 # The xrio package's build (apps/xrio/scripts/build.ts)
 /apps/xrio/dist/
 /apps/xrio/personas/
+/apps/xrio/score/
 /apps/xrio/cmaps/
 /apps/xrio/THIRD_PARTY_NOTICES.txt
 /apps/xrio/pinned-build.json

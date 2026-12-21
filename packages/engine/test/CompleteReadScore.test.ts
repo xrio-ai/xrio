@@ -60,16 +60,22 @@ const recorded = Schema.decodeUnknownSync(Schema.fromJsonString(Recorded))(
   readFileSync(new URL("./CompleteReadScore.recorded.json", import.meta.url), "utf8")
 )
 
+/**
+ * A tree of as many nodes as `left` gives, with the branches `left` and
+ * `right` give, each node splitting on the first input at 0.
+ */
+const treeOf = (left: ReadonlyArray<number>, right: ReadonlyArray<number>) => ({
+  feature: left.map(() => 0),
+  threshold: left.map(() => 0),
+  defaultLeft: left.map(() => 1),
+  missing: left.map(() => 0),
+  left,
+  right,
+  leaf: [...left.keys(), left.length]
+})
+
 /** A tree of one node whose right branch leads back to it, so that a walk to the right never ends. */
-const looping = {
-  feature: [0],
-  threshold: [0],
-  defaultLeft: [1],
-  missing: [0],
-  left: [-1],
-  right: [0],
-  leaf: [0, 1]
-} as const
+const looping = treeOf([-1], [0])
 
 describe("CompleteReadScore", () => {
   it("gives the trainer's score for every input and moment", () => {
@@ -154,55 +160,10 @@ describe("CompleteReadScore", () => {
       const refused = [
         // A node that leads back to itself, to one before it, or to one reached from another branch.
         { ...score, models: [{ ...first!, trees: [looping] }, ...others] },
-        {
-          ...score,
-          models: [{
-            ...first!,
-            trees: [{
-              ...looping,
-              feature: [0, 0],
-              threshold: [0, 0],
-              defaultLeft: [1, 1],
-              missing: [0, 0],
-              left: [1, -2],
-              right: [-1, 0],
-              leaf: [0, 1, 2]
-            }]
-          }]
-        },
-        {
-          ...score,
-          models: [{
-            ...first!,
-            trees: [{
-              ...looping,
-              feature: [0, 0, 0],
-              threshold: [0, 0, 0],
-              defaultLeft: [1, 1, 1],
-              missing: [0, 0, 0],
-              left: [1, -2, -3],
-              right: [1, -1, -4],
-              leaf: [0, 1, 2, 3]
-            }]
-          }]
-        },
+        { ...score, models: [{ ...first!, trees: [treeOf([1, -2], [-1, 0])] }] },
+        { ...score, models: [{ ...first!, trees: [treeOf([1, -2, -3], [1, -1, -4])] }] },
         // A node no branch reaches.
-        {
-          ...score,
-          models: [{
-            ...first!,
-            trees: [{
-              ...looping,
-              feature: [0, 0],
-              threshold: [0, 0],
-              defaultLeft: [1, 1],
-              missing: [0, 0],
-              left: [-1, -2],
-              right: [-3, -1],
-              leaf: [0, 1, 2]
-            }]
-          }]
-        },
+        { ...score, models: [{ ...first!, trees: [treeOf([-1, -2], [-3, -1])] }] },
         // Not a score at all, as a caller's own value can be.
         { ...score, models: [{ ...first!, moment: "500" }] },
         { ...score, extra: true }
@@ -214,20 +175,26 @@ describe("CompleteReadScore", () => {
       }
     }))
 
-  it.effect("refuses a score whose tree names an input it does not have", () =>
+  it.effect("refuses a score whose tree names an input it does not have, or whose walk would not end", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const folder = yield* fs.makeTempDirectoryScoped()
       const [first, ...others] = score.models
       const [tree, ...trees] = first!.trees
-      const broken = {
-        ...score,
-        models: [{ ...first!, trees: [{ ...tree!, feature: [99, ...tree!.feature.slice(1)] }, ...trees] }, ...others]
+      for (
+        const broken of [
+          { ...tree!, feature: [99, ...tree!.feature.slice(1)] },
+          looping
+        ]
+      ) {
+        const file = `${folder}/score.json`
+        yield* fs.writeFileString(
+          file,
+          JSON.stringify({ ...score, models: [{ ...first!, trees: [broken, ...trees] }, ...others] })
+        )
+        const error = yield* Effect.flip(readScore(file))
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error.reason, "cannot be walked")
       }
-      const file = `${folder}/score.json`
-      yield* fs.writeFileString(file, JSON.stringify(broken))
-      const error = yield* Effect.flip(readScore(file))
-      assert.strictEqual(error._tag, "UnreadableScore")
-      assert.include(error.reason, "cannot be walked")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
