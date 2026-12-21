@@ -102,7 +102,8 @@ jobs:
 
   # The signed archive packed from stand-ins signed here by two certificates
   # made for this run, with no signing client: the release's own record must
-  # refuse both, and the record of the one that signed take its files alone.
+  # refuse the files each signed, and each certificate's record take the
+  # files that certificate signed alone.
   signed-archive:
     name: The signed Windows archive, packed from files signed here
     runs-on: windows-2025
@@ -126,7 +127,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $null = infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
-          $null = infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal, another' -Record "$env:RUNNER_TEMP\other.txt"
+          $null = infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal two' -Record "$env:RUNNER_TEMP\other.txt"
       - name: Make stand-ins for the listed files, and two copies to sign
         timeout-minutes: 3
         run: |
@@ -143,5 +144,5 @@ jobs:
       - name: Test the signed archive's packing
         timeout-minutes: 10
         run: |
-          python -I infra/release/windows/test-signed-archive.py "$env:RUNNER_TEMP\unsigned" "$env:RUNNER_TEMP\signed" "$env:RUNNER_TEMP\other" "$env:RUNNER_TEMP\certificate.txt"
+          python -I infra/release/windows/test-signed-archive.py "$env:RUNNER_TEMP\unsigned" "$env:RUNNER_TEMP\signed" "$env:RUNNER_TEMP\other" "$env:RUNNER_TEMP\certificate.txt" "$env:RUNNER_TEMP\other.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

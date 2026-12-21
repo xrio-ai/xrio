@@ -777,7 +777,8 @@ jobs:
   # attesting action with its job's token: the job that holds the permission
   # to sign runs nothing of the repository's. The attestation says which
   # workflow and commit uploaded the archives; they were built and packed
-  # before the run. A failed attestation fails the run while the release is
+  # before the run, and the job list packed the macOS and Windows ones again
+  # with their signed files. A failed attestation fails the run while the release is
   # still a draft, so that it is not published. This job, sign and
   # upload-list each name the jobs they wait for in their condition: GitHub
   # skips a job by default when any job before it in the chain was skipped,

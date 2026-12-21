@@ -2,19 +2,21 @@
 """Tests browser/tools/pack.py --signed for a Windows archive on files that
 signtool signed, on the kind of runner the release's signing job uses.
 
-Usage: test-signed-archive.py <unsigned> <signed> <other> <record>
+Usage: test-signed-archive.py <unsigned> <signed> <other> <record> <other record>
 
 UNSIGNED is a folder of stand-ins for the files signed-files.txt lists, as
 make-stand-ins.ps1 makes them; SIGNED the same files as sign-files.ps1
-signed them with the certificate of RECORD, made by new-test-certificate.ps1
-for this run alone; and OTHER the same files signed with another such
-certificate. It packs the stand-ins as pack.py packs a Windows build, gives
-pack.py each folder of files as the release's job windows gives its own,
-with Windows' tar from inside the folder, and checks that the archive is
-packed with the files signed by RECORD's certificate, and refused with the
+signed them with the certificate of RECORD, and OTHER the same files signed
+with the certificate of OTHER RECORD, both made by new-test-certificate.ps1
+for this run alone. It packs the stand-ins as pack.py packs a Windows build,
+gives pack.py each folder of files as the release's job windows gives its
+own, with Windows' tar from inside the folder, and checks that each
+certificate's record packs the files that certificate signed; that the
 release's own record, infra/release/windows/certificate.txt, as the
-release's list job runs it; with the files signed by the other
-certificate; and with the unsigned files. Exits 1 on any failure.
+release's list job runs it, refuses the files of each, naming its
+certificate as their signer; that each record refuses the files the other
+signed, naming the other; and that every record refuses the unsigned
+files. Exits 1 on any failure.
 """
 
 import hashlib
@@ -68,11 +70,14 @@ def windows_tar(folder, path):
 
 
 def main(arguments):
-    if len(arguments) != 4:
-        sys.exit("usage: test-signed-archive.py <unsigned> <signed> <other> <record>")
-    unsigned, signed, other, record = (Path(argument) for argument in arguments)
+    if len(arguments) != 5:
+        sys.exit("usage: test-signed-archive.py <unsigned> <signed> <other> <record> <other record>")
+    unsigned, signed, other, record, other_record = (Path(argument) for argument in arguments)
     release_record = REPOSITORY / "infra/release/windows/certificate.txt"
-    thumbprint = pack.read_certificate_record(record).sha1
+    records = {"signed": record, "other": other_record}
+    thumbprints = {name: pack.read_certificate_record(path).sha1 for name, path in records.items()}
+    if thumbprints["signed"] == thumbprints["other"]:
+        sys.exit("the two records name one certificate")
     failures = 0
 
     def report(what, problem):
@@ -89,21 +94,33 @@ def main(arguments):
         tars = {name: windows_tar(files, scratch / f"{name}.tar") for name, files in
                 (("signed", signed), ("other", other), ("unsigned", unsigned))}
 
-        written = scratch / "signed.tar.xz"
-        try:
-            pack.pack_signed_windows(archive, tars["signed"], written, record)
-            with tarfile.open(written, "r:xz") as tar:
-                differ = [path.name for path in signed.iterdir() if tar.extractfile(path.name).read() != path.read_bytes()]
-            report("packs the files signed by the record's certificate", f"it packed other bytes of {differ}" if differ else None)
-        except pack.PackError as error:
-            report("packs the files signed by the record's certificate", f"it was refused with: {error}")
+        folders = {"signed": signed, "other": other}
+        for name in records:
+            what = f"the record of the certificate that signed the {name} files packs them"
+            written = scratch / f"{name}.tar.xz"
+            try:
+                pack.pack_signed_windows(archive, tars[name], written, records[name])
+                with tarfile.open(written, "r:xz") as tar:
+                    differ = [path.name for path in folders[name].iterdir()
+                              if tar.extractfile(path.name).read() != path.read_bytes()]
+                report(what, f"it packed other bytes of {differ}" if differ else None)
+            except pack.PackError as error:
+                report(what, f"it was refused with: {error}")
 
-        for what, tar, given, refusal in (
-            ("refuses them with the release's own record", tars["signed"], release_record,
-             f"it is signed by the certificate {thumbprint}, not "),
-            ("refuses the files signed by another certificate", tars["other"], record, "it is signed by the certificate "),
-            ("refuses the unsigned files", tars["unsigned"], record, "chrome.exe is not signed"),
-        ):
+        cases = [
+            (f"the release's own record refuses the {name} files", tars[name], release_record,
+             f"it is signed by the certificate {thumbprints[name]}, not {pack.read_certificate_record(release_record).sha1}")
+            for name in records
+        ] + [
+            ("the first record refuses the files the other signed", tars["other"], record,
+             f"it is signed by the certificate {thumbprints['other']}, not {thumbprints['signed']}"),
+            ("the other record refuses the files the first signed", tars["signed"], other_record,
+             f"it is signed by the certificate {thumbprints['signed']}, not {thumbprints['other']}"),
+        ] + [
+            (f"the {name} record refuses the unsigned files", tars["unsigned"], path, "chrome.exe is not signed")
+            for name, path in (("first", record), ("other", other_record), ("release's", release_record))
+        ]
+        for what, tar, given, refusal in cases:
             target = scratch / f"refused-{hashlib.sha256(what.encode()).hexdigest()[:8]}.tar.xz"
             try:
                 pack.pack_signed_windows(archive, tar, target, given)

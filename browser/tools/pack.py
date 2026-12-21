@@ -2791,8 +2791,10 @@ class Der(NamedTuple):
 
 def der_element(data, at):
     """The DER element at AT in DATA, and where it ends. Refused: one cut
-    short, of BER's indefinite length, with a length longer than it needs,
-    or of a tag number past 30, none of which DER writes."""
+    short, of BER's indefinite length or a length longer than it needs,
+    neither of which DER writes; and one of a tag number past 30, which DER
+    writes in a form of more octets that no part of an Authenticode
+    signature uses, so this reader takes none."""
     if len(data) - at < 2 or data[at] & 0x1F == 0x1F:
         raise PackError("its signature holds what DER does not write")
     length, head = data[at + 1], 2
@@ -2839,7 +2841,8 @@ def require_algorithm(element, identifiers, what):
     IDENTIFIERS, with no parameters or a NULL."""
     fields = der_fields(element, SEQUENCE, what)
     parameters = [(field.tag, field.value) for field in fields[1:]]
-    if fields[0].tag != OBJECT or fields[0].value not in identifiers or parameters not in ([], [(NULL, b"")]):
+    named = fields and fields[0].tag == OBJECT and fields[0].value in identifiers
+    if not named or parameters not in ([], [(NULL, b"")]):
         raise PackError(f"its signature's {what} is not {' or '.join(map(algorithm_name, identifiers))}")
 
 

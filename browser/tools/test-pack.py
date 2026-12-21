@@ -3752,13 +3752,16 @@ def time_stamp(imprint):
 
 
 def authenticode_signed(data, signer=SIGNER, *, key=None, of=None, stamped=True, stamp_of=None, unsigned=b"",
-                        padding=None, after=b""):
+                        padding=None, after=b"", algorithms=None, parts=None):
     """DATA, a PE file, signed as signtool signs one with /fd sha256 and an
     RFC 3161 time stamp, by SIGNER's certificate, with its KEY in place of
     the certificate's, for the bytes OF in place of DATA's where given, with
     the time stamp of the signature STAMP_OF where given, or none unless
     STAMPED, with the attributes UNSIGNED beside it, with PADDING in place
-    of the zero bytes before the table, and AFTER at the table's end."""
+    of the zero bytes before the table, AFTER at the table's end, and
+    ALGORITHMS as the SignedData's digest algorithms where given. PARTS, a
+    dict where given, gets the DER of what the signer signs and is checked
+    by: the content, the signed attributes and the signature."""
     padded = data + (padding if padding is not None else bytes(-len(data) % 8))
     entry = pack.certificate_entry(lambda offset, length: data[offset : offset + length])
     hashed = of if of is not None else padded
@@ -3771,12 +3774,14 @@ def authenticode_signed(data, signer=SIGNER, *, key=None, of=None, stamped=True,
         attribute("1.3.6.1.4.1.311.2.1.12", der(0x30)),
     ))
     signature = (key or signer.key).sign(der(0x31, *attributes))
+    if parts is not None:
+        parts.update(indirect=der(0x30, indirect), attributes=der(0xA0, *attributes), signature=der(0x04, signature))
     stamps = attribute("1.3.6.1.4.1.311.3.3.1", time_stamp(hashlib.sha256(stamp_of or signature).digest())) if stamped else b""
     fields = [der_integer(1), der(0x30, signer.name, der_integer(signer.serial)), der_algorithm(SHA256_OID),
               der(0xA0, *attributes), der_algorithm("1.2.840.113549.1.1.1"), der(0x04, signature)]
     if stamps or unsigned:
         fields.append(der(0xA1, stamps, unsigned))
-    signed_data = der(0x30, der_integer(1), der(0x31, der_algorithm(SHA256_OID)),
+    signed_data = der(0x30, der_integer(1), algorithms if algorithms is not None else der(0x31, der_algorithm(SHA256_OID)),
                       der(0x30, der_oid(SPC_INDIRECT_DATA_OID), der(0xA0, der(0x30, indirect))),
                       der(0xA0, signer.der, OTHER.der if signer is not OTHER else SIGNER.der), der(0x31, der(0x30, *fields)))
     content = der(0x30, der_oid("1.2.840.113549.1.7.2"), der(0xA0, signed_data)) + after
@@ -3817,6 +3822,108 @@ class AuthenticodeTest(unittest.TestCase):
                     path.write_text(text)
                     with self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
                         pack.read_certificate_record(path)
+
+
+def certificate_table(signed):
+    """The certificate table of SIGNED, a PE file, and the SHA-256 of the
+    file as Authenticode hashes it."""
+    entry = pack.certificate_entry(lambda offset, length: signed[offset : offset + length])
+    hashed = signed[: entry.checksum] + signed[entry.checksum + 4 : entry.entry] + signed[entry.entry + 8 : entry.offset]
+    return signed[entry.offset :], hashlib.sha256(hashed).digest()
+
+
+def der_tree(generator, depth):
+    """A DER element drawn from GENERATOR: a constructed one of up to four
+    others while DEPTH lasts, or a primitive one of up to 300 octets, so
+    that lengths of one, two and three octets are each drawn."""
+    if depth and generator.random() < 0.5:
+        return der(generator.choice((0x30, 0x31, 0xA0, 0xA1)), *(der_tree(generator, depth - 1) for _ in range(generator.randrange(5))))
+    return der(generator.choice((0x02, 0x04, 0x06, 0x80)), generator.randbytes(generator.choice((0, 1, 127, 128, 255, 256, 300))))
+
+
+def read_tree(element):
+    """ELEMENT, read by pack.py's reader, as nested tuples of its tag and
+    its content: its fields where it is constructed."""
+    if element.tag & 0x20:
+        return element.tag, [read_tree(field) for field in pack.der_fields(element, element.tag, "tree")]
+    return element.tag, element.value
+
+
+def written_tree(data):
+    """DATA, an element der_tree() wrote, as read_tree() gives one, read
+    from the encoding itself."""
+    tag, length, at = data[0], data[1], 2
+    if length & 0x80:
+        count = length & 0x7F
+        length, at = int.from_bytes(data[2 : 2 + count], "big"), 2 + count
+    value = data[at : at + length]
+    if not tag & 0x20:
+        return tag, value
+    fields, offset = [], 0
+    while offset < len(value):
+        field = written_tree(value[offset:])
+        fields.append(field)
+        offset += element_size(value[offset:])
+    return tag, fields
+
+
+def element_size(data):
+    """The size of the DER element at the start of DATA, header included."""
+    length, at = data[1], 2
+    if length & 0x80:
+        count = length & 0x7F
+        length, at = int.from_bytes(data[2 : 2 + count], "big"), 2 + count
+    return at + length
+
+
+class AuthenticodePropertyTest(unittest.TestCase):
+    """The DER and Authenticode readers on generated input: every element
+    der_tree() writes is read back as written, and every change to a
+    signature is refused, or passes only outside what the signer signs and
+    is checked by, and never fails with anything but a PackError."""
+
+    def test_reads_back_every_generated_element_as_it_was_written(self):
+        generator = random.Random(2836)
+        for _ in range(300):
+            data = der_tree(generator, 3)
+            element, end = pack.der_element(data, 0)
+            self.assertEqual((end, element.whole), (len(data), data))
+            self.assertEqual(read_tree(element), written_tree(data))
+            if len(data) > 2:
+                with self.assertRaises(pack.PackError):
+                    pack.der_element(data[: generator.randrange(2, len(data))], 0)
+
+    def test_refuses_every_change_to_what_the_signer_signs_and_fails_with_a_pack_error_alone(self):
+        parts = {}
+        table, digest = certificate_table(authenticode_signed(portable_executable(False) + b"stand-in", parts=parts))
+        thumbprints = pack.Thumbprints(hashlib.sha1(SIGNER.der).hexdigest(), hashlib.sha256(SIGNER.der).hexdigest())
+        pack.check_authenticode(table, digest, thumbprints)
+        held = [(table.find(part), table.find(part) + len(part)) for part in (*parts.values(), SIGNER.der)]
+        self.assertTrue(all(start > 0 for start, _ in held))
+        generator = random.Random(1836)
+        for case in range(600):
+            at = generator.randrange(len(table))
+            changed = {
+                "flip": lambda: table[:at] + bytes([table[at] ^ 1 << generator.randrange(8)]) + table[at + 1 :],
+                "cut": lambda: table[:at],
+                "insert": lambda: table[:at] + bytes([generator.randrange(256)]) + table[at:],
+                "delete": lambda: table[:at] + table[at + 1 :],
+            }
+            kind = generator.choice(sorted(changed))
+            mutated = changed[kind]()
+            with self.subTest(case=case, kind=kind, at=at):
+                try:
+                    pack.check_authenticode(mutated, digest, thumbprints)
+                except pack.PackError:
+                    continue
+                self.assertNotIn(kind, ("cut", "insert", "delete"))
+                self.assertFalse(any(start <= at < end for start, end in held), "a change to what the signer signs passed")
+
+    def test_refuses_an_empty_digest_algorithm_with_a_pack_error(self):
+        table, digest = certificate_table(authenticode_signed(portable_executable(False), algorithms=der(0x31, der(0x30))))
+        thumbprints = pack.Thumbprints(hashlib.sha1(SIGNER.der).hexdigest(), hashlib.sha256(SIGNER.der).hexdigest())
+        with self.assertRaisesRegex(pack.PackError, "its signature's digest algorithm is not SHA-256"):
+            pack.check_authenticode(table, digest, thumbprints)
 
 
 # The files the release signs, which the stand-in archive holds as PE files,
