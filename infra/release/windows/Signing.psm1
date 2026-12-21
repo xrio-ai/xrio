@@ -65,4 +65,67 @@ function Test-NamePart {
     $Name.EndsWith(", $Part", [StringComparison]::Ordinal) -or $Name.Contains(", $Part, ")
 }
 
-Export-ModuleMember -Function Read-Record, Get-Sha256, Assert-Publisher, Test-NamePart
+# The names signed-files.txt lists, in its order. A name given twice, one
+# that is not a plain file name, or none at all, is refused.
+function Read-SignedFiles {
+  param([string]$Path = (Join-Path $PSScriptRoot 'signed-files.txt'))
+  $names = @(foreach ($line in [System.IO.File]::ReadAllLines($Path)) { if ($line -ne '' -and -not $line.StartsWith('#')) { $line } })
+  if ($names.Count -eq 0) { throw "${Path}: lists no file" }
+  foreach ($name in $names) {
+    if ($name -notmatch '^[A-Za-z0-9_.-]+\.(exe|dll)$') { throw "${Path}: $name is not the name of an executable or library at the archive's top" }
+  }
+  if (@($names | Sort-Object -Unique).Count -ne $names.Count) { throw "${Path}: a name is given twice" }
+  $names
+}
+
+# signtool.exe of the newest Windows SDK on the runner, for x64, refused
+# unless Microsoft signed it.
+function Find-SignTool {
+  $found = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" -File |
+    Sort-Object { [version]$_.Directory.Parent.Name } -Descending)
+  if ($found.Count -eq 0) { throw 'the runner has no signtool.exe of a Windows SDK for x64' }
+  $signTool = $found[0].FullName
+  $null = Assert-Publisher $signTool 'O=Microsoft Corporation' 'O=Microsoft Corporation'
+  $signTool
+}
+
+# Refuses a file whose Authenticode signature is not one valid signature of
+# the certificate Record names, made with SHA-256 and time stamped, as both
+# signtool's own check under the Windows driver policy, /pa, and PowerShell's
+# reading of the signature say.
+function Assert-SignedBy {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Record, [Parameter(Mandatory)][string]$SignTool)
+  $out = Invoke-Native $SignTool @('verify', '/pa', '/v', $Path)
+  if ($LASTEXITCODE -ne 0) { throw "${Path}: signtool verify /pa refused it:`n$out" }
+  if (-not $out.Contains('Hash of file (sha256)')) { throw "${Path}: its signature does not hash the file with SHA-256" }
+  if (-not $out.Contains('Number of signatures successfully Verified: 1')) { throw "${Path}: it does not carry exactly one valid signature" }
+  $signature = Get-AuthenticodeSignature -LiteralPath $Path
+  if ($signature.Status -ne 'Valid') { throw "${Path}: its signature is $($signature.Status): $($signature.StatusMessage)" }
+  Assert-Certificate $signature.SignerCertificate $Record $Path
+  if ($null -eq $signature.TimeStamperCertificate) { throw "${Path}: its signature carries no time stamp" }
+}
+
+# Runs a program and returns what it printed, its errors among it, setting
+# $LASTEXITCODE. Windows PowerShell makes each line a native program writes to
+# its error stream a terminating error under $ErrorActionPreference Stop, so
+# the program runs under Continue, and its exit status alone says whether it
+# failed.
+function Invoke-Native {
+  param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string[]]$Arguments)
+  $ErrorActionPreference = 'Continue'
+  (& $Program @Arguments 2>&1 | ForEach-Object { "$_" }) -join "`n"
+}
+
+# Refuses a certificate that is not the one Record names by its two
+# thumbprints, its subject and its issuer.
+function Assert-Certificate {
+  param([Parameter(Mandatory)]$Certificate, [Parameter(Mandatory)]$Record, [Parameter(Mandatory)][string]$What)
+  if ($Certificate.Thumbprint -cne $Record.sha1) { throw "${What}: signed by the certificate $($Certificate.Thumbprint), not $($Record.sha1)" }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { $sha256 = -join ($sha.ComputeHash($Certificate.RawData) | ForEach-Object { $_.ToString('X2') }) } finally { $sha.Dispose() }
+  if ($sha256 -cne $Record.sha256) { throw "${What}: its certificate's SHA-256 is $sha256, not $($Record.sha256)" }
+  if ($Certificate.Subject -cne $Record.subject) { throw "${What}: its certificate's subject is $($Certificate.Subject), not $($Record.subject)" }
+  if ($Certificate.Issuer -cne $Record.issuer) { throw "${What}: its certificate's issuer is $($Certificate.Issuer), not $($Record.issuer)" }
+}
+
+Export-ModuleMember -Function Invoke-Native, Read-Record, Get-Sha256, Assert-Publisher, Test-NamePart, Read-SignedFiles, Find-SignTool, Assert-SignedBy, Assert-Certificate

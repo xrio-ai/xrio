@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Every PE file of the Windows archive, by its path in the archive, each of
+# which a release signs. Every one is built from source by the release's own
+# build, none is signed when built, and the archive holds no file of another
+# party that comes signed. The release refuses an archive whose PE files are
+# not exactly these, found by their header, not their name, so that a file
+# added to the build is neither signed unseen nor shipped unsigned: a change
+# to the build's files changes this list in a pull request.
+chrome.dll
+chrome.exe
+chrome_elf.dll
+chrome_proxy.exe
+chrome_pwa_launcher.exe
+chrome_wer.dll
+dxcompiler.dll
+eventlog_provider.dll
+ffmpeg.dll
+notification_helper.exe
+vk_swiftshader.dll
+vulkan-1.dll

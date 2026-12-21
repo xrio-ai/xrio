@@ -17,14 +17,12 @@ function Check([string]$what, [scriptblock]$test) {
     Write-Output "FAIL $what`: $($_.Exception.Message)"
   }
 }
-function Refused([string]$what, [scriptblock]$test, [string]$message) {
-  Check $what {
-    try { & $test; 'accepted' } catch {
-      if ($_.Exception.Message -cne $message) { "refused with: $($_.Exception.Message)" }
-      elseif ($_.Exception.Message.Contains('GEZDGNBV')) { 'its message holds the secret' }
-      else { $true }
-    }
+function Refused([string]$what, [scriptblock]$call, [string]$message) {
+  $problem = try { $null = & $call; 'it was accepted' } catch {
+    if ($_.Exception.Message -cne $message) { "it was refused with: $($_.Exception.Message)" }
+    elseif ($_.Exception.Message.Contains('GEZDGNBV')) { 'its message holds the secret' }
   }
+  if ($null -eq $problem) { Write-Output "ok   $what" } else { $script:failures++; Write-Output "FAIL $what`: $problem" }
 }
 
 # RFC 6238, Appendix B: the keys are the ASCII text "12345678901234567890"

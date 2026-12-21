@@ -24,9 +24,11 @@ jobs:
     name: Windows signing, without an account
     runs-on: windows-2025
     timeout-minutes: 20
+    # Windows PowerShell, with no profile and never waiting for input, so
+    # that a script that would ask for a value fails instead of hanging.
     defaults:
       run:
-        shell: powershell
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +36,11 @@ jobs:
           sparse-checkout: infra/release/windows
       - name: Test the one-time code
         run: infra/release/windows/test-one-time-code.ps1
+      # Each test step runs whatever the one before it ended with, so that one
+      # run lists every failure, and the job fails if any step did.
       - name: Install the signing client
+        if: ${{ !cancelled() }}
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
       - name: Study the signing client, with no account
+        if: ${{ !cancelled() }}
         run: infra/release/windows/study-client.ps1
