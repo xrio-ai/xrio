@@ -589,12 +589,19 @@ export const site = makeTextSite({
     403,
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1500)</script>")
   ),
-  // Pages that replace themselves but are no block: an article, and a site's
-  // own long page for a refusal, among a menu that leads on into the site.
+  // Pages that replace themselves but are no block: an article, and an
+  // article among the site's menu, which leads on, served with 403 as some
+  // sites serve their own pages.
   "/diagnostic-self-replace": html(200, page(`<h1>First article</h1><p>${paragraph}</p>${selfReplace}`)),
+  "/diagnostic-self-replace-403": html(
+    403,
+    page(`${siteMenu}<h1>First article</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+  ),
+  // A site's own long page for a refusal that replaces itself, served with 403
+  // and leading nowhere, so a block whose own navigation the Fetch waits for.
   "/diagnostic-long-refusal": html(
     403,
-    page(`${siteMenu}<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+    page(`<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
   ),
   "/diagnostic-text": html(
     200,

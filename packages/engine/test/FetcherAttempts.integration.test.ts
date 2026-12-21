@@ -1101,13 +1101,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
           for (
-            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-long-refusal", 403]] as const
+            const [path, status] of [["/diagnostic-self-replace", 200], ["/diagnostic-self-replace-403", 403]] as const
           ) {
             // It navigates within this budget, so only a wait after it would read the page it brings.
             const result = yield* diagnostic(path, { networkIdleTimeoutMs: 4_000 })
             assert.deepStrictEqual([result.url, result.status, result.verdict], [`${origin}${path}`, status, "ok"])
             assert.deepStrictEqual(result.notes, [], path)
           }
+          // A page that turns its visitor away is a block, so the wait reads the page it brings.
+          const refused = yield* diagnostic("/diagnostic-long-refusal", { networkIdleTimeoutMs: 4_000 })
+          assert.deepStrictEqual([refused.url, refused.status, refused.verdict], [
+            `${origin}/diagnostic-final`,
+            201,
+            "ok"
+          ])
+          assert.deepStrictEqual(refused.notes, ["the page navigated itself after its 403"])
         }))
 
       it.effect("waits for whole-page text and captures a missing assertion without failing the attempt", () =>
