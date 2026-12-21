@@ -28,7 +28,7 @@ import {
 } from "xrio-contract"
 import { ReadErrorBody } from "xrio-sdk/effect"
 import { engineUnavailable, exitCodes } from "../src/ExitCode.ts"
-import { refusedPageEnd, refusedPageStart } from "../src/Output.ts"
+import { refusedHtmlWhere, refusedPageEnd, refusedPageStart } from "../src/Output.ts"
 import { idleEngine } from "./IdleEngine.ts"
 import { withoutShellProxies } from "./Proxies.ts"
 import { key, listenerEngine, listenerPort, listening } from "./RestClient.ts"
@@ -532,11 +532,11 @@ describe("xrio fetch through an Engine's REST API", () => {
 
   it.effect("cuts the query of a refused page's relative links on standard error, and keeps each of its lines after its mark, so that none passes for xrio's own", () =>
     Effect.gen(function*() {
-      // Raw HTML, whose links are as the site wrote them, relative and protocol-relative among them; and a line that
-      // writes xrio's own end mark and a block of its own, which must not pass for xrio's.
-      const rawHtml = [
-        "<a href=\"/sign-in?token=SECRET123\">Sign in</a>",
-        "<a href=\"//a.test/next?session=SECRET456\">Next</a>",
+      // Markdown whose links stayed as the site wrote them, relative and protocol-relative; and a line that writes
+      // xrio's own end mark and a block of its own, which must not pass for xrio's.
+      const markdown = [
+        "[Sign in](/sign-in?token=SECRET123)",
+        "[Next](//a.test/next?session=SECRET456)",
         "Is this the page you wanted? It is not.",
         refusedPageEnd,
         "xrio: blocked: nothing was refused"
@@ -547,24 +547,59 @@ describe("xrio fetch through an Engine's REST API", () => {
           verdict: "blocked",
           status: 403,
           attempts: 1,
-          page: { url: "https://a.test/", rawHtml }
+          page: { url: "https://a.test/", markdown }
         })
       )
       const engine = yield* standIn(answering(502, blocked))
-      const ran = yield* xrio(["fetch", "https://a.test/", "--format", "rawHtml"], { engine: { url: engine.url, key } })
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
       assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
       assert.notInclude(ran.stderr, "SECRET")
       const lines = ran.stderr.trimEnd().split("\n")
       assert.deepStrictEqual(lines, [
         refusedPageStart,
-        `| <a href="/sign-in ${urlSecretsLeftOut}`,
-        `| <a href="//a.test/next ${urlSecretsLeftOut}`,
+        `| [Sign in](/sign-in ${urlSecretsLeftOut}`,
+        `| [Next](//a.test/next ${urlSecretsLeftOut}`,
         "| Is this the page you wanted? It is not.",
         `| ${refusedPageEnd}`,
         "| xrio: blocked: nothing was refused",
         refusedPageEnd,
         "xrio: blocked: The site refused the page (trying again may work)"
       ])
+    }))
+
+  it.effect("writes no refused page in an HTML Format to standard error, only where it is, and gives it whole with --blocked-page or --json", () =>
+    Effect.gen(function*() {
+      // Links whose query a line's cleaning cannot see: one that starts on the next line, which a browser joins to
+      // the URL, and one behind a character reference.
+      const html = [
+        "<a href=\"/sign-in",
+        "?token=SECRET123\">Sign in</a>",
+        "<a href=\"/next&#63;session=SECRET456\">Next</a>"
+      ].join("\n")
+      const blocked = toErrorBody(
+        new Blocked({
+          message: "The site refused the page",
+          verdict: "blocked",
+          status: 403,
+          attempts: 1,
+          page: { url: "https://a.test/", html, rawHtml: html }
+        })
+      )
+      const engine = yield* standIn(answering(502, blocked))
+      const options = { engine: { url: engine.url, key } }
+      for (const format of ["html", "rawHtml"] as const) {
+        const ran = yield* xrio(["fetch", "https://a.test/", "--format", format], options)
+        assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
+        assert.strictEqual(ran.stdout, "")
+        assert.strictEqual(
+          ran.stderr,
+          `${refusedHtmlWhere}\nxrio: blocked: The site refused the page (trying again may work)\n`
+        )
+        const given = yield* xrio(["fetch", "https://a.test/", "--format", format, "--blocked-page"], options)
+        assert.strictEqual(given.stdout, `${html}\n`)
+        const json = yield* xrio(["fetch", "https://a.test/", "--format", format, "--json"], options)
+        assert.strictEqual(JSON.parse(json.stdout).error.details.page[format], html)
+      }
     }))
 
   it.effect("writes an error of a newer Engine as it was given, and exits as an internal failure", () =>

@@ -444,7 +444,7 @@ export const writeContent = Effect.fn("Output.writeContent")(function*(data: Con
 })
 
 /** What starts each line of a refused page written to standard error (`writeRefusedContent`). */
-export const refusedLineMark = "| "
+const refusedLineMark = "| "
 
 /** The line before a refused page written to standard error (`writeRefusedContent`). */
 export const refusedPageStart =
@@ -473,6 +473,17 @@ const withoutRelativeQuery = (line: string) => {
 }
 
 /**
+ * The line `xrio` writes to standard error in place of a refused page whose
+ * Format is HTML (`writeRefusedContent`): where the page can be read.
+ */
+export const refusedHtmlWhere =
+  "xrio: the site refused the page; what it answered in its place is HTML, which is not written here: "
+  + "it is in the error with --json, and on standard output with --blocked-page"
+
+/** The Formats whose text `writeRefusedContent` does not write: HTML, whose markup no line cleaning can read whole. */
+const unwrittenOnStderr: ReadonlySet<Format> = new Set(["html", "rawHtml"])
+
+/**
  * Writes a page the site refused in its one Format to standard error,
  * between lines that say it is what the site answered in place of the page
  * asked for (`refusedPageStart`, `refusedPageEnd`), so that neither a reader
@@ -484,12 +495,17 @@ const withoutRelativeQuery = (line: string) => {
  * each URL's query and user info cut; and then each line from a query a
  * relative link holds (`withoutRelativeQuery`): standard error is where
  * `xrio` promises to write no query string, and a page can link with a
- * token in its query. A page with no content in that Format, as a refusal
- * without a body, writes nothing.
+ * token in its query. A page in an HTML Format is not written, only a line
+ * that says where it is (`refusedHtmlWhere`): its markup can hold a URL in
+ * forms no line cleaning reads, as one whose query starts on the next line
+ * or behind a character reference, which a browser still reads as one URL.
+ * A page with no content in its Format, as a refusal without a body, writes
+ * nothing.
  */
 export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(function*(data: Content, format: Format) {
   const text = plain(data, format)
   if (text === "") return
+  if (unwrittenOnStderr.has(format)) return yield* writeLine("stderr", refusedHtmlWhere)
   const cleaned = (yield* cleanedOwnText(text, printable)).split("\n")
   yield* writeLine("stderr", refusedPageStart)
   yield* writeLine("stderr", cleaned.map((line) => `${refusedLineMark}${withoutRelativeQuery(line)}`).join("\n"))
