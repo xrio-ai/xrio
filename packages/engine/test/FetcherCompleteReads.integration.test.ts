@@ -32,6 +32,10 @@ const heldMs = 10_000 * timeScale
 // read of each from ending before the read of its main document is decided.
 const brieflyHeldMs = 2_000 * timeScale
 
+// When `/fetching-later` fetches its data, after its script runs, about as long after its body's end: after the DOM's
+// read at 1,000 ms and before 1,600 ms.
+const fetchesAfterMs = 1_300
+
 // How long the site holds the page `/moves` goes on to, so that the page is still on its way there once the read of
 // the document it left has been decided.
 const movedMs = 3_000 * timeScale
@@ -66,8 +70,10 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * script moves the page to `/products/42/` within its document, by
  * `history.replaceState`, and adds a link to `details`, which leads from
  * there; `/listed`, `/short` with a list of 3,000 bridges, whose layout
- * snapshot is longer than 64 KiB; and the IP echo endpoint. `pictureEnded`
- * says whether the held picture's response has ended.
+ * snapshot is longer than 64 KiB; `/fetching-later`, `/short` whose script
+ * fetches the data `/fetching` does `fetchesAfterMs` after it runs; and the
+ * IP echo endpoint. `pictureEnded` says whether the held picture's response
+ * has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
@@ -123,6 +129,17 @@ const completeSite = Effect.gen(function*() {
             + ` document.getElementById("app").innerHTML = ${
               JSON.stringify(`${article}<p><a href="details">The bridges in detail</a></p>`)
             }</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/fetching-later") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>document.getElementById("app").innerHTML = ${
+              JSON.stringify(article)
+            }; setTimeout(() => fetch("/held-data"), ${fetchesAfterMs})</script>`
             + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
@@ -394,6 +411,38 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.include(result.data.markdown ?? "", "old stone bridges")
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read while a fetch the page started before the read is pending, its body read after its load",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
+          // has it 600 ms after the browser's report of that end: the DOM's read at 1,000 ms comes about 1,600 ms
+          // after it, as the page's requests are timed, after the page's fetch at about 1,300 ms, which the gate at
+          // 1,000 ms leaves out.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $delayed = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+            String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
+            "    $delayed = 1;",
+            "    select(undef, undef, undef, 0.6);",
+            "  }",
+            "  print $message;",
+            "}"
+          ], `${directory}/marker`)
+          const { engine, origin } = yield* engineBeside(true, { browser, score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/fetching-later").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
           assert.isUndefined(returned)
         }),
       60_000 * timeScale

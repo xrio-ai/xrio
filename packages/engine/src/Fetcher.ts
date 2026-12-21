@@ -5853,7 +5853,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
           serving: turn.serve(wanted, stillShown(snapshot, document.requestId, document.url)),
           requests: () => requests.records(),
           scheduled: schedule.at,
-          bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt)
+          bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
+          // The requests' times count from the browser's report that the body's load ended, which the page's
+          // connection read at `document.endedAt`, and the schedule's from when the Engine had the body, later by
+          // the time it took to read a body the stream did not carry.
+          bodyReadAfterEndMs: bodyEndedAt - document.endedAt
         }).pipe(Effect.ensuring(stopReads))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
@@ -5934,23 +5938,31 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * `ok`, and no document, script or fetch is pending in any frame but those
    * to analytics, advertising and monitoring hosts
    * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
-   * `requests` as they stood as each read ended. A read to be returned is
-   * then `serving`, which says whether it is, or why not. `Complete` with the
-   * read and the moment it was returned at, its parse held apart
-   * (`KeepRead.apart`); otherwise `Incomplete`, with why: the document's load
-   * failed or its body could not be read, as one past `maxBodyBytes`; it is
-   * no page; it was judged otherwise than `ok`, by that Verdict; the score
-   * did not return it at any moment (`notConfident`); the page no longer
-   * shows its document at its address (`replaced`); Content could not read
-   * it, by its error; or it was no longer wanted as a step's turn came
-   * (`abandoned`). Every parse not returned is let go.
+   * `requests` as they stood as each read ended. A read that would be
+   * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a
+   * request that gate counts started before the DOM's read ended, on the
+   * requests' clock, which counts from the browser's report that the body's
+   * load ended, `bodyReadAfterEndMs` before the schedule's, and is still
+   * pending: the gate, at its moment as the score was measured, can leave out
+   * a request that started after that moment and before the DOM was read
+   * when the body was read only after its load ended (`pending`). A read to
+   * be returned is then `serving`, which says whether it is, or why not.
+   * `Complete` with the read and the moment it was returned at, its parse
+   * held apart (`KeepRead.apart`); otherwise `Incomplete`, with why: the
+   * document's load failed or its body could not be read, as one past
+   * `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by that
+   * Verdict; the score did not return it at any moment (`notConfident`); a
+   * request was pending (`pending`); the page no longer shows its document at
+   * its address (`replaced`); Content could not read it, by its error; or it
+   * was no longer wanted as a step's turn came (`abandoned`). Every parse not
+   * returned is let go.
    */
   const scoredReadFrom = Effect.fn("Fetcher.scoredReadFrom")(function*(
     document: Page.StreamedDocument,
     request: FetchRequest,
     keep: KeepRead,
     score: CompleteReadScore,
-    { bodyAfterFetchMs, inTurn, requests, scheduled, serving }: {
+    { bodyAfterFetchMs, bodyReadAfterEndMs, inTurn, requests, scheduled, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: Effect.Effect<"served" | "replaced" | "abandoned">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
@@ -5958,6 +5970,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         CompleteReadSchedule.ScheduledRead | undefined
       >
       readonly bodyAfterFetchMs: number
+      readonly bodyReadAfterEndMs: number
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -6063,6 +6076,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const domLonger = mark.runs.size >= context.runs.size
         const returned = domLonger ? domRead : read
         if (typeof returned.value === "string" || returned.value.measured.tooLong) continue
+        // No request the gate counts that started before the DOM's read ended, on the requests' clock, may still be
+        // pending: the gate read past every time the requests hold counts each one whose end has not come.
+        const readEndedMs = dom.endedMs + bodyReadAfterEndMs
+        const startedBefore = records.filter((record) => record.startMs <= readEndedMs)
+        if (!CompleteReadInputs.widestGateOpen(startedBefore, Number.POSITIVE_INFINITY)) return "pending" as const
         return yield* complete(moment, returned.value, returned, domLonger ? "dom" : "document")
       }
       return "notConfident" as const
