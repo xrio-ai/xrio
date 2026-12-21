@@ -76,8 +76,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * with a catalog of about 4 MB that its script takes out of the page as it
  * loads, so that only its served document is that long;
  * `/catalog-fetching`, `/catalog` whose script fetches `/released-data`
- * `fetchesAfterMs` after it runs, which the site answers once `releaseData`
- * is run; and the IP echo endpoint. `pictureEnded` says whether the held
+ * `fetchesAfterMs` after the navigation started, about as long after its
+ * body's end, before the catalog is parsed, which the site answers once
+ * `releaseData` is run; and the IP echo endpoint. `pictureEnded` says whether the held
  * picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -180,8 +181,9 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/catalog-fetching") {
       answer(
         page(
-          `${article}<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove();`
-            + ` setTimeout(() => fetch("/released-data"), ${fetchesAfterMs})</script><img src="/held.png" alt="">`,
+          `<script>setTimeout(() => fetch("/released-data"), ${fetchesAfterMs} - performance.now())</script>${article}`
+            + `<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
+            + `<img src="/held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
       )
