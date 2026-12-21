@@ -98,27 +98,36 @@ export const read = Effect.fn("PinnedBuild.read")(function*() {
 export const pinnedFor = (pin: PinnedBuild, platform: string): PinnedDownload | undefined =>
   Object.hasOwn(pin.downloads, platform) ? pin.downloads[platform] : undefined
 
+/** The list gives no download of the pinned build that `xrio browser install` can use, and why. */
+class PinnedDownloadRefused extends Schema.TaggedError<PinnedDownloadRefused>()("PinnedDownloadRefused", {
+  reason: Schema.String
+}) {}
+
 /**
  * The download for `platform` of the build `version` that `pinned` names,
  * in `list`, the list at `listUrl`, as `xrio browser install` can use it, or
- * why it cannot: the list's download of the pinned build's identifier
- * (`ReleaseList.downloadOfBuild`), taken only where its SHA-256 is the pin's
- * too, so that the archive verified before anything of it is used is the
- * one this release pins, and its length is the one the list gives.
+ * why it cannot (`PinnedDownloadRefused`): the list's download of the pinned
+ * build's identifier (`ReleaseList.downloadOfBuild`), taken only where its
+ * SHA-256 is the pin's too, so that the archive verified before anything of
+ * it is used is the one this release pins, and its length is the one the
+ * list gives. An operation of its own, so that a trace shows the install
+ * taking this step.
  */
-export const downloadIn = (
+export const downloadIn = Effect.fn("PinnedBuild.downloadIn")(function*(
   list: ReleaseList.ReleaseList,
   listUrl: URL,
   version: string,
   pinned: PinnedDownload,
   platform: string
-): Result.Result<ReleaseList.Usable, string> => {
+) {
   const usable = ReleaseList.downloadOfBuild(list, listUrl, version, pinned.build, platform)
-  if (Result.isFailure(usable)) return usable
+  if (Result.isFailure(usable)) return yield* new PinnedDownloadRefused({ reason: usable.failure })
   return usable.success.download.sha256 === pinned.sha256
-    ? usable
-    : Result.fail(`the release list gives its build ${pinned.build} a SHA-256 other than the one this release pins`)
-}
+    ? usable.success
+    : yield* new PinnedDownloadRefused({
+      reason: `the release list gives its build ${pinned.build} a SHA-256 other than the one this release pins`
+    })
+})
 
 /**
  * Whether `listed`, the location database a release list gives the pinned

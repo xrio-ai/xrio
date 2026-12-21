@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { SessionPool } from "@xrio-ai/engine"
 import { signedList, trusting } from "@xrio-ai/engine/test/ReleaseSigning"
 import { Effect, FileSystem, Option, Tracer } from "effect"
-import { join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import * as DraftInstall from "../scripts/DraftInstall.ts"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { archiveOf, listedBuild, listText, platform, releases, sha256 } from "./ServedBuilds.ts"
@@ -92,6 +92,12 @@ describe("DraftInstall.installDraft", () => {
       )
       assert.isFalse(yield* browserDirectoryMade(files))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it("reads a relative working folder from the working directory, as Windows' storage takes no path without a drive", () => {
+    const { browserDirectory, stateDirectory } = DraftInstall.foldersIn("work")
+    assert.isTrue(isAbsolute(browserDirectory) && isAbsolute(stateDirectory))
+    assert.strictEqual(stateDirectory, resolve("work", "state"))
+  })
 })
 
 /** A tracer that keeps each span it starts in `spans`, started as the native tracer starts it. */
@@ -105,16 +111,14 @@ const recording = (spans: Array<Tracer.Span>) =>
   })
 
 /**
- * The steps of `xrio browser install` the script has no use for, each a span
- * whose steps below it are left out: the settings and the browser directory
+ * The steps of `xrio browser install` the script has no use for: the settings and the browser directory
  * a person's command line names, where the script is given its folder; the
  * pin a release's package carries, where the script takes the same pin from
  * the draft's list, as the package's build writes it from that list; a build
- * installed before, which the script's new browser directory holds none of,
- * looked for again by the install itself, where it is left out too, as the
- * same function in both runs; the line the command writes to say what it
- * did; and the location database's step, which comes after the browser's and
- * is not the draft's archive.
+ * installed before, which the script's new browser directory holds none of;
+ * the line the command writes to say what it did; and the location
+ * database's step, which comes after the browser's and is not the draft's
+ * archive.
  */
 const installOnly = new Set([
   "xrio.browser.readForBuilds",
@@ -126,30 +130,28 @@ const installOnly = new Set([
 ])
 
 /**
- * The steps of our modules a run took below the span named `root`, by the
- * names of their spans, sorted: each operation is an `Effect.fn` named
- * after its module, such as `BrowserBuilds.install`. Left out are the run's
- * own, named with `own` first, which may be arranged in any way that keeps
- * the steps they take, and each step `installOnly` names with every span
- * below it, wherever it is reached, though a step below it is kept where it
- * is reached another way.
+ * The steps of our modules a run took itself, below the span named `root`,
+ * by the names of their spans, sorted: each operation is an `Effect.fn`
+ * named after its module, such as `BrowserBuilds.install`. A step is a span
+ * whose nearest span above it, past the run's own, named with `own` first,
+ * is `root`: the run's own may be arranged in any way that keeps the steps
+ * they take. What a step does below it is the same function's in both runs,
+ * and is left out, as it can differ from run to run with the timing alone, as
+ * whether a browser's folder is still held when it closes. The steps
+ * `installOnly` names are left out too, with the steps below them.
  */
 const stepsBelow = (spans: ReadonlyArray<Tracer.Span>, root: string, own: string) => {
   const names = new Set<string>()
   for (const span of spans) {
     if (span.name.startsWith(own) || installOnly.has(span.name)) continue
-    let below = false
-    let aside = false
-    for (let parent = span.parent; Option.isSome(parent) && parent.value._tag === "Span";) {
-      const { name } = parent.value
-      if (name === root) {
-        below = true
-        break
-      }
-      if (installOnly.has(name)) aside = true
+    let parent = span.parent
+    while (
+      Option.isSome(parent) && parent.value._tag === "Span" && parent.value.name !== root
+      && parent.value.name.startsWith(own) && !installOnly.has(parent.value.name)
+    ) {
       parent = parent.value.parent
     }
-    if (below && !aside) names.add(span.name)
+    if (Option.isSome(parent) && parent.value._tag === "Span" && parent.value.name === root) names.add(span.name)
   }
   return [...names].toSorted()
 }
@@ -170,7 +172,13 @@ describe.skipIf(process.platform === "win32")("install-draft and xrio browser in
         pinFile,
         JSON.stringify({ version: library, downloads: { [platform]: { build: listedBuild, sha256: sha256(archive) } } })
       )
-      const { list } = yield* releases([{ version: library, archive }])
+      // A rebuild of the version listed first, as the list's writer puts one: the pinned build is still the one
+      // installed, as it is the draft's newest build the script installs.
+      const rebuild = yield* archiveOf(library, { licenses: { "LICENSE.rebuild": "a rebuild\n" } })
+      const { list } = yield* releases([
+        { version: library, archive: rebuild, build: "1".repeat(16), file: "rebuild.tar.gz" },
+        { version: library, archive }
+      ])
       const installs = join(scratch, "browsers")
       const commandSpans: Array<Tracer.Span> = []
       const installed = yield* xrio(["browser", "install", "--release-list", list, "--browser-directory", installs], {
@@ -186,11 +194,18 @@ describe.skipIf(process.platform === "win32")("install-draft and xrio browser in
       const command = stepsBelow(commandSpans, "xrio.browser.install", "xrio.")
       const script = stepsBelow(scriptSpans, "DraftInstall.installDraft", "DraftInstall.")
       // Seen at all: a tracer the runs did not use would leave both empty, and alike.
-      for (const step of ["VerifiedLists.readNewer", "SessionPool.runnableBuilds", "BrowserBuilds.install"]) {
+      for (
+        const step of [
+          "VerifiedLists.readNewer",
+          "SessionPool.runnableBuilds",
+          "PinnedBuild.downloadIn",
+          "BrowserBuilds.install"
+        ]
+      ) {
         assert.include(script, step)
       }
       assert.deepStrictEqual(script, command)
-      // The same build: what a pure choice of the download leaves, which no span shows, is the build each installed.
+      // The same build, the pinned one and not the rebuild listed before it.
       const defaultFile = BrowserBuilds.currentName(yield* SessionPool.runnableBuilds())
         ?? assert.fail("this release is made for no version")
       assert.deepStrictEqual(
@@ -199,5 +214,16 @@ describe.skipIf(process.platform === "win32")("install-draft and xrio browser in
         ),
         JSON.parse(yield* fileSystem.readFileString(join(installs, defaultFile)))
       )
+      // The Session's step changes no file of the working folder and leaves no Engine running: the stand-in build
+      // reads no page, so the step is refused once the command, and its Engine, have ended.
+      const own = { "xrio.yaml": "# the user's own settings\n", "location.mmdb": "the user's own database\n" }
+      for (const [name, text] of Object.entries(own)) yield* fileSystem.writeFileString(join(files.folder, name), text)
+      const refusal = yield* Effect.flip(DraftInstall.sessionFrom(files.folder))
+      assert.include(refusal.message, "xrio fetch exited with")
+      for (const [name, text] of Object.entries(own)) {
+        assert.strictEqual(yield* fileSystem.readFileString(join(files.folder, name)), text, name)
+      }
+      const { stateDirectory } = DraftInstall.foldersIn(files.folder)
+      assert.isFalse(yield* fileSystem.exists(join(stateDirectory, "engine.json")), "an Engine still runs")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

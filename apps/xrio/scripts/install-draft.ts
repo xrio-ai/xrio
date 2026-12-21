@@ -12,14 +12,15 @@
  * the download the list's newest build gives for PLATFORM, by its length and
  * SHA-256. The build is installed into FOLDER's browser directory, with
  * FOLDER's own state directory, and `xrio fetch`, run from this checkout's
- * source, starts a Session from it that reads a page served on 127.0.0.1. It
+ * source with its Engine in its own process, starts a Session from it that
+ * reads a page served on 127.0.0.1; no file of FOLDER's own is changed. It
  * needs no token and reads none. It exits 0 only when the build installed
  * and the Session read the page, and otherwise prints why and exits 1.
  *
  * Stated limit: the one step of `xrio browser install` not run here is its own
  * fetch from the release's public addresses, which do not serve a draft. The
- * workflow's download step takes the same files from the same draft, and the
- * script serves them to the install on 127.0.0.1. It installs the browser
+ * caller downloads LIST and ARCHIVE from the same draft before it runs the
+ * script, which serves them to the install on 127.0.0.1. It installs the browser
  * alone, not the location database the install fetches after it.
  */
 import { main } from "./DraftInstall.ts"

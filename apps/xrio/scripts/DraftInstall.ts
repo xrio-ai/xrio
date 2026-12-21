@@ -19,12 +19,12 @@
  *
  * Stated limit: the one step of `xrio browser install` not run here is its own
  * fetch from the release's public addresses, which do not serve a draft. The
- * workflow's download step takes the same files from the same draft, and this
- * script serves them to the install on 127.0.0.1: the list, and the archive in
- * place of the address the list gives it, once its length and SHA-256 are the
- * ones the list gives. It installs the browser alone: the location database
- * the install fetches after it is not among the files that step takes, so the
- * Session runs with a database of no records.
+ * caller downloads the list and the archive from the same draft before it runs
+ * this script, which serves them to the install on 127.0.0.1: the list, and
+ * the archive in place of the address the list gives it, once its length and
+ * SHA-256 are the ones the list gives. It installs the browser alone: the
+ * location database the install fetches after it is not among the files given,
+ * so the Session runs with a database of no records.
  */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
@@ -36,14 +36,14 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { createServer } from "node:http"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { FetchResponse } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
 /** The draft's build is refused, or could not be installed or run, and why. */
-export class DraftRefused extends Schema.TaggedError<DraftRefused>()("DraftRefused", {
+class DraftRefused extends Schema.TaggedError<DraftRefused>()("DraftRefused", {
   message: Schema.String
 }) {}
 
@@ -59,8 +59,8 @@ type Answer =
  * that answers each path of `answers` with its answer, and any other with
  * 404: its origin, such as `http://127.0.0.1:49152`.
  */
-const loopback = (answers: Readonly<Record<string, Answer>>) =>
-  Effect.acquireRelease(
+const loopback = Effect.fn("DraftInstall.loopback")(function*(answers: Readonly<Record<string, Answer>>) {
+  return yield* Effect.acquireRelease(
     Effect.callback<{ readonly origin: string; readonly close: () => void }, DraftRefused>((resume) => {
       const server = createServer((request, response) => {
         const path = request.url ?? ""
@@ -91,6 +91,7 @@ const loopback = (answers: Readonly<Record<string, Answer>>) =>
     }),
     ({ close }) => Effect.sync(close)
   )
+})
 
 /** The length and SHA-256 of the file at `path`, read once as it streams. */
 const measured = Effect.fn("DraftInstall.measured")(function*(path: string) {
@@ -127,10 +128,14 @@ export interface DraftFiles {
   readonly folder: string
 }
 
-/** The browser directory and the state directory in the working folder `folder`. */
+/**
+ * The browser directory and the state directory in the working folder
+ * `folder`, read from the working directory where it is relative: the
+ * Engine's storage refuses a path that names no drive on Windows.
+ */
 export const foldersIn = (folder: string) => ({
-  browserDirectory: join(folder, "browsers"),
-  stateDirectory: join(folder, "state")
+  browserDirectory: resolve(folder, "browsers"),
+  stateDirectory: resolve(folder, "state")
 })
 
 /**
@@ -190,9 +195,9 @@ export const installDraft = Effect.fn("DraftInstall.installDraft")(function*(fil
   if (Result.isFailure(pinned)) {
     return yield* refused(`The draft's download for ${platform} cannot be read: ${pinned.failure.message}`)
   }
-  const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned.success, platform)
-  if (Result.isFailure(usable)) return yield* refused(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
-  const { download } = usable.success
+  const { download } = yield* PinnedBuild.downloadIn(list, listUrl, version, pinned.success, platform).pipe(
+    Effect.mapError((error) => refused(`Xrio Browser ${version} cannot be installed: ${error.reason}`))
+  )
   if (archive.size !== download.size) {
     return yield* refused(
       `${files.archive} is ${archive.size} bytes long, where the draft's list gives ${download.size}`
@@ -204,7 +209,7 @@ export const installDraft = Effect.fn("DraftInstall.installDraft")(function*(fil
   const done = yield* BrowserBuilds.install(
     browserDirectory,
     version,
-    // The archive the download step took, in place of the release's public address, which does not serve a draft.
+    // The archive the caller downloaded from the draft, in place of the release's public address, which does not serve a draft.
     { download, url: new URL(archivePath, origin) },
     listUrl,
     runnable,
@@ -233,17 +238,24 @@ const xrioMain = fileURLToPath(new URL("../src/main.ts", import.meta.url))
  * build the browser directory of `folder` makes the default: no setting names
  * a browser, and no setting of this machine's own is read. Its Exit IP lookup
  * is answered on 127.0.0.1 too, so that nothing it asks leaves the machine,
- * and its location database is one with no records, which places no address.
- * Refused unless the page is read, with its status 200 and Verdict `ok`.
+ * and its location database is one with no records, which places no address;
+ * these and an empty config file are written in a temporary folder of their
+ * own, so that no file of `folder` is changed. The Engine runs in the
+ * command's own process (`--in-process`), so that none is left running once
+ * it ends. Refused unless the page is read, with its status 200 and Verdict
+ * `ok`.
  */
-const sessionFrom = Effect.fn("DraftInstall.sessionFrom")(function*(folder: string) {
+export const sessionFrom = Effect.fn("DraftInstall.sessionFrom")(function*(folder: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const { browserDirectory, stateDirectory } = foldersIn(folder)
-  const config = join(folder, "xrio.yaml")
-  const database = join(folder, "location.mmdb")
+  const own = yield* fileSystem.makeTempDirectoryScoped().pipe(
+    Effect.mapError((error) => refused(`No folder for the Session's files can be made: ${error.message}`))
+  )
+  const config = join(own, "xrio.yaml")
+  const database = join(own, "location.mmdb")
   yield* Effect.all([fileSystem.writeFileString(config, ""), fileSystem.writeFile(database, maxMindDb([]))]).pipe(
-    Effect.mapError((error) => refused(`The Session's files cannot be written in ${folder}: ${error.message}`))
+    Effect.mapError((error) => refused(`The Session's files cannot be written in ${own}: ${error.message}`))
   )
   const { origin } = yield* loopback({
     "/page": { type: "text/html", body: page },
@@ -259,6 +271,7 @@ const sessionFrom = Effect.fn("DraftInstall.sessionFrom")(function*(folder: stri
       xrioMain,
       "fetch",
       `${origin}/page`,
+      "--in-process",
       "--json",
       "--mode",
       "headless",
