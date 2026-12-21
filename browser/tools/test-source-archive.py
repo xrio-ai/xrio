@@ -463,6 +463,28 @@ class SourceArchiveTests(unittest.TestCase):
                         with self.assertRaisesRegex(SourceArchiveError, "DEPS does not pin"):
                             angle_metal_dependency(self.root, digest)
 
+    def test_captures_the_minibranch_file_a_sync_writes_as_a_copied_input(self):
+        # gclient's minibranch hook writes build/util/MINIBRANCH at each sync,
+        # untracked, as its lastchange hooks write LASTCHANGE, and a Windows
+        # build reads it into its version resources.
+        src, out, record, _ = self.build_fixture()
+        minibranch = src / "build/util/MINIBRANCH"
+        minibranch.parent.mkdir(parents=True)
+        minibranch.write_text("MINIBRANCH_BASE_VERSION=\n", encoding="utf-8")
+        (out / "build.ninja.d").write_text(
+            "build.ninja.stamp: ../../BUILD.gn ../../build/util/MINIBRANCH\n", encoding="utf-8"
+        )
+        captured = self.capture(src, out, record)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        minibranch.unlink()
+        packed = self.run_source_tool("pack", self.archive, src, "--build", out)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        with tarfile.open(self.archive, "r:xz") as archive:
+            self.assertEqual(
+                archive.extractfile("platforms/linux/src/build/util/MINIBRANCH").read(),
+                b"MINIBRANCH_BASE_VERSION=\n",
+            )
+
     def test_packs_the_built_sources_and_checks_them_against_the_manifest(self):
         src, out, record, _ = self.build_fixture()
         revision_file = src / "build/util/LASTCHANGE"
