@@ -2914,15 +2914,13 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
       assert.strictEqual(again.code, 0, again.stderr)
       assert.strictEqual(
         again.stdout,
-        `Xrio Browser ${library}, the build this release pins, is installed already, at ${
-          printableLine(installed)
-        }; --browser `
-          + "still names the browser xrio runs, which wins over it\n"
+        `Xrio Browser ${library}, the build this release pins, is installed already, at ${printableLine(installed)}; `
+          + "--browser still names the browser xrio runs, which wins over it\n"
       )
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.live("installs the pinned build, then xrio browser update a newer one, which xrio runs where no setting names one", () =>
+  it.live("installs the pinned build, then xrio browser update installs a newer one, which xrio runs where no setting names one", () =>
     Effect.gen(function*() {
       // Each build is listed for this platform alone, as Node names it: on Windows, as a release lists its archive.
       if (onWindows) assert.strictEqual(platform, "win32-x64")
@@ -3199,7 +3197,8 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
   it.live("refuses a list issued before one an update read on the same state directory, downloading nothing", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
-      const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+      // One that is not there yet, which xrio makes private, as on Windows it refuses one already there that is not.
+      const stateDirectory = join(yield* fileSystem.makeTempDirectoryScoped(), "state")
       const archive = yield* buildOf(library)
       const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
       // Issued at 2 at first, then at 1, as an earlier list served again.

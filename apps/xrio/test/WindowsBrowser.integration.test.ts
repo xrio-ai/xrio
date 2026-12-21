@@ -10,7 +10,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { FetchResponse } from "xrio-contract"
+import { ErrorBody, FetchResponse } from "xrio-contract"
 import * as BrowserBuilds from "../src/BrowserBuilds.ts"
 import { nameTheBrowser } from "../src/Settings.ts"
 import { xrio } from "./Xrio.ts"
@@ -96,10 +96,11 @@ describe.runIf(process.platform === "win32" && executablePath !== undefined)("a 
         ], { env: { XRIO_BROWSER_PATH: undefined } })
         // Private, as an install makes the browser directory, which xrio refuses to run a build from otherwise.
         assert.isTrue(yield* AccessList.makePrivateFolder(directory))
-        // With no build there, no browser to start.
+        // With no build there, no browser to start, which --json says on standard output.
         const none = yield* fetch
         assert.notStrictEqual(none.code, 0)
-        assert.include(none.stderr, nameTheBrowser)
+        const refused = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ErrorBody))(none.stdout.trim())
+        assert.include(refused.error.message, nameTheBrowser)
         // The build as an install leaves it: its files in a folder named by its version, which inherits the
         // directory's access list, and the default file naming its executable.
         cpSync(dirname(executablePath ?? assert.fail("no browser named")), join(directory, library), {
