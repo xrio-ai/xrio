@@ -95,8 +95,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 # Chrome for Testing of Xrio Browser's Chromium version, the parity harness's
 # reference (tests/reference/).
-ARG REFERENCE_VERSION=159.0.8154.59
-ARG REFERENCE_SHA256=90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423
+ARG REFERENCE_VERSION=159.0.8154.112
+ARG REFERENCE_SHA256=6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
 # The same for the version a pull request is moving Xrio Browser to, empty
 # otherwise. One image serves every pull request: the one that moves needs this
 # reference, and every other needs the current one until it merges. So a move
