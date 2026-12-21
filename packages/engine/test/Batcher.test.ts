@@ -616,6 +616,12 @@ describe("A Batch's bound on what it keeps", () => {
       const details = first?.status === "failed" ? first.error.details : undefined
       assert.deepInclude(details, { verdict: "blocked", status: 403, attempts: 1 })
       assert.notProperty(details, "page")
+      // Its message says why the page is not there, so that it is not read as a page that could not be read.
+      assert.strictEqual(
+        first?.status === "failed" ? first.error.message : undefined,
+        "The site refused the page. The page the site refused is not kept with this error: it took more than the " +
+          "Batch had room for"
+      )
     }))
 
   it.live("tells a page that had started before its Batch reached its bound that it may have been fetched", () =>

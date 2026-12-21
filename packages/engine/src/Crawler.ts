@@ -132,7 +132,7 @@ export const kind = JobQueue.makeKind(
     maxOutcomeBytes: maxBatchPageResultBytes,
     maxInputBytes: maxBatchPageRequestBytes,
     overBoundError,
-    lighter: JobPages.withoutRefusedPage,
+    lighter: JobPages.withoutRefusedPage("Crawl"),
     labelOf: (result) => result._tag === "Skipped" ? skippedLabel : undefined
   }
 )

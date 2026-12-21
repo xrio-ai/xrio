@@ -52,7 +52,7 @@ const keptCaptures = (keeps: KeptCaptures, environment: Readonly<Record<string, 
       )
     /** How many requests the local site has received for `path`. */
     const requestsOf = (path: string) => received.filter(({ line }) => line.startsWith(`GET ${path} `)).length
-    return { fetchOf, requestsOf }
+    return { fetchOf, requestsOf, origin }
   })
 
 /** That `refused` is `Blocked`, of one attempt at a thin 403 that says `text`, with its page and no Screenshot. */
@@ -147,6 +147,32 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             )
             assert.strictEqual(requestsOf("/screenshot-refusal"), 1)
             assert.isBelow(yield* took, 20_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "returns the page a refusal goes on to during a whole-page capture by default, where without the refused page it ends Blocked",
+        () =>
+          Effect.gen(function*() {
+            // The refusal goes on to an ordinary page at the resize event its whole-page capture fires. With the
+            // refused page asked for, as by default, the capture waits for and judges the document that replaced
+            // it, and the Fetch ends with that page; without it, the block ends the attempt before any capture. The
+            // relay withholds the answer to the refusal's own whole-page capture, which the browser could otherwise
+            // give before the next page commits, so that the capture always waits for that page, as it does whenever
+            // the page commits first; the next page's capture is answered.
+            const { fetchOf, origin, requestsOf } = yield* keptCaptures("dropsFirstWholePageAnswer")
+            const { data, meta } = yield* fetchOf("/screenshot-refusal-moves", { screenshot: { area: "page" } })
+            assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/screenshot-moved`, "ok", 1])
+            assert.strictEqual(data.screenshot?.mediaType, "image/png")
+            const left = yield* Effect.flip(
+              fetchOf("/screenshot-refusal-moves", { screenshot: { area: "page" }, blockedPage: false })
+            )
+            assert.deepStrictEqual([left._tag, left._tag === "Blocked" ? left.page : "not blocked"], [
+              "Blocked",
+              undefined
+            ])
+            // The page it went on to was asked for once: by the first Fetch alone.
+            assert.strictEqual(requestsOf("/screenshot-moved"), 1)
           })
       )
 

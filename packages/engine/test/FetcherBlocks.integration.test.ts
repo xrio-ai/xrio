@@ -346,27 +346,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         { timeout: 180_000 * timeScale }
       )
 
-      it.effect(
-        "returns the page a refusal goes on to during a whole-page capture by default, where without the refused page it ends Blocked",
-        () =>
-          Effect.gen(function*() {
-            const { origin } = yield* LocalSite
-            // The refusal goes on to an ordinary page at the resize event its whole-page capture fires. With the
-            // refused page asked for, as by default, the capture waits for and judges the document that replaced
-            // it, and the Fetch ends with that page; without it, the block ends the attempt before any capture. No rule
-            // waits on the block, so that it clears only by moving on during its capture.
-            const fields = { screenshot: { area: "page" }, retryRules: { maxAttempts: 1, blocked: [] } }
-            const { data, meta } = yield* fetchPath("/screenshot-refusal-moves", fields)
-            assert.deepStrictEqual([data.url, meta.verdict, meta.attempts], [`${origin}/screenshot-moved`, "ok", 1])
-            assert.strictEqual(data.screenshot?.mediaType, "image/png")
-            const left = yield* Effect.flip(fetchPath("/screenshot-refusal-moves", { ...fields, blockedPage: false }))
-            assert.deepStrictEqual([left._tag, left._tag === "Blocked" ? left.page : "not blocked"], [
-              "Blocked",
-              undefined
-            ])
-          })
-      )
-
       it.effect("renders the document of a frame that fills the page in its place, its links read against the frame's base URL", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

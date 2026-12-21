@@ -43,7 +43,7 @@ export const kind = JobQueue.makeKind(
     maxOutcomeBytes: maxBatchPageResultBytes,
     maxInputBytes: maxBatchPageRequestBytes,
     overBoundError: JobPages.overBoundError("Batch", JobPages.ranAsFetched),
-    lighter: JobPages.withoutRefusedPage
+    lighter: JobPages.withoutRefusedPage("Batch")
   }
 )
 
