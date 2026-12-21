@@ -228,6 +228,43 @@ const headingFor = (document: Document, main: MainContent): string | undefined =
   return shown ? undefined : removed
 }
 
+/**
+ * The heading Readability took out of `main`, its pick, for repeating the
+ * title, which Markdown and text put back above the pick (`headingFor`);
+ * undefined when it took none out, or the pick shows it.
+ */
+const takenOutHeadingOf = (document: Document, main: MainContent): string | undefined => {
+  const heading = headingFor(document, main)
+  return heading !== undefined && heading !== main.title ? heading : undefined
+}
+
+/** `text` with each run of white space made one space, and none at its ends. */
+const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim()
+
+/**
+ * `result`, Markdown or text, with each block of `pick`, the same Format of
+ * Readability's pick, that it lacks added at its end, in the pick's order:
+ * the step that holds that the region of the page's own heading is given
+ * together with the pick, whatever placed the pick's parts in it. A block is
+ * what blank lines part, and is in `result` when it is, its runs of white
+ * space made one space; each is looked for from where the one before it was
+ * found, and then from the start.
+ */
+const withBlocksOf = (result: string, pick: string): string => {
+  const within = collapsed(result)
+  const missing: Array<string> = []
+  let from = 0
+  for (const block of pick.split(/\n{2,}/)) {
+    const wanted = collapsed(block)
+    if (wanted === "") continue
+    const found = within.indexOf(wanted, from)
+    const at = found === -1 ? within.indexOf(wanted) : found
+    if (at === -1) missing.push(block.trim())
+    else from = at + wanted.length
+  }
+  return missing.length === 0 ? result : [result, ...missing].join("\n\n")
+}
+
 /** `body` under `top`, a blank line apart, leaving out whichever is empty. */
 const withHeading = (body: string, top: string | undefined): string =>
   [top, body].filter((part) => part !== undefined && part !== "").join("\n\n")
@@ -323,7 +360,8 @@ const coverOf = (
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const region = headingRegionOf(main, page, places, copyPart, base, headingFor(page, main))
+  const takenOut = takenOutHeadingOf(page, main)
+  const region = headingRegionOf(main, page, places, copyPart, base, takenOut)
   if (places.length > 0) unmarkPlaces(main.element)
   const length = shownTextLengthOf(main.element)
   // Read only for a pick short enough to be too little.
@@ -335,12 +373,13 @@ const coverOf = (
   // too little to be taken, which gives the whole page, the region is taken only when it holds a fair share of it.
   if (
     region !== undefined &&
-    (!tooLittle || shownTextLengthOf(region) >= leastRegionShareOfWholePage * (pageLength ?? 0))
+    (!tooLittle || region.regionLength >= leastRegionShareOfWholePage * (pageLength ?? 0))
   ) {
     return {
-      main: { ...main, element: region },
+      main: { ...main, element: region.element },
       outcome: { _tag: "Outcome", outcome: "found" } as const,
-      holdsHeading: true
+      holdsHeading: true,
+      pick: { element: main.element, heading: takenOut }
     } as const
   }
   return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
@@ -587,6 +626,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const { main } = found
   const element = main?.element ?? bodyOf(document)
   const heading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
+  // Readability's pick, where the region of the page's heading is given with it.
+  const pick = "pick" in found ? found.pick : undefined
   if (wantsMarkdown) {
     const html = yield* Effect.try({
       try: () => serializeWithin(element, { scripting: scriptsRan }, maxFormatsLength),
@@ -598,11 +639,30 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       try: () => withHeading(markdown, heading === undefined ? undefined : `# ${escapeMarkdown(heading)}`),
       catch: madeTooLong("markdown")
     })
-    yield* budget.take("markdown", jsonLength(withTitle))
-    rendered.markdown = withTitle
+    // The pick's Markdown, as it gives it, made only to hold that each of its blocks is in what is given.
+    const complete = pick !== undefined
+      ? yield* Effect.try({
+        try: () => {
+          const pickHtml = serializeWithin(pick.element, { scripting: scriptsRan }, maxFormatsLength)
+          // A pick too long to be written out is one whose Markdown fails as too long, as before: it gives none.
+          if (pickHtml === undefined) return withTitle
+          const top = pick.heading === undefined ? undefined : `# ${escapeMarkdown(pick.heading)}`
+          return withBlocksOf(withTitle, withHeading(htmlToMarkdown(pickHtml).trim(), top))
+        },
+        catch: madeTooLong("markdown")
+      })
+      : withTitle
+    yield* budget.take("markdown", jsonLength(complete))
+    rendered.markdown = complete
   }
   if (wantsText) {
-    const text = yield* Effect.try({ try: () => withHeading(textOf(element), heading), catch: madeTooLong("text") })
+    const text = yield* Effect.try({
+      try: () => {
+        const given = withHeading(textOf(element), heading)
+        return pick === undefined ? given : withBlocksOf(given, withHeading(textOf(pick.element), pick.heading))
+      },
+      catch: madeTooLong("text")
+    })
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }

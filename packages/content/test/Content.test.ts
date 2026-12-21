@@ -1906,6 +1906,8 @@ const eventLayouts = (html: string, layout: string) =>
         assert.include(rendered[format], expected, `${layout} ${format}`)
       }
       assert.notInclude(rendered[format], "Concerts", `${layout} ${format}`)
+      // The region holds the page's heading, so the title is put above nothing.
+      assert.notInclude(rendered[format], "Fernvale Tickets", `${layout} ${format}`)
     }
   })
 
@@ -2240,6 +2242,38 @@ describe("Content.render, the region of the page's own heading", () => {
       // scores none of: its seat map is then too little of the page to be taken, so the whole page is given,
       // unless the region shows at least half of it.
       const options = { formats: ["text"], fullPage: false, mode: "headless" } as const
+      // The ferry's notes as a list in a plain `<div>`, with a list of routes after the page's main region; and the
+      // home's page without its first note, with a list of sales nearby after the home's details. Their regions
+      // show less than half of the page, though with the pick given beside them they would show more.
+      const notes = [...Pages.timetableUnderBanner.matchAll(/<p>((?:Plan|Arrive|Tickets|Dogs|In fog)[^<]*)<\/p>/g)]
+        .map((match) => `<li>${match[1] ?? ""}</li>`).join("")
+      const ferry = Pages.timetableUnderBanner.replace(
+        /<header>[\s\S]*?<\/header>/,
+        `<div class="hero"><h1>Fernvale Ferry Timetable</h1><ul>${notes}</ul></div>`
+      ).replace(
+        "</main>",
+        `</main><ul class="routes">${
+          Array.from({ length: 25 }, (_, index) => `<li>Local route and connecting bus service number ${index}.</li>`)
+            .join("")
+        }</ul>`
+      )
+      const home = Pages.homeBesideResults.replace(
+        /<div class="disclaimers"><p>[^<]*<\/p>/,
+        `<div class="disclaimers">`
+      )
+        .replace(
+          "</div></div>\n<footer>",
+          `</div></div><ul class="sales">${
+            Array.from({ length: 80 }, (_, index) => `<li>${index + 1} Mill Lane, sold for $${200 + index},000</li>`)
+              .join("")
+          }</ul>\n<footer>`
+        )
+      for (const [name, html] of [["ferry with routes", ferry], ["home with sales", home]] as const) {
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, name)
+        const result = yield* renderPage({ html, url: pageUrl }, options)
+        assert.deepStrictEqual(result.rendered, pick.rendered, name)
+      }
       for (const [count, region] of [[40, true], [160, false]] as const) {
         const html = eventWithNotes(count)
         const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
@@ -2289,6 +2323,13 @@ describe("Content.render, the region of the page's own heading", () => {
       pages["event, dialog role beside"] = event.replace(seats, `${seats}<div role="dialog">${pass}</div>`)
       pages["event, dialog role around"] = event.replace(seats, `<div role="dialog">${seats}${pass}</div>`)
       pages["event, alert dialog role beside"] = event.replace(seats, `${seats}<div role="alertdialog">${pass}</div>`)
+      // Text directly in a container, which Readability moves into an element of its own.
+      const passText = "Tickets at the east entrance require a printed pass."
+      pages["event, text in a dialog role"] = event.replace(
+        seats,
+        `${seats}<div role="dialog" aria-label="Entrance instructions">${passText}</div>`
+      )
+      pages["event, text in a div"] = event.replace(seats, `${seats}<div>${passText}</div>`)
       pages["home, as it is"] = Pages.homeBesideResults
       pages["home, its own header"] = Pages.homeBesideResults.replace(
         `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
@@ -2357,34 +2398,13 @@ const eventWithNotes = (count: number) =>
 const textBlocksOf = (text: string): Array<string> =>
   text.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
 
-/** A text's words, in lower case. */
-const wordsOf = (text: string): Array<string> => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-
 /**
- * Whether `words` are in `within`, in their order, from one place on, others
- * between them allowed: a block of the pick inside the region of the page's
- * heading is the page's own, which can hold what Readability took out of it.
+ * Asserts that every block of `pick`, Markdown or text, is in `result`, its runs of white space made one space:
+ * what `renderPage` holds where it makes them.
  */
-const holdsInOrder = (within: ReadonlyArray<string>, words: ReadonlyArray<string>): boolean => {
-  const first = words[0]
-  if (first === undefined) return true
-  return within.some((word, start) => {
-    if (word !== first) return false
-    let at = start
-    return words.every((each) => {
-      const found = within.indexOf(each, at)
-      at = found + 1
-      return found !== -1
-    })
-  })
-}
-
-/** Asserts that every block of `pick`'s text (`textBlocksOf`) is in `result`'s text, its words in their order. */
 const assertHoldsBlocks = (result: string | undefined, pick: string | undefined, message: string): void => {
-  const within = wordsOf(result ?? "")
-  for (const block of textBlocksOf(pick ?? "")) {
-    assert.isTrue(holdsInOrder(within, wordsOf(block)), `${message}: ${block}`)
-  }
+  const within = (result ?? "").replace(/\s+/g, " ")
+  for (const block of textBlocksOf(pick ?? "")) assert.include(within, block, message)
 }
 
 // How many times `effect` copies a whole document, through linkedom's

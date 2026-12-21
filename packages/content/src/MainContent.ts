@@ -1325,26 +1325,36 @@ const regionKeptMark = "data-xrio-region-kept"
  * own frame (`isPageFrame`), but the side panels that are no box of links
  * (`isSidePanel`, `isBoxOfLinks`), as a note beside the content, which
  * Readability leaves out of its pick and the page shows as its own. Nothing
- * that is or holds one of `kept`, the heading and the pick's parts, is
- * taken out, whatever it is: what the pick gives stays in its region.
+ * that is or holds one of `kept`, the heading and the pick's parts, or shows
+ * only text that `pickText`, the pick's, holds, is taken out, whatever it
+ * is, so that what the pick gives stays in its place in the region where
+ * it can.
  */
 const regionCopyOf = (
   region: Element,
   kept: ReadonlyArray<Element>,
-  copy: (element: Element) => Node
+  copy: (element: Element) => Node,
+  pickText: string
 ): Element | undefined => {
   for (const element of kept) element.setAttribute(regionKeptMark, "")
   const copied = copy(region)
   for (const element of kept) element.removeAttribute(regionKeptMark)
   if (!isElement(copied)) return undefined
   recoverNoscriptImages(copied)
-  const holdsKept = (node: Node): boolean =>
-    isElement(node) && (node.hasAttribute(regionKeptMark) || node.querySelector(`[${regionKeptMark}]`) !== null)
+  // What holds the heading or a part of the pick, by its marks, or shows only text the pick shows, as text
+  // Readability moved into an element of its own, which carries no mark.
+  const holdsKept = (node: Node): boolean => {
+    if (isElement(node) && (node.hasAttribute(regionKeptMark) || node.querySelector(`[${regionKeptMark}]`) !== null)) {
+      return true
+    }
+    const shown = isElement(node) ? shownTextOf(node) : collapseWhiteSpace(node.textContent ?? "")
+    return shown !== "" && pickText.includes(shown)
+  }
   for (const part of copied.querySelectorAll("*")) {
-    if (!copied.contains(part) || holdsKept(part)) continue
+    if (!copied.contains(part)) continue
     const frame = isPageFrame(part) && (!isSidePanel(part) || isBoxOfLinks(part))
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
-    if (isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) part.remove()
+    if ((isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) part.remove()
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)
@@ -1585,9 +1595,12 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  *
  * The region is given together with the pick, never in its place: the
  * pick's parts outside it (`pickPartsOutside`) stand beside it in the page's
- * order, and `pickHeading`, the heading Markdown and text put above the
- * pick, with them where the region does not show it. So every part of the
- * pick is in what it gives, whatever the page's markup.
+ * order, and `takenOutHeading`, a heading Readability took out of the pick,
+ * which Markdown and text put back above it, with them where the region does
+ * not show it. That places the pick's parts; that every block of the pick is
+ * in what Markdown and text give is held where they are made
+ * (`withBlocksOf`). `regionLength` is the region's shown text before the
+ * pick's parts are given beside it.
  */
 export const headingRegionOf = (
   main: MainContent,
@@ -1595,8 +1608,8 @@ export const headingRegionOf = (
   places: Places,
   copy: (element: Element) => Node,
   base: URL,
-  pickHeading?: string
-): Element | undefined => {
+  takenOutHeading?: string
+): { readonly element: Element; readonly regionLength: number } | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
   const { heading, mains, pickLength } = found
@@ -1610,24 +1623,27 @@ export const headingRegionOf = (
     ? placed.filter(inMain).length * 2 > placed.length ? found.region : undefined
     : regionBesideShortPick(innermostHolderOf([pick, heading]), mains.length === 0 ? undefined : inMain)
   if (region === undefined || inFrame(region)) return undefined
-  const copied = regionCopyOf(region, [heading, ...placed], copy)
+  const copied = regionCopyOf(region, [heading, ...placed], copy, shownTextOf(main.element))
   if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
+  // Measured before the pick's parts are given beside it.
+  const regionLength = shownTextLengthOf(copied)
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
   const beside = pickPartsOutside(main.element, region, places)
   const before = beside.before.map(copyOfPickPart)
   const after = beside.after.map(copyOfPickPart)
-  // The heading Markdown and text put above the pick, given with the pick's parts where the region does not show it.
-  if (pickHeading !== undefined && !collapseWhiteSpace(content.textContent ?? "").includes(pickHeading)) {
+  // A heading Readability took out of the pick, which Markdown and text put back above it, given with the pick's
+  // parts where the region does not show it.
+  if (takenOutHeading !== undefined && !shownTextOf(content).includes(takenOutHeading)) {
     const top = content.ownerDocument.createElement("h1")
-    top.textContent = pickHeading
+    top.textContent = takenOutHeading
     if (before.length > 0 || after.length === 0) before.unshift(top)
     else after.unshift(top)
   }
   content.prepend(...before)
   content.append(...after)
-  return content
+  return { element: content, regionLength }
 }
 
 /** A copy of a part of the pick, without the marks of its places (`markPlaces`). */
