@@ -128,6 +128,45 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
 
       unlessWindows(
+        "holds a refusal whose capture is never answered no longer than the time kept for drawing, however early it came",
+        () =>
+          Effect.gen(function*() {
+            // One attempt with no wait on the block, so the refusal's capture begins long before the page's deadline.
+            // Its drawing is bounded from that beginning, not from the deadline, which is most of a minute away.
+            const { fetchOf } = yield* keptCaptures("dropsAnswers")
+            const took = yield* Stopwatch.start
+            assertBlockedWithoutImage(
+              yield* Effect.flip(fetchOf("/screenshot-refusal", { timeoutMs: 60_000 * timeScale })),
+              "Request refused"
+            )
+            assert.isBelow(yield* took, 10_000 * timeScale)
+          })
+      )
+
+      unlessWindows(
+        "ends a refusal that goes on to an ordinary page only after its last capture Blocked, with the last refusal",
+        () =>
+          Effect.gen(function*() {
+            // The refusal loads itself again at the resize event of each of the first two whole-page captures, and at
+            // the third's goes on to an ordinary page, which is judged once the captures are spent and was never
+            // drawn: the Fetch ends with the refusal before it, as without the refused page, never as an invalid
+            // request.
+            const { fetchOf, origin, requestsOf } = yield* keptCaptures("dropsWholePageAnswers")
+            const refusing = yield* refusingEvery(
+              `<script>addEventListener('resize', () => document.body.textContent.includes('Refusal 3')
+                ? location.replace('${origin}/screenshot-moved') : location.reload())</script>`
+            )
+            const refused = yield* Effect.flip(fetchOf(`${refusing.origin}/`, {
+              screenshot: { area: "page" },
+              timeoutMs: 20_000 * timeScale
+            }))
+            assertBlockedWithoutImage(refused, "Refusal 3")
+            assert.strictEqual(refusing.refusals(), 3)
+            assert.strictEqual(requestsOf("/screenshot-moved"), 1)
+          })
+      )
+
+      unlessWindows(
         "bounds the capture of a refusal an ordinary page goes on to as the refusal's, and ends Blocked",
         () =>
           Effect.gen(function*() {

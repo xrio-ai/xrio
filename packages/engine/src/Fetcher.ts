@@ -4944,8 +4944,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * and the end of the time the request keeps for drawing
    * (`Screenshot.timeKept`), each leave that block without a Screenshot,
    * logged, so that a Fetch that ends with it is still `Blocked` in its time.
-   * A replacement that has not loaded by the page's deadline leaves the block
-   * too. A document that is no block is drawn, and fails, as its own.
+   * That time ends past the page's deadline, or sooner, past the moment a
+   * capture of a block begins, so that a block whose capture is never
+   * answered, or whose replacement never comes, holds the Fetch no longer
+   * than the time kept, however early the block came; the waits of a page
+   * that is no block, as for a check it goes on to, keep the page's time.
+   * A replacement that has not loaded by the page's deadline leaves the
+   * block too, and so does one that is no block when the captures are
+   * spent: it was never drawn, so the Fetch ends with the refusal it
+   * replaced, as without `blockedPage`. A document that is no block is
+   * drawn, and fails, as its own.
    */
   const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E, W>(
     request: FetchRequest,
@@ -4990,7 +4998,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         isBlock(verdict) ? { url: judgedRead.navigation.url, status: judgedRead.response.status, verdict } : undefined
       )
     }
-    const drawnBy = Monotonic.after(deadline, Screenshot.timeKept(request))
+    // When the time kept for drawing a block ends: past the page's deadline,
+    // or, once a capture begins on a block before it, past that beginning.
+    let drawnBy = Monotonic.after(deadline, Screenshot.timeKept(request))
     // Whether the page is now a refusal asked for whose time for drawing has
     // ended, which is then left as it is at once, with no wait for the cutoff.
     const pastItsTime = Effect.map(
@@ -5004,6 +5014,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return { read: shown, screenshot: undefined, clearedAfterMs }
         }
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        if (isBlock(shown.verdict)) {
+          drawnBy = Monotonic.at(Math.min(drawnBy, Monotonic.after(yield* Monotonic.now, Screenshot.timeKept(request))))
+        }
         const { loaderId } = shown.navigation
         // An image too long of a page that is no block refuses the Fetch, should its time end, or the page fail,
         // while the document drawn is checked.
@@ -5042,6 +5055,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ) {
           return yield* asBlocked("the document that replaced it did not load in time")
         }
+        // The captures spent, a refusal stays the page's when what replaced it is no block, which was never drawn.
+        if (capture === 2 && !isBlock(replacement.verdict)) {
+          return yield* asBlocked("the document that replaced it came after the last capture")
+        }
         shown = replacement
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
@@ -5071,10 +5088,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
     if (asked === undefined || !request.blockedPage) return yield* Effect.raceFirst(captures, failed)
     // Once the time kept for drawing has ended, the page is left as it is
     // whenever its latest document judged is a block; while it is none, its
-    // drawing goes on, bounded by the request's own time.
+    // drawing goes on, bounded by the request's own time. That time can end
+    // sooner once a block's capture begins, so it is read as it goes.
     const cutoff = Effect.gen(function*() {
-      yield* Effect.sleep(Duration.millis(Math.max(0, drawnBy - (yield* Monotonic.now))))
-      while (!isBlock(shown.verdict)) yield* Effect.sleep("100 millis")
+      while (!(yield* pastItsTime)) yield* Effect.sleep("100 millis")
       return yield* asBlocked("it was not drawn by the end of the time kept for it")
     })
     // The captures race the page's failure here (`pageFailed`), the
