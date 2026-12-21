@@ -9,8 +9,8 @@
 //    list, sign, macos and windows read contents alone; draft writes
 //    contents alone, to make the draft and upload to it; attest holds
 //    id-token and attestations alone, and no other job holds either;
-//    upload-list writes contents alone; remove-artifacts writes actions
-//    alone, and no other job holds it;
+//    upload-list writes contents alone; remove-artifacts and
+//    windows-approval write actions alone, and no other job holds it;
 // 3. attest runs only when the repository is public, after draft, once draft
 //    has passed, whether macos ran or was skipped, and runs
 //    nothing of the repository's: no checkout, and no step but the one that
@@ -32,7 +32,7 @@
 //    sign-in.ps1 alone, with no condition of its own: the environment's tag
 //    rule and its reviewer's approval are what release its secrets. No
 //    other step, job or the workflow names a secret; and of the steps that
-//    name the job's token, the four that call GitHub's API alone do, as
+//    name the job's token, the five that call GitHub's API alone do, as
 //    GITHUB_TOKEN in their env, never in a command's text or the workflow's
 //    or a job's env. The actions get it through their own inputs, which
 //    default to it: no test of this file can see that, and
@@ -142,15 +142,21 @@
 //    that gives the signed files on; each step that runs something has a
 //    time limit, so that one that waits on a window fails on its own and the
 //    sign-out still runs;
-// 16. every tag the workflow starts on is a tag the environment
-//    windows-signing's one tag rule takes, as GitHub matches the rule,
-//    written below as it was set on 2026-12-21: read over the sample tags of
-//    rule 1, those it takes and those it leaves, so that a pattern added to
-//    the workflow that the rule does not take fails here. The rule itself
-//    is GitHub's setting, not the repository's: this test holds it to take
-//    every tag of rule 1's two forms and none of the signing trials' or any
-//    tag but a browser version's, and docs say who checks the setting
-//    against it;
+// 16. two walls keep the signing to release tags, each tested for what it
+//    alone refuses. The first is the workflow's own tag patterns, rule 1,
+//    which decide which tags start signing: a browser version of four
+//    dotted numbers, and an optional -<n>. The second is the environment
+//    windows-signing's one tag rule, as GitHub matches it, written below as
+//    it was set on 2026-12-21. GitHub's syntax cannot say "digits and
+//    nothing more", so the rule takes some tags the workflow does not start
+//    on, which the test lists, and those are refused by the first wall
+//    alone; what the rule alone refuses is any tag that is not browser-
+//    followed by four dotted parts that each start with a digit, as a
+//    signing trial's tag or a branch's name. Every tag the workflow starts
+//    on is one the rule takes, read over rule 1's sample tags, so that a
+//    pattern added to the workflow that the rule does not take fails here.
+//    The rule itself is GitHub's setting, not the repository's: docs say
+//    who checks it against this test;
 // 17. the Windows files go from files to windows as the artifact
 //    windows-unsigned: files takes them from the one Windows archive the
 //    release holds with take-windows-files.py, given signed-files.txt, and
@@ -165,8 +171,19 @@
 //    and gives nothing from a release without a Windows archive, takes the
 //    listed files of one and gives its name and its manifest's SHA-256, and
 //    fails, giving nothing, for two Windows archives or for one whose PE
-//    files are not the list.
-// Rules 1 to 9 and 11 to 17 each fail here when an edit below breaks them,
+//    files are not the list;
+// 18. windows-approval bounds the wait for windows' approval: it runs after
+//    files, only when files names a Windows archive, on a runner GitHub
+//    hosts, with no action, so no checkout, and one step, given the token as
+//    GITHUB_TOKEN, whose window, in minutes, is its first line,
+//    window=<minutes>. Run here against a stand-in for gh that answers this
+//    run's calls alone, it ends at once without cancelling when windows has
+//    started or ended, after the reads it took when windows was waiting and
+//    then started, and when windows has not started within the window, or
+//    its state cannot be read, it cancels this run once, after reading once
+//    a minute for the window, and fails. remove-artifacts runs whatever the
+//    run's end, a cancel's among them, by its always(), rule 13.
+// Rules 1 to 9 and 11 to 18 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -291,6 +308,15 @@ const tagsLeft = [
 // 2026-12-21, and the tags it must not take: the signing trials' and any
 // that is not a browser version's.
 const environmentRule = "browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*"
+// Tags the rule takes, since its * takes any characters, which the
+// workflow's patterns refuse: the first wall alone keeps them from signing.
+const environmentTakesWorkflowLeaves = [
+  "browser-150.0.7800.12-next.20261208",
+  "browser-150.0.7800.12.1",
+  "browser-150.0.7800.12-typo",
+  "browser-159.0.8154.112-",
+  "browser-150a0.7800.12.3"
+]
 const environmentLeaves = [
   "browser-signing-trial-1",
   "browser-signing-trial-12",
@@ -544,6 +570,104 @@ const freshHandOffProblems = (write, check) => {
   return found
 }
 
+// A stand-in for gh, for windows-approval's step, which answers the exact
+// calls alone, of the run o/r's run 7, and fails any other: a read of the
+// run's jobs, filtered to windows' state, gives the next of FAKE_STATES'
+// comma-separated states, the last again once they run out, and fails for
+// the state "fail"; a cancel of the run is recorded in FAKE_CALLS, as each
+// read is. The stand-in for sleep records its seconds.
+const approvalStandIns = join(standIns, "approval-stand-in")
+mkdirSync(approvalStandIns)
+writeFileSync(
+  join(approvalStandIns, "gh"),
+  [
+    "#!/usr/bin/env bash",
+    "read_filter='.jobs[] | select(.name == \"the Windows files, signed\") | .status'",
+    "case \"$*\" in",
+    "  \"api repos/o/r/actions/runs/7/jobs?per_page=100 --jq $read_filter\")",
+    "    echo read >>\"$FAKE_CALLS\"",
+    "    IFS=, read -ra states <<<\"$FAKE_STATES\"",
+    "    reads=$(grep -cx read \"$FAKE_CALLS\")",
+    "    state=${states[reads - 1]:-${states[-1]:-}}",
+    "    if [[ $state == fail ]]; then echo \"HTTP 503\" >&2; exit 1; fi",
+    "    echo \"$state\"",
+    "    ;;",
+    "  \"api -X POST repos/o/r/actions/runs/7/cancel\") echo cancel >>\"$FAKE_CALLS\" ;;",
+    "  *) echo \"gh: a call the step does not make: $*\" >&2; exit 1 ;;",
+    "esac",
+    ""
+  ].join("\n")
+)
+chmodSync(join(approvalStandIns, "gh"), 0o755)
+writeFileSync(join(approvalStandIns, "sleep"), "#!/usr/bin/env bash\necho \"$1\" >>\"$FAKE_SLEPT\"\n")
+chmodSync(join(approvalStandIns, "sleep"), 0o755)
+// Each case of the step: windows' states as read in turn, how many reads it
+// makes, whether it cancels the run, its status, and the seconds it sleeps,
+// for a window of 60 minutes: a read at the start and one a minute after, to
+// the window's end. An empty state is a run with no such job.
+const approvals = [
+  { states: "in_progress", reads: 1, cancels: false, status: 0, slept: 0 },
+  { states: "completed", reads: 1, cancels: false, status: 0, slept: 0 },
+  { states: "waiting,waiting,queued,in_progress", reads: 4, cancels: false, status: 0, slept: 180 },
+  { states: "fail,in_progress", reads: 2, cancels: false, status: 0, slept: 60 },
+  // Started in the window's last minute: read once more at its end, not cancelled.
+  {
+    states: Array.from({ length: 60 }, () => "waiting").concat("in_progress").join(","),
+    reads: 61,
+    cancels: false,
+    status: 0,
+    slept: 3600
+  },
+  { states: "waiting", reads: 61, cancels: true, status: 1, slept: 3600 },
+  { states: "queued", reads: 61, cancels: true, status: 1, slept: 3600 },
+  { states: "fail", reads: 61, cancels: true, status: 1, slept: 3600 },
+  { states: "", reads: 61, cancels: true, status: 1, slept: 3600 }
+]
+const approvalRuns = new Map()
+const approvalProblems = (run) => {
+  if (!approvalRuns.has(run)) approvalRuns.set(run, freshApprovalProblems(run))
+  return approvalRuns.get(run)
+}
+const freshApprovalProblems = (run) => {
+  const found = []
+  for (const expected of approvals) {
+    const temp = mkdtempSync(join(standIns, "approval-"))
+    const calls = join(temp, "calls")
+    const sleeps = join(temp, "slept")
+    writeFileSync(calls, "")
+    writeFileSync(sleeps, "")
+    const ran = spawnSync("bash", ["-e", "-c", run], {
+      env: {
+        PATH: `${approvalStandIns}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_RUN_ID: "7",
+        FAKE_STATES: expected.states,
+        FAKE_CALLS: calls,
+        FAKE_SLEPT: sleeps
+      },
+      encoding: "utf8"
+    })
+    const made = readFileSync(calls, "utf8").split("\n").filter(Boolean)
+    const slept = readFileSync(sleeps, "utf8").split("\n").filter(Boolean).reduce((sum, each) => sum + Number(each), 0)
+    const actual = {
+      reads: made.filter((call) => call === "read").length,
+      cancels: made.includes("cancel"),
+      status: ran.status,
+      slept
+    }
+    const held = { reads: expected.reads, cancels: expected.cancels, status: expected.status, slept: expected.slept }
+    const cancelledOnceLast = made.filter((call) => call === "cancel").length <= 1
+      && (!made.includes("cancel") || made.at(-1) === "cancel")
+    if (JSON.stringify(actual) !== JSON.stringify(held) || !cancelledOnceLast) {
+      found.push(
+        `18: windows-approval, with windows ${JSON.stringify(expected.states)}, gave ${JSON.stringify(actual)}, `
+          + `not ${JSON.stringify(held)}, or cancelled other than once, last`
+      )
+    }
+  }
+  return found
+}
+
 // Rule 17's cases of files' step that takes the Windows archive's files, run
 // as GitHub runs it from the repository's root, each with the archives the
 // release holds: what it must give, as GITHUB_OUTPUT's lines, or that it
@@ -635,6 +759,11 @@ const problems = (text) => {
           found.push(`16: the tag ${tag} starts it, and the environment's rule does not take it`)
         }
       }
+      for (const tag of environmentTakesWorkflowLeaves) {
+        if (taken(tag)) {
+          found.push(`16: the tag ${tag} starts it, and only the environment's rule, which takes it, is left`)
+        }
+      }
     } catch (error) {
       found.push(`1: ${error instanceof Error ? error.message : "a pattern cannot be read"}`)
     }
@@ -667,8 +796,13 @@ const problems = (text) => {
   if (permissions("remove-artifacts") !== JSON.stringify({ "actions": "write" })) {
     found.push("2: remove-artifacts holds other permissions than actions: write")
   }
+  if (permissions("windows-approval") !== JSON.stringify({ "actions": "write" })) {
+    found.push("2: windows-approval holds other permissions than actions: write")
+  }
   for (const [name, job] of Object.entries(jobs)) {
-    if (name !== "remove-artifacts" && "actions" in (job.permissions ?? {})) found.push(`2: ${name} holds actions`)
+    if (!["remove-artifacts", "windows-approval"].includes(name) && "actions" in (job.permissions ?? {})) {
+      found.push(`2: ${name} holds actions`)
+    }
   }
 
   // 3. Attest's condition, and what it runs.
@@ -743,7 +877,7 @@ const problems = (text) => {
         if (String(value).includes("github.token") && key !== "GITHUB_TOKEN") found.push(`5: the token is in ${key}`)
       }
       if (env.GITHUB_TOKEN !== undefined) {
-        tokenSteps.push(name === "remove-artifacts" ? "remove-artifacts" : step.run ?? "")
+        tokenSteps.push(["remove-artifacts", "windows-approval"].includes(name) ? name : step.run ?? "")
       }
     }
   }
@@ -755,9 +889,9 @@ const problems = (text) => {
   )
   if (
     JSON.stringify(callers.toSorted((a, b) => a.localeCompare(b)))
-      !== JSON.stringify(["earlier-list", "remove-artifacts", "upload-draft", "upload-signed-list"])
+      !== JSON.stringify(["earlier-list", "remove-artifacts", "upload-draft", "upload-signed-list", "windows-approval"])
   ) {
-    found.push(`5: the token reaches other steps than the four that call GitHub's API: ${callers.join(" | ")}`)
+    found.push(`5: the token reaches other steps than the five that call GitHub's API: ${callers.join(" | ")}`)
   }
 
   // 6. What is gathered, and what is uploaded.
@@ -1232,6 +1366,26 @@ const problems = (text) => {
   ) {
     found.push("17: list does not refuse a release that holds a Windows archive before it installs anything")
   }
+
+  // 18. The wait for windows' approval, bounded.
+  const approval = jobs["windows-approval"] ?? {}
+  const approvalSteps = approval.steps ?? []
+  if (!hosted(approval) || approval.needs !== "files" || approval.if !== hasWindows) {
+    found.push(
+      "18: windows-approval runs other than after files, when files names a Windows archive, on a runner GitHub hosts"
+    )
+  }
+  const waited = approvalSteps[0] ?? {}
+  if (
+    approvalSteps.length !== 1 || "uses" in waited || "if" in waited
+    || JSON.stringify(waited.env) !== JSON.stringify({ GITHUB_TOKEN: "${{ github.token }}" })
+    || !(waited.run ?? "").startsWith("window=60\n")
+  ) {
+    found.push(
+      "18: windows-approval runs more than one step, or an action, or names its window other than first, as 60"
+    )
+  }
+  found.push(...approvalProblems(waited.run ?? ""))
   return found
 }
 
@@ -1819,6 +1973,50 @@ const edits = [
     "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\" -Certificate \"$env:RUNNER_TEMP\\certificate.txt\"\n"
   ],
   ["16", "    tags:\n", "    tags:\n      - \"release-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n"],
+  [
+    "16",
+    "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+\"\n",
+    "      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+-[0-9]+\"\n      - \"browser-[0-9]+.[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n"
+  ],
+  [
+    "2",
+    "      # To read the run's jobs and cancel the run.\n      actions: write",
+    "      actions: write\n      contents: write"
+  ],
+  ["5", "  windows-approval:\n", "  windows-approval:\n    env:\n      GITHUB_TOKEN: ${{ github.token }}\n"],
+  ["15", "  windows-approval:\n", "  windows-approval:\n    environment: windows-signing\n"],
+  [
+    "18",
+    "    name: the Windows signing's approval, waited for a bounded time\n    needs: files\n",
+    "    name: the Windows signing's approval, waited for a bounded time\n"
+  ],
+  [
+    "18",
+    "    needs: files\n    if: needs.files.outputs.windows != ''\n    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n",
+    "    needs: files\n    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n"
+  ],
+  [
+    "18",
+    "    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n",
+    "    runs-on: [self-hosted, linux, x64, xrio-bench]\n    timeout-minutes: 75\n"
+  ],
+  ["18", "          window=60\n", "          window=600\n"],
+  ["18", "          window=60\n          job=", "          job="],
+  ["18", "            sleep 60\n", "            sleep 600\n"],
+  ["18", "[[ $state == in_progress || $state == completed ]]", "[[ $state != waiting ]]"],
+  ["18", "          gh api -X POST \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel\"\n", ""],
+  [
+    "18",
+    "/actions/runs/$GITHUB_RUN_ID/cancel\"\n          exit 1\n",
+    "/actions/runs/$GITHUB_RUN_ID/cancel\"\n          exit 0\n"
+  ],
+  ["18", "/actions/runs/$GITHUB_RUN_ID/cancel\"", "/actions/runs/1/cancel\""],
+  ["18", "          job=\"the Windows files, signed\"\n", "          job=\"the Windows files\"\n"],
+  [
+    "18",
+    "      - name: Cancel the run when windows has not started within the window\n",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Cancel the run when windows has not started within the window\n"
+  ],
   ["17", "      windows: ${{ steps.windows.outputs.name }}\n", ""],
   ["17", "      windows-manifest: ${{ steps.windows.outputs.manifest }}\n", ""],
   [
@@ -1927,6 +2125,9 @@ for (const tag of tagsTaken) {
 for (const tag of environmentLeaves) {
   if (ruled.test(tag)) failures.push(`16: the environment's rule takes ${tag}`)
 }
+for (const tag of environmentTakesWorkflowLeaves) {
+  if (!ruled.test(tag)) failures.push(`16: the environment's rule refuses ${tag}, listed as one it takes`)
+}
 // A workflow that calls another and runs a step, with <job> among the
 // calling job's keys and <variable> in the step's env.
 const workflowWith = ({ job = "", variable = "          KEY: plain" }) =>
@@ -1984,7 +2185,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its seventeen rules, and each of ${edits.length} edits breaks the one it is written to; `
+  `release.yml holds its eighteen rules, and each of ${edits.length} edits breaks the one it is written to; `
     + `no other of ${others.length} workflows reaches one of its eight secrets or the environment windows-signing, `
     + `and each of ${slips.length} slips is found\n`
 )

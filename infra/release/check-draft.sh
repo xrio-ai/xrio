@@ -20,9 +20,10 @@
 # 2. <run> is the release workflow's, run on the push of <tag>, completed,
 #    and every job of it passed, the attestation's among them, but the jobs
 #    of a platform, which are skipped when the release holds no archive of
-#    it: the job that signs the macOS app, and the two of a Windows archive,
-#    the one that signs its files and the one that checks the signed archive
-#    on Windows; and <tag> names the commit it ran on.
+#    it: the job that signs the macOS app, and the three of a Windows
+#    archive, the one that signs its files, the one that bounds the wait for
+#    that job's approval, and the one that checks the signed archive on
+#    Windows; and <tag> names the commit it ran on.
 # 3. <tag>'s release is a draft whose every file was uploaded by the
 #    workflow's token during <run>, so that a draft made again under the
 #    same tag and commit, by hand or by another run, is not taken for this
@@ -110,12 +111,13 @@ source "$here/release-names.sh"
 workflow=.github/workflows/release.yml
 # The display names of the release workflow's job that attests the archives,
 # and of its jobs of a platform: the one that signs the macOS app, and the
-# two of a Windows archive, which sign its files and check the signed archive
-# on a Windows runner.
+# three of a Windows archive, which sign its files, bound the wait for that
+# job's approval and check the signed archive on a Windows runner.
 attest_job="an attestation of each archive"
 macos_job="the macOS app, signed"
 windows_job="the Windows files, signed"
 windows_verify_job="the Windows archive, verified on Windows"
+windows_approval_job="the Windows signing's approval, waited for a bounded time"
 # Who uploads a release run's files: the workflow's token.
 uploader="github-actions[bot]"
 
@@ -291,9 +293,9 @@ states=$(json '
   const passed = (job) => job.conclusion === "success" || (platformed.includes(job.name) && job.conclusion === "skipped")
   if (!jobs.every(passed) || !jobs.some((job) => job.name === attest)) return undefined
   return platformed.map((name) => jobs.some((job) => job.name === name && job.conclusion === "success") ? "passed" : "skipped").join(" ")
-' "$attest_job" "$macos_job" "$windows_job" "$windows_verify_job" <"$work/jobs.json") ||
-  die "not every job of the run $run passed, \"$attest_job\" among them, but those of a platform, skipped when the release holds no archive of it (\"$macos_job\", \"$windows_job\" and \"$windows_verify_job\"): a run whose attestation was skipped or failed is not published"
-read -r macos windows windows_verified <<<"$states"
+' "$attest_job" "$macos_job" "$windows_job" "$windows_verify_job" "$windows_approval_job" <"$work/jobs.json") ||
+  die "not every job of the run $run passed, \"$attest_job\" among them, but those of a platform, skipped when the release holds no archive of it (\"$macos_job\", \"$windows_job\", \"$windows_verify_job\" and \"$windows_approval_job\"): a run whose attestation was skipped or failed is not published"
+read -r macos windows windows_verified _ <<<"$states"
 tag_on_run "at the start"
 
 # 3: the draft, each of its files uploaded by this run, and each downloaded once.

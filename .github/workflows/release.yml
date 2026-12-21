@@ -48,10 +48,24 @@ name: Release
 # job windows signs them on a runner GitHub hosts, in the environment
 # windows-signing, which gives it the signing account's sign-in and
 # one-time-code link only on a tag of its rule and once its reviewer has
-# approved the run: no pull request, and no tag of another form, reaches
-# them. The files pass between the jobs as the run's artifacts
+# approved the run. No pull request starts this workflow. Two walls keep
+# the signing to release tags: this workflow's own tag patterns above,
+# which alone decide which tags start it, and the environment's rule,
+# browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*, which refuses any tag that is not
+# browser- and four dotted parts each starting with a digit, though its *
+# takes more than digits. The files pass between the jobs as the run's artifacts
 # windows-unsigned and windows-signed, which remove-artifacts deletes with
-# the others. Until the job list puts the signed files in place of the
+# the others. GitHub asks the approval of the job that names the
+# environment, so it comes after files has uploaded its artifacts, and the
+# job windows-approval bounds the wait: when windows has not started within
+# the window that job names, 60 minutes, it cancels the run, and
+# remove-artifacts deletes every artifact. The release is then run again for
+# the same tag, with "Re-run all jobs", which gathers the same build from
+# its folder, builds nothing, and asks for the approval again. A stated
+# limit: while the approval waits, for up to that window, the unsigned
+# Windows files and the signed macOS app of a release in progress, which is
+# about to be published, can be downloaded by any signed-in GitHub user.
+# Until the job list puts the signed files in place of the
 # archive's own, it refuses a release that holds a Windows archive, so that
 # no draft holds one unsigned.
 #
@@ -387,6 +401,51 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
+
+  # The wait for windows' approval, bounded: windows starts only once the
+  # environment's reviewer approves it, while the artifacts files uploaded,
+  # and the macOS ones, wait for it, downloadable, and expire after a day.
+  # This job reads windows' state once a minute for the window it names, in
+  # minutes. Once windows has started, or ended, as when it was rejected,
+  # this job ends. When it has not, it cancels the run, so that windows is
+  # cancelled and remove-artifacts, which runs however the run ended,
+  # deletes the artifacts; and it fails. It runs on a runner GitHub hosts,
+  # with no checkout, no secret and no environment, and runs one step, whose
+  # only call that changes anything cancels this run; its token holds
+  # actions: write alone.
+  windows-approval:
+    name: the Windows signing's approval, waited for a bounded time
+    needs: files
+    if: needs.files.outputs.windows != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      # To read the run's jobs and cancel the run.
+      actions: write
+    steps:
+      - name: Cancel the run when windows has not started within the window
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          window=60
+          job="the Windows files, signed"
+          # Whether windows has started or ended, read at the start and once a
+          # minute after, to the window's end.
+          started() {
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name == \"$job\") | .status") && [[ $state == in_progress || $state == completed ]]
+          }
+          for ((minute = 0; ; minute++)); do
+            if started; then
+              echo "The job \"$job\" is $state: the wait for its approval is over."
+              exit 0
+            fi
+            ((minute < window)) || break
+            sleep 60
+          done
+          echo "::error::The job \"$job\" has not started within $window minutes of its approval being asked: the run is cancelled, so that remove-artifacts deletes the release's artifacts. Run the release again with Re-run all jobs, which asks for the approval again."
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+          exit 1
 
   # The release's files, with SHA256SUMS and the release list, made ready
   # for the draft, once the macOS app and the Windows files are signed, or

@@ -121,10 +121,13 @@ class TakeWindowsFilesTest(unittest.TestCase):
     def test_refuses_an_archive_cut_short(self):
         self.write_archive(self.listed_members())
         data = self.archive.read_bytes()
-        self.archive.write_bytes(data[: len(data) // 2])
-        ran = self.run_script()
-        self.assertNotEqual(ran.returncode, 0)
-        self.assertFalse(self.folder.exists())
+        # Within its members, and within the xz stream's own end, after tar's last block.
+        for kept in (len(data) // 2, len(data) - 12, len(data) - 1):
+            with self.subTest(kept=kept):
+                self.archive.write_bytes(data[:kept])
+                ran = self.run_script()
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertFalse(self.folder.exists())
 
     def test_refuses_a_folder_that_exists_and_leaves_it(self):
         self.write_archive(self.listed_members())
@@ -159,14 +162,15 @@ class TakeWindowsFilesTest(unittest.TestCase):
                 # A name no list may give is a PE file less often, so that about one trial in five passes.
                 pe_names = {name for name in universe
                             if generator.random() < (0.5 if name.endswith((".exe", ".dll")) and "/" not in name else 0.15)}
+                # Every draw below walks names in a fixed order, so that a seed gives the same archives again.
                 listable = [name for name in NAMES + ["extra.dll", "tool.exe"] if generator.random() < 0.5]
                 # Either names drawn apart from the PE files, or the PE files' own names that a list may give.
                 listable_pe = {name for name in pe_names if "/" not in name and name.endswith((".exe", ".dll"))}
                 listed = set(listable) if generator.random() < 0.5 else listable_pe
                 listed = listed or {"chrome.exe"}
-                signed = {name for name in pe_names if generator.random() < 0.1}
+                signed = {name for name in sorted(pe_names) if generator.random() < 0.1}
                 members = [(name, pe(generator.randbytes(generator.randint(0, 300)), signed=name in signed))
-                           for name in pe_names]
+                           for name in sorted(pe_names)]
                 members += [(name, b"MZ" + generator.randbytes(generator.randint(0, 60)))
                             for name in universe if name not in pe_names and generator.random() < 0.5]
                 generator.shuffle(members)

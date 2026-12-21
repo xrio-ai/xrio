@@ -12,8 +12,9 @@ signed unseen nor shipped unsigned, and a listed one the build no longer
 makes is not looked for in vain on the signing runner. It also refuses one
 of them that is signed already, whose header gives it a certificate table
 as pack.py's has_signature reads one, since no build of Xrio Browser signs
-its binaries; and any link, which would give a file a second name, or a
-name the archive holds twice.
+its binaries; any link, which would give a file a second name, or a name
+the archive holds twice; and an archive whose xz stream does not end whole,
+read to its end after its last member.
 
 It copies the files into FOLDER/files, under their names, and writes
 FOLDER/manifest.txt, a line "<SHA-256>  <name>" for each, in byte order of
@@ -23,6 +24,7 @@ hand on.
 """
 
 from hashlib import sha256
+import lzma
 from pathlib import Path
 import re
 import shutil
@@ -64,7 +66,7 @@ def take(archive, listed, files):
     taken = {}
     seen = set()
     candidate = files.parent / "candidate"
-    with tarfile.open(archive, "r|xz") as tar:
+    with lzma.open(archive) as stream, tarfile.open(fileobj=stream, mode="r|") as tar:
         for member in tar:
             if member.name in seen:
                 raise Refused(f"{archive.name} holds {member.name} twice")
@@ -92,6 +94,10 @@ def take(archive, listed, files):
                 raise Refused(f"{archive.name} holds {member.name} signed already")
             candidate.rename(files / member.name)
             taken[member.name] = digest.hexdigest()
+        # tar stops at its end-of-archive blocks; the xz stream's own end,
+        # with its check, is read here, so that a stream cut short is refused.
+        while stream.read(1 << 20):
+            pass
     missing = [name for name in listed if name not in taken]
     if missing:
         raise Refused(f"{archive.name} holds no PE file {', '.join(missing)}, which the list of signed files names")
@@ -116,7 +122,7 @@ def main(arguments):
         taken = take(archive, set(names), files)
         lines = [f"{taken[name]}  {name}\n" for name in sorted(taken, key=lambda name: name.encode())]
         (folder / "manifest.txt").write_text("".join(lines), encoding="utf-8", newline="\n")
-    except (Refused, tarfile.TarError, OSError) as refusal:
+    except (Refused, tarfile.TarError, lzma.LZMAError, EOFError, OSError) as refusal:
         shutil.rmtree(folder)
         sys.exit(str(refusal))
     print(f"Took {len(taken)} PE files of {archive.name}, each named in the list of signed files and none signed.")

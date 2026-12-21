@@ -293,12 +293,14 @@ macos_jobs_json() { # <conclusion>
   printf '{"total_count": 3, "jobs": [%s, {"name": "the macOS app, signed", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
     "$draft_job" "$1"
 }
-# The jobs of a run that held the two jobs of a Windows archive: the one that
-# signs its files, which ended <signing>, and the one that checks the signed
-# archive on Windows, which ended <check>.
-windows_jobs_json() { # <signing> <check>
-  printf '{"total_count": 4, "jobs": [%s, {"name": "the Windows files, signed", "conclusion": "%s"}, {"name": "the Windows archive, verified on Windows", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
-    "$draft_job" "$1" "$2"
+# The jobs of a run that held the three jobs of a Windows archive: the one
+# that signs its files, which ended <signing>, the one that checks the
+# signed archive on Windows, which ended <check>, and the one that bounds the
+# wait for the signing's approval, which ended <approval>, or as the signing
+# did.
+windows_jobs_json() { # <signing> <check> [<approval>]
+  printf '{"total_count": 5, "jobs": [%s, {"name": "the Windows files, signed", "conclusion": "%s"}, {"name": "the Windows archive, verified on Windows", "conclusion": "%s"}, {"name": "the Windows signing'"'"'s approval, waited for a bounded time", "conclusion": "%s"}, {"name": "an attestation of each archive", "conclusion": "success"}]}' \
+    "$draft_job" "$1" "$2" "${3:-$1}"
 }
 
 # The saved releases: <earlier> published, unless R_PUBLISHED is "none", before the tag.
@@ -550,6 +552,10 @@ rm "$work/draft/$darwin"
 FAKE_JOBS=$(windows_jobs_json failure skipped) draft_refused "not every job of the run 4242 passed" "a failed signing of the Windows files"
 FAKE_JOBS=$(windows_jobs_json success failure) draft_refused "not every job of the run 4242 passed" "a failed check of the Windows archive"
 FAKE_JOBS=$(windows_jobs_json success cancelled) draft_refused "not every job of the run 4242 passed" "a cancelled check of the Windows archive"
+FAKE_JOBS=$(windows_jobs_json cancelled skipped failure) draft_refused "not every job of the run 4242 passed" \
+  "a run whose Windows signing was not approved within the window, and was cancelled"
+FAKE_JOBS=$(windows_jobs_json success success failure) draft_refused "not every job of the run 4242 passed" \
+  "a failed wait for the Windows signing's approval"
 FAKE_JOBS=$(windows_jobs_json skipped skipped) draft_passes "the Windows archive's jobs skipped, with no Windows archive in the draft"
 FAKE_JOBS=$(windows_jobs_json success success) draft_refused \
   "at least one of the run's jobs \"the Windows files, signed\" and \"the Windows archive, verified on Windows\" passed for a Windows archive, and the draft holds none" \
