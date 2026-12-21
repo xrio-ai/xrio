@@ -69,12 +69,13 @@ describe.runIf(process.platform === "win32" && executablePath !== undefined)("a 
     "starts from the build the browser directory's default names, where no setting names a browser",
     ({ onTestFinished }) =>
       Effect.gen(function*() {
-        // A file named from a drive's root, as the Windows job names it, so that a path that names no file, or one
-        // read from the working directory or the current drive's root, fails here before its folder is copied.
+        // A file named by a fully qualified path, from a drive's root as the Windows job names it, or a share's, so
+        // that a path that names no file, or one read from the working directory or the current drive's root, fails
+        // here before its folder is copied.
         const browser = executablePath ?? assert.fail("no browser named")
         assert.isTrue(
           isFullyQualifiedOn("win32", browser) && statSync(browser, { throwIfNoEntry: false })?.isFile() === true,
-          `XRIO_BROWSER_PATH, ${JSON.stringify(browser)}, names no file from a drive's root`
+          `XRIO_BROWSER_PATH, ${JSON.stringify(browser)}, names no file by a fully qualified path`
         )
         const scratch = mkdtempSync(join(tmpdir(), "xrio-windows-session-"))
         onTestFinished(() => rmSync(scratch, { recursive: true, force: true }))
