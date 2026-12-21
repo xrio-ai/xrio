@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { Protocol } from "@xrio-ai/driver"
 import { Schema } from "effect"
+import { readFileSync } from "node:fs"
 import {
   documentInputs,
   markInputs,
@@ -11,7 +12,18 @@ import {
   safeGateOpen,
   widestGateOpen
 } from "../src/CompleteReadInputs.ts"
-import { bytesAsRead, caseless, lengthOf, readMarkup, textAsRead, trim, wordCountOf } from "../src/CompleteReadPage.ts"
+import {
+  bytesAsRead,
+  caseless,
+  lengthOf,
+  readMarkup,
+  space,
+  textAsRead,
+  trim,
+  wordCountOf
+} from "../src/CompleteReadPage.ts"
+import { CompleteReadScore } from "../src/CompleteReadScore.ts"
+import { completeReadScoreFile } from "../src/Files.ts"
 
 const utf8 = new TextEncoder()
 
@@ -303,67 +315,6 @@ describe("the gates", () => {
   })
 })
 
-// The names of the score's inputs, in its order.
-const scoreInputs = [
-  "c1000_pending c1000_since_end c1000_since_start c2000_pending c2000_since_end c2000_since_start",
-  "c_doc_pending c_doc_since_start h_age h_akamai h_cloudflare h_count h_csp h_decoded h_fastly",
-  "h_link_preload h_max_age0 h_netlify h_nginx h_no_store h_powered h_public h_utf8 h_vary_cookie",
-  "h_vercel h_x_cache_hit k1000_doc_main_in_all k1000_doc_main_in_main k1000_main_in_doc_main",
-  "k1000_main_ratio k1000_same_heading k2000_doc_main_in_all k2000_doc_main_in_main",
-  "k2000_main_in_doc_main k2000_main_ratio k2000_same_heading m1000_bar_kept m1000_bar_length",
-  "m1000_chars m1000_doc_in_mark m1000_growth_vs_doc m1000_growth_vs_prev m1000_html_chars",
-  "m1000_html_over_doc m1000_lost_vs_prev m1000_mark_in_doc m1000_new_vs_doc m1000_new_vs_prev",
-  "m1000_req_bytes m1000_req_data m1000_req_data_bytes m1000_req_data_quiet m1000_req_data_same",
-  "m1000_req_doc m1000_req_img m1000_req_json m1000_req_n m1000_req_pending m1000_req_pending_data",
-  "m1000_req_pending_script m1000_req_quiet m1000_req_script m1000_runs m1000_started m1000_t",
-  "m2000_bar_kept m2000_bar_length m2000_chars m2000_doc_in_mark m2000_growth_vs_doc",
-  "m2000_growth_vs_prev m2000_html_chars m2000_html_over_doc m2000_lost_vs_prev m2000_mark_in_doc",
-  "m2000_new_vs_doc m2000_new_vs_prev m2000_req_bytes m2000_req_data m2000_req_data_bytes",
-  "m2000_req_data_quiet m2000_req_data_same m2000_req_doc m2000_req_img m2000_req_json m2000_req_n",
-  "m2000_req_pending m2000_req_pending_data m2000_req_pending_script m2000_req_quiet m2000_req_script",
-  "m2000_runs m2000_started m2000_t n1000_awaited n1000_data_other_started500 n1000_data_same_bytes",
-  "n1000_data_same_ended500 n1000_data_same_jsonhtml n1000_data_same_pending n1000_data_same_started500",
-  "n1000_frame_pending n1000_frame_started500 n1000_image_ended500 n1000_image_pending",
-  "n1000_image_started500 n1000_largest_same n1000_largest_same_ago n1000_other_ended500",
-  "n1000_other_pending n1000_other_started500 n1000_quiet n1000_script_other_ended500",
-  "n1000_script_other_pending n1000_script_other_started500 n1000_script_same_ended500",
-  "n1000_script_same_pending n1000_script_same_started500 n1000_style_ended500 n1000_style_pending",
-  "n1000_style_started500 n1000_tracker_ended500 n1000_tracker_pending n1000_tracker_started500",
-  "n2000_awaited n2000_data_bytes n2000_data_other_ended500 n2000_data_other_pending",
-  "n2000_data_other_started500 n2000_data_same_bytes n2000_data_same_jsonhtml n2000_data_same_pending",
-  "n2000_frame_started500 n2000_image_ended500 n2000_image_pending n2000_image_started500",
-  "n2000_largest_same n2000_largest_same_ago n2000_other_ended500 n2000_quiet",
-  "n2000_script_other_ended500 n2000_script_other_started500 n2000_script_same_ended500",
-  "n2000_script_same_pending n2000_script_same_started500 n2000_style_pending n2000_style_started500",
-  "n2000_tracker_ended500 n2000_tracker_pending n2000_tracker_started500 n_doc_awaited",
-  "n_doc_image_pending n_doc_script_other_pending n_doc_script_same_pending n_doc_style_pending",
-  "n_doc_tracker_pending p1000_aria_busy p1000_empty p1000_empty_lists p1000_empty_root",
-  "p1000_empty_share p1000_img p1000_img_data_src p1000_img_lazy p1000_img_nosrc p1000_lists",
-  "p1000_skeleton p1000_tags p1000_text_chars p2000_aria_busy p2000_empty p2000_empty_lists",
-  "p2000_empty_share p2000_img p2000_img_data_src p2000_img_lazy p2000_img_nosrc p2000_lists",
-  "p2000_skeleton p2000_tags p2000_text_chars p_doc_aria_busy p_doc_empty p_doc_empty_lists",
-  "p_doc_empty_root p_doc_empty_share p_doc_img p_doc_img_data_src p_doc_img_lazy p_doc_img_nosrc",
-  "p_doc_lists p_doc_skeleton p_doc_tags p_doc_text_chars s_aria_busy s_article s_async_defer",
-  "s_bar_bodyLength s_bar_kept s_bar_kept_share s_bar_length s_bar_markdown s_bar_unshown",
-  "s_body_after_fetch_ms s_buttons s_check_Complete s_check_titleMissing s_check_tooShort s_d_chars",
-  "s_d_headings s_d_links s_d_list_items s_d_main_chars s_d_other_chars s_d_over_text s_d_runs",
-  "s_d_words s_data_src s_divs s_doc_bytes s_empty s_empty_root s_empty_share s_empty_with_id",
-  "s_external_scripts s_forms s_fw_alpine s_fw_enable_js s_fw_jquery s_fw_next s_fw_nuxt",
-  "s_fw_salesforce s_fw_wordpress s_headings s_html_bytes s_iframes s_images s_inline_script_bytes",
-  "s_inline_scripts s_json_absent_over_d s_json_absent_runs s_json_absent_share s_json_runs",
-  "s_json_script_bytes s_lazy_attr s_ld_absent_over_d s_ld_absent_runs s_ld_absent_share s_ld_runs",
-  "s_ldjson_bytes s_links s_loading_tokens s_main s_module_scripts s_noscript_chars s_req0_pending",
-  "s_req0_pending_script s_req_before s_req_before_data s_req_before_script s_script_share",
-  "s_state_bytes s_state_next_data s_state_next_f s_state_over_text s_style_bytes s_tags s_templates",
-  "s_text_chars s_text_share s_text_words t1000_h1 t1000_h2 t1000_h3 t1000_images t1000_items",
-  "t1000_lines t1000_link_density t1000_link_lines t1000_long_paras t1000_main_share t1000_mean_line",
-  "t1000_short_share t2000_h1 t2000_h2 t2000_h3 t2000_images t2000_items t2000_lines t2000_link_density",
-  "t2000_link_lines t2000_long_paras t2000_main_share t2000_mean_line t2000_short_share t_doc_h1",
-  "t_doc_h2 t_doc_h3 t_doc_images t_doc_items t_doc_lines t_doc_link_density t_doc_link_lines",
-  "t_doc_long_paras t_doc_main_share t_doc_mean_line t_doc_short_share t_doc_table_rows"
-].join(" ")
-  .split(" ")
-
 const page = [
   "<!doctype html>\r\n<html><head><title>Field notes</title>\r\n",
   "<script type=\"application/json\">{\"note\": \"The river bends twice before it reaches the old mill\",",
@@ -441,9 +392,12 @@ describe("the inputs", () => {
     records
   })
 
-  it("computes every input the score reads, by its name, and no other", () => {
+  it("computes every input the Engine's own score reads, by its name, and no other", () => {
+    const shipped = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteReadScore))(
+      readFileSync(completeReadScoreFile, "utf8")
+    )
     const names = Object.keys({ ...document.inputs, ...at1000.inputs, ...at2000.inputs })
-    assert.deepStrictEqual(names.toSorted(), scoreInputs.toSorted())
+    assert.deepStrictEqual(names.toSorted(), shipped.inputs.toSorted())
   })
 
   it("reads the document's markup as UTF-8 with its line breaks as line feeds, and its headers by lowercase name", () => {
@@ -537,4 +491,52 @@ describe("the inputs", () => {
     })
     assert.deepInclude(at2000.inputs, { n2000_largest_same: 4000, c2000_since_start: 910, c2000_since_end: 110 })
   })
+})
+
+/** The Markdown inputs of `markdown` as the document's read. */
+const markdownInputs = (markdown: string) =>
+  documentInputs({
+    body: { _tag: "Served", bytes: new Uint8Array() },
+    headers: undefined,
+    completeness: undefined,
+    markdown,
+    lengths: undefined,
+    records: [],
+    bodyAfterFetchMs: 0
+  }).inputs
+
+// The links' two inputs as regular expressions read them, as the score's inputs were measured.
+const linkExpression = /\[[^\]]*\]\([^)]*\)/g
+const linkLineExpression = new RegExp(`^[${space}]*[-*]?[${space}]*\\[[^\\]]*\\]\\([^)]*\\)[${space}]*$`, "u")
+
+describe("the Markdown's links", () => {
+  it.prop(
+    "are read as the regular expressions read them, on any Markdown",
+    [
+      Schema.Array(
+        Schema.Literals(["[", "]", "(", ")", "[a](b)", " ", "\t", "\u3000", "-", "*", "a", "\n", "\u0130", "\u{1f600}"])
+      ).check(Schema.isMaxLength(300))
+    ],
+    ([pieces]) => {
+      const markdown = pieces.join("")
+      const lines = markdown.split("\n").filter((line) => trim(line) !== "")
+      let linkLength = 0
+      for (const [link] of markdown.matchAll(linkExpression)) linkLength += lengthOf(link)
+      const inputs = markdownInputs(markdown)
+      assert.strictEqual(inputs["t_doc_link_density"], linkLength / Math.max(1, lengthOf(markdown)))
+      assert.strictEqual(
+        inputs["t_doc_link_lines"],
+        lines.filter((line) => linkLineExpression.test(line)).length / Math.max(1, lines.length)
+      )
+    }
+  )
+
+  it("reads long runs of link starts and white space that make no link at once, as a code listing can hold", () => {
+    // Read again from each `[` and each place in the white space, as the regular expressions read them, these lines
+    // take over 15 seconds.
+    const markdown = `[a](b)\n${" ".repeat(100_000)}x\n${"[a](".repeat(100_000)}`
+    const inputs = markdownInputs(markdown)
+    assert.strictEqual(inputs["t_doc_link_density"], 6 / lengthOf(markdown))
+    assert.strictEqual(inputs["t_doc_link_lines"], 1 / 3)
+  }, 5_000)
 })

@@ -294,9 +294,54 @@ const headingOf = (main: string): number | undefined => {
 const startsWithAny = (text: string, starts: ReadonlyArray<string>): boolean =>
   starts.some((start) => text.startsWith(start))
 
-const markdownLink = /\[[^\]]*\]\([^)]*\)/g
 const numberedItem = new RegExp(`^[${space}]*\\p{Nd}+\\. `, "u")
-const linkLine = new RegExp(`^[${space}]*[-*]?[${space}]*\\[[^\\]]*\\]\\([^)]*\\)[${space}]*$`, "u")
+
+// A Markdown link is read as the score's inputs were measured: a `[`, the
+// first `]` after it, a `(` at once, and the first `)` after that, the text
+// between them anything. Both reads below find them in one pass, where a
+// regular expression would read the rest of the text again from each `[`
+// that starts no link, as a code listing's brackets can, which takes time in
+// the square of the text's length.
+
+/**
+ * The total length of the links in `text`, each found from the first `[`
+ * after the one before it, as a regular expression's global search finds
+ * them. The first `]` found is kept for each later `[` before it, which
+ * shares it: none of the text is read twice.
+ */
+const linkLengthOf = (text: string): number => {
+  let total = 0
+  let close = -1
+  for (let open = text.indexOf("["); open !== -1;) {
+    if (close < open) close = text.indexOf("]", open + 1)
+    // No `]` after this `[`, so none after any later one.
+    if (close === -1) break
+    if (text.charCodeAt(close + 1) !== 0x28) {
+      open = text.indexOf("[", open + 1)
+      continue
+    }
+    const end = text.indexOf(")", close + 2)
+    // No `)` after this link's `(`, so none after a later one's, which comes after it.
+    if (end === -1) break
+    total += lengthOf(text.slice(open, end + 1))
+    open = text.indexOf("[", end + 1)
+  }
+  return total
+}
+
+/**
+ * Whether `line` is a link alone: after white space, and a `-` or `*` and
+ * white space after it, if any, with nothing but white space after it.
+ */
+const isLinkLine = (line: string): boolean => {
+  let rest = trimStart(line)
+  if (rest.startsWith("-") || rest.startsWith("*")) rest = trimStart(rest.slice(1))
+  if (!rest.startsWith("[")) return false
+  const close = rest.indexOf("]", 1)
+  if (close === -1 || rest.charCodeAt(close + 1) !== 0x28) return false
+  const end = rest.indexOf(")", close + 2)
+  return end !== -1 && trim(rest.slice(end + 1)) === ""
+}
 
 /**
  * The structure of a read's main content (`t_`), over its lines with text:
@@ -309,8 +354,6 @@ const structureOf = (markdown: string) => {
   const lines = main.split("\n").filter((line) => trim(line) !== "")
   const lineCount = Math.max(1, lines.length)
   const lengths = lines.map(lengthOf)
-  let linkLength = 0
-  for (const [link] of main.matchAll(markdownLink)) linkLength += lengthOf(link)
   return {
     lines: lines.length,
     h1: lines.filter((line) => line.startsWith("# ")).length,
@@ -323,8 +366,8 @@ const structureOf = (markdown: string) => {
       .length,
     table_rows: lines.filter((line) => line.startsWith("|")).length,
     images: occurrencesOf(main, "!["),
-    link_density: per(linkLength, lengthOf(main)),
-    link_lines: lines.filter((line) => linkLine.test(line)).length / lineCount,
+    link_density: per(linkLengthOf(main), lengthOf(main)),
+    link_lines: lines.filter(isLinkLine).length / lineCount,
     main_share: per(lengthOf(main), lengthOf(markdown))
   }
 }
