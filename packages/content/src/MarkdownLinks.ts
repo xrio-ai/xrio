@@ -45,14 +45,16 @@ const labelEndOf = (text: string, from: number): number => {
 /**
  * Where the address that starts at `from`, after a label's `](`, ends, past
  * its `)`, or -1 if it is none: in angle brackets, with no `<`, `>` or line
- * break between them; otherwise anything up to its first `)` outside
- * parentheses nested at most two deep, line breaks included.
+ * feed (`\n`) between them, a carriage return allowed, and the `)` right
+ * after the `>`; otherwise anything up to its first `)` outside parentheses
+ * nested at most two deep, line breaks included.
  *
  * Each of these reads takes one way through the text, and a regular
  * expression's backtracking finds no other. A read in angle brackets stops
  * at the next one's `<`. A read of the other form that passes a later
  * address's `(` goes on one level deeper than the later one's read, so at
- * most three reads, at depths 0, 1 and 2, pass any place in the text.
+ * most three reads of that form, at depths 0, 1 and 2, pass any place in
+ * the text, beside at most one read in angle brackets.
  */
 const addressEndOf = (text: string, from: number): number => {
   if (text.charCodeAt(from) === lessThan) {

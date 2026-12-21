@@ -20,13 +20,15 @@ describe("linksAsText", () => {
       ["[](empty) and []()", " and "],
       // A link around an image is read once the image is.
       ["[![a chart](chart.png)](https://example.com)", "a chart"],
-      // An address in angle brackets, which may hold parentheses but no line break.
+      // An address in angle brackets, which may hold parentheses but no line
+      // feed, and a carriage return.
       ["[a](<b c>)", "a"],
       ["[a](<b)c>)", "a"],
-      // Angle brackets not closed before the `)` are read as an address of
-      // the other form.
+      // Angle brackets whose `>` does not come right before the `)` are read
+      // as an address of the other form.
       ["[a](<b>c)", "a"],
       ["[a](<b\nc>)", "a"],
+      ["[a](<b\rc>)", "a"],
       // Parentheses up to two deep.
       ["[a](b(c)d)", "a"],
       ["[a](b(c(d)e)f)", "a"],
