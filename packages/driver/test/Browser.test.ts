@@ -405,8 +405,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("writePreferences", (it
       assert.deepStrictEqual(JSON.parse(yield* fileSystem.readFileString(`${directory}/Default/Preferences`)), {
         profile: { password_manager_leak_detection: false },
         alternate_error_pages: { enabled: false },
-        download: { default_directory: `${directory}/Downloads` },
-        savefile: { default_directory: `${directory}/Downloads` }
+        // The system's own path, which on Windows is joined with `\`.
+        download: { default_directory: join(directory, "Downloads") },
+        savefile: { default_directory: join(directory, "Downloads") }
       })
       assert.strictEqual((yield* fileSystem.stat(`${directory}/Downloads`)).type, "Directory")
     }).pipe(Effect.scoped))
