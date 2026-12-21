@@ -58,11 +58,13 @@ export const machineOf = {
   /**
    * A PE32+ executable, the format of a 64-bit Windows program: the DOS
    * header's `MZ`, whose 32-bit little-endian field at byte 0x3c gives where
-   * the PE header starts; there, `PE\0\0`, then the COFF header, with its
-   * machine at byte 4, the optional header's length at byte 20 and, at byte
-   * 22, characteristics that mark an executable image (0x0002) and no DLL
-   * (0x2000), then the optional header, at byte 24, whose magic is PE32+'s
-   * 0x20b and whose length holds at least PE32+'s fixed fields, 112 bytes.
+   * the PE header starts; there, `PE\0\0`, then the COFF header and the
+   * optional header, each field's byte counted from the signature's first:
+   * the machine at byte 4, the optional header's length at byte 20 and, at
+   * byte 22, characteristics that mark an executable image (0x0002) and no
+   * DLL (0x2000); then the optional header, at byte 24, whose magic is
+   * PE32+'s 0x20b and whose length holds at least PE32+'s fixed fields, 112
+   * bytes.
    * The whole PE header, the optional header to the length the COFF header
    * gives, must be within the bytes read. The section table after it is not
    * read, as ELF's program headers are not.
