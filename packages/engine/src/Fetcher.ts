@@ -2792,10 +2792,11 @@ interface CompleteReadWait<A> {
  * browser read returned waits for at most the one step under way. It is
  * served, to be returned, only once the page is found still `shown`, which is
  * asked outside the turn, so that the browser's reads never wait for the
- * page's answer; and then only in its turn, while it is still wanted
- * (`serve`): from then on, a browser read's call in the turn (`browser`)
- * never begins, to be stopped where it waits, so the browser's read is never
- * in a Content call as the complete read stops it.
+ * page's answer; and then only in its turn, while it is still wanted and
+ * `open` still says nothing holds it back, read last (`serve`): from then on,
+ * a browser read's call in the turn (`browser`) never begins, to be stopped
+ * where it waits, so the browser's read is never in a Content call as the
+ * complete read stops it.
  */
 export const makeContentTurn = Effect.fn("Fetcher.makeContentTurn")(function*() {
   const turn = yield* Semaphore.make(1)
@@ -2805,11 +2806,12 @@ export const makeContentTurn = Effect.fn("Fetcher.makeContentTurn")(function*() 
       turn.withPermit(Effect.suspend(() => serving ? Effect.never : call)),
     step: <A, E, R>(wanted: () => boolean, step: Effect.Effect<A, E, R>) =>
       turn.withPermit(Effect.suspend(() => wanted() ? Effect.map(step, Option.some) : Effect.succeedNone)),
-    serve: (wanted: () => boolean, shown: Effect.Effect<boolean>) =>
+    serve: (wanted: () => boolean, shown: Effect.Effect<boolean>, open: () => boolean = () => true) =>
       Effect.flatMap(shown, (isShown) =>
         isShown
           ? turn.withPermit(Effect.sync(() => {
             if (!wanted()) return "abandoned" as const
+            if (!open()) return "pending" as const
             serving = true
             return "served" as const
           }))
@@ -5849,8 +5851,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const outcome = yield* scoredReadFrom(document, request, keep, score, {
           inTurn: (step) => turn.step(wanted, step),
           // Asked once a read is to be returned, so that a page that has gone on to another document since is not
-          // stopped.
-          serving: turn.serve(wanted, stillShown(snapshot, document.requestId, document.url)),
+          // stopped; and for a read at 1,000 or 2,000 ms, the gate read again as it is served, since the score was
+          // measured with the gate read at the moment of serving: no request it counts pending as the requests then
+          // stand, the gate read past every time they hold counting each one whose end has not come.
+          serving: (gated) =>
+            turn.serve(
+              wanted,
+              stillShown(snapshot, document.requestId, document.url),
+              gated ? () => CompleteReadInputs.widestGateOpen(requests.records(), Number.POSITIVE_INFINITY) : undefined
+            ),
           requests: () => requests.records(),
           scheduled: schedule.at,
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
@@ -5946,7 +5955,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * pending: the gate, at its moment as the score was measured, can leave out
    * a request that started after that moment and before the DOM was read
    * when the body was read only after its load ended (`pending`). A read to
-   * be returned is then `serving`, which says whether it is, or why not.
+   * be returned is then `serving`, told whether the gate holds it, as it
+   * does at 1,000 and 2,000 ms, which says whether it is, or why not: a
+   * request the gate counts pending as it is served holds it (`pending`).
    * `Complete` with the read and the moment it was returned at, its parse
    * held apart (`KeepRead.apart`); otherwise `Incomplete`, with why: the
    * document's load failed or its body could not be read, as one past
@@ -5964,7 +5975,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     score: CompleteReadScore,
     { bodyAfterFetchMs, bodyReadAfterEndMs, inTurn, requests, scheduled, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
-      readonly serving: Effect.Effect<"served" | "replaced" | "abandoned">
+      readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
       readonly scheduled: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
         CompleteReadSchedule.ScheduledRead | undefined
@@ -6005,7 +6016,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       of: "document" | "dom"
     ) =>
       Effect.gen(function*() {
-        const whether = yield* serving
+        const whether = yield* serving(at !== "bodyEnd")
         if (whether !== "served") return whether
         releases.splice(releases.indexOf(held.released), 1)
         const value: Omit<CompleteRead, "kept" | "startedAt"> = {

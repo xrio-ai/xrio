@@ -449,6 +449,51 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "returns no DOM's read when a fetch the page started after the read is pending as the read would be returned",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The check that the page still shows its document, which the Engine asks once a read is to be returned,
+          // after the 1,000 ms read's layout snapshot, the fourth, waits until the page has sent its fetch, at about
+          // 1,300 ms, for at most 900 ms: the fetch starts after the read was decided on and before it is served.
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "my $snapshots = 0;",
+              "my $held = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $snapshots++ if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
+              String.raw`  if (!$held && $snapshots >= 4 && $message =~ /"method":"Page\.getFrameTree"/) {`,
+              "    $held = 1;",
+              "    for (1 .. 90) { last if -e \"$ARGV[0].fetched\"; select(undef, undef, undef, 0.01); }",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            [
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  mark("$ARGV[0].fetched") if $message =~ /"method":"Network\.requestWillBeSent"/ && $message =~ /\/held-data"/;`,
+              "  print $message;",
+              "}"
+            ]
+          )
+          const { engine, origin } = yield* engineBeside(true, { browser, score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/fetching-later").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
+          assert.isUndefined(returned)
+          assert.isTrue(yield* fileSystem.exists(`${marker}.fetched`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "reads the page in the browser for a named Mode, a wait condition and the whole page, and by default",
       () =>
         Effect.gen(function*() {

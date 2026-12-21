@@ -3725,12 +3725,19 @@ describe("makeContentTurn", () => {
       assert.deepStrictEqual(call, Option.some("read"))
       yield* Deferred.succeed(pageShown, true)
       assert.strictEqual(yield* Fiber.join(serving), "served")
-      // Not served when the page has gone on, nor once the read is no longer wanted.
+      // Not served when the page has gone on, nor once the read is no longer wanted, nor while something it waits for
+      // is pending as it would be served.
       const other = yield* makeContentTurn()
       assert.deepStrictEqual(
-        [yield* other.serve(() => true, Effect.succeed(false)), yield* other.serve(() => false, Effect.succeed(true))],
-        ["replaced", "abandoned"]
+        [
+          yield* other.serve(() => true, Effect.succeed(false)),
+          yield* other.serve(() => false, Effect.succeed(true)),
+          yield* other.serve(() => true, Effect.succeed(true), () => false)
+        ],
+        ["replaced", "abandoned", "pending"]
       )
+      // None of which stops the browser's read.
+      assert.strictEqual(yield* other.browser(Effect.succeed("read")), "read")
     }))
 
   it.live(
