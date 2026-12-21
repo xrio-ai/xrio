@@ -304,9 +304,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       () =>
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000", "2000") })
-          const { read, result, returned } = yield* fetchLogged(origin, "/landing").pipe(Effect.provide(engine))
+          const { read, result, returned } = yield* fetchLogged(origin, "/landing", { formats: ["markdown", "links"] })
+            .pipe(Effect.provide(engine))
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
-          assert.include(result.data.markdown ?? "", `(${origin}/products/42/details)`)
+          assert.include(result.data.links ?? [], `${origin}/products/42/details`)
+          assert.notInclude(result.data.links ?? [], `${origin}/details`)
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "replaced"])
           assert.isUndefined(returned)
         }),
