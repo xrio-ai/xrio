@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Windows signing test
+
+# The Windows release signing's scripts, tested on the runner the release's
+# signing job uses, with everything real but the account: the signing client,
+# installed from its vendor once its pinned SHA-256 and signature are checked,
+# and started with no account. The workflow holds no secret and names no
+# environment, so a fork's pull request may run it.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-signing-test.yml
+      - infra/release/windows/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-signing-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Windows signing, without an account
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: infra/release/windows
+      - name: Install the signing client
+        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      - name: Study the signing client, with no account
+        run: infra/release/windows/study-client.ps1
