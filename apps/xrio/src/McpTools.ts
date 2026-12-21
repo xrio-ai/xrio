@@ -504,12 +504,18 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
   const held = yield* HeldResults
   const turn = yield* ReadTurn
 
-  /** A result's first part, the rest held for its cursor, as `options` says. */
-  const firstOf = (tool: ToolName, rendered: Markdown.Rendered, options: HeldOptions = {}) =>
-    Effect.map(
-      held.first(tool, rendered.text, { ...options, leadAt: (start) => Markdown.refusedLeadAt(rendered.text, start) }),
-      (part): Answer => ({ part, images: rendered.images })
+  /**
+   * A result's first part, the rest held for its cursor, as `options` says,
+   * its marks holding `token`. What is held for its later parts' leads is
+   * the text and the token alone, not the Screenshots the first part gave.
+   */
+  const firstOf = (tool: ToolName, rendered: Markdown.Rendered, token: string, options: HeldOptions = {}) => {
+    const { images, text } = rendered
+    return Effect.map(
+      held.first(tool, text, { ...options, leadAt: (start) => Markdown.refusedLeadAt(text, start, token) }),
+      (part): Answer => ({ part, images })
     )
+  }
 
   /**
    * A part of the job `job`'s pages, of either kind, after the one `cursor`
@@ -519,11 +525,16 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
    * that reads through both are one at a time; its last part gives the
    * cursor to the job's next part, while one follows.
    */
-  const jobPart = (job: JobId, cursor: BatchCursor | undefined, render: (part: JobPart) => Markdown.Rendered) =>
+  const jobPart = (
+    job: JobId,
+    cursor: BatchCursor | undefined,
+    token: string,
+    render: (part: JobPart) => Markdown.Rendered
+  ) =>
     turn.withPermit(Effect.gen(function*() {
       const part = yield* jobs.pages(job, cursor === undefined ? {} : { cursor })
       const after = part.next === undefined ? undefined : cursorOf({ _tag: "JobPart", job, cursor: part.next })
-      return yield* firstOf("job", render(part), { after })
+      return yield* firstOf("job", render(part), token, { after })
     }))
 
   /** The part a cursor `tool` gave reads, a held result's or a job's next part's. */
@@ -535,7 +546,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
       if (tool !== "job") {
         return yield* new InvalidRequest({ message: "The cursor is one the job tool gave: call it with it" })
       }
-      return yield* jobPart(target.job, target.cursor, (part) => Markdown.laterPages(target.job, part, token))
+      return yield* jobPart(target.job, target.cursor, token, (part) => Markdown.laterPages(target.job, part, token))
     })
 
   /**
@@ -553,7 +564,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
     return Effect.suspend(() => {
       const token = Markdown.newToken()
       return withRequestId(`Mcp.${tool}`, (requestId) => run(requestId, token), options).pipe(
-        Effect.catch((body) => firstOf(tool, Markdown.failure(undefined, body, token), { isError: true })),
+        Effect.catch((body) => firstOf(tool, Markdown.failure(undefined, body, token), token, { isError: true })),
         Effect.map((answer) => resultOf(tool, answer))
       )
     })
@@ -565,7 +576,7 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
         if (namesCursor(input)) return yield* readOn("search", input, token)
         const asked = yield* decodeSearchRequest(input)
         const response = yield* searcher.search(asked, { requestId }).pipe(Effect.mapError(declaredSearchError))
-        return yield* firstOf("search", Markdown.searched(response, token))
+        return yield* firstOf("search", Markdown.searched(response, token), token)
       }))
 
   const fetchTool = (input: unknown) =>
@@ -575,14 +586,18 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
         const asked = yield* decodeFetchBody(withMaxAge(input, fetchMaxAgeMs))
         if (asked instanceof FetchUrlsRequest) {
           yield* fetcher.refuseShared(asked)
-          return yield* firstOf("fetch", Markdown.fetchedUrls(yield* fetcher.fetchUrls(asked, { requestId }), token))
+          return yield* firstOf(
+            "fetch",
+            Markdown.fetchedUrls(yield* fetcher.fetchUrls(asked, { requestId }), token),
+            token
+          )
         }
         return yield* fetcher.fetch(asked, { requestId }).pipe(
           Effect.matchEffect({
-            onSuccess: (response) => firstOf("fetch", Markdown.fetched(asked.url, response, token)),
+            onSuccess: (response) => firstOf("fetch", Markdown.fetched(asked.url, response, token), token),
             // Under the page's own heading, with the page the site refused when the error carries it.
             onFailure: (error) =>
-              firstOf("fetch", Markdown.failure(asked.url, toErrorBody(error, requestId), token), {
+              firstOf("fetch", Markdown.failure(asked.url, toErrorBody(error, requestId), token), token, {
                 isError: true
               })
           })
@@ -595,22 +610,22 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
         if (namesCursor(input)) return yield* readOn("map", input, token)
         const asked = yield* decodeMapRequest(input)
         const response = yield* mapper.map(asked, { requestId }).pipe(Effect.mapError(declaredMapError))
-        return yield* firstOf("map", Markdown.mapped(asked, response, token))
+        return yield* firstOf("map", Markdown.mapped(asked, response, token), token)
       }))
 
   const batchTool = (input: unknown) =>
-    call("batch", () =>
+    call("batch", (_requestId, token) =>
       decodeBatchRequest(input).pipe(
         Effect.flatMap(batcher.submitAndRead),
-        Effect.flatMap((batch) => firstOf("batch", Markdown.submitted(batch)))
+        Effect.flatMap((batch) => firstOf("batch", Markdown.submitted(batch), token))
       ), { commits: true })
 
   const crawlTool = (input: unknown) =>
-    call("crawl", () =>
+    call("crawl", (_requestId, token) =>
       withServerSecret(input, webhookSecret).pipe(
         Effect.flatMap(decodeCrawlRequest),
         Effect.flatMap(crawler.submitAndRead),
-        Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl)))
+        Effect.flatMap((crawl) => firstOf("crawl", Markdown.submitted(crawl), token))
       ), { commits: true })
 
   const jobTool = (input: unknown) =>
@@ -618,9 +633,9 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
       Effect.gen(function*() {
         if (namesCursor(input)) return yield* readOn("job", input, token)
         const { cancel, id } = yield* decodeJobRequest(input)
-        if (cancel === true) return yield* firstOf("job", Markdown.jobAlone(yield* jobs.cancel(id)))
+        if (cancel === true) return yield* firstOf("job", Markdown.jobAlone(yield* jobs.cancel(id)), token)
         const job = yield* jobs.get(id)
-        return yield* jobPart(id, undefined, (part) => Markdown.jobWithPages(job, part, token))
+        return yield* jobPart(id, undefined, token, (part) => Markdown.jobWithPages(job, part, token))
       }))
 
   const tools = [

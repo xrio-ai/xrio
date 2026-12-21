@@ -385,7 +385,7 @@ describe("A tool's result in Markdown", () => {
       }, token)
       // Held as the fetch tool holds it, and read on by its cursors to the end.
       const held = yield* make
-      const parts = [yield* held.first("fetch", text, { leadAt: (start) => refusedLeadAt(text, start) })]
+      const parts = [yield* held.first("fetch", text, { leadAt: (start) => refusedLeadAt(text, start, token) })]
       for (let part = parts[0]; part?.next !== undefined && part.end < part.length; part = parts.at(-1)) {
         const target = yield* readCursor(part.next)
         if (target._tag !== "Held") break
