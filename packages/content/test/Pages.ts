@@ -1273,35 +1273,62 @@ export const calendarEvents = Array.from(
 /** How a calendar's page of events is drawn (`eventCalendar`). */
 export interface CalendarOptions {
   /**
-   * How the first events describe themselves: three with two long
-   * paragraphs each, by default, or four with two short ones each, so that
-   * no one card is long, though together they are.
+   * How the first events describe themselves: three with two paragraphs
+   * each, by default; three with two paragraphs each much longer, so that
+   * the three show more than the other forty-seven together; or four with
+   * two short ones each, so that no one card is long, though together they
+   * are.
    */
-  readonly descriptions?: "long" | "short"
-  /** A notice above the events and a line below them, inside the page's main region, as a cancellation's. */
-  readonly notices?: boolean
+  readonly descriptions?: "long" | "longer" | "short"
+  /**
+   * Where the page's notices (`calendarNotices`) are: above the events and
+   * below them; above them and between the second and third card; or above
+   * them and between two groups of cards, the first four and the rest, as a
+   * page that loads its later events into an element of their own.
+   */
+  readonly notices?: "around" | "between" | "split"
+  /** The cards and the notices, each in a plain `<div>`, as the main region's own children, with no element around them. */
+  readonly flat?: boolean
+  /** Each described card ends in a box of eight links to related events, an `<aside>`. */
+  readonly related?: boolean
 }
 
-/** The notice above a calendar's events and the line below them (`CalendarOptions.notices`). */
+/** The notices a calendar's page shows beside its events (`CalendarOptions.notices`). */
 export const calendarNotices = [
   "Tonight's regatta is cancelled for the gale, and every ticket is refunded to the card that paid for it.",
   "Ferries to the north jetty run every twenty minutes from the old quay while the harbor road is closed."
 ]
 
-const calendarDescription = (name: string, descriptions: "long" | "short") =>
-  descriptions === "long"
-    ? `${paragraph(`${name} gathers the harbor's crews on the north jetty.`)}${
-      paragraph("Doors open an hour before, and the bar serves until the last boat is in.")
-    }`
-    : `<p>${name} gathers the harbor's crews on the north jetty, whatever the weather.</p>` +
+/** What a related events box links to (`CalendarOptions.related`). */
+export const relatedEvent = "Another night on the north jetty stage"
+
+const calendarDescription = (name: string, descriptions: "long" | "longer" | "short") => {
+  if (descriptions === "short") {
+    return `<p>${name} gathers the harbor's crews on the north jetty, whatever the weather.</p>` +
       "<p>Doors open an hour before, and the bar serves until the last boat is in.</p>"
+  }
+  const more = descriptions === "longer"
+    ? " Bring a coat, since the wind off the water turns cold after dark, and a lantern if you mean to walk home" +
+      " along the harbor wall, where the lamps are few and the stones are slick with spray at every high tide."
+    : ""
+  return `${paragraph(`${name} gathers the harbor's crews on the north jetty.${more}`)}${
+    paragraph(`Doors open an hour before, and the bar serves until the last boat is in.${more}`)
+  }`
+}
 
 const calendarCard = (name: string, index: number, options: CalendarOptions) => {
   const descriptions = options.descriptions ?? "long"
-  const described = index < (descriptions === "long" ? 3 : 4) ? calendarDescription(name, descriptions) : ""
+  const isDescribed = index < (descriptions === "short" ? 4 : 3)
+  const related = options.related === true && isDescribed
+    ? `<aside><h4>Related</h4><ul>${
+      Array.from({ length: 8 }, (_, link) =>
+        `<li><a href="/events/${index}/related/${link}">${relatedEvent} ${link}</a></li>`)
+        .join("")
+    }</ul></aside>`
+    : ""
   return `<div class="event"><h3><a href="/events/${index}">${name}</a></h3><span>June ${
     String((index % 28) + 1)
-  }, 8 pm, north jetty stage</span>${described}</div>`
+  }, 8 pm, north jetty stage</span>${isDescribed ? calendarDescription(name, descriptions) : ""}${related}</div>`
 }
 
 /**
@@ -1313,12 +1340,22 @@ const calendarCard = (name: string, index: number, options: CalendarOptions) => 
  * few described events of fifty.
  */
 export const eventCalendar = (options: CalendarOptions = {}) => {
-  const [notice, line] = options.notices === true ? calendarNotices.map((text) => `<p>${text}</p>`) : ["", ""]
+  const block = (text: string) => options.flat === true ? `<div>${text}</div>` : `<p>${text}</p>`
+  const [first = "", second = ""] = options.notices === undefined ? [] : calendarNotices.map(block)
+  const cards = calendarEvents.map((name, index) =>
+    `${options.notices === "between" && index === 2 ? second : ""}${calendarCard(name, index, options)}`
+  )
+  const heading = `<h2>All events, ${calendarEvents.length} results</h2>`
+  const listing = options.flat === true
+    ? `${heading}${cards.join("\n")}`
+    : options.notices === "split"
+    ? `<div class="events">${heading}${cards.slice(0, 4).join("\n")}</div>${second}<div class="events">${
+      cards.slice(4).join("\n")
+    }</div>`
+    : `<div class="events">${heading}${cards.join("\n")}</div>`
   return `<!DOCTYPE html><html><head><title>Events - Harbor Hall</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/venues">Venues</a></nav><h1>Events</h1></header>
-<main>${notice}<div class="events"><h2>All events, ${calendarEvents.length} results</h2>
-${calendarEvents.map((name, index) => calendarCard(name, index, options)).join("\n")}
-</div>${line}</main>
+<main>${first}${listing}${options.notices === "around" ? second : ""}</main>
 <footer>Copyright Harbor Hall. <a href="/about">About</a></footer>
 </body></html>`
 }
@@ -1328,12 +1365,27 @@ ${calendarEvents.map((name, index) => calendarCard(name, index, options)).join("
  * with previews, and the article's byline linked to its author outside its
  * paragraphs, which makes its block an item of the blocks' listing; with
  * `heading` for its heading and `title` for the page's title, which a page
- * can write otherwise than its heading.
+ * can write otherwise than its heading, and `around` the heading a link to
+ * its section above it, or its permalink, or above the article the site's
+ * name in an `<h1>` of its own, as some sites draw their logo.
  */
-export const bylinedArticleAmongAlikeBlocks = (heading: string, title: string) =>
-  articleAmongAlikeBlocks(true, true, true)
+export const bylinedArticleAmongAlikeBlocks = (
+  heading: string,
+  title: string,
+  around: "none" | "section" | "permalink" | "logo" = "none"
+) => {
+  const drawn = around === "section"
+    ? `<a href="/science">Science</a><h1>${heading}</h1>`
+    : around === "permalink"
+    ? `<a href="/stories/tides"><h1>${heading}</h1></a>`
+    : `<h1>${heading}</h1>`
+  const page = articleAmongAlikeBlocks(true, true, true)
     .replace("<title>How tides work</title>", `<title>${title}</title>`)
-    .replace("<h1>How tides work</h1>", `<h1>${heading}</h1>`)
+    .replace("<h1>How tides work</h1>", drawn)
+  return around === "logo"
+    ? page.replace("<main>", `<header><h1><a href="/">Coastal Notes</a></h1></header><main>`)
+    : page
+}
 
 /**
  * An article that holds lists of links of its own: the steps of a how-to,

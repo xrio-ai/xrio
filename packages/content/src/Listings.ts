@@ -139,7 +139,7 @@ const isSection = (element: Element): boolean =>
  * Whether an element is a part of the page beside its content, by its tag or
  * its role: an `<aside>`, as a box of recommendations, or a `<nav>`.
  */
-const isBesideContent = (element: Element): boolean =>
+export const isBesideContent = (element: Element): boolean =>
   element.localName === "aside" || element.localName === "nav" ||
   rolesOf(element).some((role) => role === "complementary" || role === "navigation")
 
@@ -273,11 +273,11 @@ export const unmarkItems = (root: Element): void => {
  * listing does, as an article laid out beside a few short lists of links,
  * or a guide's long step among its short ones, is the content itself.
  * Otherwise the first of `listings` several of whose items together are so,
- * when what the pick holds of them is less than half of the text its items
- * show: Readability can also build its pick around a listing and then leave
- * out most of its items, or most of each item's text, as it leaves out
- * blocks whose text is mostly links, when the page's content is that
- * listing. Undefined when no listing is so.
+ * when they are fewer than half of its items, or what the pick holds of them
+ * is less than half of the text its items show: Readability can also build
+ * its pick around a listing and then leave out most of its items, or most of
+ * each item's text, as it leaves out blocks whose text is mostly links, when
+ * the page's content is that listing. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
@@ -317,38 +317,62 @@ export const listingPickedFrom = (
   }
   for (const [listingIndex, length] of byListing) {
     const listing = listings[listingIndex]
-    if (listing === undefined || length * 2 <= total || (itemsOf.get(listingIndex)?.size ?? 0) < 2) continue
-    if (length * 2 < listedOf(listing)) return listing
+    const picked = itemsOf.get(listingIndex)?.size ?? 0
+    if (listing === undefined || length * 2 <= total || picked < 2) continue
+    if (length * 2 < listedOf(listing) || picked * 2 < listing.items.length) return listing
   }
   return undefined
 }
 
 /**
- * What is left of the container of `listing`, one of `listings`, in
- * `content`, Readability's pick from a page whose items `markItems` marked,
- * when the pick holds parts of several of its items and more beside them:
- * the innermost element of the pick that holds every part of them. Such a
- * pick was built around the listing, and what it holds beside it, as a
- * notice above a calendar's events or a line below them, is the page's
- * content too. Undefined when the pick holds one item, whose listing is the
- * content in its place, or when it holds nothing beside the items.
+ * Gives `content`, Readability's pick from a page whose items `markItems`
+ * marked, every item of `listing`, one of `listings`, as `copy` holds it,
+ * when the pick holds parts of several of its items: each item in place of
+ * what the pick holds of it, and each item it holds nothing of beside the
+ * item before it, or before the first, so that the items keep the page's
+ * order. Such a pick was built around the listing, and left out most of its
+ * items, or most of each, while what it kept beside them, as a notice above
+ * a calendar's events or between them, is the page's content too, where the
+ * page shows it. False, changing nothing, when the pick holds parts of fewer
+ * than two of its items, and is then one item, whose listing is the content
+ * in its place.
  */
-export const listingLeftIn = (
+export const restoreItems = (
   content: Element,
   listings: ReadonlyArray<Listing>,
-  listing: Listing
-): Element | undefined => {
+  listing: Listing,
+  copy: ListingCopy
+): boolean => {
   const prefix = `${listings.indexOf(listing)}.`
-  const keys = new Set<string>()
-  let holder: Element | null = null
-  for (const part of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
-    const ofListing = (part.getAttribute(itemsMark) ?? "").split(" ").filter((key) => key.startsWith(prefix))
-    if (ofListing.length === 0) continue
-    for (const key of ofListing) keys.add(key)
-    holder ??= part
-    while (holder !== null && !holder.contains(part)) holder = holder.parentElement
+  // The outermost elements of the pick that hold a part of each item, by the item's index.
+  const parts = new Map<number, Array<Element>>()
+  for (const part of content.querySelectorAll(`[${itemsMark}]`)) {
+    const above = part.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
+    for (const key of (part.getAttribute(itemsMark) ?? "").split(" ")) {
+      if (!key.startsWith(prefix) || above.includes(key)) continue
+      const index = Number(key.slice(prefix.length))
+      parts.set(index, [...(parts.get(index) ?? []), part])
+    }
   }
-  return keys.size >= 2 && holder !== null && holder !== content && content.contains(holder) ? holder : undefined
+  if (parts.size < 2) return false
+  let before: Array<Element> = []
+  let last: Element | undefined
+  copy.byIndex.forEach((item, index) => {
+    // An item the copy no longer holds, as one a reader does not see, is given as the pick gives it.
+    if (item === undefined || item.parentNode === null) return
+    const [first, ...rest] = parts.get(index) ?? []
+    if (first === undefined) {
+      if (last === undefined) before.push(item)
+      else last.after(item)
+    } else {
+      first.replaceWith(item)
+      for (const part of rest) part.remove()
+      item.before(...before)
+      before = []
+    }
+    last = item
+  })
+  return true
 }
 
 /**
@@ -418,6 +442,8 @@ const elementAt = (
 export interface ListingCopy {
   readonly container: Element
   readonly items: ReadonlySet<Element>
+  /** The copy of each of the listing's items, by its index among them; undefined for one not found in the copy. */
+  readonly byIndex: ReadonlyArray<Element | undefined>
 }
 
 /**
@@ -449,10 +475,9 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
       copies.set(outermost, copy)
     }
     const container = elementAt(copy, pathTo(outermost, listing.container, indexOf), copiedChildren)
-    const items = listing.items.flatMap((item) =>
-      elementAt(copy, pathTo(outermost, item, indexOf), copiedChildren) ?? []
-    )
-    if (container !== undefined) result.set(listing, { container, items: new Set(items) })
+    const byIndex = listing.items.map((item) => elementAt(copy, pathTo(outermost, item, indexOf), copiedChildren))
+    const items = byIndex.flatMap((item) => item ?? [])
+    if (container !== undefined) result.set(listing, { container, items: new Set(items), byIndex })
   }
   return result
 }

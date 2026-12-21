@@ -3,13 +3,14 @@ import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import {
   copiesOf,
+  isBesideContent,
   type Listing,
   type ListingCopy,
-  listingLeftIn,
   listingPickedFrom,
   listingsOf,
   markItems,
   pruneToItems,
+  restoreItems,
   titleLinksOf,
   unmarkItems,
   unwrapCardLinks
@@ -847,15 +848,22 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
 
 /**
  * Whether an item of a listing holds the page's own content rather than
- * being one of its items: whether it holds a main region, or an `<h1>`, the
- * page's main heading, that shows text, by `lengthOf`, before or around its
- * first title link (`titleLinksOf`). A layout that puts the article beside
- * its other parts in alike blocks holds the article's heading at the top of
- * its block, while a post of a feed opens with its own title's link, and
- * the `<h1>`s its author wrote in its text below that link name no page.
+ * being one of its items: whether it holds a main region, the page's first
+ * `<h1>` that shows text, `pageHeading`, or an `<h1>` that shows text, by
+ * `lengthOf`, before its first title link (`titleLinksOf`). A layout that
+ * puts the article beside its other parts in alike blocks holds the
+ * article's heading at the top of its block, below a link to its section or
+ * inside its own permalink, maybe, while a post of a feed opens with its
+ * own title's link, and the `<h1>`s its author wrote in its text below that
+ * link name no page.
  */
-const holdsPageHeading = (item: Element, lengthOf: (element: Element) => number): boolean => {
+const holdsPageHeading = (
+  item: Element,
+  pageHeading: Element | undefined,
+  lengthOf: (element: Element) => number
+): boolean => {
   if ([item, ...item.querySelectorAll("*")].some(isMainRegion)) return true
+  if (pageHeading !== undefined && item.contains(pageHeading)) return true
   const [titleLink] = titleLinksOf(item, lengthOf)
   // In the page's order, an `<h1>` around the link comes before it.
   for (const part of [item, ...item.querySelectorAll("h1, a[href]")]) {
@@ -897,8 +905,9 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
+  const pageHeading = [...body.querySelectorAll("h1")].find((heading) => lengthOf(heading) > 0)
   const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const items = listing.items.filter((item) => !holdsPageHeading(item, lengthOf))
+    const items = listing.items.filter((item) => !holdsPageHeading(item, pageHeading, lengthOf))
     return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
   return { listings, lengthOf, pageLength }
@@ -1000,24 +1009,18 @@ const isMostlyAside = (shares: Shares): boolean =>
  * events (`listingPickedFrom`), when the pick is long enough to be taken for
  * the main content (`leastMainContentCharacters`, `leastMainContentShare`),
  * and when the listing is not mostly what the page shows around its content
- * (`isMostlyAside`); otherwise the pick. In a pick built around the listing,
- * the listing takes the place of what is left of it (`listingLeftIn`), so
- * that what the pick holds beside it stays, as a notice above a calendar's
- * events. A pick too short to be taken gives the whole page, which holds the
- * listing and every other part of a page such as a store's front, with
- * several. A reader who asks for a listing's page wants its items, not the
- * ones Readability kept.
+ * (`isMostlyAside`); otherwise the pick. A pick built around the listing,
+ * holding parts of several of its items, gets every item whole in its place
+ * (`restoreItems`), so that what it holds beside them stays where the page
+ * shows it, as a notice above a calendar's events or between them; a pick
+ * that is one item gives the listing in its place. A pick too short to be
+ * taken gives the whole page, which holds the listing and every other part
+ * of a page such as a store's front, with several. A reader who asks for a
+ * listing's page wants its items, not the ones Readability kept.
  *
- * The listing is its copy, made ready as Readability makes its pick: only
- * its items and the headings around them (`pruneToItems`); with the images
- * a `<noscript>` holds recovered (`recoverNoscriptImages`), and every
- * `<noscript>` left removed, as a tracking pixel's, which hold only a single
- * image once a page that ran no scripts has had the others unwrapped;
- * without what a reader does not see (`isUnseen`) or what a closed
- * `<details>` folds (`isFolded`), its text included; with the images a page
- * loads lazily given their real address (`loadLazyImages`); and with each
- * link that wraps a whole card made a title link above the card's text
- * (`unwrapCardLinks`).
+ * The listing is its copy, with only its items and the headings around them
+ * (`pruneToItems`), made ready as Readability makes its pick
+ * (`readyForReading`).
  */
 const listedOrPicked = (
   picked: Element,
@@ -1026,30 +1029,51 @@ const listedOrPicked = (
 ): { readonly content: Element; readonly shares: Shares } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
-  const left = found === undefined ? undefined : listingLeftIn(picked, page.listings, found)
-  unmarkItems(picked)
-  const pickedShares = sharesOf(picked)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   const copy = found === undefined || !taken ? undefined : copies.get(found)
-  if (copy === undefined) return { content: picked, shares: pickedShares }
+  if (found === undefined || copy === undefined) return unmarkedPick(picked)
   pruneToItems(copy)
   const listed = wrapped(copy.container)
+  readyForReading(listed)
+  const listedShares = sharesOf(listed)
+  if (isMostlyAside(listedShares)) return unmarkedPick(picked)
+  if (restoreItems(picked, page.listings, found, copy)) return unmarkedPick(picked)
+  unmarkItems(picked)
   unmarkItems(listed)
-  recoverNoscriptImages(listed)
-  for (const noscript of listed.querySelectorAll("noscript")) noscript.remove()
-  for (const part of listed.querySelectorAll("*")) {
-    if (isUnseen(part)) part.remove()
+  return { content: listed, shares: listedShares }
+}
+
+/** The pick, its items' marks taken off, and where its text came from. */
+const unmarkedPick = (picked: Element): { readonly content: Element; readonly shares: Shares } => {
+  unmarkItems(picked)
+  return { content: picked, shares: sharesOf(picked) }
+}
+
+/**
+ * Makes a copy of a part of the page ready to be read as Readability makes
+ * its pick: with the images a `<noscript>` holds recovered
+ * (`recoverNoscriptImages`), and every `<noscript>` left removed, as a
+ * tracking pixel's, which hold only a single image once a page that ran no
+ * scripts has had the others unwrapped; without what a reader does not see
+ * (`isUnseen`) or what a closed `<details>` folds (`isFolded`), its text
+ * included; without the parts beside its content, as a box of related links
+ * inside a listed item (`isBesideContent`); with the images a page loads
+ * lazily given their real address (`loadLazyImages`); and with each link
+ * that wraps a whole card made a title link above the card's text
+ * (`unwrapCardLinks`).
+ */
+const readyForReading = (root: Element): void => {
+  recoverNoscriptImages(root)
+  for (const noscript of root.querySelectorAll("noscript")) noscript.remove()
+  for (const part of root.querySelectorAll("*")) {
+    if (isUnseen(part) || isBesideContent(part)) part.remove()
   }
-  for (const node of descendantsOf(listed)) {
+  for (const node of descendantsOf(root)) {
     if (isFolded(node)) node.parentNode?.removeChild(node)
   }
-  loadLazyImages(listed)
-  unwrapCardLinks(listed)
-  if (isMostlyAside(sharesOf(listed))) return { content: picked, shares: pickedShares }
-  if (left === undefined) return { content: listed, shares: sharesOf(listed) }
-  left.replaceWith(...listed.childNodes)
-  return { content: picked, shares: sharesOf(picked) }
+  loadLazyImages(root)
+  unwrapCardLinks(root)
 }
 
 /**
@@ -1087,8 +1111,9 @@ const listedOrPicked = (
  *
  * With `listings`, the page's listings are found before the search
  * (`listingsIn`) and their items marked, so that a pick that is one item of
- * a listing gives the listing instead (`listedOrPicked`); without, the pick
- * is Readability's.
+ * a listing gives the listing instead, and one built around several of its
+ * items gets them all, whole (`listedOrPicked`); without, the pick is
+ * Readability's.
  */
 export const mainContentOf = (
   document: Document,
