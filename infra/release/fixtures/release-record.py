@@ -7,7 +7,8 @@ it packed, for the tests of release-files.sh and gather-release.sh:
 The record is of ARCHIVE as it now is, a .tar.xz named as a release's, of
 a release build of INPUTS for the platform its name gives, made in one run,
 with a revision of each dependency REPOSITORY's browser/patches change, as
-its browser/tools/common.sh lists them; and it names DATABASE, the location
+its browser/tools/common.sh lists them, and for a Windows build the target
+system and chrome.dll beside chrome.exe; and it names DATABASE, the location
 database that run put beside it, or none when DATABASE is empty. Each
 FIELD VALUE after them replaces that field with VALUE read as JSON, or
 drops it when VALUE is -. A FIELD written FIELD:START does so to the first
@@ -31,8 +32,16 @@ dependencies = subprocess.run(
     capture_output=True,
     text=True,
 ).stdout.splitlines()
-if path.name.split("-")[-2] == "darwin":
+system = path.name.split("-")[-2]
+target = ""
+if system == "darwin":
     identity = f"chrome_app {'c' * 64}\nchrome_packaging {'d' * 64}\n"
+elif system == "win32":
+    # As common.sh's build_record_head and chrome_build_record write a
+    # Windows build's record: its target system after the variant, and the
+    # browser's code in chrome.dll, which chrome.exe loads.
+    target = "target_os win\n"
+    identity = f"chrome {'b' * 64}\nchrome_dll {'f' * 64}\n"
 else:
     identity = f"chrome {'b' * 64}\n"
 with tarfile.open(path) as tar:
@@ -54,7 +63,7 @@ fields = {
     "buildEnded": "2026-12-07T06:40:00Z",
     "packStarted": "2026-12-07T06:40:00Z",
     "packEnded": "2026-12-07T06:48:00Z",
-    "chromeBuild": f"inputs {inputs}\nvariant release\nsource {'a' * 40}\n{revisions}{license_hashes}{identity}",
+    "chromeBuild": f"inputs {inputs}\nvariant release\n{target}source {'a' * 40}\n{revisions}{license_hashes}{identity}",
     "locationDatabase": hashlib.sha256(pathlib.Path(database).read_bytes()).hexdigest() if database else "",
 }
 for field, value in zip(changes[::2], changes[1::2]):
