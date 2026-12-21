@@ -27,6 +27,14 @@ const sameNumbers = (inputs: Readonly<Record<string, number>>, expected: Readonl
   for (const [name, value] of Object.entries(expected)) assert.isTrue(Object.is(inputs[name], value), name)
 }
 
+/** Where each read of the inputs `read` makes ran, as its span records it. */
+const ranIn = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.map(
+    spansOf(read),
+    ({ spans }) =>
+      spans.filter((span) => span.name.startsWith("Content.read")).map((span) => span.attributes.get("content.ranIn"))
+  )
+
 describe("the complete reads' inputs read from a page's text", () => {
   it.effect("are a worker's, number for number, what the calling process reads, its bytes left with the caller", () =>
     Effect.gen(function*() {
@@ -68,12 +76,6 @@ describe("the complete reads' inputs read from a page's text", () => {
     () =>
       Effect.gen(function*() {
         const content = yield* Content.Content
-        // Where each read of the inputs ran, as its span records it.
-        const ranIn = <A, E, R>(read: Effect.Effect<A, E, R>) =>
-          Effect.map(spansOf(read), ({ spans }) =>
-            spans.filter((span) =>
-              span.name.startsWith("Content.read")
-            ).map((span) => span.attributes.get("content.ranIn")))
         // A document of about 4 MB, whose inputs hold a thread for a while.
         const large = html.replace("</body>", `<p>${prose.repeat(48_000)}</p></body>`)
         const largeMarkdown = `${markdown}\n\n${prose.repeat(48_000)}`

@@ -261,6 +261,12 @@ const heldInThisProcess = (
   }
 }
 
+/**
+ * Records where a read of the score's inputs ran on its span, so that a trace
+ * tells the calling thread's time from a worker's.
+ */
+const ranIn = (where: "thread" | "worker") => Effect.annotateCurrentSpan("content.ranIn", where)
+
 /** Reads pages in the calling process, as `layer` does. */
 const inTheCallingProcess = {
   render: (source: Source, options: RenderOptions) =>
@@ -384,9 +390,6 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
     // there, when its worker would make it wait, and otherwise in a worker,
     // with `there`. Where a page goes is decided as its read runs, not as it
     // is built.
-    // Where a read of the score's inputs ran, on its span, so that a trace
-    // tells the calling thread's time from a worker's.
-    const ranIn = (where: "thread" | "worker") => Effect.annotateCurrentSpan("content.ranIn", where)
     const hereOrInAWorker = <A, E, R>(length: number, here: Effect.Effect<A, E, R>, there: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => small(length) && workers.wouldWait() ? inTurns(here) : there)
     return Content.of({
