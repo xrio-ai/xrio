@@ -254,22 +254,26 @@ CASES
 # Generated Windows records: each of the two digests that identify the
 # browser, chrome.exe's and chrome.dll's, is taken at 64 lowercase hex
 # digits, and refused at another length, or at 64 with one character that
-# is not a lowercase hex digit.
+# is not a lowercase hex digit. The seed makes them the same in every run:
+# no subshell draws from RANDOM, which bash seeds again in each one.
 RANDOM=2263
-hex_digits() { # <count>
-  local digits=
-  while ((${#digits} < $1)); do digits+=$(printf '%x' $((RANDOM % 16))); done
-  printf '%s' "$digits"
+hex_digits() { # <count>: sets digest to that many hex digits
+  local digit
+  digest=
+  while ((${#digest} < $1)); do
+    printf -v digit '%x' $((RANDOM % 16))
+    digest+=$digit
+  done
 }
 not_hex=(g z G Z A F . - ' ' x)
 lines=(chrome chrome_dll)
 for trial in {1..24}; do
   line=${lines[RANDOM % 2]}
   case $((trial % 3)) in
-    0) digest=$(hex_digits 64) ;;
-    1) if ((RANDOM % 2)); then digest=$(hex_digits $((RANDOM % 63 + 1))); else digest=$(hex_digits $((65 + RANDOM % 16))); fi ;;
+    0) hex_digits 64 ;;
+    1) if ((RANDOM % 2)); then hex_digits $((RANDOM % 63 + 1)); else hex_digits $((65 + RANDOM % 16)); fi ;;
     2)
-      digest=$(hex_digits 64)
+      hex_digits 64
       at=$((RANDOM % 64))
       digest=${digest:0:at}${not_hex[RANDOM % ${#not_hex[@]}]}${digest:at+1}
       ;;

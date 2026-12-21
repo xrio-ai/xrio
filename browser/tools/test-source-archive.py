@@ -851,8 +851,8 @@ class SourceArchiveTests(unittest.TestCase):
                 self.assertEqual(source.extractfile(f"platforms/{system}/XRIO_CHROME_BUILD.txt").read(),
                                  record.read_bytes())
             self.assertIn("browser/license-inventory/win-x64.json", names)
-            # The toolchain's folder is named in neither a member's name nor
-            # its contents: the archive records the toolchain's versions alone.
+            # The fixture toolchain's absolute path is in no member's name and
+            # in no regular member's contents.
             self.assertFalse(any(str(toolchain) in name for name in names))
             for member in source:
                 if member.isfile():
