@@ -153,7 +153,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // request.
             const { fetchOf, origin, requestsOf } = yield* keptCaptures("dropsWholePageAnswers")
             const refusing = yield* refusingEvery(
-              `<script>addEventListener('resize', () => document.body.textContent.includes('Refusal 3')
+              `<script>addEventListener('resize', () => document.querySelector('p').textContent === 'Refusal 3'
                 ? location.replace('${origin}/screenshot-moved') : location.reload())</script>`
             )
             const refused = yield* Effect.flip(fetchOf(`${refusing.origin}/`, {
