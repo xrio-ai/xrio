@@ -22,8 +22,10 @@
  * Stated limit: the one step of `xrio browser install` not run here is its own
  * fetch from the release's public addresses, which do not serve a draft. The
  * caller downloads LIST and ARCHIVE from the same draft before it runs the
- * script, which serves them to the install on 127.0.0.1. It installs the browser
- * alone, not the location database the install fetches after it.
+ * script, which serves them to the install on 127.0.0.1. It installs the
+ * browser alone: the location database the install fetches after it is not
+ * among the files given, so its Session runs with an empty location
+ * database, and a passed run says nothing of the release's database.
  */
 import { main } from "./DraftInstall.ts"
 

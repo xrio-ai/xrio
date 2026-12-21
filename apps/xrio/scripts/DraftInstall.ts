@@ -5,7 +5,7 @@
  * Session from it (`install-draft.ts`), so that a draft's archive is shown to
  * install and run on its platform before a person publishes the release.
  *
- * It takes the functions `xrio browser install` calls, in its order: the list
+ * It runs the steps of `xrio browser install`, by the same functions: the list
  * read as the install reads it (`VerifiedLists.readNewer`), against this
  * checkout's own keys (`ReleaseKeys.Trusted`); the build this checkout runs
  * (`SessionPool.runnableBuilds`, `ReleaseList.runs`); the download of the
@@ -23,8 +23,9 @@
  * this script, which serves them to the install on 127.0.0.1: the list, and
  * the archive in place of the address the list gives it, once its length and
  * SHA-256 are the ones the list gives. It installs the browser alone: the
- * location database the install fetches after it is not among the files given,
- * so the Session runs with a database of no records.
+ * location database the install fetches after it is not among the files
+ * given, so its Session runs with an empty location database, and a passed
+ * run says nothing of the release's database.
  */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
