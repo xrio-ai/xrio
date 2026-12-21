@@ -195,6 +195,12 @@ export interface JobKind<Item, Result, Failure> {
   readonly siteOf: ((item: Item) => Site) | undefined
   /** @internal The error an item ends with when its outcome is not kept for its size. */
   readonly overBoundError: ((detail: OverBound<Result, Failure>) => Failure) | undefined
+  /**
+   * @internal A smaller outcome that still says how an item ended, tried in
+   * place of its own when that takes more than its job has room for, or than
+   * one item's may, before the item's error takes its place.
+   */
+  readonly lighter: ((outcome: ItemOutcome<Result, Failure>) => ItemOutcome<Result, Failure> | undefined) | undefined
   /** @internal The most bytes one item's outcome may take as it is kept. */
   readonly maxOutcomeBytes: number | undefined
   /** @internal The most bytes one item's input, with its key, may take as it is kept. */
@@ -331,6 +337,7 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     readonly maxOutcomeBytes?: number
     readonly maxInputBytes?: number
     readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
+    readonly lighter?: (outcome: ItemOutcome<Result, Failure>) => ItemOutcome<Result, Failure> | undefined
     readonly keyOf?: (item: Item) => string
     readonly labelOf?: (result: Result) => string | undefined
   } = {}
@@ -343,6 +350,7 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     : Math.max(0, Number.isFinite(options.maxInputBytes) ? Math.ceil(options.maxInputBytes) : 0),
   siteOf: options.siteOf,
   overBoundError: options.overBoundError,
+  lighter: options.lighter,
   maxOutcomeBytes: options.maxOutcomeBytes === undefined || options.maxOutcomeBytes === Infinity
     ? undefined
     : Math.max(Number.isFinite(options.maxOutcomeBytes) ? Math.ceil(options.maxOutcomeBytes) : 0, minOutcomeBytes),
@@ -761,6 +769,12 @@ interface EndedItem {
   readonly adds?: Adds
   /** Its kind's label for its result, kept on its `ItemEnded` event, if it has one. */
   readonly label?: string
+  /**
+   * The smaller outcome its kind gives for this one (`JobKind.lighter`),
+   * kept in its place when this one takes more than its job has room for,
+   * or than one item's may, and itself counted toward its job's bound.
+   */
+  readonly lighter?: EndedItem
 }
 
 /**
@@ -775,10 +789,16 @@ interface Adds {
 
 // How an item's end is recorded beside its outcome: `check`, the handler's
 // outcome of `check.bytes` checked against its job's bound, counted toward
-// it if `count`; `adds`, what its handler added; and `addsRefused`, whether
+// it if `count`, and, when the job has no room for it, its kind's smaller
+// one (`smaller`, `EndedItem.lighter`) checked in its place, in the same
+// transaction; `adds`, what its handler added; and `addsRefused`, whether
 // the database refused those adds for good, so that each is dropped.
 interface Ending {
-  readonly check?: { readonly bytes: number; readonly count: boolean } | undefined
+  readonly check?: {
+    readonly bytes: number
+    readonly count: boolean
+    readonly smaller?: { readonly kept: EndedItem; readonly bytes: number } | undefined
+  } | undefined
   readonly adds?: Adds | undefined
   readonly addsRefused?: boolean | undefined
 }
@@ -925,7 +945,7 @@ export const handle = <Item, Result, Failure, R>(
   const decodeInput = Schema.decodeEffect(kind.itemJson)
   const encodeOutcome = Schema.encodeEffect(kind.outcomeJson)
   const encodeItem = Schema.encodeEffect(kind.itemJson)
-  const { siteOf, overBoundError, maxOutcomeBytes, maxInputBytes, keyOf, labelOf } = kind
+  const { siteOf, overBoundError, lighter, maxOutcomeBytes, maxInputBytes, keyOf, labelOf } = kind
   // A result's label, when its kind gives one of the form the queue keeps.
   const labelled = (result: Result): { readonly label?: string } => {
     const label = labelOf?.(result)
@@ -1031,6 +1051,16 @@ export const handle = <Item, Result, Failure, R>(
   // where Effect's own encoding to a string would say only that it does not
   // encode; the queue decides what such an item ends with. Any other outcome
   // that does not encode ends its item abandoned.
+  // The kind's smaller outcome for `outcome`, as it is kept, if it gives one that encodes.
+  const lighterOf = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) => {
+    const smaller = lighter?.(outcome)
+    return smaller === undefined
+      ? Effect.succeed({})
+      : encodeOutcome(smaller).pipe(
+        Effect.map((encoded) => ({ lighter: { status, outcome: encoded, refused: refusedOf(smaller) } })),
+        Effect.catch(() => Effect.succeed({}))
+      )
+  }
   const ended = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
     encodeJsonValue(outcome).pipe(
       Effect.flatMap((value) =>
@@ -1052,6 +1082,11 @@ export const handle = <Item, Result, Failure, R>(
               `its outcome cannot be kept: ${error._tag === "OutcomeUnwritten" ? error.reason : error.message}`,
               maxOutcomeBytes
             )
+        )
+      ),
+      Effect.flatMap((item) =>
+        item.refused === undefined ? Effect.succeed(item) : lighterOf(status, outcome).pipe(
+          Effect.map((smaller): EndedItem => ({ ...item, ...smaller }))
         )
       ),
       Effect.map(Option.some)
@@ -1958,14 +1993,21 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 AND status IN ('queued', 'running')`
             if (held.length === 0) return "lost" as const
           }
+          // The outcome written: the one given, or, when its job has no room for it, its kind's smaller one.
+          let written = kept
           if (check !== undefined) {
             const bound = boundOf(sql`max_stored_bytes`)
-            const within = sql`(${bound} IS NULL OR stored_bytes + ${check.bytes} <= ${bound})`
-            const fits = check.count
-              ? yield* sql`UPDATE jobs SET stored_bytes = stored_bytes + ${check.bytes}
-                WHERE id = ${job} AND ${within} RETURNING id`
-              : yield* sql`SELECT id FROM jobs WHERE id = ${job} AND ${within}`
-            if (fits.length === 0) {
+            const fitsWith = (bytes: number) => {
+              const within = sql`(${bound} IS NULL OR stored_bytes + ${bytes} <= ${bound})`
+              return check.count
+                ? sql`UPDATE jobs SET stored_bytes = stored_bytes + ${bytes} WHERE id = ${job} AND ${within} RETURNING id`
+                : sql`SELECT id FROM jobs WHERE id = ${job} AND ${within}`
+            }
+            const fits = (yield* fitsWith(check.bytes)).length > 0
+            const smallerFits = !fits && check.smaller !== undefined &&
+              (yield* fitsWith(check.smaller.bytes)).length > 0
+            if (smallerFits && check.smaller !== undefined) written = check.smaller.kept
+            if (!fits && !smallerFits) {
               yield* sql`UPDATE jobs SET bounded = 1, max_stored_bytes = ${bound} WHERE id = ${job}`
               return "over" as const
             }
@@ -1974,7 +2016,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
           // else changes the item between the check of its lease and here.
           const counts = adding ? yield* addItems(job, adds, addsRefused === true) : undefined
           const updated = yield* sql`UPDATE job_items
-            SET status = ${kept.status}, outcome = ${kept.outcome}, lease = NULL, lease_expires_at = NULL,
+            SET status = ${written.status}, outcome = ${written.outcome}, lease = NULL, lease_expires_at = NULL,
               ended_at = ${now}, added = ${counts?.added ?? null}, dropped = ${counts?.dropped ?? null}
             WHERE job_id = ${job} AND position = ${position} AND lease IS ${lease}
               AND status IN ('queued', 'running')
@@ -1988,7 +2030,7 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
             }
             return "lost" as const
           }
-          yield* appendEvent(job, "ItemEnded", position, { counts, label: kept.label })
+          yield* appendEvent(job, "ItemEnded", position, { counts, label: written.label })
           yield* completeIfDone(job, now)
           return "recorded" as const
         }
@@ -3321,17 +3363,28 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // kind that bounds no item's outcome, that one is abandoned.
         const { refused, tooLong } = ended
         const bytes = tooLong === undefined ? Buffer.byteLength(ended.outcome) : maxStringLength + 1
+        // The kind's smaller outcome, when it gives one: kept in place of one too large for one item, when it fits
+        // one, and in place of one its job has no room for, when the job has room for it; counted either way.
+        const smallerOf = ended.lighter === undefined
+          ? undefined
+          : { kept: ended.lighter, bytes: Buffer.byteLength(ended.lighter.outcome) }
+        const smaller = smallerOf !== undefined && (maxOutcomeBytes === undefined || smallerOf.bytes <= maxOutcomeBytes)
+          ? smallerOf
+          : undefined
+        const tooLarge = maxOutcomeBytes !== undefined && (tooLong !== undefined || bytes > maxOutcomeBytes)
         const first = refused === undefined
           ? end(ended)
-          : maxOutcomeBytes !== undefined && (tooLong !== undefined || bytes > maxOutcomeBytes)
+          : (tooLarge || tooLong !== undefined) && smaller !== undefined
+          ? end(smaller.kept, { bytes: smaller.bytes, count: true })
+          : tooLarge
           ? refused({ bound: "item", maxOutcomeBytes, bytes: tooLong === undefined ? bytes : undefined }).pipe(
-            Effect.flatMap((tooLarge) => end(tooLarge, { bytes, count: false }))
+            Effect.flatMap((tooLargeOutcome) => end(tooLargeOutcome, { bytes, count: false }))
           )
           : tooLong !== undefined
           ? end(abandoned(`its outcome cannot be kept: ${tooLong}`, maxOutcomeBytes))
-          : end(ended, { bytes, count: true })
-        // An outcome its job has no room left for ends the job's items not
-        // yet started.
+          : end(ended, { bytes, count: true, smaller })
+        // An outcome its job has no room left for, nor for its kind's smaller
+        // one, ends the job's items not yet started.
         const record = first.pipe(
           Effect.flatMap((recorded) =>
             recorded === "over" && refused !== undefined

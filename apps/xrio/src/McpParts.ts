@@ -166,6 +166,8 @@ export interface Part {
   readonly length: number
   readonly isError: boolean
   readonly next?: string | undefined
+  /** What a later part says before its text, of what that text is part of (`HeldOptions.leadAt`). */
+  readonly lead?: string | undefined
 }
 
 /**
@@ -194,13 +196,20 @@ interface Held {
   readonly text: string
   readonly after: string | undefined
   readonly isError: boolean
+  readonly leadAt: ((start: number) => string | undefined) | undefined
   readAt: number
 }
 
-/** What a result is held with: the cursor to give at its end, and whether it is an error's. */
+/**
+ * What a result is held with: the cursor to give at its end, whether it is
+ * an error's, and what a later part that starts at a place of the text says
+ * before it (`leadAt`), as that it is within a page the site refused, whose
+ * mark the first part gave.
+ */
 export interface HeldOptions {
   readonly after?: string | undefined
   readonly isError?: boolean | undefined
+  readonly leadAt?: ((start: number) => string | undefined) | undefined
 }
 
 /**
@@ -236,7 +245,16 @@ export class HeldResults extends Context.Service<HeldResults, {
 const partOf = (held: Held, id: string, start: number): Part => {
   const end = partEnd(held.text, start)
   const next = end < held.text.length ? cursorOf({ _tag: "Held", id, at: end }) : held.after
-  return { text: held.text.slice(start, end), start, end, length: held.text.length, isError: held.isError, next }
+  const lead = start === 0 ? undefined : held.leadAt?.(start)
+  return {
+    text: held.text.slice(start, end),
+    start,
+    end,
+    length: held.text.length,
+    isError: held.isError,
+    next,
+    ...(lead === undefined ? {} : { lead })
+  }
 }
 
 /**
@@ -272,7 +290,7 @@ export const make = Effect.gen(function*() {
       if (text.length <= maxPartLength) {
         return { text, start: 0, end: text.length, length: text.length, isError, next: options.after }
       }
-      const held: Held = { tool, text, after: options.after, isError, readAt: now }
+      const held: Held = { tool, text, after: options.after, isError, leadAt: options.leadAt, readAt: now }
       const id = randomUUID()
       for (const [oldest, kept] of results) {
         if (length + text.length <= maxHeldLength) break

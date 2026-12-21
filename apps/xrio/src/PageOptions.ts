@@ -81,7 +81,7 @@ export const pageFlags = {
   action: Flag.String("action").pipe(
     Flag.atLeast(0),
     Flag.withDescription(
-      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page asked for with --blocked-page, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
+      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page, unless --no-blocked-page is given, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
     )
   ),
   noHumanize: Flag.Boolean("no-humanize").pipe(
@@ -120,7 +120,7 @@ export const jobPageFlags = (formatSentence?: string) => ({
   timeout: timeoutFlag("each page may take, its wait for its Site's turn included"),
   action: pageFlags.action.pipe(
     Flag.withDescription(
-      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page kept with --blocked-page, in its error's details.page.scripts; may be repeated, and the actions run in order"
+      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page, kept unless --no-blocked-page is given, in its error's details.page.scripts; may be repeated, and the actions run in order"
     )
   )
 })

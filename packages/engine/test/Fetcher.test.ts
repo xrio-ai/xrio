@@ -1937,7 +1937,7 @@ describe("blanksOnSettling", () => {
 const meta = { requestId: "request" }
 
 describe("withinScreenshotsLength", () => {
-  it("counts every page's Screenshot in order, a refused page's included, and takes it from each that would pass", () => {
+  it("counts every page's Screenshot, a refused page's included, and takes it from each that would pass", () => {
     const late: PageOutcome = {
       url: Schema.decodeSync(HttpUrl)("https://a.test/late"),
       requestId: "request of late",
@@ -1977,6 +1977,23 @@ describe("withinScreenshotsLength", () => {
       url: late.url,
       status: "failed",
       ...toErrorBody(new Timeout({ message: "late", timeoutMs: 1_000 }), "request of late")
+    })
+  })
+
+  it("counts the results' Screenshots before a refused page's, so that a refused page's image never costs a result its own", () => {
+    // A refused page first, whose image a request carries by default, then a result: both together pass the bound.
+    const [refused, result] = withinScreenshotsLength(
+      [refusedPageWith("refused", 60), succeededWith("a", 60)],
+      100,
+      meta
+    ).data.pages
+    assert.deepStrictEqual([refused?.status, result?.status], ["failed", "succeeded"])
+    assert.isDefined(result?.status === "succeeded" ? result.data.screenshot : undefined)
+    // The refused page stays refused, its page given without the image.
+    assert.strictEqual(refused?.status === "failed" ? refused.error.type : undefined, "blocked")
+    assert.deepStrictEqual(refused?.status === "failed" ? refused.error.details?.["page"] : undefined, {
+      url: "https://a.test/refused",
+      markdown: "Access denied"
     })
   })
 

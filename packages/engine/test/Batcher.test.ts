@@ -574,6 +574,50 @@ describe("Batcher.pages", () => {
 })
 
 describe("A Batch's bound on what it keeps", () => {
+  it.live("keeps a refused page's block without the page when the page would take the Batch past its bound, and fetches the pages after it", () =>
+    Effect.gen(function*() {
+      const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+      const [refusedUrl = "", ...laterUrls] = urls(3)
+      // The page the site refused is kept with its block by default; with it, the block takes more than the
+      // Batch keeps, and without it, a few hundred bytes.
+      const refused = new Blocked({
+        message: "The site refused the page",
+        verdict: "blocked",
+        status: 403,
+        attempts: 1,
+        page: { url: refusedUrl, markdown: "Members only. ".repeat(20_000) }
+      })
+      const batcher = yield* Batcher.layer.pipe(
+        Layer.provide(JobQueue.layer({
+          handlers: [
+            JobQueue.handle(Batcher.kind, (request) =>
+              request.url === refusedUrl
+                ? Effect.fail({ requestId: "refused", error: refused })
+                : Effect.succeed(loaded(request.url, 1_000)))
+          ],
+          concurrency: 1,
+          maxStoredBytes: 150_000
+        })),
+        Layer.provide(Layer.succeed(Storage.Storage, storage)),
+        Layer.build,
+        Effect.map(Context.get(Batcher.Batcher))
+      )
+      const batch = yield* batcher.submit(
+        Schema.decodeUnknownSync(BatchRequest)({ urls: [refusedUrl, ...laterUrls], mode: "http" })
+      )
+      yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("10 seconds"))
+      const { pages } = yield* batcher.pages(batch)
+      assert.deepStrictEqual(pages.map((page) => page.status === "failed" ? page.error.type : page.status), [
+        "blocked",
+        "succeeded",
+        "succeeded"
+      ])
+      const [first] = pages
+      const details = first?.status === "failed" ? first.error.details : undefined
+      assert.deepInclude(details, { verdict: "blocked", status: 403, attempts: 1 })
+      assert.notProperty(details, "page")
+    }))
+
   it.live("tells a page that had started before its Batch reached its bound that it may have been fetched", () =>
     Effect.gen(function*() {
       const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))

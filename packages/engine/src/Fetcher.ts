@@ -1377,9 +1377,11 @@ type Passed = "screenshots" | "response"
 
 /**
  * The response to a request of several URLs, its pages in `data` and
- * `requestMeta` as its `meta`, their Screenshots counted in the order of `urls` once all
- * have ended, a refused page's (`Blocked.page`) among them
- * (`maxScreenshotsLength`). A page whose Screenshot would take
+ * `requestMeta` as its `meta`, their Screenshots counted once all have
+ * ended (`maxScreenshotsLength`): the results' first, in the order of
+ * `urls`, then the refused pages' (`Blocked.page`), in that order too, so
+ * that the image of a page the site refused, which a request carries by
+ * default, never costs a result its own. A page whose Screenshot would take
  * the total past `bound` characters, or the response, written as JSON, past
  * `maxResponseLength`, the most one string holds, loses it: a result fails
  * with `InvalidRequest` naming the bound it would pass, with its request's
@@ -1390,7 +1392,7 @@ type Passed = "screenshots" | "response"
  * after it decided by this same rule, stays within `maxResponseLength`. So
  * the response is within `maxResponseLength` whenever any choice of the
  * Screenshots to keep within `bound` gives one that is, and the Screenshots
- * kept are those of the earliest pages that can be. A request has at most
+ * kept are those of the earliest pages in that order that can be. A request has at most
  * `maxFetchUrls` pages, so trying each page both ways, on lengths counted
  * once, follows at most 1,024 paths of ten steps.
  */
@@ -1459,33 +1461,42 @@ export const withinScreenshotsLength = (
         screenshotLength(screenshot)
     return { whole, kept, lost: { page, screenshot, ...lost } }
   })
-  // How each page from `index` on ends, by the rule above, given the Screenshots kept before it and the length of
-  // the response so far, with the response's length once all have: `kept`, or the bound its Screenshot would pass.
+  // The pages in the order their Screenshots are counted: the results, then the pages the site refused, each in
+  // the order of `urls`. A response's length is the same in any order.
+  const order = [
+    ...counting.flatMap((page, index) => page.whole.status === "succeeded" ? [index] : []),
+    ...counting.flatMap((page, index) => page.whole.status === "succeeded" ? [] : [index])
+  ]
+  // How each page from `position` of `order` on ends, by the rule above, given the Screenshots kept before it and
+  // the length of the response so far, with the response's length once all have: `kept`, or the bound its
+  // Screenshot would pass.
   const decide = (
-    index: number,
+    position: number,
     screenshots: number,
     response: number
   ): { readonly ends: ReadonlyArray<"kept" | Passed>; readonly response: number } => {
-    const page = counting[index]
+    const page = counting[order[position] ?? counting.length]
     if (page === undefined) return { ends: [], response }
     const { kept, lost } = page
     if (lost === undefined) {
-      const rest = decide(index + 1, screenshots, response + kept)
+      const rest = decide(position + 1, screenshots, response + kept)
       return { ends: ["kept", ...rest.ends], response: rest.response }
     }
     const total = screenshots + lost.screenshot.data.length
     if (total <= bound) {
-      const rest = decide(index + 1, total, response + kept)
+      const rest = decide(position + 1, total, response + kept)
       if (rest.response <= maxResponseLength) return { ends: ["kept", ...rest.ends], response: rest.response }
     }
     const passed: Passed = total > bound ? "screenshots" : "response"
-    const rest = decide(index + 1, screenshots, response + lost[passed])
+    const rest = decide(position + 1, screenshots, response + lost[passed])
     return { ends: [passed, ...rest.ends], response: rest.response }
   }
   // The response with no page, and then its pages apart by commas.
   const { ends } = decide(0, 0, JSON.stringify({ data: { pages: [] }, meta: requestMeta }).length + pages.length - 1)
+  // Each page's end, by its place among the URLs.
+  const endOf = new Map(order.map((index, position) => [index, ends[position]]))
   const kept = Arr.map(counting, ({ lost, whole }, index) => {
-    const end = ends[index]
+    const end = endOf.get(index)
     return lost === undefined || end === undefined || end === "kept" ? whole : lostAs(lost.page, end)
   })
   return { data: { pages: kept }, meta: requestMeta }

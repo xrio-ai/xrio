@@ -470,11 +470,16 @@ const notice = (tool: ToolName, part: Part): string | undefined => {
   return said.length === 0 ? undefined : said.join(" ")
 }
 
-/** A call's answer as MCP gives it: the part's text, its Screenshots as images, and the notice after it. */
+/**
+ * A call's answer as MCP gives it: what a later part says of its text first,
+ * when it says anything (`Part.lead`), then the part's text, its Screenshots
+ * as images, and the notice after it.
+ */
 const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
   const after = notice(tool, answer.part)
   return new McpSchema.CallToolResult({
     content: [
+      ...(answer.part.lead === undefined ? [] : [{ type: "text" as const, text: answer.part.lead }]),
       { type: "text", text: answer.part.text },
       ...answer.images.map((image) => ({
         type: "image" as const,
@@ -501,7 +506,10 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
 
   /** A result's first part, the rest held for its cursor, as `options` says. */
   const firstOf = (tool: ToolName, rendered: Markdown.Rendered, options: HeldOptions = {}) =>
-    Effect.map(held.first(tool, rendered.text, options), (part): Answer => ({ part, images: rendered.images }))
+    Effect.map(
+      held.first(tool, rendered.text, { ...options, leadAt: (start) => Markdown.refusedLeadAt(rendered.text, start) }),
+      (part): Answer => ({ part, images: rendered.images })
+    )
 
   /**
    * A part of the job `job`'s pages, of either kind, after the one `cursor`

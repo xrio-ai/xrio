@@ -273,7 +273,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.strictEqual(unasked.code, exitCodes.blocked)
       assert.strictEqual(unasked.stdout, "")
       assert.isFalse(yield* fileSystem.exists(file))
-      assert.isTrue(unasked.stderr.startsWith(`${refusedPageStart}\n# Access denied`), unasked.stderr)
+      assert.isTrue(unasked.stderr.startsWith(`${refusedPageStart}\n| # Access denied`), unasked.stderr)
       assert.match(unasked.stderr, new RegExp(`\n${refusedPageEnd}\nxrio: blocked: [^\n]*\n$`))
       // With --no-blocked-page, the block alone.
       const negated = yield* xrio([...refused, "--no-blocked-page"])
