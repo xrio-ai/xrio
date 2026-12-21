@@ -8,7 +8,10 @@
 # - its packed files are each one the list below allows, and none else: the
 #   manifest, README and notices; in dist/, the command and the five worker
 #   scripts it starts by path, and chunks named with rolldown's hash; the
-#   Persona library, file for file as the Engine holds it; pdf.js's character
+#   Persona library, file for file as the Engine holds it; the score that
+#   decides whether `auto` may return a read early, byte for byte the
+#   Engine's, which the bundled Engine reads with completeReadsInAuto on;
+#   pdf.js's character
 #   maps and their license, Adobe's, and none of pdf.js's other data, which
 #   pdf.js reads only from a folder the Engine never names to it: not its
 #   standard fonts, which only draw text, partly under the GPL, nor its ICC
@@ -71,8 +74,9 @@ source "$here/widevine-marks.sh"
 # as written, not as a pattern: the manifest, README, third-party notices the
 # build writes, the location database's notice, the command, the five worker
 # scripts it starts by path, the bundle its startup snapshot is built from
-# and the script that builds it, the character maps' license and the skill
-# file, and each Persona of the Engine's library, added below.
+# and the script that builds it, the score of complete reads, the character
+# maps' license and the skill file, and each Persona of the Engine's library,
+# added below.
 allowed=(
   'package/package\.json'
   'package/LICENSE'
@@ -98,6 +102,7 @@ required=(
   package/dist/OutputWriter.js
   package/dist/snapshot.cjs
   package/dist/SnapshotBuild.js
+  package/score/complete-read.json
   package/cmaps/LICENSE
   package/skill/SKILL.md
 )
@@ -115,6 +120,8 @@ adobe_license="$(node -e '
   console.log(join(dirname(require.resolve("pdfjs-dist/package.json", { paths: [process.argv[1]] })), "cmaps", "LICENSE"))
 ' "$root/packages/content")"
 readonly adobe_license
+# The score the build copies, which the package's must be byte for byte.
+readonly engine_score="$root/packages/engine/score/complete-read.json"
 
 # Checks the files, the manifest and the code's strings of the packed file
 # <tarball>, saying each problem it finds; returns 1 if it found one.
@@ -141,6 +148,11 @@ check_packed() {
   # ships beside the maps the build copies.
   if grep -qxF package/cmaps/LICENSE <<< "$listing" && ! cmp -s <(tar -xzOf "$tarball" package/cmaps/LICENSE) "$adobe_license"; then
     echo "the package's cmaps/LICENSE is not $adobe_license" >&2
+    problems=1
+  fi
+  if grep -qxF package/score/complete-read.json <<< "$listing" &&
+    ! cmp -s <(tar -xzOf "$tarball" package/score/complete-read.json) "$engine_score"; then
+    echo "the package's score/complete-read.json is not $engine_score" >&2
     problems=1
   fi
   if grep -qxF package/LOCATION_DATABASE_NOTICE.txt <<< "$listing"; then

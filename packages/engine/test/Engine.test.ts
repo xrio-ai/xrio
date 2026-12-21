@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-ai/driver"
 import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { maxBatchPageResultBytes } from "xrio-contract"
+import type * as CompleteReadScore from "../src/CompleteReadScore.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type * as Playbook from "../src/Playbook.ts"
@@ -16,16 +17,17 @@ import { serveReleases } from "./ReleaseServer.ts"
 import { signedList, trusting } from "./ReleaseSigning.ts"
 
 /**
- * Starts the Engine with `jobs`, `rates` and `maxBodyMiB` and gives why it
- * could not: its job settings, its rates or its longest body, which it reads
- * first, or else its state directory, which is a file, and which it opens
- * before the browser starts.
+ * Starts the Engine with `jobs`, `rates`, `maxBodyMiB` and the `others`
+ * given and gives why it could not: its job settings, its rates, its longest
+ * body or its complete reads' score, which it reads first, or else its state
+ * directory, which is a file, and which it opens before the browser starts.
  */
 const startWith = (
   jobs: Engine.JobSettingsInput,
   rates: Engine.EngineOptions["rates"] = {},
   maxBodyMiB?: number,
-  minFreeBytes?: number
+  minFreeBytes?: number,
+  others: Pick<Engine.EngineOptions, "completeReadsInAuto" | "completeReadScore"> = {}
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
@@ -45,10 +47,29 @@ const startWith = (
         jobs,
         rates,
         ...(maxBodyMiB === undefined ? {} : { maxBodyMiB }),
-        ...(minFreeBytes === undefined ? {} : { minFreeBytes })
+        ...(minFreeBytes === undefined ? {} : { minFreeBytes }),
+        ...others
       })
     ))
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+
+/** A complete reads' score whose tree's one node leads back to itself, whose walk to the right would never end. */
+const looping: CompleteReadScore.CompleteReadScore = {
+  inputs: ["a"],
+  models: [{
+    moment: "bodyEnd",
+    threshold: 0,
+    trees: [{
+      feature: [0],
+      threshold: [0],
+      defaultLeft: [1],
+      missing: [0],
+      left: [-1],
+      right: [0],
+      leaf: [0, 1]
+    }]
+  }]
+}
 
 describe("Engine.layer", () => {
   it.effect("refuses job settings it cannot use before it starts anything", () =>
@@ -110,6 +131,28 @@ describe("Engine.layer", () => {
         assert.strictEqual((yield* startWith({}, {}, maxBodyMiB))._tag, "StorageUnavailable", String(maxBodyMiB))
       }
     }))
+
+  it.effect("refuses a complete reads' score it cannot walk before it starts anything", () =>
+    Effect.gen(function*() {
+      const error = yield* startWith({}, {}, undefined, undefined, {
+        completeReadsInAuto: true,
+        completeReadScore: looping
+      })
+      assert.strictEqual(error._tag, "UnreadableScore")
+      // Unread with the switch off, and the Engine's own read with it on, which leave the state directory as what
+      // stops it.
+      for (
+        const others of [{ completeReadScore: looping }, { completeReadsInAuto: true }] as const
+      ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it("gives the Fetcher no score but one checked, which a score given straight to it must be", () => {
+    // The Fetcher takes only a score `checkScore` or `readScore` gave (`CheckedScore`), so that no path that builds
+    // it can skip the check the Engine makes as it starts: its type refuses a score never checked, as the one above.
+    // @ts-expect-error A score no check has passed is not one the Fetcher takes.
+    const unchecked = Fetcher.layer({ completeReadsInAuto: true, completeReadScore: looping })
+    assert.isDefined(unchecked)
+  })
 
   it("gives each job setting left out its default", () => {
     assert.deepStrictEqual(Schema.decodeUnknownSync(Engine.JobSettings)({}), {

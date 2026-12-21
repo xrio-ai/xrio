@@ -8,6 +8,13 @@ import { EngineOutdated, maxBatchPageRequestBytes, maxBatchPageResultBytes } fro
 import * as Batcher from "./Batcher.ts"
 import type * as BrowserHealth from "./BrowserHealth.ts"
 import * as Cache from "./Cache.ts"
+import {
+  type CheckedScore,
+  checkScore,
+  type CompleteReadScore,
+  readScore,
+  type UnreadableScore
+} from "./CompleteReadScore.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
 import * as Crawler from "./Crawler.ts"
@@ -25,6 +32,7 @@ import {
   MinFreeBytes
 } from "./EngineSettings.ts"
 import * as Fetcher from "./Fetcher.ts"
+import { completeReadScoreFile } from "./Files.ts"
 import * as Guard from "./Guard.ts"
 import * as JobQueue from "./JobQueue.ts"
 import * as Jobs from "./Jobs.ts"
@@ -362,22 +370,55 @@ export interface EngineOptions {
    */
   readonly maxBodyMiB?: number
   /**
-   * Whether a Fetch in `auto` may return its page as soon as the body of the
-   * page's main document has arrived, in its `headless` attempt, read as
-   * `http` Mode reads a body. The read is returned when it is judged `ok`
-   * and passes Content's completeness check of the served document: enough
-   * of the title's words and of text, no text left for scripts to fill, a
-   * main content that is no sliver of what the page draws, and no listing
-   * that says it has more to load. Its Markdown and text, when asked for,
-   * then end with the drawn text its main content left out, under a heading
-   * of their own, its other Formats are as `http` Mode makes them, and its
-   * `meta.mode` is `http`. The check reads only the served markup, so a page
-   * that passes it can still differ from what its scripts would show. Any
-   * other page is read by the browser in the same navigation, as without
-   * this, and so is a request with a wait condition, actions, a Screenshot
-   * or `fullPage`, and an attempt in `headed`. Off unless given.
+   * Whether a Fetch in `auto` may return its page before the browser's read
+   * of it is in, in its `headless` attempt, on a direct Route. With it, the
+   * Engine reads the page's main document as `http` Mode reads a body as soon
+   * as its body has arrived, and reads the page's DOM at fixed moments after
+   * that: at 0, 250, 500, 1,000 and 2,000 ms, each read followed by a layout
+   * snapshot, and once more when nothing it waits for is pending after the
+   * 1,000 ms read, unless that moment is close to one of those or leaves no
+   * time for the read before the next. A score fitted on pairs of reads of
+   * real pages (`completeReadScore`) says how sure the Engine is that the read
+   * in hand holds the page, from the document, its requests and, at 1,000 and
+   * 2,000 ms, the DOM; a read judged `ok` is returned at the first of those
+   * moments where the score reaches its threshold, at 1,000 and 2,000 ms only
+   * while no document, script or fetch is pending, nor was at any moment of
+   * the DOM's read, but those to analytics, advertising and monitoring hosts,
+   * of the requests the page's own DevTools session reports: a frame in a
+   * process of its own, as a cross-site frame can be, is not seen. Each read
+   * is decided on once the Engine has read it as `http` Mode does, and where
+   * the browser's read comes first that is returned instead. Measured on
+   * 2026-12-21 on 3,402 pages of 1,240 sites it was not fitted on, the share
+   * of early reads that held at least half of a browser's read of the same
+   * page was 99.28% for the reads it decided to return early (1,101 of 1,109,
+   * observed; 95% interval 98.58% to 99.63%; 32.6% of reads), an estimated
+   * 99.14% for the reads the Engine returned early by the rules fixed before
+   * the reads that held less were known (924 of 932; 98.32% to 99.56%; 27.4%
+   * of reads), and an estimated 99.86% for the reads this returns early (691
+   * of 692; 99.19% to 99.97%; about 20% of reads), with checks added after
+   * those reads were known that withhold a DOM read while a request the page
+   * started was pending during it or as it is returned. A page whose document
+   * reads whole and is then rewritten by its scripts can still be returned
+   * early, and so can one whose request the browser reports only after a
+   * decision has counted the page's requests. The reads at fixed moments are
+   * its cost.
+   * Its Markdown and text then end with the drawn text its main content left
+   * out, under a heading of their own, and its other Formats are as `http`
+   * Mode makes them. A read of the main document, which none of its scripts
+   * ran on, has the `meta.mode` `http` and the served markup as its
+   * `rawHtml`; a read of the DOM, which its scripts built, has the
+   * `meta.mode` `headless` and that DOM's HTML as its `rawHtml`, as a
+   * `headless` read gives it. Any other page is read by the
+   * browser in the same navigation, as without this, and so is every page
+   * through a Proxy Source, a request with a wait condition, actions, a
+   * Screenshot or `fullPage`, and an attempt in `headed`. Off unless given.
    */
   readonly completeReadsInAuto?: boolean
+  /**
+   * The score `completeReadsInAuto` decides by: the Engine's own
+   * (`completeReadScoreFile`) unless given.
+   */
+  readonly completeReadScore?: CompleteReadScore
   /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
@@ -471,6 +512,7 @@ export type EngineUnavailable =
   | InvalidContentWorkers
   | InvalidMaxBodyMiB
   | Fetcher.InvalidMaxBodyBytes
+  | UnreadableScore
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
   | InvalidJobSettings
@@ -679,22 +721,29 @@ export const layer = (
     Cache.layer(directory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
-  const fetcher = (directory: string, rates: Cost.Rates, maxBodyMiB: number, floor: Storage.Floor | undefined) =>
+  const fetcher = (
+    directory: string,
+    rates: Cost.Rates,
+    maxBodyMiB: number,
+    floor: Storage.Floor | undefined,
+    completeReadScore: CheckedScore | undefined
+  ) =>
     Fetcher.layer({
       rates,
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
-      ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto })
+      ...(completeReadScore === undefined ? {} : { completeReadsInAuto: true, completeReadScore })
     }).pipe(
       Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
     )
-  // The job settings, the rates and the longest body are read before
-  // anything starts. The job queue is built after the Fetcher, so closed
-  // before it: no page of a job is left running in a browser that has
-  // stopped. Storage is opened first, so that a state directory it cannot use
-  // stops the Engine before the browser starts, and closed last.
+  // The job settings, the rates, the longest body and the complete reads'
+  // score are read before anything starts. The job queue is built after the
+  // Fetcher, so closed before it: no page of a job is left running in a
+  // browser that has stopped. Storage is opened first, so that a state
+  // directory it cannot use stops the Engine before the browser starts, and
+  // closed last.
   return Layer.unwrap(
     Effect.all([
       Schema.decodeEffect(JobSettings)(options.jobs ?? {}).pipe(
@@ -713,9 +762,16 @@ export const layer = (
       // anything starts.
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
-      )
+      ),
+      // Read only with the switch on, so that an Engine without it reads nothing more as it starts; a score given
+      // is checked as the file is.
+      options.completeReadsInAuto !== true
+        ? Effect.succeed(undefined)
+        : options.completeReadScore === undefined
+        ? readScore(completeReadScoreFile)
+        : checkScore(options.completeReadScore, "completeReadScore")
     ]).pipe(
-      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes]) =>
+      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReadScore]) =>
         Layer.unwrap(Effect.gen(function*() {
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
@@ -732,7 +788,7 @@ export const layer = (
             Searcher.layer(options.search, rates).pipe(Layer.provide(Layer.merge(guard, relay))),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
-            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor)),
+            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReadScore)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
           // On the Fetcher's own pool, which the build shares, so that it

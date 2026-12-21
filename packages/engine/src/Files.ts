@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Where the files the Engine reads at run time are: its own Persona library,
-// beside the Engine's sources, and the one each build of Xrio Browser
-// carries. The `xrio` package's build copies the Engine's library to the same
-// place beside its bundle, which holds this module, so the one path serves
-// both (apps/xrio/scripts/build.ts).
+// Where the files the Engine reads at run time are: its own Persona library
+// and its complete reads' score, beside the Engine's sources, and the Persona
+// library each build of Xrio Browser carries. The `xrio` package's build
+// copies the Engine's files to the same place beside its bundle, which holds
+// this module, so the one path serves both (apps/xrio/scripts/build.ts).
 import { basename, dirname, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -14,6 +14,14 @@ import { fileURLToPath } from "node:url"
  * build they run in (`buildLibraryName`).
  */
 export const personaLibraryFolder: string = fileURLToPath(new URL("../personas", import.meta.url))
+
+/**
+ * The file of the score that decides whether `auto` may return a page's read
+ * before the browser's read of it (`CompleteReadScore`), beside the Engine's
+ * sources as the Persona library is, and copied by the `xrio` package's build
+ * to the same place beside its bundle.
+ */
+export const completeReadScoreFile: string = fileURLToPath(new URL("../score/complete-read.json", import.meta.url))
 
 /** The folder at the top of a build's archive (`besideBuild`) that holds its Persona library. */
 export const buildLibraryName = "personas"

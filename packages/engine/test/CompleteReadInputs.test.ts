@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import {
+  bytesAsRead,
+  caseless,
+  lengthOf,
+  readMarkup,
+  space,
+  textAsRead,
+  trim,
+  wordCountOf
+} from "@xrio-ai/content/CompleteReadPage"
+import type { Protocol } from "@xrio-ai/driver"
+import { Schema } from "effect"
+import { readFileSync } from "node:fs"
+import {
+  documentInputs,
+  markInputs,
+  type RequestEvent,
+  RequestLog,
+  type RequestRecord,
+  safeGateOpen,
+  widestGateOpen,
+  widestGateOpenThroughRead
+} from "../src/CompleteReadInputs.ts"
+import { CompleteReadScore } from "../src/CompleteReadScore.ts"
+import { completeReadScoreFile } from "../src/Files.ts"
+
+const utf8 = new TextEncoder()
+
+describe("the text rules", () => {
+  it("counts a length in code points, and white space as the inputs define it", () => {
+    assert.strictEqual(lengthOf("a\u{1f600}b"), 3)
+    assert.strictEqual(lengthOf("a\ud800b"), 3)
+    assert.strictEqual(trim("\x1c\x85 field notes \u3000"), "field notes")
+    assert.strictEqual(trim("\ufefffield notes"), "\ufefffield notes")
+    assert.strictEqual(wordCountOf("one\x1ftwo\x85three\ufeff four"), 4)
+  })
+
+  it("reads bytes as UTF-8 with replacement, its byte order mark kept, and every line break a line feed", () => {
+    const bytes = Uint8Array.from([0xef, 0xbb, 0xbf, ...utf8.encode("a\r\nb\rc"), 0xff, 0x0a])
+    assert.strictEqual(bytesAsRead(bytes), "\ufeffa\nb\nc\ufffd\n")
+    assert.strictEqual(textAsRead("a\ud800\r\nb"), "a\ufffd\nb")
+  })
+
+  it("matches without regard to case as the inputs do, i, k and s taking the letters Unicode leads to them", () => {
+    const loading = new RegExp(caseless("loading"))
+    for (const written of ["LOADING", "Loading", "LOAD\u0130NG", "load\u0131ng"]) {
+      assert.isTrue(loading.test(written), written)
+    }
+    assert.isFalse(loading.test("loadjng"))
+    const skeleton = new RegExp(caseless("skeleton"))
+    assert.isTrue(skeleton.test("\u017f\u212aeleton"))
+    assert.isTrue(new RegExp(caseless("force.com")).test("FORCE.COM"))
+    assert.isFalse(new RegExp(caseless("force.com")).test("forcexcom"))
+  })
+})
+
+/** Markup with a decimal reference of `digits` digits between two paragraphs. */
+const withDecimalReference = (digits: number) => `<p>kept</p><p>&#${"1".repeat(digits)};</p><p>lost</p>`
+
+describe("readMarkup", () => {
+  it("counts a page's text, tags, scripts and the placeholders it leaves for its scripts", () => {
+    const markup = readMarkup(
+      [
+        "<!doctype html><html><head><title>Field notes</title>",
+        "<script type=\"application/ld+json\">{\"headline\": \"A walk\"}</script>",
+        "<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"a\": 1}</script>",
+        "<script>window.__STATE__ = 1</script><script type=\"module\" src=\"/app.js\" async></script>",
+        "<style>p { color: grey }</style></head>",
+        "<body><div id=\"root\"></div><div class=\"Shimmer\" aria-busy=\"true\"></div>",
+        "<main><h1>Field notes</h1><p>The valley was quiet &amp; cold.</p><ul></ul>",
+        "<img src=\"data:image/gif;base64,R0lGOD\"><img loading=\"lazy\" data-src=\"/b.png\">",
+        "<a href=\"/next\">Next page</a><noscript> Turn it on </noscript></main></body></html>"
+      ].join("\n")
+    )
+    assert.deepInclude(markup, {
+      tags: 19,
+      divs: 2,
+      textLength: 48,
+      textWords: 10,
+      empty: 3,
+      emptyNamed: 2,
+      emptyRoots: 1,
+      busy: 1,
+      loadingNamed: 1,
+      skeletons: 1,
+      lazyLoading: 1,
+      deferredSources: 1,
+      inlineScripts: 1,
+      inlineScriptLength: 20,
+      externalScripts: 1,
+      moduleScripts: 1,
+      asyncScripts: 1,
+      jsonScriptLength: 30,
+      linkedDataLength: 22,
+      styleLength: 17,
+      noscriptLength: 10,
+      links: 1,
+      headings: 1,
+      images: 2,
+      imagesWithoutSource: 1,
+      imagesWithDataSource: 1,
+      mains: 1,
+      lists: 1,
+      emptyLists: 1
+    })
+    assert.deepStrictEqual(markup.jsonTexts, ["{\"a\": 1}"])
+    assert.deepStrictEqual(markup.stateTexts, ["window.__STATE__ = 1"])
+    assert.deepStrictEqual(markup.linkedDataTexts, ["{\"headline\": \"A walk\"}"])
+  })
+
+  it("takes no `/>` as closing an element, and closes elements as their end tags come", () => {
+    const markup = readMarkup("<section/><span></span><div><p></div>")
+    // The span closes empty; the div's end tag closes the p in it, empty too; the section stays open.
+    assert.deepInclude(markup, { tags: 4, empty: 2 })
+  })
+
+  it("reads a tag whose quote is never closed as text", () => {
+    const markup = readMarkup("<p>one</p><a title=\"x>two")
+    assert.deepInclude(markup, { tags: 1, links: 0, textLength: 18, textWords: 3 })
+  })
+
+  it("ends a raw text element at its end tag, read without regard to case and before white space", () => {
+    const markup = readMarkup("<script>var a = \"</p>\"</SCR\u0130PT\x1c><p>shown</p>")
+    assert.deepInclude(markup, { inlineScriptLength: 14, textLength: 5, tags: 2 })
+  })
+
+  it("decodes character references by the HTML standard's table and its numeric rules", () => {
+    // ∉, then ¬ before "it;", €, nothing for a control character, a replacement character for a surrogate, and &.
+    const markup = readMarkup("<p>&notin; &notit; &#128;&#1;&#xD800;&amp</p>")
+    assert.deepInclude(markup, { textLength: 10, textWords: 3 })
+  })
+
+  it("ends the pass at a decimal reference too long to read, keeping its counts so far", () => {
+    assert.deepInclude(readMarkup(withDecimalReference(4_300)), { tags: 3, textLength: 9 })
+    assert.deepInclude(readMarkup(withDecimalReference(4_301)), { tags: 2, textLength: 4 })
+  })
+
+  it("counts an empty root only where its name is a word of its own", () => {
+    const markup = readMarkup(
+      "<div id=\"root\"></div><div id=\"approot\"></div><div class=\"app-shell\"></div><div id=\"\u00e9root\"></div>"
+    )
+    assert.deepInclude(markup, { empty: 4, emptyNamed: 4, emptyRoots: 2 })
+  })
+
+  it.prop(
+    "reads any markup without failing, its counts consistent",
+    [
+      Schema.Array(
+        Schema.Literals([
+          "<",
+          ">",
+          "</",
+          "/>",
+          "\"",
+          "'",
+          "=",
+          "!--",
+          "-->",
+          "&",
+          "#",
+          ";",
+          " ",
+          "\r\n",
+          "a",
+          "div",
+          "p",
+          "ul",
+          "li",
+          "img",
+          "script",
+          "style",
+          "title",
+          "id=",
+          "class=",
+          "root",
+          "loading",
+          "&amp;",
+          "&#x",
+          "65",
+          "\u0130",
+          "\u{1f600}"
+        ])
+      ).check(Schema.isMaxLength(200))
+    ],
+    ([pieces]) => {
+      const markup = readMarkup(pieces.join(""))
+      assert.isAtMost(markup.empty, markup.tags)
+      assert.isAtMost(markup.emptyRoots, markup.emptyNamed)
+      assert.isAtMost(markup.emptyNamed, markup.empty)
+      assert.isAtMost(markup.textWords, markup.textLength)
+      assert.isAtMost(markup.emptyLists, markup.lists)
+    }
+  )
+})
+
+/** A request's `requestWillBeSent`, of the main frame unless `frameId` says otherwise. */
+const sent = (
+  requestId: string,
+  timestamp: number,
+  url: string,
+  type: Protocol.Network.ResourceType,
+  more: { readonly frameId?: string; readonly redirectResponse?: object } = {}
+): RequestEvent => ({
+  method: "Network.requestWillBeSent",
+  params: { requestId, timestamp, request: { url, method: "GET" }, type, frameId: "F", ...more }
+})
+
+const finished = (requestId: string, timestamp: number, encodedDataLength: number): RequestEvent => ({
+  method: "Network.loadingFinished",
+  params: { requestId, timestamp, encodedDataLength }
+})
+
+describe("RequestLog", () => {
+  it("records the page's requests in ms after the body end, a redirect ending the request before it", () => {
+    const log = new RequestLog()
+    const events: ReadonlyArray<RequestEvent> = [
+      sent("doc", 10, "http://orchard.example/", "Document"),
+      sent("doc", 10.1, "https://www.orchard.example/notes?ref=feed", "Document", { redirectResponse: {} }),
+      {
+        method: "Network.responseReceived",
+        params: { requestId: "doc", timestamp: 10.2, type: "Document", response: { mimeType: "text/html" } }
+      },
+      finished("doc", 10.5, 5000),
+      sent("api", 10.75, "https://api.orchard.example/items.json?token=made-up", "Fetch"),
+      finished("api", 11, 900),
+      sent("frame", 11, "https://maps.elsewhere.example/embed", "Document", { frameId: "G" }),
+      sent("tag", 11.25, "https://cdn.elsewhere.example/tag.js", "Script"),
+      { method: "Network.loadingFailed", params: { requestId: "tag", timestamp: 11.5, errorText: "net::ERR_FAILED" } }
+    ]
+    for (const each of events) log.add(each)
+    const common = { method: "GET", frameMain: true }
+    assert.deepStrictEqual(log.records(), [
+      { url: "http://orchard.example/", sameSite: true, type: "Document", ...common, startMs: -500, endMs: -400 },
+      {
+        url: "https://www.orchard.example/notes",
+        sameSite: true,
+        type: "Document",
+        ...common,
+        mimeType: "text/html",
+        encodedBytes: 5000,
+        startMs: -400,
+        endMs: 0
+      },
+      {
+        url: "https://api.orchard.example/items.json",
+        sameSite: true,
+        type: "Fetch",
+        ...common,
+        encodedBytes: 900,
+        startMs: 250,
+        endMs: 500
+      },
+      {
+        url: "https://maps.elsewhere.example/embed",
+        sameSite: false,
+        type: "Document",
+        method: "GET",
+        frameMain: false,
+        startMs: 500
+      },
+      {
+        url: "https://cdn.elsewhere.example/tag.js",
+        sameSite: false,
+        type: "Script",
+        ...common,
+        startMs: 750,
+        endMs: 1000,
+        failed: "net::ERR_FAILED"
+      }
+    ])
+  })
+
+  it("counts from the first request when no body end was seen", () => {
+    const log = new RequestLog()
+    log.add(sent("doc", 3, "https://orchard.example/", "Document"))
+    log.add(sent("css", 3.25, "https://orchard.example/a.css", "Stylesheet"))
+    assert.deepStrictEqual(log.records().map(({ startMs, endMs }) => ({ startMs, endMs })), [
+      { startMs: 0, endMs: undefined },
+      { startMs: 250, endMs: undefined }
+    ])
+  })
+})
+
+const request = (more: Partial<RequestRecord> & Pick<RequestRecord, "startMs">): RequestRecord => ({
+  url: "https://www.orchard.example/",
+  sameSite: true,
+  type: "Script",
+  method: "GET",
+  frameMain: true,
+  ...more
+})
+
+describe("the gates", () => {
+  it("keeps the safe gate shut while a document, script or fetch is pending, in any frame", () => {
+    const script = request({ startMs: -200, endMs: 1500 })
+    assert.isFalse(safeGateOpen([script], 1000))
+    assert.isTrue(safeGateOpen([script], 1500))
+    assert.isTrue(safeGateOpen([request({ startMs: 1200 })], 1000))
+    assert.isTrue(safeGateOpen([request({ startMs: 100, type: "Image" })], 1000))
+    assert.isTrue(safeGateOpen([request({ startMs: 100, failed: "net::ERR_ABORTED" })], 1000))
+    assert.isFalse(safeGateOpen([request({ startMs: 100, frameMain: false, type: "Document" })], 1000))
+  })
+
+  it("opens the widest gate over scripts and fetches to an analytics host, under its path where one is given", () => {
+    const pendingTo = (url: string) => [request({ startMs: 100, url, sameSite: false })]
+    assert.isFalse(safeGateOpen(pendingTo("https://script.hotjar.com/modules.js"), 1000))
+    assert.isTrue(widestGateOpen(pendingTo("https://script.hotjar.com/modules.js"), 1000))
+    assert.isTrue(widestGateOpen(pendingTo("https://s.pinimg.com/ct/core.js"), 1000))
+    assert.isFalse(widestGateOpen(pendingTo("https://s.pinimg.com/images/a.js"), 1000))
+    assert.isFalse(widestGateOpen(pendingTo("https://hotjar.com.orchard.example/a.js"), 1000))
+    assert.isFalse(
+      widestGateOpen([request({ startMs: 100, type: "Document", url: "https://script.hotjar.com/" })], 1000)
+    )
+  })
+
+  it("withholds a DOM read while a fetch it counts was pending at any moment of the read, though it ended before its end", () => {
+    // The Engine had the body 200 ms after the browser's report of its end: the DOM's read at 1,000 ms ran from 1,200
+    // to 1,250 ms on the requests' clock, its HTML captured first and its layout snapshot after it.
+    const read = { startedMs: 1000, endedMs: 1050 }
+    const fetchAt = (startMs: number, endMs: number) => [request({ startMs, endMs, type: "Fetch" })]
+    // Pending as the HTML was captured, ended during the snapshot: open at the read's end, and at the gate's cutoff.
+    assert.isTrue(widestGateOpen(fetchAt(1150, 1225), 1250))
+    assert.isTrue(widestGateOpen(fetchAt(1150, 1225), 1050))
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1150, 1225), read, 200))
+    // Pending as the read ended, ended at the decision.
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1240, 1400), read, 200))
+    // Started and ended during the read.
+    assert.isFalse(widestGateOpenThroughRead(fetchAt(1210, 1220), read, 200))
+    // Ended as the read started, or started once it had ended: not pending during it.
+    assert.isTrue(widestGateOpenThroughRead(fetchAt(900, 1200), read, 200))
+    assert.isTrue(widestGateOpenThroughRead(fetchAt(1251, 1300), read, 200))
+    // What the widest gate does not count withholds nothing.
+    assert.isTrue(widestGateOpenThroughRead([request({ startMs: 1150, endMs: 1225, type: "Image" })], read, 200))
+    assert.isTrue(widestGateOpenThroughRead([request({ startMs: 1150, failed: "net::ERR_ABORTED" })], read, 200))
+  })
+})
+
+const page = [
+  "<!doctype html>\r\n<html><head><title>Field notes</title>\r\n",
+  "<script type=\"application/json\">{\"note\": \"The river bends twice before it reaches the old mill\",",
+  " \"path\": \"/notes/river\"}</script>\r\n",
+  "<script src=\"https://jquery.elsewhere.example/jquery.min.js\" defer></script>\r\n",
+  "</head><body><div id=\"app\"></div><main><h1>Field notes</h1>",
+  "<p>The valley was quiet at dawn, and the path ran east along the river.</p></main>",
+  "<noscript>Please enable JavaScr\u0131pt to see the map</noscript></body></html>"
+].join("")
+
+const documentMarkdown = [
+  "# Field notes",
+  "",
+  "The valley was quiet at dawn, and the path ran east along the river.",
+  "",
+  "- [The map](https://www.orchard.example/map)",
+  "",
+  "## The page's other text",
+  "",
+  "Notes from the trail"
+].join("\n")
+
+const markMarkdown = [
+  "# Field notes",
+  "",
+  "The valley was quiet at dawn, and the path ran east along the river.",
+  "",
+  "The river bends twice before it reaches the old mill, where the trail ends.",
+  "",
+  "| Day | Miles |"
+].join("\n")
+
+const records: ReadonlyArray<RequestRecord> = [
+  request({ type: "Document", startMs: -300, endMs: 0, mimeType: "text/html" }),
+  request({ type: "Script", startMs: -100, endMs: 400, sameSite: false }),
+  request({ type: "Fetch", startMs: 300, endMs: 700, mimeType: "application/json", encodedBytes: 1200 }),
+  request({ type: "Image", startMs: 650, sameSite: false }),
+  request({ type: "Fetch", startMs: 1100, endMs: 1900, mimeType: "application/json", encodedBytes: 4000 })
+]
+
+describe("the inputs", () => {
+  const document = documentInputs({
+    body: { _tag: "Served", bytes: utf8.encode(page) },
+    headers: {
+      "Content-Type": "text/html; charset=UTF-8",
+      "Cache-Control": "no-cache, private",
+      Server: "nginx",
+      "CF-RAY": "made-up",
+      Link: "</a.css>; rel=preload, </b.js>; rel=preload"
+    },
+    completeness: { _tag: "Incomplete", reason: "tooShort" },
+    markdown: documentMarkdown,
+    lengths: { bodyLength: 120, unshown: 0, markdown: 120, kept: 20, length: 140 },
+    records,
+    bodyAfterFetchMs: 640
+  })
+  const at1000 = markInputs("1000", {
+    t: 1050,
+    started: 1001,
+    html: page.replace("</main>", "<p>The river bends twice before it reaches the old mill.</p></main>"),
+    markdown: markMarkdown,
+    lengths: { kept: 0, length: 210 },
+    previousRuns: document.context.runs,
+    document: document.context,
+    records
+  })
+  const at2000 = markInputs("2000", {
+    t: 2010,
+    started: 2001,
+    html: page,
+    markdown: markMarkdown,
+    lengths: undefined,
+    previousRuns: at1000.runs,
+    document: document.context,
+    records
+  })
+
+  it("computes every input the Engine's own score reads, by its name, and no other", () => {
+    const shipped = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteReadScore))(
+      readFileSync(completeReadScoreFile, "utf8")
+    )
+    const names = Object.keys({ ...document.inputs, ...at1000.inputs, ...at2000.inputs })
+    assert.deepStrictEqual(names.toSorted(), shipped.inputs.toSorted())
+  })
+
+  it("reads the document's markup as UTF-8 with its line breaks as line feeds, and its headers by lowercase name", () => {
+    assert.deepInclude(document.inputs, {
+      s_html_bytes: utf8.encode(page.replaceAll("\r\n", "\n")).length,
+      s_doc_bytes: utf8.encode(page).length,
+      s_external_scripts: 1,
+      s_async_defer: 1,
+      s_json_script_bytes: 88,
+      s_empty_root: 1,
+      s_fw_jquery: 1,
+      s_fw_enable_js: 1,
+      s_fw_next: 0,
+      h_count: 5,
+      h_max_age0: 1,
+      h_no_store: 0,
+      h_nginx: 1,
+      h_cloudflare: 1,
+      h_link_preload: 2,
+      h_utf8: 1,
+      h_decoded: 0,
+      s_check_tooShort: 1,
+      s_check_Complete: 0,
+      s_bar_kept_share: 20 / 140,
+      s_body_after_fetch_ms: 640
+    })
+  })
+
+  it("counts the strings in a page's JSON as runs of words its read does not hold", () => {
+    // The note's 10 words make 6 runs; the path starts as a path, and is no string the inputs read.
+    assert.deepInclude(document.inputs, { s_json_runs: 6, s_json_absent_runs: 6, s_json_absent_share: 1, s_ld_runs: 0 })
+  })
+
+  it("reads the read's Markdown: its main content before the left-out text, its lines and its links", () => {
+    const markdown = textAsRead(documentMarkdown)
+    const main = markdown.slice(0, markdown.lastIndexOf("## The page's other text\n\n"))
+    assert.deepInclude(document.inputs, {
+      s_d_chars: lengthOf(markdown),
+      s_d_main_chars: lengthOf(main),
+      s_d_headings: 1,
+      s_d_list_items: 1,
+      s_d_links: 1,
+      t_doc_lines: 3,
+      t_doc_h1: 1,
+      t_doc_items: 1,
+      t_doc_link_lines: 1 / 3
+    })
+  })
+
+  it("counts what is pending at the body end, whenever it started", () => {
+    assert.deepInclude(document.inputs, {
+      s_req_before: 2,
+      s_req_before_script: 1,
+      s_req0_pending: 1,
+      s_req0_pending_script: 1,
+      n_doc_script_other_pending: 1,
+      n_doc_awaited: 1,
+      c_doc_pending: 1,
+      c_doc_since_start: 100
+    })
+  })
+
+  it("sets a DOM read against the document's read and the read before", () => {
+    assert.deepInclude(at1000.inputs, {
+      m1000_t: 1050,
+      m1000_started: 1001,
+      m1000_bar_length: 210,
+      k1000_same_heading: 1
+    })
+    assert.isAbove(at1000.inputs["m1000_new_vs_doc"]!, 0)
+    assert.isAbove(at1000.inputs["m1000_lost_vs_prev"]!, 0)
+    assert.deepInclude(at2000.inputs, { m2000_new_vs_prev: 0, m2000_lost_vs_prev: 0, m2000_bar_length: 0 })
+  })
+
+  it("counts the requests by the moment a DOM read ended", () => {
+    assert.deepInclude(at1000.inputs, {
+      m1000_req_n: 2,
+      m1000_req_data: 1,
+      m1000_req_json: 1,
+      m1000_req_data_bytes: 1200,
+      m1000_req_pending: 1,
+      m1000_req_quiet: 400,
+      n1000_tracker_pending: 1,
+      n1000_data_same_ended500: 1,
+      n1000_largest_same: 1200,
+      n1000_largest_same_ago: 350,
+      n1000_awaited: 1,
+      n1000_quiet: 350,
+      c1000_pending: 0,
+      c1000_since_end: 350
+    })
+    assert.deepInclude(at2000.inputs, { n2000_largest_same: 4000, c2000_since_start: 910, c2000_since_end: 110 })
+  })
+})
+
+/** The Markdown inputs of `markdown` as the document's read. */
+const markdownInputs = (markdown: string) =>
+  documentInputs({
+    body: { _tag: "Served", bytes: new Uint8Array() },
+    headers: undefined,
+    completeness: undefined,
+    markdown,
+    lengths: undefined,
+    records: [],
+    bodyAfterFetchMs: 0
+  }).inputs
+
+// The links' two inputs as regular expressions read them, as the score's inputs were measured.
+const linkExpression = /\[[^\]]*\]\([^)]*\)/g
+const linkLineExpression = new RegExp(`^[${space}]*[-*]?[${space}]*\\[[^\\]]*\\]\\([^)]*\\)[${space}]*$`, "u")
+
+describe("the Markdown's links", () => {
+  it.prop(
+    "are read as the regular expressions read them, on any Markdown",
+    [
+      Schema.Array(
+        Schema.Literals(["[", "]", "(", ")", "[a](b)", " ", "\t", "\u3000", "-", "*", "a", "\n", "\u0130", "\u{1f600}"])
+      ).check(Schema.isMaxLength(300))
+    ],
+    ([pieces]) => {
+      const markdown = pieces.join("")
+      const lines = markdown.split("\n").filter((line) => trim(line) !== "")
+      let linkLength = 0
+      for (const [link] of markdown.matchAll(linkExpression)) linkLength += lengthOf(link)
+      const inputs = markdownInputs(markdown)
+      assert.strictEqual(inputs["t_doc_link_density"], linkLength / Math.max(1, lengthOf(markdown)))
+      assert.strictEqual(
+        inputs["t_doc_link_lines"],
+        lines.filter((line) => linkLineExpression.test(line)).length / Math.max(1, lines.length)
+      )
+    }
+  )
+
+  it("reads long runs of link starts and white space that make no link at once, as a code listing can hold", () => {
+    // Read again from each `[` and each place in the white space, as the regular expressions read them, these lines
+    // take over 15 seconds.
+    const markdown = `[a](b)\n${" ".repeat(100_000)}x\n${"[a](".repeat(100_000)}`
+    const inputs = markdownInputs(markdown)
+    assert.strictEqual(inputs["t_doc_link_density"], 6 / lengthOf(markdown))
+    assert.strictEqual(inputs["t_doc_link_lines"], 1 / 3)
+  }, 5_000)
+})

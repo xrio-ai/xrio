@@ -58,16 +58,21 @@ export const FetchData = Schema.Struct({
    * The whole page, without what it never shows (scripts, styles, comments),
    * its URLs absolute. In `http` Mode, where no script runs, it keeps what
    * `<noscript>` holds, as a browser with scripting off shows it, and so do
-   * `markdown`, `text` and `links`; in a browser Mode, none of them does.
+   * `markdown`, `text` and `links`; in a browser Mode, none of them does,
+   * but for a page returned before the browser's read of it ended, from its
+   * DOM (see `Meta.mode`): that DOM is read as `http` Mode reads a page, so
+   * that it is the read the decision to return it was made on, and keeps
+   * what `<noscript>` holds.
    */
   html: Schema.optionalKey(described(Schema.String, "The page's content as cleaned HTML")),
   /**
    * The page's HTML before any cleaning: in a browser Mode, the document as
-   * the browser built it, the content of shadow roots included; in `http`
-   * Mode, what the server sent, and so whenever `meta.mode` is `http`, as for
-   * a page a browser Mode could not be given (see `Meta.mode`). For a PDF, in
-   * every Mode, the HTML document Xrio makes of its text, which the other
-   * Formats come from.
+   * the browser had built it when it was read, the content of shadow roots
+   * included, which for a page returned before its load ended is the DOM at
+   * that read (see `Meta.mode`); in `http` Mode, what the server sent, and so
+   * whenever `meta.mode` is `http`, as for a page a browser Mode could not be
+   * given (see `Meta.mode`). For a PDF, in every Mode, the HTML document Xrio
+   * makes of its text, which the other Formats come from.
    */
   rawHtml: Schema.optionalKey(described(Schema.String, "The page's HTML as it was read")),
   /** The same content as `markdown`, as plain text. */

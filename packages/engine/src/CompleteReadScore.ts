@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The score that decides whether `auto` may return a page's read before the
+ * browser's read of it is in (`FetcherOptions.completeReadsInAuto`): how
+ * sure the Engine is that the read holds the page, from what it holds at the
+ * moment it decides.
+ *
+ * The score is gradient-boosted trees, fitted on pairs of reads of real
+ * pages: the early read, and a browser's read of the same page in the same
+ * minute. Each moment at which a read may be returned has a model of its own,
+ * a sum of trees over named inputs (`CompleteReadInputs`), and a threshold. A
+ * read is returned at a moment only when its model's score there is at least
+ * that threshold, which was set so that, of the reads returned early, at
+ * least 99% held at least half of the browser's read. Below it, the browser
+ * reads on.
+ *
+ * The trees are data, in the file `completeReadScoreFile` names, read once
+ * when the Engine starts with the switch on. They are walked here as the
+ * trainer walks them, so that a page's score is the trainer's within 1e-9,
+ * though not always to the last bit, and the same every time for the same
+ * inputs.
+ */
+import { Effect, FileSystem, Schema } from "effect"
+
+/**
+ * One tree, as arrays indexed by internal node: node `j` splits on input
+ * `feature[j]` at `threshold[j]`; `missing[j]` says how a missing value is
+ * recognized there (0 never, 1 as zero, 2 as NaN) and `defaultLeft[j]`
+ * (1 or 0) where it goes; `left[j]` and `right[j]` are the next node's index
+ * when at least 0, and otherwise the leaf `~n`. A tree with no internal node
+ * is its one leaf.
+ */
+const ScoreTree = Schema.Struct({
+  feature: Schema.Array(Schema.Int),
+  threshold: Schema.Array(Schema.Finite),
+  defaultLeft: Schema.Array(Schema.Literals([0, 1])),
+  missing: Schema.Array(Schema.Literals([0, 1, 2])),
+  left: Schema.Array(Schema.Int),
+  right: Schema.Array(Schema.Int),
+  leaf: Schema.Array(Schema.Finite)
+})
+type ScoreTree = typeof ScoreTree.Type
+
+/**
+ * The moments a read may be returned at, in order: the main document's body
+ * end, and the reads of the page's DOM about 1,000 and 2,000 ms after it.
+ */
+export const ScoreMoment = Schema.Literals(["bodyEnd", "1000", "2000"])
+export type ScoreMoment = typeof ScoreMoment.Type
+
+/**
+ * The model of one moment: its trees, whose leaves are summed, and the score
+ * at or over which the read is returned there.
+ */
+export const ScoreModel = Schema.Struct({
+  moment: ScoreMoment,
+  trees: Schema.Array(ScoreTree),
+  threshold: Schema.Finite
+})
+export type ScoreModel = typeof ScoreModel.Type
+
+/** The whole score: the names of the inputs its trees read, in order, and a model for each moment, in order. */
+export const CompleteReadScore = Schema.Struct({
+  inputs: Schema.Array(Schema.String),
+  models: Schema.Array(ScoreModel)
+})
+export type CompleteReadScore = typeof CompleteReadScore.Type
+
+/** The score's file could not be read, or is not a score. */
+export class UnreadableScore extends Schema.TaggedError<UnreadableScore>()("UnreadableScore", {
+  reason: Schema.String
+}) {}
+
+const missingAsZero = 1
+const missingAsNaN = 2
+// The bound under which the trainer takes a value for zero, a 32-bit float's.
+const zero = 1.0000000180025095e-35
+
+/**
+ * The leaf `tree` gives `values`, walked as the trainer walks a numerical
+ * split: a NaN where the split has no branch for NaN counts as 0; a missing
+ * value takes the split's default side; any other value goes left when it is
+ * at most the threshold.
+ */
+const leafOf = (tree: ScoreTree, values: Float64Array): number => {
+  if (tree.feature.length === 0) return tree.leaf[0]!
+  let node = 0
+  for (;;) {
+    const missing = tree.missing[node]!
+    let value = values[tree.feature[node]!]!
+    if (Number.isNaN(value) && missing !== missingAsNaN) value = 0
+    const isMissing = (missing === missingAsZero && value >= -zero && value <= zero) ||
+      (missing === missingAsNaN && Number.isNaN(value))
+    const goesLeft = isMissing ? tree.defaultLeft[node] === 1 : value <= tree.threshold[node]!
+    const next = goesLeft ? tree.left[node]! : tree.right[node]!
+    if (next < 0) return tree.leaf[~next]!
+    node = next
+  }
+}
+
+/** A model's score: the sum of its trees' leaves, added in order. */
+export const scoreOf = (model: ScoreModel, values: Float64Array): number => {
+  let sum = 0
+  for (const tree of model.trees) sum += leafOf(tree, values)
+  return sum
+}
+
+/** The inputs in the score's order, one that is not given as NaN, which the trees read as missing. */
+export const valuesOf = (score: CompleteReadScore, inputs: Readonly<Record<string, number>>): Float64Array =>
+  Float64Array.from(score.inputs, (name) => inputs[name] ?? Number.NaN)
+
+/**
+ * Whether the read may be returned at `moment`: its model's score on
+ * `inputs` reaches its threshold. A moment the score has no model for
+ * returns nothing.
+ */
+export const returnsAt = (
+  score: CompleteReadScore,
+  moment: ScoreMoment,
+  inputs: Readonly<Record<string, number>>
+): boolean => {
+  const model = score.models.find((each) => each.moment === moment)
+  return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
+}
+
+/**
+ * Why a tree of `score` cannot be walked, or none when every one can: its
+ * arrays differ in length, or it names an input, a node or a leaf it does
+ * not have, or its nodes are not one tree from node 0, each reached once,
+ * as a node that leads back to one before it would be, whose walk never
+ * ends.
+ */
+const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
+  for (const model of score.models) {
+    for (const [index, tree] of model.trees.entries()) {
+      const nodes = tree.feature.length
+      const sameLength = [tree.threshold, tree.defaultLeft, tree.missing, tree.left, tree.right].every((array) =>
+        array.length === nodes
+      )
+      const leaves = tree.leaf.length
+      const reaches = (next: number) => next >= 0 ? next < nodes : ~next < leaves
+      if (
+        !sameLength || leaves !== (nodes === 0 ? 1 : nodes + 1) ||
+        tree.feature.some((input) => input < 0 || input >= score.inputs.length) ||
+        !tree.left.every(reaches) || !tree.right.every(reaches) || !isOneTree(tree)
+      ) return `the ${model.moment} model's tree ${index} cannot be walked`
+    }
+  }
+  return undefined
+}
+
+/**
+ * Whether every node of `tree`, whose children are all nodes or leaves it
+ * has, is reached from node 0 once and once only, so that each walk passes
+ * at most every node once.
+ */
+const isOneTree = (tree: ScoreTree): boolean => {
+  const nodes = tree.feature.length
+  if (nodes === 0) return true
+  const reached = new Uint8Array(nodes)
+  const next = [0]
+  let count = 0
+  for (let node = next.pop(); node !== undefined; node = next.pop()) {
+    if (reached[node] === 1) return false
+    reached[node] = 1
+    count++
+    for (const child of [tree.left[node]!, tree.right[node]!]) if (child >= 0) next.push(child)
+  }
+  return count === nodes
+}
+
+/**
+ * A score whose every tree can be walked (`brokenTreeOf`), as `readScore`
+ * and `checkScore` give one: the only score the Fetcher takes
+ * (`FetcherOptions.completeReadScore`), so that whatever builds it, no page
+ * is scored by a broken tree, nor by one whose walk would not end.
+ */
+const CheckedScore = CompleteReadScore.check(Schema.makeFilter(brokenTreeOf)).pipe(
+  Schema.brand("CheckedScore")
+)
+export type CheckedScore = typeof CheckedScore.Type
+
+const decodeText = Schema.decodeUnknownEffect(Schema.fromJsonString(CheckedScore), { onExcessProperty: "error" })
+const decodeValue = Schema.decodeUnknownEffect(CheckedScore, { onExcessProperty: "error" })
+
+/**
+ * Reads the score from `file`, refusing one that is not a score, or whose
+ * trees cannot be walked (`CheckedScore`).
+ */
+export const readScore = Effect.fn("CompleteReadScore.readScore")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(file).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
+  )
+  return yield* decodeText(text).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${file}: ${error.message}` }))
+  )
+})
+
+/**
+ * Checks a score given as a value, `from` naming where it came from, as
+ * `readScore` checks one it reads: refused unless it is a score whose every
+ * tree can be walked (`CheckedScore`).
+ */
+export const checkScore = Effect.fn("CompleteReadScore.checkScore")(function*(given: unknown, from: string) {
+  return yield* decodeValue(given).pipe(
+    Effect.mapError((error) => new UnreadableScore({ reason: `${from}: ${error.message}` }))
+  )
+})

@@ -94,7 +94,12 @@ export const Meta = Schema.Struct({
    * browser refused to take back, as when its navigation failed meanwhile.
    * Such a page is read as `http` Mode reads one: none of its scripts ran, a
    * PDF's Formats are made of its text as in any Mode, and the result has no
-   * `screenshot`.
+   * `screenshot`. An Engine set to return a page in `auto` before the
+   * browser's read of it has ended, once it is confident the read in hand
+   * holds the page, gives `http` for a read of the page's main document as
+   * it arrived, which none of its scripts ran on, its `rawHtml` what the
+   * server sent; and `headless`, the attempt's Mode, for a read of the
+   * page's DOM, which its scripts had built by then, its `rawHtml` that DOM.
    */
   mode: described(ResolvedMode, "The Mode that read the page"),
   /** The Session of the attempt that gave the result. */

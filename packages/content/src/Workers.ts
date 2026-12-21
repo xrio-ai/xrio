@@ -17,7 +17,8 @@ import { RpcClient, RpcClientError } from "effect/rpc"
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
-import type { CheckedFormats, Completeness } from "./Completeness.ts"
+import type { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
+import type { DocumentBody, DocumentInputsRead, Mark, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { workerScript } from "./Files.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
@@ -85,6 +86,15 @@ interface Workers {
     source: Source,
     formats: CheckedFormats
   ) => Effect.Effect<Completeness, ReadFailure>
+  /** A page's Formats as `Completeness.measuredReadOf` reads them. */
+  readonly measureRead: (
+    source: Source,
+    formats: CheckedFormats
+  ) => Effect.Effect<MeasuredRead, ReadFailure>
+  /** The inputs of the complete reads' score read from a document's text, as `CompleteReadText.documentInputsRead` reads them. */
+  readonly readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.Effect<DocumentInputsRead, ReadFailure>
+  /** The inputs of the complete reads' score read from a DOM read's text, as `CompleteReadText.markInputsRead` reads them. */
+  readonly readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.Effect<MarkInputsRead, ReadFailure>
   /**
    * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
    * A PDF that runs its worker out of memory, its heap or its budget, is
@@ -718,6 +728,24 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const checkCompleteness = (source: Source, formats: CheckedFormats) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.CheckCompleteness({ source, formats })))
 
+  const measureRead = (source: Source, formats: CheckedFormats) =>
+    callOn(leastBusy, (worker) => read(worker, worker.client.MeasureRead({ source, formats })))
+
+  // A body's bytes go to the worker with memory of their own, which they take with them, so that no other bytes
+  // that share the body's go too.
+  const readDocumentInputs = (body: DocumentBody, markdown: string) =>
+    callOn(leastBusy, (worker) =>
+      read(
+        worker,
+        worker.client.ReadDocumentInputs({
+          body: body._tag === "Served" ? { _tag: "Served", bytes: new Uint8Array(body.bytes) } : body,
+          markdown
+        })
+      ))
+
+  const readMarkInputs = (mark: Mark, asked: MarkInputsAsked) =>
+    callOn(leastBusy, (worker) => read(worker, worker.client.ReadMarkInputs({ mark, asked })))
+
   const inspect = (source: Source, mode: ResolvedMode) =>
     callOn(leastBusy, (worker, slot) =>
       Effect.gen(function*() {
@@ -792,6 +820,9 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     inspect,
     render,
     checkCompleteness,
+    measureRead,
+    readDocumentInputs,
+    readMarkInputs,
     readPdf,
     wouldWait: () => {
       const slot = leastBusy()

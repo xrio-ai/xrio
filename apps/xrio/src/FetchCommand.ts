@@ -191,6 +191,9 @@ export const startProblem = (
       return `The rates cannot be used: ${error.reason}`
     case "InvalidMinFreeBytes":
       return `The free space to keep (minFreeBytes) cannot be used: ${error.reason}`
+    // The score ships in the package and is read only with completeReadsInAuto on: no setting but that one changes it.
+    case "UnreadableScore":
+      return `The score that completeReadsInAuto decides by cannot be read, so the package is incomplete: ${error.reason}`
     case "InvalidDirectExitIpMaxAgeMs":
       return `How long a Direct Exit IP is reused (directExitIpMaxAgeMs) cannot be used: ${error.reason}`
     // Both come from the proxy's URL: its form, or the country its user name names.

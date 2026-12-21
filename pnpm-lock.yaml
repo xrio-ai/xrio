@@ -60,6 +60,9 @@ catalogs:
     effect:
       specifier: 4.1.4
       version: 4.1.4
+    entities:
+      specifier: 8.1.0
+      version: 8.1.0
     html-encoding-sniffer:
       specifier: 7.0.0
       version: 7.0.0
@@ -229,6 +232,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa)
+      entities:
+        specifier: 'catalog:'
+        version: 8.1.0
       html-encoding-sniffer:
         specifier: 'catalog:'
         version: 7.0.0

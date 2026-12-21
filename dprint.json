@@ -20,6 +20,7 @@
     "packages/driver/protocol/browser_protocol.json",
     "packages/driver/protocol/js_protocol.json",
     "packages/engine/dawn/gpu_info.json",
+    "packages/engine/score/complete-read.json",
     "infra/ci-runner/seccomp.json",
     "infra/image/seccomp.json",
     "pnpm-lock.yaml",

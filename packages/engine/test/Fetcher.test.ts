@@ -3508,12 +3508,14 @@ describe("firstRead", () => {
     }))
 })
 
-/** Whether the page still shows the document `L1` when its snapshot reads `seen` (`stillShown`). */
-const shownAsL1 = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
-  stillShown(() => Effect.succeed(seen), "L1")
+const landing = "https://www.orchard.example/landing"
+
+/** Whether the page still shows the document `L1` at `landing` when its snapshot reads `seen` (`stillShown`). */
+const shownAsL1 = (seen: { readonly loaderId?: string; readonly url?: string; readonly navigating: boolean }) =>
+  stillShown(() => Effect.succeed({ url: landing, ...seen }), "L1", landing)
 
 describe("stillShown", () => {
-  it.effect("says the page still shows a document only at its loader, with no navigation under way", () =>
+  it.effect("says the page still shows a document only at its loader and address, with no navigation under way", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual(
         [
@@ -3522,17 +3524,21 @@ describe("stillShown", () => {
           yield* shownAsL1({ loaderId: "L1", navigating: true }),
           // Gone on to another.
           yield* shownAsL1({ loaderId: "L2", navigating: false }),
-          yield* shownAsL1({ navigating: false })
+          yield* shownAsL1({ navigating: false }),
+          // Moved within the document, as `history.replaceState` moves it.
+          yield* shownAsL1({ loaderId: "L1", url: "https://www.orchard.example/products/42/", navigating: false })
         ],
-        [true, false, false, false]
+        [true, false, false, false, false]
       )
       // A read that fails, as of a page that has gone.
-      assert.isFalse(yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1"))
+      assert.isFalse(
+        yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1", landing)
+      )
     }))
 
   it.effect("says it does not when the browser holds the read, as a navigation to another document does", () =>
     Effect.gen(function*() {
-      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1"))
+      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1", landing))
       yield* TestClock.adjust("1 second")
       assert.isFalse(yield* Fiber.join(checked))
     }))
@@ -3719,12 +3725,19 @@ describe("makeContentTurn", () => {
       assert.deepStrictEqual(call, Option.some("read"))
       yield* Deferred.succeed(pageShown, true)
       assert.strictEqual(yield* Fiber.join(serving), "served")
-      // Not served when the page has gone on, nor once the read is no longer wanted.
+      // Not served when the page has gone on, nor once the read is no longer wanted, nor while something it waits for
+      // is pending as it would be served.
       const other = yield* makeContentTurn()
       assert.deepStrictEqual(
-        [yield* other.serve(() => true, Effect.succeed(false)), yield* other.serve(() => false, Effect.succeed(true))],
-        ["replaced", "abandoned"]
+        [
+          yield* other.serve(() => true, Effect.succeed(false)),
+          yield* other.serve(() => false, Effect.succeed(true)),
+          yield* other.serve(() => true, Effect.succeed(true), () => false)
+        ],
+        ["replaced", "abandoned", "pending"]
       )
+      // None of which stops the browser's read.
+      assert.strictEqual(yield* other.browser(Effect.succeed("read")), "read")
     }))
 
   it.live(

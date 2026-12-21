@@ -41,6 +41,8 @@ catalog:
   ajv: 8.20.0
   dprint: 0.59.0
   effect: 4.1.4
+  # The HTML standard's table of named character references, as a decoder.
+  entities: 8.1.0
   # The HTML standard's encoding sniffing, its prescan of a page's markup
   # included, and WebKit's sniffing of an XML document's encoding.
   html-encoding-sniffer: 7.0.0

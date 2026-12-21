@@ -3,13 +3,20 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Logger, References } from "effect"
+import { Content } from "@xrio-ai/content"
+import { Connection } from "@xrio-ai/driver"
+import { Context, Effect, FileSystem, Layer, Logger, References } from "effect"
 import { createServer } from "node:http"
+import * as Cache from "../src/Cache.ts"
+import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
+import * as Politeness from "../src/Politeness.ts"
+import * as Storage from "../src/Storage.ts"
 import { page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
-import { browserReadingThrough, engineLayer, executablePath, paragraph, request } from "./Fetchers.ts"
+import { browserReadingThrough, engineLayer, executablePath, paragraph, request, unlimited } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -25,9 +32,27 @@ const heldMs = 10_000 * timeScale
 // read of each from ending before the read of its main document is decided.
 const brieflyHeldMs = 2_000 * timeScale
 
+// When `/fetching-later` fetches its data, after its script runs, about as long after its body's end: after the DOM's
+// read at 1,000 ms and before 1,600 ms.
+const fetchesAfterMs = 1_300
+
 // How long the site holds the page `/moves` goes on to, so that the page is still on its way there once the read of
 // the document it left has been decided.
 const movedMs = 3_000 * timeScale
+
+/**
+ * A made-up score that returns a read at the moments `at` names and at no
+ * other, whatever the page: each moment's one tree is a leaf of 0.5, and its
+ * threshold 0 where it returns and 1 where it does not.
+ */
+const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore => ({
+  inputs: [],
+  models: (["bodyEnd", "1000", "2000"] as const).map((moment) => ({
+    moment,
+    threshold: at.includes(moment) ? 0 : 1,
+    trees: [{ feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }]
+  }))
+})
 
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
@@ -40,11 +65,31 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * for `brieflyHeldMs`; `/plain`, the article alone, which
  * loads at once; `/moves`, the article, whose script replaces the page, as
  * it is read, with `/moved`, the article again, which the site holds for
- * `movedMs`; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
- * has ended.
+ * `movedMs`; `/fetching`, `/short` whose script also fetches data the site
+ * holds for half as long again as its picture; `/landing`, `/short` whose
+ * script moves the page to `/products/42/` within its document, by
+ * `history.replaceState`, and adds a link to `details`, which leads from
+ * there; `/listed`, `/short` with a list of 3,000 bridges, whose layout
+ * snapshot is longer than 64 KiB; `/fetching-later`, `/short` whose script
+ * fetches the data `/fetching` does `fetchesAfterMs` after it runs;
+ * `/catalog`, the article with a picture the site holds for `heldMs`, served
+ * with a catalog of about 4 MB that its script takes out of the page as it
+ * loads, so that only its served document is that long;
+ * `/catalog-fetching`, `/catalog` whose script fetches `/released-data`
+ * `fetchesAfterMs` after the navigation started, about as long after its
+ * body's end, before the catalog is parsed, which the site answers once
+ * `releaseData` is run; and the IP echo endpoint. `pictureEnded` says whether the held
+ * picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  const dataReleased = Promise.withResolvers<void>()
+  const catalog = Array.from(
+    { length: 40_000 },
+    (_, index) =>
+      `<li><a href="/items/${index}">Item ${index}, a ${["river", "bridge", "harbor", "valley"][index % 4]} print`
+      + ` that ships in ${index % 9} days</a></li>`
+  ).join("")
   const server = createServer((incoming, response) => {
     const { pathname } = new URL(incoming.url ?? "/", "http://127.0.0.1")
     const answer = (body: string) => response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(body)
@@ -78,6 +123,75 @@ const completeSite = Effect.gen(function*() {
           "<title>Rivers of Europe</title>"
         )
       )
+    } else if (pathname === "/fetching") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>document.getElementById("app").innerHTML = ${
+              JSON.stringify(article)
+            }; fetch("/held-data")</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/landing") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>history.replaceState(null, "", "/products/42/");`
+            + ` document.getElementById("app").innerHTML = ${
+              JSON.stringify(`${article}<p><a href="details">The bridges in detail</a></p>`)
+            }</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/fetching-later") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>document.getElementById("app").innerHTML = ${
+              JSON.stringify(article)
+            }; setTimeout(() => fetch("/held-data"), ${fetchesAfterMs})</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/listed") {
+      const bridges = Array.from({ length: 3_000 }, (_, index) => `<li>Bridge number ${index + 1}</li>`).join("")
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div><ul>${bridges}</ul>`
+            + `<script>document.getElementById("app").innerHTML = ${JSON.stringify(article)}</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/catalog") {
+      answer(
+        page(
+          `${article}<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
+            + `<img src="/held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/catalog-fetching") {
+      answer(
+        page(
+          `<script>setTimeout(() => fetch("/released-data"), ${fetchesAfterMs} - performance.now())</script>${article}`
+            + `<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
+            + `<img src="/held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/released-data") {
+      void dataReleased.promise.then(() => response.writeHead(200, { "content-type": "application/json" }).end("{}"))
+    } else if (pathname === "/held-data") {
+      const timer = setTimeout(
+        () => response.writeHead(200, { "content-type": "application/json" }).end("{}"),
+        brieflyHeldMs * 1.5
+      )
+      response.on("close", () => clearTimeout(timer))
     } else if (pathname === "/briefly-held.png") {
       const timer = setTimeout(() => response.writeHead(404).end(), brieflyHeldMs)
       response.on("close", () => clearTimeout(timer))
@@ -90,7 +204,7 @@ const completeSite = Effect.gen(function*() {
     } else response.writeHead(404).end()
   })
   const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-  return { origin, pictureEnded: () => pictureEnded }
+  return { origin, pictureEnded: () => pictureEnded, releaseData: () => dataReleased.resolve() }
 })
 
 /** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
@@ -116,10 +230,18 @@ const fetchLogged = (origin: string, path: string, fields: Readonly<Record<strin
     }
   })
 
-/** The Engine, `completeReadsInAuto` as given, with `playbooks` and on `browser` when given, beside `completeSite`. */
+/**
+ * The Engine, `completeReadsInAuto` as given, with `playbooks`, on `browser`
+ * and deciding by `score` when given, else by a score that returns every read
+ * judged `ok` at its body's end, beside `completeSite`.
+ */
 const engineBeside = (
   completeReadsInAuto: boolean | undefined,
-  options: { readonly playbooks?: PlaybookSettingsInput; readonly browser?: string } = {}
+  { score = scoreReturningAt("bodyEnd"), ...options }: {
+    readonly playbooks?: PlaybookSettingsInput
+    readonly browser?: string
+    readonly score?: CompleteReadScore
+  } = {}
 ) =>
   Effect.gen(function*() {
     const site = yield* completeSite
@@ -127,10 +249,34 @@ const engineBeside = (
       engineLayer({
         echoEndpoint: `${site.origin}/trace`,
         ...(completeReadsInAuto === undefined ? {} : { completeReadsInAuto }),
+        completeReadScore: score,
         ...options
       })
     )
     return { ...site, engine }
+  })
+
+/**
+ * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
+ * `options` and the Engine's other services as the tests' Engine has them
+ * but for Content, read in the calling process, and its cache, empty: for
+ * an option the Engine does not let its settings give.
+ */
+const fetcherOver = <S>(engine: Context.Context<S>, options: Fetcher.FetcherOptions) =>
+  Effect.gen(function*() {
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const built = yield* Layer.build(
+      Fetcher.layer(options).pipe(
+        Layer.provide(Layer.mergeAll(
+          Content.layer,
+          Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
+          Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
+          Politeness.layer(unlimited),
+          Layer.succeedContext(engine)
+        ))
+      )
+    )
+    return Context.get(built, Fetcher.Fetcher)
   })
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser and complete reads", () => {
@@ -186,12 +332,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "leaves a page to the browser when the read of its main document is not complete",
+      "leaves a page to the browser when its read is not judged ok, or the score is not confident at any moment",
       () =>
         Effect.gen(function*() {
-          const { engine, origin } = yield* engineBeside(true)
-          // Judged `empty` as the server sent it, before its script ran; and judged `ok`, but too short.
-          for (const [path, why] of [["/shell", "empty"], ["/short", "tooShort"]] as const) {
+          const returning = yield* engineBeside(true)
+          const notConfident = yield* engineBeside(true, { score: scoreReturningAt() })
+          // Judged `empty` as the server sent it, before its script ran; and judged `ok`, but never returned.
+          for (
+            const [{ engine, origin }, path, why] of [
+              [returning, "/shell", "empty"],
+              [notConfident, "/short", "notConfident"]
+            ] as const
+          ) {
             const { read, result, returned } = yield* fetchLogged(origin, path).pipe(Effect.provide(engine))
             assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
             // The text the page's script wrote.
@@ -201,6 +353,250 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           }
         }),
       60_000 * timeScale
+    )
+
+    it.effect(
+      "returns the DOM's read at 1,000 ms when the score is confident there, nothing is pending and it is longer",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/short").pipe(Effect.provide(engine))
+          // In the attempt's Mode, since the page's script built what was read.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], [
+            "headless",
+            "ok",
+            1
+          ])
+          // The text the page's script wrote, which the document's read did not hold.
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, 1_000])
+          assert.isDefined(returned)
+          assert.isBelow(result.meta.timingsMs.total, brieflyHeldMs + 1_000 * timeScale)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "gives the DOM's HTML as the raw HTML of a DOM's read it returns, as a headless read gives it",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/short", { formats: ["markdown", "rawHtml"] })
+            .pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["headless", 1_000])
+          assert.isDefined(returned)
+          // The DOM's read, which holds the text the page's script wrote, in its Markdown and its raw HTML alike.
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.include(result.data.rawHtml ?? "", `<div id="app"><article>`)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns the browser's read of a page whose script moved it within its document, its links leading from there",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000", "2000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/landing", { formats: ["markdown", "links"] })
+            .pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.links ?? [], `${origin}/products/42/details`)
+          assert.notInclude(result.data.links ?? [], `${origin}/details`)
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "replaced"])
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read while a fetch of the page's is pending",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000", "2000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/fetching").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.notStrictEqual(read?.["complete"], true)
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read at a moment whose layout snapshot's answer is longer than the Fetcher reads",
+      () =>
+        Effect.gen(function*() {
+          const score = scoreReturningAt("1000")
+          const { engine, origin } = yield* engineBeside(true, { score })
+          // The page is returned at 1,000 ms by the Engine's own Fetcher, whose snapshots may be 256 MiB long.
+          const unbounded = yield* fetchLogged(origin, "/listed").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([unbounded.read?.["complete"], unbounded.read?.["returnedAt"]], [true, 1_000])
+          // By one whose snapshots may be 64 KiB long, less than the page's, it is returned at no moment.
+          const bounded = yield* fetcherOver(engine, {
+            completeReadsInAuto: true,
+            completeReadScore: yield* checkScore(score, "score"),
+            maxSnapshotAnswerBytes: Connection.MessageBytes.make(64 * 1024)
+          })
+          const { read, result, returned } = yield* fetchLogged(origin, "/listed").pipe(
+            Effect.provideService(Fetcher.Fetcher, bounded)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read while a fetch the page started before the read is pending, its body read after its load",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
+          // has it 600 ms after the browser's report of that end: the DOM's read at 1,000 ms comes about 1,600 ms
+          // after it, as the page's requests are timed, after the page's fetch at about 1,300 ms, which the gate at
+          // 1,000 ms leaves out.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $delayed = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+            String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
+            "    $delayed = 1;",
+            "    select(undef, undef, undef, 0.6);",
+            "  }",
+            "  print $message;",
+            "}"
+          ], `${directory}/marker`)
+          const { engine, origin } = yield* engineBeside(true, { browser, score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/fetching-later").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
+          assert.isUndefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read when a fetch the page started after the read is pending as the read would be returned",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The check that the page still shows its document, which the Engine asks once a read is to be returned,
+          // after the 1,000 ms read's layout snapshot, the fourth, waits until the page has sent its fetch, at about
+          // 1,300 ms, for at most 900 ms: the fetch starts after the read was decided on and before it is served.
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "my $snapshots = 0;",
+              "my $held = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $snapshots++ if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
+              String.raw`  if (!$held && $snapshots >= 4 && $message =~ /"method":"Page\.getFrameTree"/) {`,
+              "    $held = 1;",
+              "    for (1 .. 90) { last if -e \"$ARGV[0].fetched\"; select(undef, undef, undef, 0.01); }",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            [
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  mark("$ARGV[0].fetched") if $message =~ /"method":"Network\.requestWillBeSent"/ && $message =~ /\/held-data"/;`,
+              "  print $message;",
+              "}"
+            ]
+          )
+          const { engine, origin } = yield* engineBeside(true, { browser, score: scoreReturningAt("1000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/fetching-later").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
+          assert.isUndefined(returned)
+          assert.isTrue(yield* fileSystem.exists(`${marker}.fetched`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "reads the score's inputs of a large page's text off the Engine's thread, which a timer shows free meanwhile",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt() })
+          // The browser started, and its Session made, before the timer runs.
+          yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          // A timer due every 10 ms on the thread the Engine runs on, and the most it ran late while the page was read.
+          let lateMs = 0
+          let last = performance.now()
+          const ticks = setInterval(() => {
+            const now = performance.now()
+            lateMs = Math.max(lateMs, now - last - 10)
+            last = now
+          }, 10)
+          const { read, result } = yield* fetchLogged(origin, "/catalog").pipe(
+            Effect.provide(engine),
+            Effect.ensuring(Effect.sync(() => clearInterval(ticks)))
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // Scored at every moment, the served document's inputs read of its 4 MB of markup and Markdown.
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isBelow(lateMs, 100 * timeScale)
+        }),
+      90_000 * timeScale
+    )
+
+    it.effect(
+      "returns no DOM's read when a fetch the page started before the read was pending as it ended, though it has ended since",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
+          // has it 600 ms after the browser's report of that end: the DOM's read at 1,000 ms ends about 1,600 ms after
+          // it, as the page's requests are timed, after the page's fetch at about 1,300 ms, which the gate at 1,000 ms
+          // leaves out. The fetch is answered 100 ms after that read's layout snapshot, the fourth, is asked for, as
+          // the Engine still reads the page's long served document, before it decides on the DOM's read.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $delayed = 0;",
+            "my $snapshots = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+            String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
+            "    $delayed = 1;",
+            "    select(undef, undef, undef, 0.6);",
+            "  }",
+            String
+              .raw`  if ($message =~ /"method":"DOMSnapshot\.captureSnapshot"/ && ++$snapshots == 4) { mark("$ARGV[0].read"); }`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin, releaseData } = yield* engineBeside(true, {
+            browser,
+            score: scoreReturningAt("1000")
+          })
+          const release = Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.read`))) yield* Effect.sleep("5 millis")
+            yield* Effect.sleep("100 millis")
+            releaseData()
+          })
+          yield* Effect.forkScoped(release)
+          const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
+          assert.isUndefined(returned)
+        }),
+      90_000 * timeScale
     )
 
     it.effect(
@@ -256,6 +652,35 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.isUndefined(read)
         }),
       60_000 * timeScale
+    )
+
+    it.effect(
+      "reads the page's DOM at its fixed moments with the switch on, and never with it off",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const snapshotsTaken = Effect.fnUntraced(function*(completeReadsInAuto: boolean | undefined) {
+            const directory = yield* fileSystem.makeTempDirectoryScoped()
+            const marker = `${directory}/marker`
+            // Each layout snapshot the Engine asks for leaves a file, and is passed on to the browser.
+            const browser = yield* browserReadingThrough(directory, [
+              "my $count = 0;",
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  if ($message =~ /"method":"DOMSnapshot\.captureSnapshot"/) { $count++; mark("$ARGV[0].$count"); }`,
+              "  print $message;",
+              "}"
+            ], marker)
+            const { engine, origin } = yield* engineBeside(completeReadsInAuto, { browser, score: scoreReturningAt() })
+            const { result } = yield* fetchLogged(origin, "/short").pipe(Effect.provide(engine))
+            assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+            return (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("marker.")).length
+          })
+          // The page's picture holds its load past the 1,000 ms read: the reads at 0, 250, 500 and 1,000 ms at least.
+          assert.isAtLeast(yield* snapshotsTaken(true), 4)
+          assert.strictEqual(yield* snapshotsTaken(undefined), 0)
+        }),
+      120_000 * timeScale
     )
 
     it.effect(
