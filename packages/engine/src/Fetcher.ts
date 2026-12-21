@@ -2886,10 +2886,13 @@ const shownCheckMs = 1_000
  * made against, with no navigation to another under way, as `snapshot`
  * reads it within `shownCheckMs`: not when the page has gone on, or is
  * going, to another document, as a script that replaces the page does; nor
- * when its address has changed within the document, as a script's
- * `history.replaceState` or `pushState` changes it, since the page's
- * relative links then lead from its new address, which a read made against
- * `url` would not follow; nor when the read fails.
+ * when the path or query of its address has changed within the document, as
+ * a script's `history.replaceState` or `pushState` can change them, since
+ * the page's relative links then lead from its new address, which a read
+ * made against `url` would not follow; nor when the read fails. A change of
+ * its fragment alone is not seen, as the browser gives the frame's address
+ * and the document's request's without one, and changes where no link
+ * leads: a relative link is resolved without its base's fragment.
  */
 export const stillShown = Effect.fn("Fetcher.stillShown")(function*(
   snapshot: () => Effect.Effect<ShownDocument, unknown>,
@@ -4328,7 +4331,8 @@ export class InvalidMaxBodyBytes extends Schema.TaggedError<InvalidMaxBodyBytes>
  * no read at that moment, as a DOM past the HTML's bound gives none. It is
  * above that bound (`maxHtmlAnswerBytes`, about 192 MiB), since a snapshot
  * holds, beside the page's text, the layout of each of its nodes and text
- * boxes.
+ * boxes, and well above the snapshot of the largest page the score was
+ * measured on.
  */
 const maxSnapshotAnswerBytes = Connection.MessageBytes.make(256 * mebibyte)
 
