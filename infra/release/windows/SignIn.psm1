@@ -36,7 +36,9 @@ function Invoke-SignIn {
   $left = Get-SecondsLeft -Period $otp.Period -UnixSeconds (& $Now)
   if ($left -lt 20) { Start-Sleep -Seconds ($left + 1) }
   $code = Get-OneTimeCode -Key $otp.Key -Algorithm $otp.Algorithm -Digits $otp.Digits -Period $otp.Period -UnixSeconds (& $Now)
-  Write-Output "::add-mask::$code"
+  # Masked before it reaches any field, written straight to the job's output so
+  # that no caller can hold it back.
+  [Console]::Out.WriteLine("::add-mask::$code")
   Set-FieldText $signIn $signIn.Code $code
   $code = $null
   Invoke-Button $signIn $signIn.Ok

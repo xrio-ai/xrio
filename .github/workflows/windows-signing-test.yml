@@ -2,10 +2,13 @@
 name: Windows signing test
 
 # The Windows release signing's scripts, tested on the runner the release's
-# signing job uses, with everything real but the account: the signing client,
-# installed from its vendor once its pinned SHA-256 and signature are checked,
-# and started with no account. The workflow holds no secret and names no
-# environment, so a fork's pull request may run it.
+# signing job uses, with everything real but the account. The workflow
+# installs the signing vendor's client, once its pinned SHA-256 and publisher
+# signature are checked, and starts it with no account to locate its sign-in
+# window, filling nothing; the sign-in itself is tested against a stand-in
+# window, and the signing with a certificate made in the job and trusted on
+# this runner alone, against the vendor's real time stamp server. It holds no
+# secret and names no environment, so a fork's pull request may run it.
 on:
   pull_request:
     paths:
@@ -23,12 +26,14 @@ jobs:
   test:
     name: Windows signing, without an account
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Windows PowerShell, with no profile and never waiting for input, so
     # that a script that would ask for a value fails instead of hanging.
     defaults:
       run:
         shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+    # Each step runs whatever the one before it ended with, so that one run
+    # lists every failure, and the job fails if any step did.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,11 +41,18 @@ jobs:
           sparse-checkout: infra/release/windows
       - name: Test the one-time code
         run: infra/release/windows/test-one-time-code.ps1
-      # Each test step runs whatever the one before it ended with, so that one
-      # run lists every failure, and the job fails if any step did.
+      - name: Test the sign-in, against a stand-in window
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-sign-in.ps1
+      - name: Test the signing, with a certificate made here
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-sign-files.ps1
       - name: Install the signing client
         if: ${{ !cancelled() }}
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
-      - name: Study the signing client, with no account
+      - name: Locate the client's sign-in window, filling nothing
         if: ${{ !cancelled() }}
-        run: infra/release/windows/study-client.ps1
+        run: infra/release/windows/sign-in.ps1 -Locate
+      - name: Stop and uninstall the client
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/sign-out.ps1 "$env:RUNNER_TEMP\client"

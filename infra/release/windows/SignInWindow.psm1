@@ -45,6 +45,7 @@ namespace XrioSigning {
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
     const uint WM_SETTEXT = 0x000C, WM_GETTEXT = 0x000D, WM_GETTEXTLENGTH = 0x000E, BM_CLICK = 0x00F5;
     const uint SMTO_ABORTIFHUNG = 0x0002;
@@ -108,11 +109,14 @@ namespace XrioSigning {
         throw new InvalidOperationException("a field of the client did not take its text");
     }
 
+    // Presses button by posting BM_CLICK, not sending it: the client may
+    // answer a press with a window that waits for its own answer, as an error
+    // box does, and a sent message would wait with it. What the press led to
+    // is read after, from the store and the client's windows.
     public static void Click(IntPtr dialog, IntPtr button) {
       SetForegroundWindow(dialog);
-      IntPtr ignored;
-      if (SendMessageTimeout(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Timeout, out ignored) == IntPtr.Zero)
-        throw new InvalidOperationException("a button of the client did not answer");
+      if (!PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+        throw new InvalidOperationException("a button of the client could not be pressed");
     }
   }
 }
