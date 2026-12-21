@@ -29,6 +29,7 @@ import {
   noErrorsPage,
   notARobotCheckPage,
   page as fixturePage,
+  pageExpiredPage,
   pausedVisitPage,
   pressAndHoldPage,
   protectedCheckPage,
@@ -795,7 +796,7 @@ describe("judge", () => {
 
   it("calls an HTML page that leads nowhere, answered with a status with which a site turns its visitor away, a block at any length and whatever it says", () => {
     // A client error that refuses the visitor, one no standard names, and network authentication required.
-    for (const status of [401, 402, 403, 405, 418, 429, 439, 451, 498, 499, 511]) {
+    for (const status of [401, 402, 403, 418, 429, 439, 451, 498, 499, 511]) {
       // Past thin, as beside a long notice about cookies; thin; and showing nothing.
       assert.strictEqual(loaded(status, { words: full, links: few }), "blocked", String(status))
       assert.strictEqual(loaded(status, { words: thin, links: 0 }), "blocked", String(status))
@@ -820,16 +821,23 @@ describe("judge", () => {
     }
   })
 
-  it("reads a page that leads nowhere answered with a client error a standard names for the request, 404, 410 or a server's error as before", () => {
-    // Client errors a standard names for what was wrong with the request, as a bad request or a form that could not
-    // be processed; not found and gone; and the server's errors.
-    for (const status of [400, 404, 406, 408, 409, 410, 413, 422, 431, 500, 502, 503, 504]) {
+  it("reads a page that leads nowhere answered with a client error named for the request, 404, 410 or a server's error as before", () => {
+    // Client errors named for what was wrong with the request, the page asked for or the visitor's own session, by a
+    // standard or by widely used servers, as a bad request, a form that could not be processed or a page expired; not
+    // found and gone; and the server's errors.
+    for (
+      const status of [400, 404, 406, 408, 409, 410, 413, 419, 422, 431, 440, 449, 494, 497, 500, 502, 503, 504]
+    ) {
       assert.strictEqual(loaded(status, { words: full, links: few }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: thin, links: 0 }), "ok", String(status))
       assert.strictEqual(loaded(status, { words: 0, links: 0 }), "empty", String(status))
     }
     // A real page served with 503 leads on, as before.
     assert.strictEqual(loaded(503, { words: full, links: many }), "ok")
+    // Method not allowed, as a page that takes only a form's post answers a GET: past thin, the site's own; thin, a
+    // refusal by its status alone, as before.
+    assert.strictEqual(loaded(405, { words: full, links: few }), "ok")
+    assert.strictEqual(loaded(405, { words: thin, links: few }), "blocked")
   })
 
   it("keeps a 401 that only asks for credentials, a page with a password field and a document that is no HTML page as before, answered with a client error", () => {
@@ -1288,8 +1296,10 @@ describe("judge", () => {
       assert.isAtLeast(badRequest.links, Content.fewLinks)
       assert.strictEqual(loaded(400, badRequest), "ok")
       // The site's own answers to what was wrong with the request, leading nowhere: a bare page about a bad request,
-      // and a form that says what to correct.
-      for (const [html, status] of [[bareBadRequestPage, 400], [invalidFormPage, 422]] as const) {
+      // a form that says what to correct, and a bare page about an expired form.
+      for (
+        const [html, status] of [[bareBadRequestPage, 400], [invalidFormPage, 422], [pageExpiredPage, 419]] as const
+      ) {
         const signals = yield* signalsOf(html)
         assert.isBelow(signals.links, Content.fewLinks)
         assert.strictEqual(loaded(status, signals), "ok", String(status))

@@ -501,6 +501,13 @@ export const invalidFormPage = page(
   "<title>Join the newsletter</title>"
 )
 
+/**
+ * A site's own bare page about a form sent with a token that has expired, with
+ * no link, as a web framework answers a stale form's post with page expired
+ * (419). Written for these tests.
+ */
+export const pageExpiredPage = page("<h1>419</h1><p>Page Expired</p>", "<title>Page Expired</title>")
+
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
 
@@ -996,6 +1003,12 @@ export const blockPages: ReadonlyArray<BlockPage> = [
     about: "a site's own short form that says what to correct, with one link, answered with 422",
     expected: { _tag: "Result", status: 422, verdict: "ok" },
     answer: (response) => send(response, 422, invalidFormPage)
+  },
+  {
+    path: "/page-expired",
+    about: "a site's own bare page about an expired form, with no link, answered with 419, page expired",
+    expected: { _tag: "Result", status: 419, verdict: "ok" },
+    answer: (response) => send(response, 419, pageExpiredPage)
   },
   {
     path: "/gone",

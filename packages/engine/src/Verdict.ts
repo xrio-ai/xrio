@@ -69,17 +69,20 @@ const refusals = new Set([202, 401, 403, 405, 429])
 export const refusesBy = (status: number): boolean => refusals.has(status)
 
 // The client errors with which a site refuses its visitor rather than the
-// request: unauthorized, payment required, forbidden, method not allowed,
-// which a site has no reason to answer a page's GET with, too many requests,
-// and unavailable for legal reasons.
-const visitorRefusals: ReadonlySet<number> = new Set([401, 402, 403, 405, 429, 451])
+// request: unauthorized, payment required, forbidden, too many requests, and
+// unavailable for legal reasons.
+const visitorRefusals: ReadonlySet<number> = new Set([401, 402, 403, 429, 451])
 
-// The client errors a standard names, as IANA's registry of HTTP statuses
-// lists them, 418 aside, which it lists as unused. Each but those above says
-// what was wrong with the request or the page asked for: a bad request, a
-// form's content that could not be processed, a page not found or gone.
+// The client errors named for what was wrong with the request, the page asked
+// for or the visitor's own session: those IANA's registry of HTTP statuses
+// lists, 418 aside, which it lists as unused, but for the refusals above; and
+// those widely used servers name so, page expired (419), as a stale form's
+// token, login time-out (440), retry with (449), and a request's headers too
+// large or its certificate missing, wrong or sent to the wrong port (494 to
+// 497).
 const namedClientErrors: ReadonlySet<number> = new Set([
   ...Array.from({ length: 18 }, (_, index) => 400 + index),
+  419,
   421,
   422,
   423,
@@ -89,21 +92,29 @@ const namedClientErrors: ReadonlySet<number> = new Set([
   428,
   429,
   431,
-  451
+  440,
+  449,
+  451,
+  494,
+  495,
+  496,
+  497
 ])
 
 /**
  * Whether a site answering with `status` turns its visitor away, as a page
  * that leads nowhere served with it reads (`judge`): a client error with
- * which a site refuses its visitor (401, 402, 403, 405, 429 or 451), any
- * client error no standard names, as 418, 439 or 498, which a site's own
- * page about a bad request has no reason to be answered with, and network
- * authentication required (511), with which a network asks its visitor to
- * sign in before it reaches any site. Not a client error a standard names
- * for what was wrong with the request or the page asked for, as bad request
- * (400), a form's unprocessable content (422), not found (404) or gone
- * (410), whose page is the site's own answer; nor the server's errors, 500
- * to 504 among them, with which a site says it failed.
+ * which a site refuses its visitor (401, 402, 403, 429 or 451), any other
+ * client error no standard or widely used server names, as 418, 439 or 498,
+ * which a site's own page about a bad request has no reason to be answered
+ * with, and network authentication required (511), with which a network asks
+ * its visitor to sign in before it reaches any site. Not a client error named
+ * for what was wrong with the request, the page asked for or the visitor's
+ * own session, as bad request (400), method not allowed (405), which a page
+ * that takes only a form's post answers, a form's unprocessable content
+ * (422), page expired (419), not found (404) or gone (410), whose page is the
+ * site's own answer; nor the server's errors, 500 to 504 among them, with
+ * which a site says it failed.
  */
 export const turnsAwayBy = (status: number): boolean =>
   status === 511 || visitorRefusals.has(status) ||
@@ -497,25 +508,26 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
  * - Answered with a status with which a site turns its visitor away
- *   (`turnsAwayBy`): 401, 402, 403, 405, 429 or 451, a client error no
- *   standard names, as 418, 439 or 498, or 511, network authentication
- *   required, the page is an HTML page that leads nowhere, at any length and
- *   whatever it says, in any language. A site's own page served with such a
- *   status leads on into the site, while a page that turns its visitor away
- *   offers a link or two, though a long notice about cookies may come with
- *   it. A client error a standard names for what was wrong with the request
- *   or the page asked for, as bad request (400), a form's unprocessable
- *   content (422), not found (404) or gone (410), is the site's own answer,
- *   whose page may lead nowhere, as a bare page about a malformed request or
- *   a form that says what to correct does; the server's errors, 500 to 504
- *   among them, say the site failed, not that it turned the visitor away. A
- *   document that is no HTML page, as an API's JSON answer, is the site's own
- *   answer too (`Attempt`'s `htmlPage`). Its limits: a site's own page served
- *   so that leads nowhere, as a members' page that only says it is for
- *   members, is read as a block too, and so tried again in another Session;
- *   a page that turns its visitor away among ten links or more is not read
- *   so; nor is one served with a client error a standard names for the
- *   request, as 400.
+ *   (`turnsAwayBy`): 401, 402, 403, 429 or 451, a client error no standard
+ *   or widely used server names, as 418, 439 or 498, or 511, network
+ *   authentication required, the page is an HTML page that leads nowhere,
+ *   at any length and whatever it says, in any language. A site's own page
+ *   served with such a status leads on into the site, while a page that
+ *   turns its visitor away offers a link or two, though a long notice about
+ *   cookies may come with it. A client error named for what was wrong with
+ *   the request, the page asked for or the visitor's own session, as bad
+ *   request (400), method not allowed (405), a form's unprocessable content
+ *   (422), page expired (419), not found (404) or gone (410), is the site's
+ *   own answer, whose page may lead nowhere, as a bare page about a
+ *   malformed request or a form that says what to correct does; the
+ *   server's errors, 500 to 504 among them, say the site failed, not that it
+ *   turned the visitor away. A document that is no HTML page, as an API's
+ *   JSON answer, is the site's own answer too (`Attempt`'s `htmlPage`). Its
+ *   limits: a site's own page served so that leads nowhere, as a members'
+ *   page that only says it is for members, is read as a block too, and so
+ *   tried again in another Session; a page that turns its visitor away
+ *   among ten links or more is not read so; nor is one served with a client
+ *   error named for the request, as 400.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
  * password field a block in these five ways: that is a sign-in page, which
