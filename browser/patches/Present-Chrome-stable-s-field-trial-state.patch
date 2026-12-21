@@ -23,7 +23,7 @@ Verified-By: tests/parity/FieldTrialState.test.ts; tests/reference/Parity.test.t
  3 files changed, 12 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index dc0c5ce93962d9799fa16e288316b32b656027e4..c8a4aca3d64e5b25a085f00ea0346bffb4bf4d0a 100644
+index e1c61f12d506234cd9cbb35fdcf7e25c1942bcfd..3e00cbe3a8f8677873ac593ed03accb6eaa5e39d 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1451,6 +1451,7 @@ source_set("core") {

@@ -151,7 +151,7 @@ index fa621c9630b8429b233ca34f392832e0f1ebe5fd..66ebbd22cc6165e2fd73e314c2f4d559
      ASSERT_SINGLE_OWNER
  
 diff --git a/src/gpu/graphite/Device.cpp b/src/gpu/graphite/Device.cpp
-index 30224bca03a8f5acef149a175e7b23c39d52ef33..7b9d3e4fbfff5c8a99db0cdcd22753ff7583542e 100644
+index 219d85d0b0d4760dc1375e8f9e50a1e9f64cc9c4..c690105bf589e27467bbceea866ee2d88bfc1f84 100644
 --- a/src/gpu/graphite/Device.cpp
 +++ b/src/gpu/graphite/Device.cpp
 @@ -493,7 +493,8 @@ sk_sp<Device> Device::Make(Recorder* recorder,
@@ -543,7 +543,7 @@ index cda174927dc41bcc5da7111a9802eef7b1e8ceb9..8603faee4d971fe5d6250382ec27621f
              pipelineCreationFlags);
      if (pipeline) {
 diff --git a/src/gpu/graphite/Recorder.cpp b/src/gpu/graphite/Recorder.cpp
-index d3e8697dc3a04a50bb1a2ea1fb1a0e567c551bfc..bb4555ba85ccc12c112734ece480a725430fc9b3 100644
+index a8310d7ed4edd3a91ca67837c549b35592a94484..6ad6533b3ef0a134e7f3534319185226077f9da5 100644
 --- a/src/gpu/graphite/Recorder.cpp
 +++ b/src/gpu/graphite/Recorder.cpp
 @@ -192,6 +192,11 @@ BackendApi Recorder::backend() const { return fSharedContext->backend(); }
@@ -699,7 +699,7 @@ index 59ed33245ee7ad160311f2765c35b12e3a341b21..d16b9a0de45d15d7a60ad182c71e67e2
  #if !defined(__EMSCRIPTEN__)
  
 diff --git a/src/gpu/graphite/draw/DrawContext.cpp b/src/gpu/graphite/draw/DrawContext.cpp
-index 1e16e711165123710e5f3a2895d85f4c8086f545..ba96f8fbdb5450cc5746a4e07df8362678e1dca2 100644
+index 3a69c1696646fc10fdd4f91b55bbdbd03921af68..1b8ac1c5066c0bd21cb8c290bf792739c68b5924 100644
 --- a/src/gpu/graphite/draw/DrawContext.cpp
 +++ b/src/gpu/graphite/draw/DrawContext.cpp
 @@ -43,6 +43,7 @@
@@ -755,14 +755,14 @@ index 1e16e711165123710e5f3a2895d85f4c8086f545..ba96f8fbdb5450cc5746a4e07df83626
      if (fPendingUploads->size() > 0) {
          TRACE_EVENT_INSTANT1("skia.gpu", TRACE_FUNC, TRACE_EVENT_SCOPE_THREAD,
                               "# uploads", fPendingUploads->size());
-@@ -302,6 +311,7 @@ void DrawContext::flush(Recorder* recorder) {
+@@ -308,6 +317,7 @@ void DrawContext::flush(Recorder* recorder) {
  
      if (pass) {
          SkASSERT(fTarget.proxy() == pass->target());
 +        pass->setPipelinePartition(fPipelinePartition);
  
-         // If any paint used within the DrawPass reads from the dst texture (indicated by nonempty
-         // dstReadPixelBounds) and the dstReadStrategy is kTextureCopy, then add a CopyTask.
+         // If any paint used within the DrawPass reads from the dst texture and the dstReadStrategy
+         // is kTextureCopy (indicated by nonempty dstCopyBounds), then add a CopyTask.
 diff --git a/src/gpu/graphite/draw/DrawContext.h b/src/gpu/graphite/draw/DrawContext.h
 index 533c679e5ffe2353b6198707f47643360427fc59..47054e6dd6fc0e0fa2e2e1c3b303984bb12181d3 100644
 --- a/src/gpu/graphite/draw/DrawContext.h

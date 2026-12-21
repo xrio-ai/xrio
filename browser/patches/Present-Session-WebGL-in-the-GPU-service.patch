@@ -224,7 +224,7 @@ index 4d233fb58db06a2804c3b1350f97dedbe5336d87..661e8add3a2eaea5b152160bdeefcab6
    // CommandExecutor are descheduled. Once the first fence has completed, both
    // get rescheduled.
 diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
-index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f2854f78bd1 100644
+index 2c798137869543b3709ec80179fc381d5c80d899..e543359e7000156e120fed22ca93645a99a53970 100644
 --- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 +++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
 @@ -26,6 +26,7 @@
@@ -243,7 +243,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
  
  namespace gpu {
  namespace gles2 {
-@@ -650,6 +652,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCheckFramebufferStatus(
+@@ -682,6 +684,9 @@ error::Error GLES2DecoderPassthroughImpl::DoCheckFramebufferStatus(
      GLenum target,
      uint32_t* result) {
    *result = api()->glCheckFramebufferStatusEXTFn(target);
@@ -253,7 +253,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    return error::kNoError;
  }
  
-@@ -741,6 +746,11 @@ error::Error GLES2DecoderPassthroughImpl::DoColorMaskiOES(GLuint buf,
+@@ -773,6 +778,11 @@ error::Error GLES2DecoderPassthroughImpl::DoColorMaskiOES(GLuint buf,
  
  error::Error GLES2DecoderPassthroughImpl::DoCompileShader(GLuint shader) {
    api()->glCompileShaderFn(GetShaderServiceID(shader, resources_));
@@ -265,7 +265,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    return error::kNoError;
  }
  
-@@ -757,6 +767,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
+@@ -789,6 +799,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage2D(
      return error::kNoError;
    }
  
@@ -276,7 +276,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glCompressedTexImage2DFn(target, level, internalformat, width, height,
                                    border, image_size, data);
-@@ -807,6 +821,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
+@@ -839,6 +853,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCompressedTexImage3D(
      return error::kNoError;
    }
  
@@ -287,7 +287,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glCompressedTexImage3DFn(target, level, internalformat, width, height,
                                    depth, border, image_size, data);
-@@ -887,6 +905,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
+@@ -919,6 +937,10 @@ error::Error GLES2DecoderPassthroughImpl::DoCopyTexImage2D(
      return error::kNoError;
    }
  
@@ -298,7 +298,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glCopyTexImage2DFn(target, level, internalformat, x, y, width, height,
                              border);
-@@ -1059,10 +1081,16 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteRenderbuffers(
+@@ -1091,10 +1113,16 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteRenderbuffers(
      InsertError(GL_INVALID_VALUE, "n cannot be negative.");
      return error::kNoError;
    }
@@ -319,7 +319,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
  }
  
  error::Error GLES2DecoderPassthroughImpl::DoDeleteSamplers(
-@@ -1087,9 +1115,13 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteSync(GLuint sync) {
+@@ -1119,9 +1147,13 @@ error::Error GLES2DecoderPassthroughImpl::DoDeleteSync(GLuint sync) {
  }
  
  error::Error GLES2DecoderPassthroughImpl::DoDeleteShader(GLuint shader) {
@@ -336,7 +336,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
  }
  
  error::Error GLES2DecoderPassthroughImpl::DoDeleteTextures(
-@@ -1722,6 +1754,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetInternalformativ(GLenum target,
+@@ -1754,6 +1786,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetInternalformativ(GLenum target,
                                                                  GLsizei bufSize,
                                                                  GLsizei* length,
                                                                  GLint* params) {
@@ -348,7 +348,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glGetInternalformativRobustANGLEFn(target, format, pname, bufSize,
                                              length, params);
    return error::kNoError;
-@@ -1732,6 +1769,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetProgramiv(GLuint program,
+@@ -1764,6 +1801,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetProgramiv(GLuint program,
                                                           GLsizei bufsize,
                                                           GLsizei* length,
                                                           GLint* params) {
@@ -359,7 +359,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glGetProgramivRobustANGLEFn(GetProgramServiceID(program, resources_),
                                       pname, bufsize, length, params);
    return error::kNoError;
-@@ -1764,6 +1805,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetRenderbufferParameteriv(
+@@ -1796,6 +1837,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetRenderbufferParameteriv(
      GLsizei bufsize,
      GLsizei* length,
      GLint* params) {
@@ -370,7 +370,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glGetRenderbufferParameterivRobustANGLEFn(target, pname, bufsize,
                                                     length, params);
    return error::kNoError;
-@@ -1796,6 +1841,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderiv(GLuint shader,
+@@ -1828,6 +1873,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderiv(GLuint shader,
                                                          GLsizei bufsize,
                                                          GLsizei* length,
                                                          GLint* params) {
@@ -382,7 +382,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glGetShaderivRobustANGLEFn(GetShaderServiceID(shader, resources_),
                                      pname, bufsize, length, params);
    return error::kNoError;
-@@ -1827,6 +1877,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderPrecisionFormat(
+@@ -1859,6 +1909,11 @@ error::Error GLES2DecoderPassthroughImpl::DoGetShaderPrecisionFormat(
      GLint* range,
      GLint* precision,
      int32_t* success) {
@@ -394,7 +394,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glGetShaderPrecisionFormatFn(shadertype, precisiontype, range,
                                        precision);
-@@ -1879,6 +1934,15 @@ error::Error GLES2DecoderPassthroughImpl::DoGetString(GLenum name,
+@@ -1911,6 +1966,15 @@ error::Error GLES2DecoderPassthroughImpl::DoGetString(GLenum name,
        break;
    }
  
@@ -410,7 +410,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    Bucket* bucket = CreateBucket(bucket_id);
    bucket->SetFromString(str);
    return error::kNoError;
-@@ -2215,6 +2279,14 @@ error::Error GLES2DecoderPassthroughImpl::DoLinkProgram(GLuint program) {
+@@ -2247,6 +2311,14 @@ error::Error GLES2DecoderPassthroughImpl::DoLinkProgram(GLuint program) {
    group_->ReportProgress();
  
    api()->glLinkProgramFn(program_service_id);
@@ -425,7 +425,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
  
    group_->ReportProgress();
  
-@@ -2856,6 +2928,17 @@ error::Error GLES2DecoderPassthroughImpl::DoRenderbufferStorage(
+@@ -2900,6 +2972,17 @@ error::Error GLES2DecoderPassthroughImpl::DoRenderbufferStorage(
      GLenum internalformat,
      GLsizei width,
      GLsizei height) {
@@ -443,7 +443,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glRenderbufferStorageEXTFn(target, internalformat, width, height);
    return error::kNoError;
  }
-@@ -3000,6 +3083,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
+@@ -3044,6 +3127,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage2D(GLenum target,
      return error::kNoError;
    }
  
@@ -454,7 +454,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    ScopedUnpackStateButAlignmentReset reset_unpack(
        api(),
        bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
-@@ -3038,6 +3125,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
+@@ -3082,6 +3169,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexImage3D(GLenum target,
      return error::kNoError;
    }
  
@@ -465,7 +465,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    ScopedUnpackStateButAlignmentReset reset_unpack(
        api(),
        bound_buffers_[GL_PIXEL_UNPACK_BUFFER] == 0 && pixels != nullptr &&
-@@ -3131,6 +3222,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
+@@ -3175,6 +3266,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage3D(GLenum target,
      return error::kNoError;
    }
  
@@ -476,7 +476,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glTexStorage3DFn(target, levels, internalFormat, width, height, depth);
    if (CheckErrorCallbackState()) {
-@@ -3615,6 +3710,9 @@ error::Error GLES2DecoderPassthroughImpl::DoViewport(GLint x,
+@@ -3659,6 +3754,9 @@ error::Error GLES2DecoderPassthroughImpl::DoViewport(GLint x,
                                                       GLsizei width,
                                                       GLsizei height) {
    api()->glViewportFn(x, y, width, height);
@@ -486,7 +486,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    return error::kNoError;
  }
  
-@@ -3653,6 +3751,24 @@ GLES2DecoderPassthroughImpl::DoRenderbufferStorageMultisampleCHROMIUM(
+@@ -3697,6 +3795,24 @@ GLES2DecoderPassthroughImpl::DoRenderbufferStorageMultisampleCHROMIUM(
      GLsizei width,
      GLsizei height) {
    DCHECK(feature_info_->feature_flags().chromium_framebuffer_multisample);
@@ -511,7 +511,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glRenderbufferStorageMultisampleFn(target, samples, internalformat,
                                              width, height);
    return error::kNoError;
-@@ -3717,6 +3833,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
+@@ -3761,6 +3877,10 @@ error::Error GLES2DecoderPassthroughImpl::DoTexStorage2DEXT(
      return error::kNoError;
    }
  
@@ -522,7 +522,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    api()->glTexStorage2DEXTFn(target, levels, internalFormat, width, height);
    if (CheckErrorCallbackState()) {
-@@ -4111,6 +4231,10 @@ error::Error GLES2DecoderPassthroughImpl::DoRequestExtensionCHROMIUM(
+@@ -4155,6 +4275,10 @@ error::Error GLES2DecoderPassthroughImpl::DoRequestExtensionCHROMIUM(
      }
    }
  
@@ -533,7 +533,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    if (requested_extensions.empty()) {
      return error::kNoError;
    }
-@@ -4482,6 +4606,13 @@ error::Error GLES2DecoderPassthroughImpl::DoGetUniformsES3CHROMIUM(
+@@ -4526,6 +4650,13 @@ error::Error GLES2DecoderPassthroughImpl::DoGetUniformsES3CHROMIUM(
  error::Error GLES2DecoderPassthroughImpl::DoGetTranslatedShaderSourceANGLE(
      GLuint shader,
      std::string* source) {
@@ -547,7 +547,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    CheckErrorCallbackState();
    GLuint service_id = GetShaderServiceID(shader, resources_);
    GLint translated_source_length = 0;
-@@ -4842,6 +4973,9 @@ GLES2DecoderPassthroughImpl::DoSetReadbackBufferShadowAllocationINTERNAL(
+@@ -4886,6 +5017,9 @@ GLES2DecoderPassthroughImpl::DoSetReadbackBufferShadowAllocationINTERNAL(
  
  error::Error GLES2DecoderPassthroughImpl::DoMaxShaderCompilerThreadsKHR(
      GLuint count) {
@@ -557,7 +557,7 @@ index 58d0f788201cfb03f5f6b97fae4566479512072d..bff369257c1271b8d2068090e3857f28
    api()->glMaxShaderCompilerThreadsKHRFn(count);
    return error::kNoError;
  }
-@@ -5281,6 +5415,14 @@ GLES2DecoderPassthroughImpl::DoGetFramebufferPixelLocalStorageParameteruivANGLE(
+@@ -5325,6 +5459,14 @@ GLES2DecoderPassthroughImpl::DoGetFramebufferPixelLocalStorageParameteruivANGLE(
  
  error::Error GLES2DecoderPassthroughImpl::DoProvokingVertexANGLE(
      GLenum provokeMode) {
@@ -602,7 +602,7 @@ index 7c80852a48dea720e8dc6a4f9903202ac841d992..6ade67ae9298e5298f624c557edb529d
    if (use_static_angle) {
      deps += [ "//third_party/angle:libGLESv2_thin_static" ]
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 44aa417551fd45617f3e6edbea354b63de371a50..4d4029e1f4d942b32939bdf12522cb214bddde6e 100644
+index afc98792b62968f98c3a5eb5349fae4672f46c44..8ba52bfa917c4b5631e0375b3b38e4086d11144f 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 @@ -170,7 +170,7 @@
@@ -614,7 +614,7 @@ index 44aa417551fd45617f3e6edbea354b63de371a50..4d4029e1f4d942b32939bdf12522cb21
  
  // Populates parameters from texImage2D except for border, width, height, and
  // depth (which are not present for all texImage2D functions).
-@@ -4029,6 +4029,11 @@ WebGLExtension* WebGLRenderingContextBase::EnableExtensionIfSupported(
+@@ -4026,6 +4026,11 @@ WebGLExtension* WebGLRenderingContextBase::EnableExtensionIfSupported(
  }
  
  bool WebGLRenderingContextBase::TimerQueryExtensionsEnabled() {

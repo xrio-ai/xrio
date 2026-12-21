@@ -24,10 +24,10 @@ Verified-By: tests/parity/SessionHardware.test.ts; content_unittests --gtest_fil
  11 files changed, 30 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index bd25b4e844c9a045c05f78c3b5a4ce2c3e46deab..d53d42a72f939c331aaf2bc78af227a1090e102c 100644
+index f6815e5fc193aa8067051ca7f3f73dea0e21a7a5..a788a2642c9c74fbfebe81983edbe3c2ffde2557 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -478,6 +478,7 @@
+@@ -479,6 +479,7 @@
  #include "xrio/browser/input_preferences.h"
  #include "url/third_party/mozilla/url_parse.h"
  #include "url/url_constants.h"
@@ -35,7 +35,7 @@ index bd25b4e844c9a045c05f78c3b5a4ce2c3e46deab..d53d42a72f939c331aaf2bc78af227a1
  
  #if BUILDFLAG(IS_WIN)
  #include "base/files/file_util.h"
-@@ -10025,6 +10026,10 @@ bool ChromeContentBrowserClient::ShouldSkipBeforeUnloadDialog(
+@@ -10074,6 +10075,10 @@ bool ChromeContentBrowserClient::ShouldSkipBeforeUnloadDialog(
  std::optional<int> ChromeContentBrowserClient::GetCpuPerformanceTierOverride(
      content::BrowserContext* browser_context) {
    if (browser_context) {
@@ -100,10 +100,10 @@ index ce04834fe1c089d44fd0ab2f17acaa3206f47421..46952ac667cd6f7a25b897551ea2430e
    if (ShouldAddClientHint(data, WebClientHintsType::kDpr_DEPRECATED)) {
      AddDPRHeader(headers, context, url, /*use_deprecated_version*/ true);
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index c39e6364f2101966f30c7589ffa797e2716e9814..9e9cf0053b21b69f08a37788a5eef7b699717559 100644
+index 363cbc5759da2f51cbdc03144651b0db0d2249aa..7182390c6a39c7fc6db95c576e65a63a1adc8e40 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3872,6 +3872,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3878,6 +3878,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
@@ -169,7 +169,7 @@ index 9157a6b0208b0758df92b3323c0f379b0adc109f..46acb362513c9387386427184fd8e379
    params->array_buffer_allocator = g_array_buffer_allocator;
    params->allow_atomics_wait = true;
 diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
-index debd85e08711c5eb377dbe01554f92cccc872792..4e3abb601c4e01731b4434253ed8ea363eb38044 100644
+index 1ee8ee081a72abaec89def0a78c8aae1524acb29..c692915f3013a7e2e2fed8e344a56edf202c91fb 100644
 --- a/third_party/blink/common/BUILD.gn
 +++ b/third_party/blink/common/BUILD.gn
 @@ -330,6 +330,7 @@ source_set("common") {
@@ -202,7 +202,7 @@ index 7fd53ebba0dc53be6e085620010edc962de37f9e..c09f25cee5b8ca545d41328d74d8f2d0
  
  // static
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index 8b9e60727ae29e0ca08fa1acaddb380ec9f4d552..ea190978d40c8c13a1947d039a6a853b7443ad1d 100644
+index 2e63ead23b6ee7cc63ab0b8cbc280a4b5249be3c..ad4c28d51949f8d5c1cdcccfe4e0667c4d72e32f 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -446,6 +446,7 @@ component("core") {

@@ -53,7 +53,7 @@ index e93cf35ffe52c8b0925c9c2bed9e4e13c3ee80fc..24b1773487f4c0bbd085fa154f1e68dc
    friend void ::android_webview::InitIcuAndResourceBundleBrowserSide();
    friend class ::WebEngineMainDelegate;
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a7bef3306bc4ff55bf2686a771438cc34e7a58a8..dc0c5ce93962d9799fa16e288316b32b656027e4 100644
+index 766059dc7d406a5a396d83a77f4747d77aaf1cfe..e1c61f12d506234cd9cbb35fdcf7e25c1942bcfd 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1452,6 +1452,7 @@ source_set("core") {
@@ -149,10 +149,10 @@ index a6c6739e6cd498476d3ebfa3dcaf1ac368bdd37e..6fcd401ac39efd9a0209b98f7b40d526
      "//xrio/browser/session_speech.h",
    ]
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 9ec8f99b56e1d10fdd663cd3ff10cfd3356a29a0..c39e6364f2101966f30c7589ffa797e2716e9814 100644
+index 63d1b73834b9e4adb68c8edbe456137305de561c..363cbc5759da2f51cbdc03144651b0db0d2249aa 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -2168,6 +2168,7 @@ bool RenderProcessHostImpl::Init() {
+@@ -2174,6 +2174,7 @@ bool RenderProcessHostImpl::Init() {
      auto file_data = std::make_unique<ChildProcessLauncherFileData>();
  #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
      file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
@@ -160,7 +160,7 @@ index 9ec8f99b56e1d10fdd663cd3ff10cfd3356a29a0..c39e6364f2101966f30c7589ffa797e2
  #endif
  
      // Spawn the child process asynchronously to avoid blocking the UI thread.
-@@ -3878,6 +3879,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3884,6 +3885,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    const base::i18n::LanguageTag locale =
        GetContentClient()->browser()->GetApplicationLocale();
    command_line->AppendSwitchASCII(switches::kLang, locale.tag_string());

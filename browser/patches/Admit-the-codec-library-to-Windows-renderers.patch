@@ -22,7 +22,7 @@ Verified-By: none in CI, which builds no Windows browser; tests/parity/CodeInteg
  3 files changed, 15 insertions(+)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 213c55f5e4a530f237a9892c16bc22a65b9bb459..4e64ef41be33d9df6db4d4ad0e959dae09feb272 100644
+index fbf112fcf44b31fa0fcab2efb8e29eedc2ba449b..87b0a14c429c532316f3259ae95fd32d29227963 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1451,6 +1451,7 @@ source_set("core") {
@@ -34,10 +34,10 @@ index 213c55f5e4a530f237a9892c16bc22a65b9bb459..4e64ef41be33d9df6db4d4ad0e959dae
      "//xrio/browser:input_preferences",
      "//xrio/browser:session_context",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 7e273a871adbc4fbeafa6f5bce6d32db15721ce0..563b37dabf044c9e284eba00e34226ef70d907ee 100644
+index 0fd208a4aaa0f6c478025bb376bc95122e873b39..0f0800fb0a413ac4d8f75d669fb7a8f08be57618 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -498,6 +498,7 @@
+@@ -499,6 +499,7 @@
  #include "content/public/browser/tracing_service.h"
  #include "sandbox/win/src/sandbox_policy.h"
  #include "services/webnn/public/cpp/webnn_buildflags.h"
@@ -45,7 +45,7 @@ index 7e273a871adbc4fbeafa6f5bce6d32db15721ce0..563b37dabf044c9e284eba00e34226ef
  #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
  #include "services/webnn/public/mojom/features.mojom-features.h"
  #endif
-@@ -5634,6 +5635,16 @@ bool ChromeContentBrowserClient::PreSpawnChild(
+@@ -5636,6 +5637,16 @@ bool ChromeContentBrowserClient::PreSpawnChild(
      return false;
    }
  

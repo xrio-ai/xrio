@@ -35,10 +35,10 @@ index a396abca66c86e9e729ab739b6caa97c6b0b0aea..524fe79ef4edec8a0bd3e5df158c33cc
      "//xrio/common:session_timezone",
      "//xrio/common:session_timezone_validation",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index c675e1066d25d333c008270018f932bbd97fb710..52d70ef5abce419c57913f471c55aafa301ef546 100644
+index 425a758aaf6512f05298a9da5fa59b645dd6772e..f8ca4d2aec7dcb63e3c13c5855069b1925b94473 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3881,6 +3881,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3887,6 +3887,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                 *command_line);
    xrio::SessionSettings::AppendFieldTrialSwitches(*GetBrowserContext(),
                                                   *command_line);

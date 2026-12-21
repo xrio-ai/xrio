@@ -34,7 +34,7 @@ index 3e8b8fcb77a3f2d095e164a4e58f7ddf01d987a6..a6c6739e6cd498476d3ebfa3dcaf1ac3
  
    sources = [
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 42b2f983d6e151ebbff0de70c88937dbf955ca1d..9ec8f99b56e1d10fdd663cd3ff10cfd3356a29a0 100644
+index e765601af7544b3b5192234fa9eff27a337932bc..63d1b73834b9e4adb68c8edbe456137305de561c 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -225,6 +225,7 @@
@@ -45,7 +45,7 @@ index 42b2f983d6e151ebbff0de70c88937dbf955ca1d..9ec8f99b56e1d10fdd663cd3ff10cfd3
  
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/child_process_binding_types.h"
-@@ -3870,6 +3871,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3876,6 +3877,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
        *base::CommandLine::ForCurrentProcess();
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
@@ -56,7 +56,7 @@ index 42b2f983d6e151ebbff0de70c88937dbf955ca1d..9ec8f99b56e1d10fdd663cd3ff10cfd3
    const base::i18n::LanguageTag locale =
        GetContentClient()->browser()->GetApplicationLocale();
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
-index bf9c2c4b6485a2cf28df4daffb56673d52779a91..8b9e60727ae29e0ca08fa1acaddb380ec9f4d552 100644
+index 2f9de8554717f49636b388e59ca21d44b9ac010f..2e63ead23b6ee7cc63ab0b8cbc280a4b5249be3c 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
 +++ b/third_party/blink/renderer/core/BUILD.gn
 @@ -446,6 +446,7 @@ component("core") {

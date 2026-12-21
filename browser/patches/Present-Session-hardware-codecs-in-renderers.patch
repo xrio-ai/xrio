@@ -40,10 +40,10 @@ index 4bf0098f20d11966ad7c250bc11449cc99d9382a..9861d1f00754b33cc667658c2039c04b
      "//xrio/common:persona",
      "//xrio/common:session_field_trials",
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 52d70ef5abce419c57913f471c55aafa301ef546..ac73bfe5c3a811b3ff483b4fad5c428b1de67925 100644
+index f8ca4d2aec7dcb63e3c13c5855069b1925b94473..40fcb2e7066d5b1abb99697fe429da72281e9164 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3883,6 +3883,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3889,6 +3889,8 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
                                                   *command_line);
    xrio::SessionSettings::AppendMediaDevicesSwitch(*GetBrowserContext(),
                                                   *command_line);
@@ -232,7 +232,7 @@ index 12a8eaa37dd44b582bf04b2f8235ad9d9816a86f..2eeb9cd89d456eb29f360ca937cf2377
      support->setSupported(false);
      resolver->Resolve(support);
 diff --git a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
-index c7eb7d886f4f12272789faf0fb3b0dc3e4248752..f34aaa156ce98c699a09635895ba9125448adf97 100644
+index c9a60e8a0a792f1c7adddbbaa61fec26cded87f4..c1fc31bfc3c9f68a277e424dc92554d85246f538 100644
 --- a/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/video_encoder.cc
 @@ -99,6 +99,7 @@
@@ -282,7 +282,7 @@ index c7eb7d886f4f12272789faf0fb3b0dc3e4248752..f34aaa156ce98c699a09635895ba9125
        !result.is_ok()) {
      return base::unexpected(std::move(result));
    }
-@@ -1878,10 +1886,13 @@ static void isConfigSupportedWithHardwareOnly(
+@@ -1880,10 +1888,13 @@ static void isConfigSupportedWithHardwareOnly(
      media::GpuVideoAcceleratorFactories* gpu_factories) {
    auto required_encoder_type =
        GetRequiredEncoderType(config->profile, config->hw_pref);
