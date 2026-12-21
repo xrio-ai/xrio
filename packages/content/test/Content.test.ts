@@ -2130,10 +2130,10 @@ describe("Content.render, the region of the page's own heading", () => {
       for (const [layout, html] of Object.entries(layouts)) {
         const rendered = yield* render(html, ["markdown", "text"])
         for (const format of ["markdown", "text"] as const) {
-          for (const expected of ["$289,900", "Bedrooms: 3", "$214,000"]) {
+          // The home's details, and the pick beside them, the notes below the results.
+          for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Listing information is provided"]) {
             assert.include(rendered[format], expected, `${layout} ${format}`)
           }
-          assert.notInclude(rendered[format], "Listing information is provided", `${layout} ${format}`)
         }
       }
     }))
@@ -2148,8 +2148,9 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.deepStrictEqual(rendered.outcomes, ["found"])
       for (const format of ["markdown", "text"] as const) {
         const value = rendered.value[format] ?? ""
-        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000"]) assert.include(value, expected, format)
-        assert.notInclude(value, "Listing information is provided", format)
+        for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Listing information is provided"]) {
+          assert.include(value, expected, format)
+        }
       }
     }))
 
@@ -2217,11 +2218,12 @@ describe("Content.render, the region of the page's own heading", () => {
         for (const expected of ["$289,900", "Bedrooms: 3", "$214,000", "Greenhouse: on the south wall"]) {
           assert.include(value, expected, format)
         }
-        for (const unexpected of ["Listing information is provided", "13 Quarry Road", "Homes in Fernvale"]) {
-          assert.notInclude(value, unexpected, format)
+        // The pick, the results and the notes below them, stays, before the details, as in the page.
+        for (const pick of ["13 Quarry Road", "Listing information is provided"]) {
+          assert.include(value, pick, format)
+          assert.isBelow(value.indexOf(pick), value.indexOf("48 Quarry Road, Fernvale"), format)
         }
       }
-      assert.isTrue(rendered.value.markdown?.startsWith("# 48 Quarry Road, Fernvale\n"), rendered.value.markdown)
     }))
 
   it.effect("keeps the pick where no script ran, whose page is not its copy's tree", () =>
@@ -2232,8 +2234,87 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.include(home.markdown, "Listing information is provided")
     }))
 
+  it.effect("gives the region beside a pick too little of the page only where it shows half the page or more", () =>
+    Effect.gen(function*() {
+      // The event's page with a list of short notes outside the region around its heading, which Readability
+      // scores none of: its seat map is then too little of the page to be taken, so the whole page is given,
+      // unless the region shows at least half of it.
+      const options = { formats: ["text"], fullPage: false, mode: "headless" } as const
+      for (const [count, region] of [[40, true], [160, false]] as const) {
+        const html = eventWithNotes(count)
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        assert.deepStrictEqual(pick.mainContent, { _tag: "Outcome", outcome: "tooLittle" }, `${count} notes`)
+        const result = yield* renderPage({ html, url: pageUrl }, options)
+        if (region) {
+          assert.deepStrictEqual(result.mainContent, { _tag: "Outcome", outcome: "found" }, `${count} notes`)
+          assert.include(result.rendered.text, "Sat, Mar 14, 8:00 PM")
+          assert.notInclude(result.rendered.text, "Note 0, kept")
+        } else {
+          // Under half: the whole page, as before the heading's region was given.
+          assert.deepStrictEqual(result.rendered, pick.rendered, `${count} notes`)
+        }
+      }
+    }))
+
+  it.effect("gives every block of Readability's pick, in every markup the pages around the heading were written in", () =>
+    Effect.gen(function*() {
+      // The ferry's banner wrapped three ways, its travel notes written three ways; the event's block with a
+      // dialog by element or by role, beside the seat map's text or around it; the home's details three ways.
+      const notes = [
+        ...Pages.timetableUnderBanner.matchAll(/<p>((?:Plan|Arrive|Tickets|Dogs|In fog)[^<]*)<\/p>/g)
+      ].map((match) => match[1] ?? "")
+      const banners = {
+        header: (body: string) => `<header><h1>Fernvale Ferry Timetable</h1>${body}</header>`,
+        div: (body: string) => `<div class="hero"><h1>Fernvale Ferry Timetable</h1>${body}</div>`,
+        section: (body: string) => `<section><h1>Fernvale Ferry Timetable</h1>${body}</section>`
+      }
+      const noteLayouts = {
+        paragraphs: notes.map((note) => `<p>${note}</p>`).join("\n"),
+        list: `<ul>${notes.map((note) => `<li>${note}</li>`).join("")}</ul>`,
+        divs: notes.map((note) => `<div>${note}</div>`).join("\n")
+      }
+      const pages: Record<string, string> = {}
+      for (const [banner, wrap] of Object.entries(banners)) {
+        for (const [layout, body] of Object.entries(noteLayouts)) {
+          pages[`ferry, ${banner}, ${layout}`] = Pages.timetableUnderBanner.replace(
+            /<header>[\s\S]*?<\/header>/,
+            wrap(body)
+          )
+        }
+      }
+      const event = Pages.eventBesideItsHeader(Pages.seatMapNote)
+      const pass = "<p>Tickets at the east entrance require a printed pass.</p>"
+      const seats = `<p>${Pages.seatMapNote}</p>`
+      pages["event, dialog element beside"] = event.replace(seats, `${seats}<dialog open>${pass}</dialog>`)
+      pages["event, dialog role beside"] = event.replace(seats, `${seats}<div role="dialog">${pass}</div>`)
+      pages["event, dialog role around"] = event.replace(seats, `<div role="dialog">${seats}${pass}</div>`)
+      pages["event, alert dialog role beside"] = event.replace(seats, `${seats}<div role="alertdialog">${pass}</div>`)
+      pages["home, as it is"] = Pages.homeBesideResults
+      pages["home, its own header"] = Pages.homeBesideResults.replace(
+        `<div class="detail">\n<h1>48 Quarry Road, Fernvale</h1>`,
+        `<article class="detail">\n<header><h1>48 Quarry Road, Fernvale</h1></header>`
+      ).replace("</div></div>\n<footer>", "</article></div>\n<footer>")
+      pages["home, a dialog"] = Pages.homeBesideResults.replace(
+        `<div class="detail">`,
+        `<div class="detail" role="dialog">`
+      )
+      const options = { formats: ["markdown", "text"], fullPage: false, mode: "headless" } as const
+      for (const [name, html] of Object.entries(pages)) {
+        // With no second search, the pick is Readability's, as before the heading's region was given.
+        const pick = yield* renderPage({ html, url: pageUrl }, options, undefined, 0)
+        const result = yield* renderPage({ html, url: pageUrl }, options)
+        if (pick.mainContent?._tag === "Outcome" && pick.mainContent.outcome === "found") {
+          assertHoldsBlocks(result.rendered.text, pick.rendered.text, `${name}, text`)
+          assertHoldsBlocks(result.rendered.markdown, pick.rendered.markdown, `${name}, markdown`)
+        } else {
+          // A pick not taken, as one mostly a dialog's text, gives the whole page, as before.
+          assert.deepStrictEqual(result.rendered, pick.rendered, name)
+        }
+      }
+    }))
+
   it.effect.prop(
-    "keeps the pick of an article under a masthead that names the site, whichever part of the title the name is",
+    "keeps every block of the pick of an article under a masthead that names the site, whichever part of the title the name is",
     [
       Schema.NonEmptyArray(Schema.Literals(Pages.headlineWords)).check(Schema.isMaxLength(4)),
       Schema.NonEmptyArray(Schema.Literals(Pages.siteNameWords)).check(Schema.isMaxLength(4)),
@@ -2254,14 +2335,33 @@ describe("Content.render, the region of the page's own heading", () => {
         }
         const html = Pages.articleUnderSiteName(page)
         // Read where no script ran, the region of the page's heading is never taken, and the pick is Readability's.
-        const pick = yield* render(html, ["markdown", "text"], { mode: "http" })
+        const pick = yield* render(html, ["text"], { mode: "http" })
         const rendered = yield* render(html, ["markdown", "text"])
-        assert.deepStrictEqual(rendered, pick, JSON.stringify(page))
+        assertHoldsBlocks(rendered.text, pick.text, JSON.stringify(page))
         assert.include(rendered.markdown, "Forty cyclists met at the harbor", JSON.stringify(page))
       }),
     { arbitrary: { runs: 60 } }
   )
 })
+
+/** The event's page with `count` short notes in a list after the region around its heading. */
+const eventWithNotes = (count: number) =>
+  Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+    "</div></body>",
+    `</div><ul class="notes">${
+      Array.from({ length: count }, (_, index) => `<li>Note ${index}, kept</li>`).join("")
+    }</ul></body>`
+  )
+
+/** Text's blocks, the parts blank lines part, each with its runs of white space made one space. */
+const textBlocksOf = (text: string): Array<string> =>
+  text.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
+
+/** Asserts that every block of `pick`'s text (`textBlocksOf`) is in `result`'s text. */
+const assertHoldsBlocks = (result: string | undefined, pick: string | undefined, message: string): void => {
+  const within = (result ?? "").replace(/\s+/g, " ")
+  for (const block of textBlocksOf(pick ?? "")) assert.include(within, block, message)
+}
 
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for

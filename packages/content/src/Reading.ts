@@ -144,7 +144,8 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
 
-// Pages with more elements than this are not searched a second time for the
+// Pages with more elements than this, counted in the cleaned page, without
+// its `<noscript>`s and `<title>`s, are not searched a second time for the
 // region of their own heading (`mayTakeHeadingRegion`), and keep
 // Readability's pick: the second search's copy, marked with its elements'
 // places, costs memory with each element, and a Content worker that runs out
@@ -159,6 +160,14 @@ const deepestPageForMainContent = 128
 // the rule is for hold far fewer: of the saved pages it reads again, the
 // largest holds 5,035.
 export const mostElementsForPlaces = 250_000
+
+// Where Readability's pick is too little of the page to be taken, so that
+// Markdown and text give the whole page, the region of the page's own heading
+// is given in its place only when it shows at least this share of the
+// page's text: a small region around the heading is no stand-in for the
+// whole page. Of the content corpus and the saved pages measured, the one
+// region taken in this case, a product page's, showed 54% of its page's text.
+export const leastRegionShareOfWholePage = 0.5
 
 /**
  * Whether `root` holds more than `most` elements, counted without recursion
@@ -314,24 +323,27 @@ const coverOf = (
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const region = headingRegionOf(main, page, places, copyPart, base)
+  const region = headingRegionOf(main, page, places, copyPart, base, headingFor(page, main))
   if (places.length > 0) unmarkPlaces(main.element)
-  // The region holds the page's own heading where the page shows it, so no heading is put above it.
-  if (region !== undefined) {
+  const length = shownTextLengthOf(main.element)
+  // Read only for a pick short enough to be too little.
+  const pageLength = length < leastMainContentCharacters
+    ? shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page)
+    : undefined
+  const tooLittle = pageLength !== undefined && length < leastMainContentShare * pageLength
+  // The region holds the page's own heading where the page shows it, so no heading is put above it. For a pick
+  // too little to be taken, which gives the whole page, the region is taken only when it holds a fair share of it.
+  if (
+    region !== undefined &&
+    (!tooLittle || shownTextLengthOf(region) >= leastRegionShareOfWholePage * (pageLength ?? 0))
+  ) {
     return {
       main: { ...main, element: region },
       outcome: { _tag: "Outcome", outcome: "found" } as const,
       holdsHeading: true
     } as const
   }
-  const length = shownTextLengthOf(main.element)
-  if (
-    length < leastMainContentCharacters &&
-    length < leastMainContentShare * (shownTextLengthOf(bodyOf(page), behindModalOf(page)) - modalTextLengthOf(page))
-  ) {
-    return wholePage("tooLittle")
-  }
-  return { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
+  return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
 }
 
 /**

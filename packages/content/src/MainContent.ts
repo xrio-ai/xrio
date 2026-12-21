@@ -1320,14 +1320,13 @@ const regionKeptMark = "data-xrio-region-kept"
  * makes its pick, with the images a `<noscript>` holds recovered
  * (`recoverNoscriptImages`) and those a page loads lazily given their real
  * address (`loadLazyImages`); without what a reader does not see
- * (`isUnseen`, `isFolded`), `<noscript>`, dialogs but one that is a part of
- * the pick, of `kept`, the page's own
+ * (`isUnseen`, `isFolded`), `<noscript>`, dialogs, the page's own
  * `<title>`s, put back with its `<noscript>`s, and the parts of the page's
- * own frame (`isPageFrame`) but those that hold one of `kept`, the heading and the pick's
- * parts, so that none of them goes with the frame around it, and the side
- * panels that are no box of links (`isSidePanel`, `isBoxOfLinks`), as a note
- * beside the content, which Readability leaves out of its pick and the page
- * shows as its own.
+ * own frame (`isPageFrame`), but the side panels that are no box of links
+ * (`isSidePanel`, `isBoxOfLinks`), as a note beside the content, which
+ * Readability leaves out of its pick and the page shows as its own. Nothing
+ * that is or holds one of `kept`, the heading and the pick's parts, is
+ * taken out, whatever it is: what the pick gives stays in its region.
  */
 const regionCopyOf = (
   region: Element,
@@ -1339,17 +1338,16 @@ const regionCopyOf = (
   for (const element of kept) element.removeAttribute(regionKeptMark)
   if (!isElement(copied)) return undefined
   recoverNoscriptImages(copied)
+  const holdsKept = (node: Node): boolean =>
+    isElement(node) && (node.hasAttribute(regionKeptMark) || node.querySelector(`[${regionKeptMark}]`) !== null)
   for (const part of copied.querySelectorAll("*")) {
-    if (!copied.contains(part)) continue
-    const holdsKept = part.hasAttribute(regionKeptMark) || part.querySelector(`[${regionKeptMark}]`) !== null
-    const frame = isPageFrame(part) && !holdsKept && (!isSidePanel(part) || isBoxOfLinks(part))
+    if (!copied.contains(part) || holdsKept(part)) continue
+    const frame = isPageFrame(part) && (!isSidePanel(part) || isBoxOfLinks(part))
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
-    // A dialog the pick holds, as a note left open beside the seat map, is the pick's own.
-    const dialog = isDialog(part) && !part.hasAttribute(regionKeptMark)
-    if (isUnseen(part) || isNoscript(part) || dialog || title || frame) part.remove()
+    if (isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) part.remove()
   }
   for (const node of descendantsOf(copied)) {
-    if (isFolded(node)) node.parentNode?.removeChild(node)
+    if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)
   }
   for (const element of copied.querySelectorAll(`[${regionKeptMark}]`)) element.removeAttribute(regionKeptMark)
   copied.removeAttribute(regionKeptMark)
@@ -1497,24 +1495,6 @@ const isPageFrame = (element: Element): boolean =>
 
 const inFrame = (element: Element): boolean => isPageFrame(element) || hasAncestor(element, isPageFrame)
 
-// The fewest characters of a paragraph Readability scores.
-const leastScoredParagraphCharacters = 25
-
-/**
- * Whether most of the text `region` shows is in paragraphs Readability
- * scores, `<p>`s of `leastScoredParagraphCharacters` or more, as the prose
- * of a page's introduction: Readability read it and took another part of the
- * page for its pick. A view of short list items and table cells, which it
- * scores none of, is what the heading rule is for.
- */
-const isMostlyParagraphs = (region: Element): boolean => {
-  const inParagraphs = [...region.querySelectorAll("p")].reduce((sum, paragraph) => {
-    const length = shownTextLengthOf(paragraph)
-    return length >= leastScoredParagraphCharacters ? sum + length : sum
-  }, 0)
-  return inParagraphs * 2 > shownTextLengthOf(region)
-}
-
 /**
  * What `headingRegionOf` reads of a pick and its page before the places of
  * the pick's parts: the page's own heading; the main regions the page marks;
@@ -1535,10 +1515,7 @@ type HeadingCase =
  * heading is inside a main region, or the page marks none; or, for a heading
  * outside them, where that heading is in the page's own frame (`inFrame`), as a banner with
  * its introduction beside the main region however it is wrapped, or its
- * region is the page's body, is mostly paragraphs Readability scores
- * (`isMostlyParagraphs`), as an introduction it read and passed over for
- * the pick, or shows less than twice the pick's text, which its copy
- * (`regionCopyOf`) can only lessen.
+ * region is the page's body, or shows less than twice the pick's text.
  */
 const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
   const title = main.title
@@ -1560,7 +1537,7 @@ const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefin
     region = parent
   }
   return region.localName === "body" || region.localName === "html" || inFrame(heading) ||
-      isMostlyParagraphs(region) || !showsTwice(region, pickLength)
+      !showsTwice(region, pickLength)
     ? undefined
     : { _tag: "HeadingOutsideMain", heading, mains, pickLength, region }
 }
@@ -1599,20 +1576,26 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * region, is not taken. Its copy is made by `copy`, which gives a copy of a
  * part of the page with its `<noscript>`s, ready to be read as Readability
  * makes its pick, its URLs made absolute against `base` as the pick's are,
- * without the frame's parts but those that hold the heading or the pick's
- * parts (`regionCopyOf`); and is taken only when it is no box of links
- * (`isBoxOfLinks`), as a masthead's menu, and shows at least
- * twice the text the pick shows (`shownTextLengthOf`): a pick that is most
- * of the region is the content, the heading Markdown and text put back
- * above it (`removedHeadingOf`), and the rest the region's own controls, as
- * a thread's counts and buttons around its posts.
+ * without the frame's parts and what a reader does not see, but what holds
+ * the heading or a part of the pick (`regionCopyOf`); and is taken only when
+ * it shows at least twice the text the pick shows (`shownTextLengthOf`): a
+ * pick that is most of the region is the content, the heading Markdown and
+ * text put back above it (`removedHeadingOf`), and the rest the region's own
+ * controls, as a thread's counts and buttons around its posts.
+ *
+ * The region is given together with the pick, never in its place: the
+ * pick's parts outside it (`pickPartsOutside`) stand beside it in the page's
+ * order, and `pickHeading`, the heading Markdown and text put above the
+ * pick, with them where the region does not show it. So every part of the
+ * pick is in what it gives, whatever the page's markup.
  */
 export const headingRegionOf = (
   main: MainContent,
   page: Document,
   places: Places,
   copy: (element: Element) => Node,
-  base: URL
+  base: URL,
+  pickHeading?: string
 ): Element | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
@@ -1628,11 +1611,104 @@ export const headingRegionOf = (
     : regionBesideShortPick(innermostHolderOf([pick, heading]), mains.length === 0 ? undefined : inMain)
   if (region === undefined || inFrame(region)) return undefined
   const copied = regionCopyOf(region, [heading, ...placed], copy)
-  if (copied === undefined || isBoxOfLinks(copied) || !showsTwice(copied, pickLength)) return undefined
+  if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
+  const beside = pickPartsOutside(main.element, region, places)
+  const before = beside.before.map(copyOfPickPart)
+  const after = beside.after.map(copyOfPickPart)
+  // The heading Markdown and text put above the pick, given with the pick's parts where the region does not show it.
+  if (pickHeading !== undefined && !collapseWhiteSpace(content.textContent ?? "").includes(pickHeading)) {
+    const top = content.ownerDocument.createElement("h1")
+    top.textContent = pickHeading
+    if (before.length > 0 || after.length === 0) before.unshift(top)
+    else after.unshift(top)
+  }
+  content.prepend(...before)
+  content.append(...after)
   return content
+}
+
+/** A copy of a part of the pick, without the marks of its places (`markPlaces`). */
+const copyOfPickPart = (part: Node): Node => {
+  const copied = part.cloneNode(true)
+  if (isElement(copied)) unmarkPlaces(copied)
+  return copied
+}
+
+/** `node` and its ancestors, the root first. */
+const ancestryOf = (node: Node): Array<Node> => {
+  const chain: Array<Node> = []
+  for (let at: Node | null = node; at !== null; at = at.parentNode) chain.unshift(at)
+  return chain
+}
+
+/**
+ * Whether `node` comes before `other` in their document, as an ancestor
+ * comes before what it holds: read from their ancestors, since linkedom's
+ * `compareDocumentPosition` gives the opposite of the standard's order.
+ */
+const comesBefore = (node: Node, other: Node): boolean => {
+  const first = ancestryOf(node)
+  const second = ancestryOf(other)
+  let depth = 0
+  while (depth < first.length && depth < second.length && first[depth] === second[depth]) depth++
+  if (depth === first.length || depth === second.length) return depth === first.length
+  const parent = first[depth - 1]
+  const own = first[depth]
+  const others = second[depth]
+  if (parent === undefined || own === undefined || others === undefined) return false
+  const siblings = childrenOf(parent)
+  return siblings.indexOf(own) < siblings.indexOf(others)
+}
+
+/**
+ * The parts of `pick`, Readability's pick, whose places in the page
+ * (`places`, `markPlaces`) are outside `region`, the part of the page around
+ * its own heading, as the pick gives them, so that the region is given
+ * together with them and nothing the pick gives is lost: those before the
+ * region in the page, and those after it, each in the pick's order. A part
+ * whose places are all outside the region is taken whole; one with places
+ * on both sides, or around the region, is read into; one with none, as text
+ * Readability gave no element of the page, goes beside the region on the
+ * side of the part before it, or after the region when none is.
+ */
+const pickPartsOutside = (
+  pick: Element,
+  region: Element,
+  places: Places
+): { readonly before: ReadonlyArray<Node>; readonly after: ReadonlyArray<Node> } => {
+  const before: Array<Node> = []
+  const after: Array<Node> = []
+  const placeOf = (element: Element): Element | undefined => {
+    const mark = element.getAttribute(placeMark)
+    return mark === null ? undefined : places[Number(mark)]
+  }
+  const placesIn = (node: Node): ReadonlyArray<Element> =>
+    isElement(node)
+      ? [node, ...node.querySelectorAll(`[${placeMark}]`)].flatMap((element) => placeOf(element) ?? [])
+      : []
+  const outside = (place: Element) => !region.contains(place) && !place.contains(region)
+  const precedes = (place: Element) => comesBefore(place, region)
+  let side: Array<Node> = after
+  const visit = (parent: Node): void => {
+    for (const child of childrenOf(parent)) {
+      const inside = placesIn(child)
+      if (inside.length === 0) {
+        if ((child.textContent ?? "").trim() !== "") side.push(child)
+      } else if (inside.every(outside)) {
+        side = inside.every(precedes) ? before : after
+        side.push(child)
+      } else if (!inside.every((place) => region.contains(place))) {
+        visit(child)
+      } else {
+        side = after
+      }
+    }
+  }
+  visit(pick)
+  return { before, after }
 }
 
 /**
