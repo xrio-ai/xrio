@@ -159,7 +159,7 @@ done
 packed
 echo no >"$work/packed/security"
 run || fail "A build that fixes no security issue was refused"
-head -2 "$work/stdout" | paste -sd' ' | grep -qxF -- "--security no" || fail "security's no was not printed"
+[[ $(head -2 "$work/stdout" | paste -sd' ') == "--security no" ]] || fail "security's no was not printed"
 
 # A release with a Windows archive beside the Linux and macOS ones. Its
 # archive is of a Windows build's inputs, which cover browser/args/win.gn;

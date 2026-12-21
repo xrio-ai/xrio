@@ -144,13 +144,13 @@ run() { # [<name>=<value>...] <mode>
 }
 calls() { cat "$work/log/calls" 2>/dev/null || true; }
 called() { # <the case> <a call's text, matched as a whole line by grep -x>
-  calls | grep -qxE -- "$2" || {
+  grep -qxE -- "$2" <<<"$(calls)" || {
     calls >&2
     fail "$1: no call matches $2"
   }
 }
 not_called() { # <the case> <a call's text>
-  if calls | grep -qE -- "$2"; then
+  if grep -qE -- "$2" <<<"$(calls)"; then
     calls >&2
     fail "$1: a call matches $2"
   fi
@@ -168,7 +168,7 @@ cleaned() { # <the case>
     if grep -qF -- "$secret" "$work/stdout" "$work/stderr"; then fail "$1: a secret is printed"; fi
   done
   for secret in "$certificate" "$certificate_base64" "$notary_key"; do
-    if calls | grep -qF -- "$secret"; then fail "$1: a secret is in a command's arguments"; fi
+    if grep -qF -- "$secret" <<<"$(calls)"; then fail "$1: a secret is in a command's arguments"; fi
   done
   [[ $(calls | grep -cF -- "$certificate_password") == 1 ]] ||
     fail "$1: the certificate's password is in another command's arguments than its import"

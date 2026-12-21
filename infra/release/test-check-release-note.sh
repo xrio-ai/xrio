@@ -153,7 +153,7 @@ refused "$no_note" "a change checked from a folder below the top" main infra/ci-
 
 # The browser's inputs: a change that a Linux or a Windows release build
 # takes is refused without a note, and one that neither takes passes.
-first_patch=$(grep -v '^#' "$repo/browser/patches/series" | grep -m1 .)
+first_patch=$(grep -v -m1 -e '^#' -e '^$' "$repo/browser/patches/series")
 browser_shipped=(chromium_version.txt args/common.gn args/release.gn args/win.gn "patches/$first_patch"
   xrio/browser/BUILD.gn)
 browser_not_shipped=(args/dcheck.gn args/asan.gn tools/pack.py tools/build.sh followed_upstream.txt

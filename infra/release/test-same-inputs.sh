@@ -39,7 +39,8 @@ git -C "$repository" tag v0.1.0
 echo "not an input" >"$repository/browser/tools/note.txt"
 outside=$(committed "a file beside the inputs")
 git -C "$repository" tag -a -m "annotated" browser-1.0.0.0-2
-input=$(find "$repository/browser/xrio" -type f | LC_ALL=C sort | head -n 1)
+inputs=$(find "$repository/browser/xrio" -type f | LC_ALL=C sort)
+input=${inputs%%$'\n'*}
 echo "// changed" >>"$input"
 changed=$(committed "an input changed")
 git -C "$repository" tag browser-2.0.0.0
