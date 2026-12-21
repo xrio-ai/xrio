@@ -7,7 +7,7 @@ import * as NodeWorkerRunner from "@effect/platform-node/NodeWorkerRunner"
 import { Effect, Layer, Option, Schema } from "effect"
 import { RpcServer } from "effect/rpc"
 import { Worker } from "node:worker_threads"
-import { completenessOf } from "./Completeness.ts"
+import { completenessOf, measuredReadOf } from "./Completeness.ts"
 import { memoryWatchScript } from "./Files.ts"
 import { type MemoryWatchData, watching } from "./MemoryBudget.ts"
 import { inspectPage, renderPage } from "./Reading.ts"
@@ -58,6 +58,7 @@ const handlers = ContentRpcs.toLayer({
   Render: ({ page, source, options }) => Effect.suspend(() => renderPage(source, options, take(page))),
   Release: ({ page }) => Effect.sync(() => void held.delete(page)),
   CheckCompleteness: ({ source, formats }) => completenessOf(source, formats),
+  MeasureRead: ({ source, formats }) => measuredReadOf(source, formats),
   // Loaded at the first PDF, so that a worker that reads only pages never loads pdf.js.
   // Node's channel gives the bytes as a `Buffer`, which pdf.js refuses: a plain view of the same bytes.
   ReadPdf: ({ body }) =>

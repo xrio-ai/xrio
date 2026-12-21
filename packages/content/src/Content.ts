@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
 import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
-import { type CheckedFormats, type Completeness, completenessOf } from "./Completeness.ts"
+import {
+  type CheckedFormats,
+  type Completeness,
+  completenessOf,
+  type MeasuredRead,
+  measuredReadOf
+} from "./Completeness.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -16,7 +22,7 @@ import {
 import type { PageSignals } from "./Signals.ts"
 import * as Workers from "./Workers.ts"
 
-export type { CheckedFormats, Completeness, Incompleteness } from "./Completeness.ts"
+export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
 export {
   FormatsTooLong,
@@ -125,6 +131,14 @@ export class Content extends Context.Service<Content, {
    */
   readonly checkCompleteness: (source: Source, formats: CheckedFormats) => Effect.Effect<Completeness, ReadFailure>
   /**
+   * A page's Formats as `checkCompleteness` reads them, with what it measured
+   * on the way, whatever it decided: its Formats with the left-out text, as
+   * a complete read gives them, whether those are longer than one result
+   * holds, and the lengths the check holds a read to. The score that decides
+   * whether `auto` may return a read early reads them all.
+   */
+  readonly measureRead: (source: Source, formats: CheckedFormats) => Effect.Effect<MeasuredRead, ReadFailure>
+  /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its
    * text is laid out, with the title and the language it names. Text in
@@ -225,6 +239,8 @@ const inTheCallingProcess = {
     Effect.andThen(refuseUnparsable(source), renderedBy(renderPage(source, options))),
   checkCompleteness: (source: Source, formats: CheckedFormats) =>
     Effect.andThen(refuseUnparsable(source), completenessOf(source, formats)),
+  measureRead: (source: Source, formats: CheckedFormats) =>
+    Effect.andThen(refuseUnparsable(source), measuredReadOf(source, formats)),
   inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
       Effect.map((inspected): Inspected => {
@@ -347,6 +363,11 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         Effect.andThen(
           refuseUnparsable(source),
           hereOrInAWorker(source, completenessOf(source, formats), workers.checkCompleteness(source, formats))
+        ),
+      measureRead: (source, formats) =>
+        Effect.andThen(
+          refuseUnparsable(source),
+          hereOrInAWorker(source, measuredReadOf(source, formats), workers.measureRead(source, formats))
         ),
       inspect: (source, { mode }) =>
         Effect.andThen(

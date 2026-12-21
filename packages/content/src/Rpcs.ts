@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Transferable } from "effect/workers"
 import { ResolvedMode } from "xrio-contract"
-import { CheckedFormats, Completeness } from "./Completeness.ts"
+import { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
 import { ReadFailure, UnreadablePdf } from "./Errors.ts"
 import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { PageSignals } from "./Signals.ts"
@@ -38,6 +38,11 @@ export class ContentRpcs extends RpcGroup.make(
   Rpc.make("CheckCompleteness", {
     payload: { source: Source, formats: CheckedFormats },
     success: Completeness,
+    error: ReadFailure
+  }),
+  Rpc.make("MeasureRead", {
+    payload: { source: Source, formats: CheckedFormats },
+    success: MeasuredRead,
     error: ReadFailure
   }),
   // As bytes: `Schema.Uint8Array` would cross as base64, a third longer, and as

@@ -636,20 +636,49 @@ const formatsLengthOf = (rendered: Rendered): number =>
   )
 
 /**
- * Whether a read of a page's served document is complete, as `Content`'s
- * `checkCompleteness` says, read in the calling process.
+ * The lengths a read's completeness is held to, in code points: its
+ * Markdown's body (`bodyLength`), the part of that body a reader running the
+ * page's scripts is not shown (`unshown`), what is left of the body without
+ * it, at least 0 (`markdown`), the shown text its main content left out
+ * (`kept`), and the last two together (`length`), which a complete read
+ * holds at least `leastCompleteCharacters` of.
  */
-export const completenessOf = Effect.fn("Content.completenessOf")(function*(
-  source: Source,
-  rendered: CheckedFormats
-) {
+export const ReadLength = Schema.Struct({
+  bodyLength: Schema.Int,
+  unshown: Schema.Int,
+  markdown: Schema.Int,
+  kept: Schema.Int,
+  length: Schema.Int
+})
+export type ReadLength = typeof ReadLength.Type
+
+/**
+ * A read of a page's served document as `checkCompleteness` reads it, and
+ * what it measured on the way, whatever it decided: whether the read is
+ * complete; its Formats with the drawn text its main content left out after
+ * its Markdown and its text, as a complete read gives them; whether those
+ * Formats are longer than one result holds (`tooLong`); and its lengths.
+ */
+export const MeasuredRead = Schema.Struct({
+  completeness: Completeness,
+  rendered: Rendered,
+  tooLong: Schema.Boolean,
+  length: ReadLength
+})
+export type MeasuredRead = typeof MeasuredRead.Type
+
+/**
+ * What `completenessOf` and `measuredReadOf` read of a page's served
+ * document, from one parse of it.
+ */
+const readOf = Effect.fn("Content.readOf")(function*(source: Source, rendered: CheckedFormats) {
   const page = URL.parse(source.url)
   if (page === null || !isWebUrl(page)) {
     return yield* new UnreadableContent({ reason: "the page's URL is not an absolute http or https URL" })
   }
   const document = yield* Effect.fromResult(parseDocument(source.html, { scripting: true }))
-  const decided = yield* Effect.try({
-    try: (): Completeness => {
+  return yield* Effect.try({
+    try: () => {
       // A browser shows a declarative shadow root's content in its host.
       flattenShadowRoots(document)
       const pageTexts = pageTextsOf(document)
@@ -663,33 +692,70 @@ export const completenessOf = Effect.fn("Content.completenessOf")(function*(
         kept,
         (text) => `- ${escapeMarkdown(text)}`
       )
-      const shownText = pageTexts.filter(({ shown }) => shown).map(({ text }) => text.data).join(" ")
-      if (!showsTitle(rendered.metadata.title ?? "", titleEvidenceOf(document, rendered.markdown, kept), shownText)) {
-        return incomplete("titleMissing")
-      }
-      // The Markdown counts only what a reader running the page's scripts is shown.
-      const keptLength = totalCodePointsOf(kept)
-      const markdownLength = Math.max(0, bodyLengthOf(rendered.markdown) - unshownLengthIn(pageTexts, inMarkdown))
-      if (markdownLength + keptLength < leastCompleteCharacters) return incomplete("tooShort")
-      if (unfilledTemplate.test(markdown)) return incomplete("unfilledTemplate")
-      if (isSliver(markdownLength, drawnLengthOf(texts))) return incomplete("mainContentSliver")
-      const declared = declaredMoreOf(document, page)
-      if (declared !== undefined) return incomplete(declared)
       const text = rendered.text === undefined
         ? {}
         : { text: withLeftOut(rendered.text, leftOutHeading, kept, (line) => line) }
-      return { _tag: "Complete", rendered: { ...rendered, markdown, ...text } }
+      const withTheLeftOut = { ...rendered, markdown, ...text }
+      // The Markdown counts only what a reader running the page's scripts is shown.
+      const bodyLength = bodyLengthOf(rendered.markdown)
+      const unshown = unshownLengthIn(pageTexts, inMarkdown)
+      const markdownLength = Math.max(0, bodyLength - unshown)
+      const keptLength = totalCodePointsOf(kept)
+      const length = {
+        bodyLength,
+        unshown,
+        markdown: markdownLength,
+        kept: keptLength,
+        length: markdownLength + keptLength
+      }
+      const decide = (): Completeness => {
+        const shownText = pageTexts.filter(({ shown }) => shown).map(({ text }) => text.data).join(" ")
+        if (!showsTitle(rendered.metadata.title ?? "", titleEvidenceOf(document, rendered.markdown, kept), shownText)) {
+          return incomplete("titleMissing")
+        }
+        if (length.length < leastCompleteCharacters) return incomplete("tooShort")
+        if (unfilledTemplate.test(markdown)) return incomplete("unfilledTemplate")
+        if (isSliver(markdownLength, drawnLengthOf(texts))) return incomplete("mainContentSliver")
+        const declared = declaredMoreOf(document, page)
+        if (declared !== undefined) return incomplete(declared)
+        return { _tag: "Complete", rendered: withTheLeftOut }
+      }
+      // The left-out text goes into two Formats, which can take a page's
+      // Formats past what one result holds, as a render counts them.
+      const tooLong = formatsLengthOf(withTheLeftOut) > maxFormatsLength
+      return { completeness: decide(), rendered: withTheLeftOut, tooLong, length }
     },
     catch: (error) => new UnreadableContent({ reason: error instanceof Error ? error.message : String(error) })
   })
-  // The left-out text goes into two Formats, which can take a page's
-  // Formats past what one result holds, as a render counts them.
-  if (decided._tag === "Complete" && formatsLengthOf(decided.rendered) > maxFormatsLength) {
+})
+
+/**
+ * Whether a read of a page's served document is complete, as `Content`'s
+ * `checkCompleteness` says, read in the calling process.
+ */
+export const completenessOf = Effect.fn("Content.completenessOf")(function*(
+  source: Source,
+  rendered: CheckedFormats
+) {
+  const { completeness, tooLong } = yield* readOf(source, rendered)
+  if (completeness._tag === "Complete" && tooLong) {
     const passed = rendered.text === undefined ||
-        formatsLengthOf({ ...decided.rendered, text: rendered.text }) > maxFormatsLength
+        formatsLengthOf({ ...completeness.rendered, text: rendered.text }) > maxFormatsLength
       ? "markdown"
       : "text"
     return yield* new FormatsTooLong({ passed, maxLength: maxFormatsLength })
   }
-  return decided
+  return completeness
+})
+
+/**
+ * A read of a page's served document as `Content`'s `measureRead` gives it,
+ * read in the calling process.
+ */
+export const measuredReadOf = Effect.fn("Content.measuredReadOf")(function*(
+  source: Source,
+  rendered: CheckedFormats
+) {
+  const measured: MeasuredRead = yield* readOf(source, rendered)
+  return measured
 })

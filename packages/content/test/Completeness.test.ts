@@ -703,3 +703,58 @@ describe("Content.checkCompleteness, for any markup", () => {
       })
   )
 })
+
+describe("Content.measureRead", () => {
+  /** The page's `http` read as `measureRead` gives it, and as `checkCompleteness` does, with `layer`'s Content service. */
+  const measured = (html: string, layer: Layer.Layer<Content.Content> = Content.layer) =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const rendered = yield* render(html)
+      const measuredRead = yield* content.measureRead({ html, url: pageUrl }, rendered)
+      const completeness = yield* content.checkCompleteness({ html, url: pageUrl }, rendered)
+      return { rendered, measuredRead, completeness }
+    }).pipe(Effect.provide(layer))
+
+  it.effect("decides as the check does, and gives the complete read's Formats and the lengths it held", () =>
+    Effect.gen(function*() {
+      const html = pageOf(
+        "Harbor tides and the keepers",
+        `${article("Harbor tides and the keepers", 30)}<aside><p>${sentences(2, 90).join(" ")}</p></aside>`
+      )
+      const { completeness, measuredRead } = yield* measured(html)
+      assert.deepStrictEqual(measuredRead.completeness, completeness)
+      assert.strictEqual(completeness._tag, "Complete")
+      if (completeness._tag !== "Complete") return
+      assert.deepStrictEqual(measuredRead.rendered, completeness.rendered)
+      assert.isFalse(measuredRead.tooLong)
+      const { bodyLength, unshown, markdown, kept, length } = measuredRead.length
+      assert.strictEqual(unshown, 0)
+      assert.strictEqual(markdown, bodyLength)
+      assert.isAbove(kept, 0)
+      assert.strictEqual(length, markdown + kept)
+      assert.isAtLeast(length, Content.leastCompleteCharacters)
+    }))
+
+  it.effect("measures a read the check finds incomplete, with its left-out text after it all the same", () =>
+    Effect.gen(function*() {
+      const html = pageOf(
+        "Harbor tides",
+        `${article("Harbor tides", 4)}<aside><p>${sentences(2, 90).join(" ")}</p></aside>`
+      )
+      const { completeness, measuredRead, rendered } = yield* measured(html)
+      assert.deepStrictEqual(completeness, { _tag: "Incomplete", reason: "tooShort" })
+      assert.deepStrictEqual(measuredRead.completeness, completeness)
+      assert.isBelow(measuredRead.length.length, Content.leastCompleteCharacters)
+      assert.isAbove(measuredRead.length.kept, 0)
+      assert.include(measuredRead.rendered.markdown ?? "", `## ${leftOutHeading}`)
+      assert.isTrue((measuredRead.rendered.markdown ?? "").startsWith(rendered.markdown))
+    }))
+
+  it.effect("gives the same read in a worker as in the calling process", () =>
+    Effect.gen(function*() {
+      const html = pageOf("Harbor tides and the keepers", article("Harbor tides and the keepers", 30))
+      const here = yield* measured(html)
+      const inAWorker = yield* measured(html, Content.layerWorkers({ size: 1, smallPage: 0 }))
+      assert.deepStrictEqual(inAWorker.measuredRead, here.measuredRead)
+    }))
+})

@@ -20,6 +20,10 @@
  * - `personas/`, the Persona library, copied from the folder the Engine names
  *   for it (`personaLibraryFolder`), to where the bundled Engine's same lookup
  *   finds it.
+ * - `score/`, the score that decides whether `auto` may return a page's read
+ *   before the browser's read of it, copied from the file the Engine names for
+ *   it (`completeReadScoreFile`), to where the bundled Engine's same lookup
+ *   finds it.
  * - `cmaps/`, pdf.js's character maps, with their license.
  * - `THIRD_PARTY_NOTICES.txt`, the license and notice of every npm package
  *   either bundle holds a module of, written from the bundles' own modules,
@@ -44,7 +48,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import * as WorkspaceFiles from "@xrio-ai/content/Files"
 import * as WorkspaceDriverScripts from "@xrio-ai/driver/Scripts"
-import { personaLibraryFolder } from "@xrio-ai/engine/Files"
+import { completeReadScoreFile, personaLibraryFolder } from "@xrio-ai/engine/Files"
 import * as WorkspaceScripts from "@xrio-ai/engine/Scripts"
 import { Console, Effect, FileSystem, Option, Path, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
@@ -71,7 +75,7 @@ const failed = (error: unknown) => new BuildFailed({ reason: error instanceof Er
 const packageFolder = fileURLToPath(new URL("..", import.meta.url))
 
 /** What this build writes in the package's folder, each removed before it writes. */
-const outputs = ["dist", "personas", "cmaps", noticesFileName, pinFileName] as const
+const outputs = ["dist", "personas", "score", "cmaps", noticesFileName, pinFileName] as const
 
 const bundle = Effect.fn("build.bundle")(function*(path: Path.Path) {
   // An entry point is written as `<name>.js`, by the name `BundledFiles.ts`, `BundledScripts.ts`,
@@ -154,6 +158,11 @@ const build = Effect.fn("build")(function*(input: { readonly releaseList: Option
   const snapshotModules = yield* bundleSnapshot(packageFolder, path.join(packageFolder, "dist", snapshotBundleName))
   yield* writeThirdPartyNotices({ packageFolder, modules: [...new Set([...modules, ...snapshotModules])] })
   yield* fileSystem.copy(personaLibraryFolder, path.join(packageFolder, "personas"))
+  yield* fileSystem.makeDirectory(path.join(packageFolder, "score"))
+  yield* fileSystem.copyFile(
+    completeReadScoreFile,
+    path.join(packageFolder, "score", path.basename(completeReadScoreFile))
+  )
   yield* fileSystem.copy(WorkspaceFiles.characterMapFolder, path.join(packageFolder, "cmaps"))
   yield* Console.log(`bundled ${modules.length} modules into ${path.join(packageFolder, "dist")}`)
   if (Option.isSome(pin)) {
