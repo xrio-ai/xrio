@@ -1080,7 +1080,7 @@ const listedText = (title: string, index: number, shortened: boolean, authorHead
     paragraph("I would welcome other readings, from any harbor along this coast, to compare with mine.")
   ].slice(0, shortened ? 3 : 4)
   return authorHeadings
-    ? `<h1>Original</h1>${paragraphs.slice(0, 2).join("")}<h1>Update</h1>${paragraphs.slice(2).join("")}`
+    ? `<h1>Original</h1>${paragraphs.slice(0, 2).join("")}<h1>News</h1>${paragraphs.slice(2).join("")}`
     : paragraphs.join("")
 }
 
@@ -1120,6 +1120,8 @@ export interface ListingOptions {
   readonly shortPickBesideDirectory?: boolean
   /** The first item's text in two parts under `<h1>`s of its author's own, as a post's body can hold, which name no page. */
   readonly authorHeadings?: boolean
+  /** The page's title, `r/tidepools` by default. */
+  readonly title?: string
 }
 
 /**
@@ -1255,59 +1257,83 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
       recommendedTitles.map((title, index) => listedItem(shape, title, 10 + index, options)).join("")
     }${box.close}`
   const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
-  return `<!DOCTYPE html><html><head><title>r/tidepools</title></head><body>
+  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav><h1>r/tidepools</h1></header>
 ${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
 </body></html>`
 }
 
-/** The events a calendar lists (`eventCalendar`): fifty, the first three of which carry a description. */
+/** The names of the fifty events a calendar lists (`eventCalendar`). */
 export const calendarEvents = Array.from(
   { length: 50 },
   (_, index) => `${["Shanty night", "Tide pool walk", "Lantern regatta", "Net mending class"][index % 4]} ${index + 1}`
 )
 
+/** How a calendar's page of events is drawn (`eventCalendar`). */
+export interface CalendarOptions {
+  /**
+   * How the first events describe themselves: three with two long
+   * paragraphs each, by default, or four with two short ones each, so that
+   * no one card is long, though together they are.
+   */
+  readonly descriptions?: "long" | "short"
+  /** A notice above the events and a line below them, inside the page's main region, as a cancellation's. */
+  readonly notices?: boolean
+}
+
+/** The notice above a calendar's events and the line below them (`CalendarOptions.notices`). */
+export const calendarNotices = [
+  "Tonight's regatta is cancelled for the gale, and every ticket is refunded to the card that paid for it.",
+  "Ferries to the north jetty run every twenty minutes from the old quay while the harbor road is closed."
+]
+
+const calendarDescription = (name: string, descriptions: "long" | "short") =>
+  descriptions === "long"
+    ? `${paragraph(`${name} gathers the harbor's crews on the north jetty.`)}${
+      paragraph("Doors open an hour before, and the bar serves until the last boat is in.")
+    }`
+    : `<p>${name} gathers the harbor's crews on the north jetty, whatever the weather.</p>` +
+      "<p>Doors open an hour before, and the bar serves until the last boat is in.</p>"
+
+const calendarCard = (name: string, index: number, options: CalendarOptions) => {
+  const descriptions = options.descriptions ?? "long"
+  const described = index < (descriptions === "long" ? 3 : 4) ? calendarDescription(name, descriptions) : ""
+  return `<div class="event"><h3><a href="/events/${index}">${name}</a></h3><span>June ${
+    String((index % 28) + 1)
+  }, 8 pm, north jetty stage</span>${described}</div>`
+}
+
 /**
  * A calendar's page of events, as a venue's or a ticket seller's lists them:
  * each event a card with its name as a link, its date and its stage, the
- * first three with a description of two paragraphs too. Readability builds its pick
- * around the listing, since its three longest cards are alike, and then
+ * first few with a description too (`CalendarOptions`). Readability builds
+ * its pick around the listing, since its described cards are alike, and then
  * leaves out every card whose text is mostly its link, so its pick is the
- * three described events of fifty.
+ * few described events of fifty.
  */
-export const eventCalendar = `<!DOCTYPE html><html><head><title>Events - Harbor Hall</title></head><body>
+export const eventCalendar = (options: CalendarOptions = {}) => {
+  const [notice, line] = options.notices === true ? calendarNotices.map((text) => `<p>${text}</p>`) : ["", ""]
+  return `<!DOCTYPE html><html><head><title>Events - Harbor Hall</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/venues">Venues</a></nav><h1>Events</h1></header>
-<main><div class="events"><h2>All events, ${calendarEvents.length} results</h2>
-${
-  calendarEvents.map((name, index) =>
-    `<div class="event"><h3><a href="/events/${index}">${name}</a></h3><span>June ${
-      String((index % 28) + 1)
-    }, 8 pm, north jetty stage</span>${
-      index < 3
-        ? `${paragraph(`${name} gathers the harbor's crews on the north jetty.`)}${
-          paragraph("Doors open an hour before, and the bar serves until the last boat is in.")
-        }`
-        : ""
-    }</div>`
-  ).join("\n")
-}
-</div></main>
+<main>${notice}<div class="events"><h2>All events, ${calendarEvents.length} results</h2>
+${calendarEvents.map((name, index) => calendarCard(name, index, options)).join("\n")}
+</div>${line}</main>
 <footer>Copyright Harbor Hall. <a href="/about">About</a></footer>
 </body></html>`
+}
 
 /**
  * `articleAmongAlikeBlocks` with its heading in the article's block, stories
  * with previews, and the article's byline linked to its author outside its
- * paragraphs, which makes its block an item of the blocks' listing, with its
- * title and heading in `script`, or with no title, `untitled`.
+ * paragraphs, which makes its block an item of the blocks' listing; with
+ * `heading` for its heading and `title` for the page's title, which a page
+ * can write otherwise than its heading.
  */
-export const bylinedArticleAmongAlikeBlocks = (script: "latin" | "cyrillic" | "han" | "untitled") => {
-  const page = articleAmongAlikeBlocks(true, true, true)
-  if (script === "untitled") return page.replace("<title>How tides work</title>", "")
-  const heading = { latin: "How tides work", cyrillic: "Как устроены приливы", han: "潮汐是如何形成的" }[script]
-  return page.replaceAll("How tides work", heading)
-}
+export const bylinedArticleAmongAlikeBlocks = (heading: string, title: string) =>
+  articleAmongAlikeBlocks(true, true, true)
+    .replace("<title>How tides work</title>", `<title>${title}</title>`)
+    .replace("<h1>How tides work</h1>", `<h1>${heading}</h1>`)
 
 /**
  * An article that holds lists of links of its own: the steps of a how-to,

@@ -61,14 +61,19 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is, or holds, a title's link: a link that shows text, by
- * `lengthOf`, outside any paragraph. A listed item's title links to the item;
- * a link in a paragraph's text is the prose's own, as an article's is.
+ * The title links of an element, itself among them, in the page's order:
+ * links that show text, by `lengthOf`, outside any paragraph. A listed
+ * item's title links to the item; a link in a paragraph's text is the
+ * prose's own, as an article's is.
  */
-const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
-  [element, ...element.querySelectorAll("a[href]")].some((link) =>
+export const titleLinksOf = (element: Element, lengthOf: (element: Element) => number): ReadonlyArray<Element> =>
+  [element, ...element.querySelectorAll("a[href]")].filter((link) =>
     link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
   )
+
+/** Whether an element is, or holds, a title's link (`titleLinksOf`). */
+const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
+  titleLinksOf(element, lengthOf).length > 0
 
 /** A group of alike items found among an element's children, with their kind. */
 interface Found extends Listing {
@@ -267,11 +272,12 @@ export const unmarkItems = (root: Element): void => {
  * page's content is the listing; an item that shows most of what its
  * listing does, as an article laid out beside a few short lists of links,
  * or a guide's long step among its short ones, is the content itself.
- * Otherwise the first of `listings` that several of whose items are so
- * together, when they give less than half of the text its items show:
- * Readability can also build its pick around a listing and then leave most
- * of its items out, as it leaves out lists whose text is mostly links, when
- * the page's content is that listing. Undefined when no listing is so.
+ * Otherwise the first of `listings` several of whose items together are so,
+ * when what the pick holds of them is less than half of the text its items
+ * show: Readability can also build its pick around a listing and then leave
+ * out most of its items, or most of each item's text, as it leaves out
+ * blocks whose text is mostly links, when the page's content is that
+ * listing. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
@@ -315,6 +321,34 @@ export const listingPickedFrom = (
     if (length * 2 < listedOf(listing)) return listing
   }
   return undefined
+}
+
+/**
+ * What is left of the container of `listing`, one of `listings`, in
+ * `content`, Readability's pick from a page whose items `markItems` marked,
+ * when the pick holds parts of several of its items and more beside them:
+ * the innermost element of the pick that holds every part of them. Such a
+ * pick was built around the listing, and what it holds beside it, as a
+ * notice above a calendar's events or a line below them, is the page's
+ * content too. Undefined when the pick holds one item, whose listing is the
+ * content in its place, or when it holds nothing beside the items.
+ */
+export const listingLeftIn = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  listing: Listing
+): Element | undefined => {
+  const prefix = `${listings.indexOf(listing)}.`
+  const keys = new Set<string>()
+  let holder: Element | null = null
+  for (const part of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
+    const ofListing = (part.getAttribute(itemsMark) ?? "").split(" ").filter((key) => key.startsWith(prefix))
+    if (ofListing.length === 0) continue
+    for (const key of ofListing) keys.add(key)
+    holder ??= part
+    while (holder !== null && !holder.contains(part)) holder = holder.parentElement
+  }
+  return keys.size >= 2 && holder !== null && holder !== content && content.contains(holder) ? holder : undefined
 }
 
 /**

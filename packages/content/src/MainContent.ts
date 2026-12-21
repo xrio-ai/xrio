@@ -5,10 +5,12 @@ import {
   copiesOf,
   type Listing,
   type ListingCopy,
+  listingLeftIn,
   listingPickedFrom,
   listingsOf,
   markItems,
   pruneToItems,
+  titleLinksOf,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
@@ -844,24 +846,24 @@ const shownLengthsOf = (root: Element): ReadonlyMap<Element, number> => {
 }
 
 /**
- * Whether an element holds the page's own content rather than an item of a
- * listing: a main region, or an `<h1>` that names the page, one most of
- * whose words its title, `title`, has, the share Readability takes a heading
- * for repeating its title at (`repeatsTitle`). A layout that puts the
- * article beside its other parts in alike blocks holds the article's heading
- * in its block, while a post of a feed can hold `<h1>`s of its own, written
- * by its author, which name no page. Words are read in any script here, as
- * Readability's own measure does not, so that a title in Cyrillic or
- * Chinese names its page too; on a page whose title has no words, any
- * `<h1>` is taken for the page's.
+ * Whether an item of a listing holds the page's own content rather than
+ * being one of its items: whether it holds a main region, or an `<h1>`, the
+ * page's main heading, that shows text, by `lengthOf`, before or around its
+ * first title link (`titleLinksOf`). A layout that puts the article beside
+ * its other parts in alike blocks holds the article's heading at the top of
+ * its block, while a post of a feed opens with its own title's link, and
+ * the `<h1>`s its author wrote in its text below that link name no page.
  */
-const holdsPageHeading = (element: Element, title: string): boolean =>
-  [element, ...element.querySelectorAll("*")].some((part) =>
-    (part.localName === "h1" && namesPage(title, collapseWhiteSpace(part.textContent ?? ""))) || isMainRegion(part)
-  )
-
-const namesPage = (title: string, heading: string): boolean =>
-  wordsOf(title).length === 0 || (heading !== "" && coverage(title, heading, wordsOf) > 0.75)
+const holdsPageHeading = (item: Element, lengthOf: (element: Element) => number): boolean => {
+  if ([item, ...item.querySelectorAll("*")].some(isMainRegion)) return true
+  const [titleLink] = titleLinksOf(item, lengthOf)
+  // In the page's order, an `<h1>` around the link comes before it.
+  for (const part of [item, ...item.querySelectorAll("h1, a[href]")]) {
+    if (part === titleLink) return false
+    if (part.localName === "h1" && lengthOf(part) > 0) return true
+  }
+  return false
+}
 
 /** The listings of a page, how much text each of its elements shows, and how much the page shows. */
 interface PageListings {
@@ -876,31 +878,28 @@ interface PageListings {
  * `markParts` marked them: a menu is a list of links too, and no listing a
  * reader came to the page for. The page's body can be one, as a feed whose
  * posts are its children. An item that holds the page's own content
- * (`holdsPageHeading`) is none of a listing's items. A listing none of whose
- * items shows half the text a pick needs to be taken for the main content,
- * of a page that shows `pageLength` characters (`leastMainContentCharacters`,
- * `leastMainContentShare`), is left out too: a pick mostly from one of its
- * items gives the whole page, which holds the listing, and marking and
- * copying the many such lists a page holds, as an article whose every
- * paragraph holds a link, costs memory for nothing.
+ * (`holdsPageHeading`) is none of a listing's items. A listing whose items
+ * together show no more than the text a pick needs to be taken for the main
+ * content, of a page that shows `pageLength` characters
+ * (`leastMainContentCharacters`, `leastMainContentShare`), is left out too:
+ * a pick mostly from some of its items that show less than half of them
+ * shows less than that, and gives the whole page, which holds the listing,
+ * and marking and copying the many such lists a page holds, as an article
+ * whose every paragraph holds a link, costs memory for nothing.
  */
 const listingsIn = (document: Document, pageLength: number): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
   const lengthOf = (element: Element): number => lengths.get(element) ?? 0
-  // A pick mostly from one item shows at most twice its text, and one shorter
-  // than these bounds gives the whole page, which holds the listing.
-  const leastItemLength = Math.min(leastMainContentCharacters, leastMainContentShare * pageLength) / 2
+  const leastPickLength = Math.min(leastMainContentCharacters, leastMainContentShare * pageLength)
   const elements = [body, ...body.querySelectorAll("*")].filter((element) =>
     lengthOf(element) > 0 &&
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  // `putTitleAloneInHead` has put the page's title, if any, first.
-  const title = collapseWhiteSpace(titlesOf(document)[0]?.textContent ?? "")
   const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const items = listing.items.filter((item) => !holdsPageHeading(item, title))
-    return items.some((item) => lengthOf(item) >= leastItemLength) ? [{ ...listing, items }] : []
+    const items = listing.items.filter((item) => !holdsPageHeading(item, lengthOf))
+    return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
   return { listings, lengthOf, pageLength }
 }
@@ -995,14 +994,19 @@ const isMostlyAside = (shares: Shares): boolean =>
 /**
  * The main content to take, given Readability's pick, `picked`, from a page
  * whose listings were marked (`markItems`) and copied (`copiesOf`), and
- * where its text came from (`sharesOf`): the listing, when the pick is one of
- * its items (`listingPickedFrom`), as a feed's longest post is, when the pick
- * is long enough to be taken for the main content (`leastMainContentCharacters`,
- * `leastMainContentShare`), and when the listing is not mostly what the page
- * shows around its content (`isMostlyAside`); otherwise the pick. A pick too
- * short to be taken gives the whole page, which holds the listing and every
- * other part of a page such as a store's front, with several. A reader who asks for a listing's
- * page wants its items, not the one Readability scored highest.
+ * where its text came from (`sharesOf`): the listing, when the pick is mostly
+ * one of its items, as a feed's longest post is, or a few of its items, or
+ * little of each, as when Readability keeps a calendar's few described
+ * events (`listingPickedFrom`), when the pick is long enough to be taken for
+ * the main content (`leastMainContentCharacters`, `leastMainContentShare`),
+ * and when the listing is not mostly what the page shows around its content
+ * (`isMostlyAside`); otherwise the pick. In a pick built around the listing,
+ * the listing takes the place of what is left of it (`listingLeftIn`), so
+ * that what the pick holds beside it stays, as a notice above a calendar's
+ * events. A pick too short to be taken gives the whole page, which holds the
+ * listing and every other part of a page such as a store's front, with
+ * several. A reader who asks for a listing's page wants its items, not the
+ * ones Readability kept.
  *
  * The listing is its copy, made ready as Readability makes its pick: only
  * its items and the headings around them (`pruneToItems`); with the images
@@ -1022,6 +1026,7 @@ const listedOrPicked = (
 ): { readonly content: Element; readonly shares: Shares } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
+  const left = found === undefined ? undefined : listingLeftIn(picked, page.listings, found)
   unmarkItems(picked)
   const pickedShares = sharesOf(picked)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
@@ -1041,10 +1046,10 @@ const listedOrPicked = (
   }
   loadLazyImages(listed)
   unwrapCardLinks(listed)
-  const listedShares = sharesOf(listed)
-  return isMostlyAside(listedShares)
-    ? { content: picked, shares: pickedShares }
-    : { content: listed, shares: listedShares }
+  if (isMostlyAside(sharesOf(listed))) return { content: picked, shares: pickedShares }
+  if (left === undefined) return { content: listed, shares: sharesOf(listed) }
+  left.replaceWith(...listed.childNodes)
+  return { content: picked, shares: sharesOf(picked) }
 }
 
 /**
@@ -1127,19 +1132,14 @@ export const mainContentOf = (
 
 const tokensOf = (text: string): Array<string> => text.toLowerCase().split(/\W+/).filter((token) => token !== "")
 
-/** The words of `text`, in any script, lowercased: what `tokensOf` reads of Latin text, and the same of the others. */
-const wordsOf = (text: string): Array<string> =>
-  text.toLowerCase().split(/[^\p{L}\p{M}\p{N}_]+/u).filter((word) => word !== "")
-
 /**
  * How much of `heading` the title already says: the share of the heading's
  * text, by length, made of words the title also has. Readability's own
- * measure (`_textSimilarity` in Readability.js), whose words are those of
- * `tokensOf`, or `tokenize`'s.
+ * measure (`_textSimilarity` in Readability.js).
  */
-const coverage = (title: string, heading: string, tokenize = tokensOf): number => {
-  const titleTokens = new Set(tokenize(title))
-  const headingTokens = tokenize(heading)
+const coverage = (title: string, heading: string): number => {
+  const titleTokens = new Set(tokensOf(title))
+  const headingTokens = tokensOf(heading)
   if (titleTokens.size === 0 || headingTokens.length === 0) return 0
   const unmatched = headingTokens.filter((token) => !titleTokens.has(token))
   return 1 - unmatched.join(" ").length / headingTokens.join(" ").length

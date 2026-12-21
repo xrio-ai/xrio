@@ -885,6 +885,16 @@ const assertListed = (rendered: { readonly markdown?: string; readonly text?: st
   }
 }
 
+// Every event of a calendar, each its title's link, and nothing of the page's frame.
+const assertCalendar = (rendered: { readonly markdown?: string; readonly text?: string }, label: string) => {
+  const { markdown = "", text = "" } = rendered
+  Pages.calendarEvents.forEach((name, index) => {
+    assert.include(markdown, `[${name}](https://example.com/events/${index})`, label)
+  })
+  assert.include(text, "the bar serves until the last boat is in", label)
+  assert.notInclude(text, "Copyright Harbor Hall", label)
+}
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -934,29 +944,46 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("gives every post of a feed whose longest post holds headings of its author's own, which name no page", () =>
     Effect.gen(function*() {
-      for (const shape of Pages.listingShapes) {
-        for (const mode of ["http", "headless"] as const) {
-          const label = `${shape.name} in ${mode}`
-          const rendered = yield* mainContentOutcomes(
-            render(Pages.listingWithLongItem(shape, { authorHeadings: true }), ["markdown", "text"], { mode })
-          )
-          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-          assertListed(rendered.value, label)
+      // Under its own title's link, whatever words the page's title shares with them.
+      for (const title of ["r/tidepools", "Tidepools: Community News and Updates"]) {
+        for (const shape of Pages.listingShapes) {
+          for (const mode of ["http", "headless"] as const) {
+            const label = `${shape.name}, titled ${title}, in ${mode}`
+            const rendered = yield* mainContentOutcomes(
+              render(Pages.listingWithLongItem(shape, { authorHeadings: true, title }), ["markdown", "text"], { mode })
+            )
+            assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+            assertListed(rendered.value, label)
+          }
         }
       }
     }))
 
   it.effect("gives every item of a listing that Readability builds its pick around and then leaves most of out", () =>
     Effect.gen(function*() {
+      // With descriptions each long enough to be a pick, or each short but long enough together.
+      for (const descriptions of ["long", "short"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${descriptions} descriptions in ${mode}`
+          const rendered = yield* mainContentOutcomes(
+            render(Pages.eventCalendar({ descriptions }), ["markdown", "text"], { mode })
+          )
+          assert.deepStrictEqual(rendered.outcomes, ["found"], label)
+          assertCalendar(rendered.value, label)
+        }
+      }
+    }))
+
+  it.effect("keeps what such a pick holds beside the listing, as a notice above it and a line below", () =>
+    Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* mainContentOutcomes(render(Pages.eventCalendar, ["markdown", "text"], { mode }))
-        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
-        const { markdown = "", text = "" } = rendered.value
-        Pages.calendarEvents.forEach((name, index) => {
-          assert.include(markdown, `[${name}](https://example.com/events/${index})`, mode)
-        })
-        assert.include(text, "the bar serves until the last boat is in", mode)
-        assert.notInclude(text, "Copyright Harbor Hall", mode)
+        const rendered = yield* render(Pages.eventCalendar({ notices: true }), ["markdown", "text"], { mode })
+        assertCalendar(rendered, mode)
+        const { text = "" } = rendered
+        for (const notice of Pages.calendarNotices) assert.include(text, notice, mode)
+        // In the page's order.
+        assert.isBelow(text.indexOf(Pages.calendarNotices[0]!), text.indexOf("Shanty night 1"), mode)
+        assert.isAbove(text.indexOf(Pages.calendarNotices[1]!), text.indexOf("Net mending class 48"), mode)
       }
     }))
 
@@ -1076,13 +1103,21 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("keeps such an article whose block links its author, its title in any script, or with none", () =>
+  it.effect("keeps such an article whose block links its author, whatever the page's title says", () =>
     Effect.gen(function*() {
-      for (const script of ["latin", "cyrillic", "han", "untitled"] as const) {
+      for (
+        const [heading, title] of [
+          ["How tides work", "How tides work"],
+          ["How tides work", "Guide to tides | Coastal Notes"],
+          ["潮汐是如何形成的", "潮汐是如何形成的_海洋百科"],
+          ["Как устроены приливы", "Как устроены приливы"],
+          ["How tides work", ""]
+        ] as const
+      ) {
         for (const mode of ["http", "headless"] as const) {
-          const label = `${script} in ${mode}`
+          const label = `${heading}, titled "${title}", in ${mode}`
           const rendered = yield* mainContentOutcomes(
-            render(Pages.bylinedArticleAmongAlikeBlocks(script), ["text"], { mode })
+            render(Pages.bylinedArticleAmongAlikeBlocks(heading, title), ["text"], { mode })
           )
           assert.deepStrictEqual(rendered.outcomes, ["found"], label)
           const { text = "" } = rendered.value
