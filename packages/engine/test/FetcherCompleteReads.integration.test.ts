@@ -56,8 +56,10 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * loads at once; `/moves`, the article, whose script replaces the page, as
  * it is read, with `/moved`, the article again, which the site holds for
  * `movedMs`; `/fetching`, `/short` whose script also fetches data the site
- * holds for half as long again as its picture;
- * and the IP echo endpoint. `pictureEnded` says whether the held picture's response
+ * holds for half as long again as its picture; `/landing`, `/short` whose
+ * script moves the page to `/products/42/` within its document, by
+ * `history.replaceState`, and adds a link to `details`, which leads from
+ * there; and the IP echo endpoint. `pictureEnded` says whether the held picture's response
  * has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -102,6 +104,18 @@ const completeSite = Effect.gen(function*() {
             + `<script>document.getElementById("app").innerHTML = ${
               JSON.stringify(article)
             }; fetch("/held-data")</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/landing") {
+      answer(
+        page(
+          `<h1>Rivers of Europe</h1><p>${paragraph}</p><div id="app"></div>`
+            + `<script>history.replaceState(null, "", "/products/42/");`
+            + ` document.getElementById("app").innerHTML = ${
+              JSON.stringify(`${article}<p><a href="details">The bridges in detail</a></p>`)
+            }</script>`
             + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
@@ -264,6 +278,37 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, 1_000])
           assert.isDefined(returned)
           assert.isBelow(result.meta.timingsMs.total, brieflyHeldMs + 1_000 * timeScale)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "gives the served markup as the raw HTML of a DOM's read it returns, as http Mode gives it",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
+          const { read, result } = yield* fetchLogged(origin, "/short", { formats: ["markdown", "rawHtml"] }).pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", 1_000])
+          // The DOM's read, which holds the text the page's script wrote; and the markup the site served, before it ran.
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.include(result.data.rawHtml ?? "", `<div id="app"></div><script>`)
+          assert.notInclude(result.data.rawHtml ?? "", `<div id="app"><article>`)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "returns the browser's read of a page whose script moved it within its document, its links leading from there",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000", "2000") })
+          const { read, result, returned } = yield* fetchLogged(origin, "/landing").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", `(${origin}/products/42/details)`)
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "replaced"])
+          assert.isUndefined(returned)
         }),
       60_000 * timeScale
     )

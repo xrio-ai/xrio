@@ -2863,6 +2863,7 @@ export const decidedUnlessAbandoned = Effect.fn("Fetcher.decidedUnlessAbandoned"
 /** What a complete read's check reads of the page's current document (`stillShown`). */
 interface ShownDocument {
   readonly loaderId?: Protocol.Network.LoaderId | undefined
+  readonly url: string
   readonly navigating: boolean
 }
 
@@ -2872,18 +2873,26 @@ const shownCheckMs = 1_000
 
 /**
  * Whether the page still shows the document of the request `requestId`,
- * which for a document is its loader's id, with no navigation to another
- * under way, as `snapshot` reads it within `shownCheckMs`: not when the
- * page has gone on, or is going, to another document, as a script that
- * replaces the page does, nor when the read fails.
+ * which for a document is its loader's id, at `url`, the address its read is
+ * made against, with no navigation to another under way, as `snapshot`
+ * reads it within `shownCheckMs`: not when the page has gone on, or is
+ * going, to another document, as a script that replaces the page does; nor
+ * when its address has changed within the document, as a script's
+ * `history.replaceState` or `pushState` changes it, since the page's
+ * relative links then lead from its new address, which a read made against
+ * `url` would not follow; nor when the read fails.
  */
 export const stillShown = Effect.fn("Fetcher.stillShown")(function*(
   snapshot: () => Effect.Effect<ShownDocument, unknown>,
-  requestId: string
+  requestId: string,
+  url: string
 ) {
   return yield* snapshot().pipe(
     Effect.timeoutOption(Duration.millis(shownCheckMs)),
-    Effect.map((shown) => Option.isSome(shown) && !shown.value.navigating && shown.value.loaderId === requestId),
+    Effect.map((shown) =>
+      Option.isSome(shown) && !shown.value.navigating && shown.value.loaderId === requestId &&
+      shown.value.url === url
+    ),
     Effect.orElseSucceed(() => false)
   )
 })
@@ -5737,14 +5746,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * of the page's DOM about 1,000 and 2,000 ms after that
    * (`CompleteReadSchedule`), the longer of that read and the DOM's, read the
    * same way (`scoredReadFrom`); each only while the page still shows that
-   * document, `snapshot` says, with no navigation to another under way. The
-   * page's requests are watched from now on, for the score's inputs. Gives
-   * the wait for that decision, which never fails: the read to return, or
-   * none; `abandon`, which an attempt that returns the browser's read of the
-   * page runs, as the calling scope's close also does, and which stops the
-   * DOM's reads; and the attempt's Content turn, which the decision takes its
-   * steps in, for the browser's reads of the page to take theirs in
-   * (`makeContentTurn`). Its Content work is never cut short, which would end
+   * document at its address, with no navigation to another under way, as
+   * `snapshot` says (`stillShown`). The page's requests are watched from now
+   * on, for the score's inputs. Gives the wait for that decision, which
+   * never fails: the read to return, or none; `abandon`, which an attempt
+   * that returns the browser's read of the page runs, as the calling scope's
+   * close also does, and which stops the DOM's reads; and the attempt's
+   * Content turn, which the decision takes its steps in, for the browser's
+   * reads of the page to take theirs in (`makeContentTurn`). Its Content work is never cut short, which would end
    * the Content worker it runs in, and the parses that worker holds of other
    * pages: abandoned, it is let end, in the Fetcher's own scope, and takes no
    * next step, and the parses of its reads, held apart from the attempt's
@@ -5790,7 +5799,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
         const schedule = yield* CompleteReadSchedule.startSchedule({
-          html: Page.content(page),
+          // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
+          // that fails gives none.
+          html: Page.contentWithin(page, maxHtmlAnswerBytes),
           snapshot: Effect.map(
             page.send("DOMSnapshot.captureSnapshot", CompleteReadSchedule.snapshotParameters),
             CompleteReadSchedule.laidOutTextOf
@@ -5804,7 +5815,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           inTurn: (step) => turn.step(wanted, step),
           // Asked once a read is to be returned, so that a page that has gone on to another document since is not
           // stopped.
-          serving: turn.serve(wanted, stillShown(snapshot, document.requestId)),
+          serving: turn.serve(wanted, stillShown(snapshot, document.requestId, document.url)),
           requests: () => requests.records(),
           scheduled: schedule.at,
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt)
@@ -5894,9 +5905,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * failed or its body could not be read, as one past `maxBodyBytes`; it is
    * no page; it was judged otherwise than `ok`, by that Verdict; the score
    * did not return it at any moment (`notConfident`); the page no longer
-   * shows its document (`replaced`); Content could not read it, by its
-   * error; or it was no longer wanted as a step's turn came (`abandoned`).
-   * Every parse not returned is let go.
+   * shows its document at its address (`replaced`); Content could not read
+   * it, by its error; or it was no longer wanted as a step's turn came
+   * (`abandoned`). Every parse not returned is let go.
    */
   const scoredReadFrom = Effect.fn("Fetcher.scoredReadFrom")(function*(
     document: Page.StreamedDocument,
@@ -5980,7 +5991,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (dom === undefined) break
         if (dom.html === undefined) continue
         const domRead = yield* measuredRead(
-          { html: dom.html, url },
+          // A result in `http` Mode gives the served response's HTML as its `rawHtml`, whichever read it returns.
+          request.formats.includes("rawHtml") ? { html: dom.html, url, rawHtml: served.text } : { html: dom.html, url },
           asked,
           { status, headers: response.headers },
           request,

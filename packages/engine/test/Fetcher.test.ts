@@ -3508,12 +3508,14 @@ describe("firstRead", () => {
     }))
 })
 
-/** Whether the page still shows the document `L1` when its snapshot reads `seen` (`stillShown`). */
-const shownAsL1 = (seen: { readonly loaderId?: string; readonly navigating: boolean }) =>
-  stillShown(() => Effect.succeed(seen), "L1")
+const landing = "https://www.orchard.example/landing"
+
+/** Whether the page still shows the document `L1` at `landing` when its snapshot reads `seen` (`stillShown`). */
+const shownAsL1 = (seen: { readonly loaderId?: string; readonly url?: string; readonly navigating: boolean }) =>
+  stillShown(() => Effect.succeed({ url: landing, ...seen }), "L1", landing)
 
 describe("stillShown", () => {
-  it.effect("says the page still shows a document only at its loader, with no navigation under way", () =>
+  it.effect("says the page still shows a document only at its loader and address, with no navigation under way", () =>
     Effect.gen(function*() {
       assert.deepStrictEqual(
         [
@@ -3522,17 +3524,21 @@ describe("stillShown", () => {
           yield* shownAsL1({ loaderId: "L1", navigating: true }),
           // Gone on to another.
           yield* shownAsL1({ loaderId: "L2", navigating: false }),
-          yield* shownAsL1({ navigating: false })
+          yield* shownAsL1({ navigating: false }),
+          // Moved within the document, as `history.replaceState` moves it.
+          yield* shownAsL1({ loaderId: "L1", url: "https://www.orchard.example/products/42/", navigating: false })
         ],
-        [true, false, false, false]
+        [true, false, false, false, false]
       )
       // A read that fails, as of a page that has gone.
-      assert.isFalse(yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1"))
+      assert.isFalse(
+        yield* stillShown(() => Effect.fail(new CdpTargetGone({ method: "DOM.getDocument" })), "L1", landing)
+      )
     }))
 
   it.effect("says it does not when the browser holds the read, as a navigation to another document does", () =>
     Effect.gen(function*() {
-      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1"))
+      const checked = yield* Effect.forkChild(stillShown(() => Effect.never, "L1", landing))
       yield* TestClock.adjust("1 second")
       assert.isFalse(yield* Fiber.join(checked))
     }))
