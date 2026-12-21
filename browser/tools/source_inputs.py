@@ -37,6 +37,7 @@ COPIED_INPUTS = frozenset((
     "build/config/gclient_args.gni",
     "build/util/LASTCHANGE",
     "build/util/LASTCHANGE.committime",
+    "build/util/MINIBRANCH",
     "components/variations/test_data/cipd/BUILD.gn",
     "gpu/config/gpu_lists_version.h",
     "gpu/webgpu/DAWN_VERSION",
