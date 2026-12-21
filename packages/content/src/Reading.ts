@@ -269,11 +269,16 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * `leastMainContentCharacters` says. The whole page's text is read only for
  * a pick short enough to be too little.
  */
-const coverOf = (main: MainContent | undefined, page: Document, places: Places) => {
+const coverOf = (
+  main: MainContent | undefined,
+  page: Document,
+  places: Places,
+  copyPart: (element: Element) => Node = (element) => element.cloneNode(true)
+) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
   const notContent = notContentBecause(main)
   if (notContent !== undefined) return wholePage(notContent)
-  const region = headingRegionOf(main, page, places)
+  const region = headingRegionOf(main, page, places, copyPart)
   if (places.length > 0) unmarkPlaces(main.element)
   // The region holds the page's own heading where the page shows it, so no heading is put above it.
   if (region !== undefined) {
@@ -299,7 +304,9 @@ const coverOf = (main: MainContent | undefined, page: Document, places: Places) 
  * `takeCopy` gives, which it gives once. A pick that the region of the
  * page's own heading may replace (`mayTakeHeadingRegion`), which only the
  * places of its parts in `page` can say, is searched for again, in a copy
- * `copyAgain` makes, marked with them (`markPlaces`): marked on every
+ * of `page` that `copyAgain` makes, as the first was, marked with them
+ * (`markPlaces`), and the region's copy is made by it too, so that it
+ * holds the page's `<noscript>`s, whose images it recovers: marked on every
  * element, they took a large page's read a seventh more memory, so only the
  * few pages that may need them pay it. `copyAgain` is undefined where no
  * script ran: such a page's `<noscript>`s are unwrapped in it, and its tree
@@ -312,17 +319,17 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   page: Document,
   base: URL,
   scriptsRan: boolean,
-  copyAgain: (() => Node) | undefined
+  copyAgain: ((node: Node) => Node) | undefined
 ) {
   return yield* Effect.try({
     try: () => {
       const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined)
       if (searched !== undefined) return searched
       // Left to this search only where `copyAgain` is given.
-      const copy = copyAgain?.()
+      const copy = copyAgain?.(page)
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [])
       const places = markPlaces(copy, page)
-      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places)
+      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, copyAgain)
     },
     catch: unreadable
   })
@@ -517,7 +524,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       document,
       base,
       scriptsRan,
-      scriptsRan ? () => copyWith(document, lost) : undefined
+      scriptsRan ? (node) => copyWith(node, lost) : undefined
     )
   const { main } = found
   const element = main?.element ?? bodyOf(document)

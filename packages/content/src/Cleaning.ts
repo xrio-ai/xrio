@@ -137,14 +137,15 @@ const takeOut = (elements: Iterable<Element>): ReadonlyArray<TakenOut> =>
   })
 
 /**
- * A copy of `document` as it was before it lost `taken`, taken out of it in
- * that order (`takeOut`) with nothing else changed since where they stood:
- * each is put back there, the last first, so that one taken out beside
- * another goes back beside it, and taken out again once the copy is made.
+ * A copy of `node`, a page or a part of it, as it was before the page lost
+ * `taken`, taken out of it in that order (`takeOut`) with nothing else
+ * changed since where they stood: each is put back there, the last first,
+ * so that one taken out beside another goes back beside it, and taken out
+ * again once the copy is made.
  */
-export const copyWith = (document: Document, taken: ReadonlyArray<TakenOut>): Node => {
+export const copyWith = (node: Node, taken: ReadonlyArray<TakenOut>): Node => {
   for (const { element, parent, next } of taken.toReversed()) parent.insertBefore(element, next)
-  const copy = document.cloneNode(true)
+  const copy = node.cloneNode(true)
   for (const { element } of taken) element.remove()
   return copy
 }

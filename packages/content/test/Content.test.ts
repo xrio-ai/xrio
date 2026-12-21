@@ -1896,6 +1896,18 @@ describe("Content.render, a main content that is not what the page shows", () =>
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1
 
+// The event's page laid out otherwise: each gives the header beside the block, and the block, but not the menu.
+const eventLayouts = (html: string, layout: string) =>
+  Effect.gen(function*() {
+    const rendered = yield* render(html, ["markdown", "text"])
+    for (const format of ["markdown", "text"] as const) {
+      for (const expected of ["12 Pier Street, Fernvale", "Seat Map", "is sold at the box office"]) {
+        assert.include(rendered[format], expected, `${layout} ${format}`)
+      }
+      assert.notInclude(rendered[format], "Concerts", `${layout} ${format}`)
+    }
+  })
+
 describe("Content.render, the region of the page's own heading", () => {
   it.effect("gives the region around the page's heading where a short pick stands beside its header", () =>
     Effect.gen(function*() {
@@ -1914,6 +1926,63 @@ describe("Content.render, the region of the page's own heading", () => {
         assert.strictEqual(occurrences(value, "Harbor Lights Quartet"), 1, format)
       }
       assert.isTrue(rendered.value.markdown?.startsWith("# Harbor Lights Quartet\n"), rendered.value.markdown)
+    }))
+
+  it.effect("gives the region around the page's heading where they share no element but the page's body", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<div id="app">`, "").replace(
+        "</div>\n</div></body>",
+        "</div></body>"
+      ),
+      "without a wrapper"
+    ))
+
+  it.effect("keeps the pick's side panel in the region around the page's heading, though Readability leaves it out", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(`<section class="seats">`, `<aside class="seats">`)
+        .replace("</section>", "</aside>"),
+      "with the seat map in an aside"
+    ))
+
+  it.effect("reads the page's heading by the words a reader sees of it", () =>
+    eventLayouts(
+      Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        "<h1>Harbor Lights Quartet<span hidden> tickets and reminders</span></h1>"
+      ),
+      "with hidden words in the heading"
+    ))
+
+  it.effect("gives the image a <noscript> holds in place of its placeholder, in the region", () =>
+    Effect.gen(function*() {
+      const html = Pages.eventBesideItsHeader(Pages.seatMapNote).replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><img src="/images/blank.gif" alt=""><noscript><img src="/maps/hall.png" alt="The hall's seats"></noscript>`
+      )
+      const rendered = yield* render(html, ["markdown"])
+      assert.include(rendered.markdown, "12 Pier Street, Fernvale")
+      assert.include(rendered.markdown, "![The hall's seats](https://example.com/maps/hall.png)")
+      assert.notInclude(rendered.markdown, "blank.gif")
+    }))
+
+  it.effect("keeps a pick under the heading that says most of the title, not a masthead that names the site", () =>
+    Effect.gen(function*() {
+      const rendered = yield* render(Pages.articleUnderMasthead, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "Forty cyclists met at the harbor", format)
+        assert.include(rendered[format], "The club plans a second rally", format)
+        assert.notInclude(rendered[format], "Schools in Gull Island", format)
+      }
+    }))
+
+  it.effect("keeps a pick in the main region beside a banner with the page's heading, which is the page's frame", () =>
+    Effect.gen(function*() {
+      const rendered = yield* render(Pages.timetableUnderBanner, ["markdown", "text"])
+      for (const format of ["markdown", "text"] as const) {
+        for (const expected of ["06:40", "19:35", "Fernvale to Gull Island"]) {
+          assert.include(rendered[format], expected, format)
+        }
+      }
     }))
 
   it.effect("keeps a short pick that shows half of the region around the page's heading or more", () =>

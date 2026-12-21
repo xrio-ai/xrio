@@ -1675,3 +1675,79 @@ export const homeBesideResults =
 </div></div>
 <footer><a href="/help">Help</a> <a href="/privacy">Privacy</a></footer>
 </body></html>`
+
+const newsSections = [
+  "Town hall",
+  "Schools",
+  "Harbor",
+  "Weather",
+  "Sports",
+  "Arts",
+  "Markets",
+  "Letters",
+  "Obituaries",
+  "Events",
+  "Classifieds",
+  "Archive"
+]
+
+/**
+ * A local paper's article, its heading inside the main region, under the
+ * paper's masthead, whose `<h1>` is the paper's name, which the page's title
+ * ends with, above a long menu of the paper's sections and towns in a plain
+ * `<div>`, short links Readability scores none of: the masthead's heading
+ * repeats the title too, and says less of it.
+ */
+export const articleUnderMasthead =
+  `<!DOCTYPE html><html><head><title>Morning Coffee Rally | Fernvale News</title></head>
+<body><div class="masthead"><h1>Fernvale News</h1><div class="sections">${
+    [
+      "Fernvale",
+      "Gull Island",
+      "Quarry Hill",
+      "Rivermouth",
+      "Old Town",
+      "Millbrook",
+      "Saltmarsh",
+      "Hollow End",
+      "Kestrel Bay",
+      "Upper Ford"
+    ]
+      .flatMap((town) =>
+        newsSections.map((section) =>
+          `<a href="/${town.toLowerCase().replace(" ", "-")}/${section.toLowerCase()}">${section} in ${town}</a>`
+        )
+      ).join(" ")
+  }</div></div>
+<main><article><h1>Morning Coffee Rally</h1>
+<p>Forty cyclists met at the harbor on Saturday for the season's first coffee rally, a ride of twenty miles along the river.</p>
+<p>The route passed three cafes, each of which served the riders a cup before they set off for the next one up the valley.</p>
+<p>The club plans a second rally in June, and asks riders to bring lights, since the last cafe closes after sunset.</p>
+<p>Riders of every age took part, the youngest eleven and the oldest seventy-four, and most of them finished the ride together.</p>
+<p>Two riders mended punctures at the second cafe, where the owner lent them a pump and a set of tools from behind the counter.</p>
+<p>The weather held until the last mile, when a shower blew in from the sea and sent the riders to the harbor wall for shelter.</p>
+<p>The club's secretary thanked the cafes, the harbor master and the volunteers who marshalled the crossings on the river road.</p>
+<p>Money raised on the day, from a bucket at each stop, goes to the lifeboat station, which has served the harbor for a century.</p>
+</article></main></body></html>`
+
+/**
+ * A ferry's timetable in the main region the page marks, its departures in
+ * short lines Readability scores above the note beside them, under a
+ * banner, outside it, with the page's heading and a long note on travel,
+ * which shows more than twice what the timetable shows.
+ */
+export const timetableUnderBanner = `<!DOCTYPE html><html><head><title>Fernvale Ferry Timetable</title></head><body>
+<header><h1>Fernvale Ferry Timetable</h1>${
+  [
+    "Plan your crossing before you travel, since sailings can change at short notice in high winds, and check the board at the pier, where every change is posted as soon as the harbor master announces it.",
+    "Arrive at least twenty minutes before a sailing with a car, and ten minutes on foot or with a bicycle; the ramp closes five minutes before the ferry leaves, and late arrivals wait for the next one.",
+    "Tickets are sold at the kiosk on the pier and on board, by card only, and a return ticket is valid for a month from the day it was bought, on any sailing of the same route.",
+    "Dogs travel free on a lead, bicycles for a small fee, and the lounge on the upper deck is open on every crossing, with hot drinks sold from the counter beside the stairs.",
+    "In fog the ferry sounds its horn every two minutes, and keeps to the marked channel, so a crossing may take longer than the timetable shows, by up to a quarter of an hour."
+  ].map((sentence) => `<p>${sentence}</p>`).join("\n")
+}</header>
+<main><h2>Departures</h2><div class="departures">${
+  ["06:40", "07:30", "08:15", "09:20", "10:30", "11:40", "12:45", "15:00", "17:20", "19:35"].map((time) =>
+    `<p>${time}, Fernvale to Gull Island, from pier 2</p>`
+  ).join("\n")
+}</div></main></body></html>`
