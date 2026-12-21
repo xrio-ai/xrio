@@ -491,7 +491,7 @@ type Rule = (device: Device) => string | undefined
 /**
  * The characters an EDID's monitor name descriptor holds, which Chrome's EDID
  * parser reads
- * (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/display/util/edid_parser.cc).
+ * (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/display/util/edid_parser.cc).
  */
 const edidNameLength = 13
 
@@ -679,11 +679,11 @@ const rules: { readonly [Name in RuleName]: Rule } = {
   // Under X11, Chrome counts an `eDP` or `LVDS` output as built in and names
   // it "Built-in display", its message `IDS_DISPLAY_NAME_INTERNAL`, localized,
   // and names any other screen by its EDID's monitor name
-  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/base/x/x11_display_util.cc,
-  // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/strings/ui_strings.grd).
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/base/x/x11_display_util.cc,
+  // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/strings/ui_strings.grd).
   // Under Wayland it takes the compositor's description and counts no screen
   // as built in
-  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/ozone/platform/wayland/host/wayland_screen.cc).
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/ozone/platform/wayland/host/wayland_screen.cc).
   // The library's Sessions present it in English.
   linuxScreen: ({ display, linuxDesktop }) => {
     // Without a desktop the display server is unknown, which `linuxDesktop` reports.
@@ -781,7 +781,7 @@ const rules: { readonly [Name in RuleName]: Rule } = {
     return fits ? undefined : "the display is not a common panel at one of its desktop's common scales"
   },
   // Chrome on Windows names a screen by the name Windows takes from its EDID
-  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/ui/display/win/screen_win.cc).
+  // (https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/ui/display/win/screen_win.cc).
   // Unlike under X11, where Chrome's own parser reads the EDID, Windows gives
   // the name, and Chromium's source doesn't show Windows' limit, so the
   // descriptor's 13 characters are a plausibility rule here.

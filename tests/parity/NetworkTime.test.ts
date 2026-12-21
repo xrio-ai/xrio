@@ -191,7 +191,7 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
         // window to cover startup and check ordinary local-page behavior.
         // The failed reply doubles the default one-hour backoff to two hours;
         // this finite control covers startup, not that later retry.
-        // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.59/components/network_time/network_time_tracker.cc#581
+        // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/components/network_time/network_time_tracker.cc#581
         yield* Effect.sleep("15 seconds")
         assert.strictEqual(site.timeRequests(), querying ? 1 : 0, "idle time requests")
         for (const regular of [true, false]) {
