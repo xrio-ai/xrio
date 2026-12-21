@@ -13,7 +13,7 @@ import { checkedList, type CheckOptions } from "../scripts/DraftListCheck.ts"
 import * as ReleaseKeys from "../src/ReleaseKeys.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import { buildEpoch } from "./MaxMindDb.ts"
-import { archiveIn, databaseIn, firstBuild, macExecutable } from "./ReleaseFiles.ts"
+import { archiveIn, databaseIn, firstBuild, macExecutable, windowsExecutable } from "./ReleaseFiles.ts"
 import { makeTestKey, signedList, testKey } from "./ReleaseSigning.ts"
 
 const at = "https://github.com/o/r/releases/download/browser-150.0.7800.12/"
@@ -31,9 +31,17 @@ const macArchivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-darwin-arm6
   build: macBuild,
   macOS: true
 })
+// A Windows build's archive, with an identifier of its own.
+const windowsBuild = "4455667788990011"
+const windowsArchivePath = archiveIn(folder, "xrio-browser-150.0.7800.12-win32-x64.tar.xz", {
+  version: "150.0.7800.12",
+  build: windowsBuild,
+  windows: true
+})
 const databasePath = databaseIn(folder)
 const archive = { name: basename(archivePath), bytes: readFileSync(archivePath) }
 const macArchive = { name: basename(macArchivePath), bytes: readFileSync(macArchivePath) }
+const windowsArchive = { name: basename(windowsArchivePath), bytes: readFileSync(windowsArchivePath) }
 const database = { name: basename(databasePath), bytes: readFileSync(databasePath) }
 
 /** A file's record as the list's writer gives it, under `at`. */
@@ -280,6 +288,28 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
       )
       yield* refuses(`download for darwin-arm64 gives ${macArchive.name} other executable than`, {
         served: signed(draftList(newest({ others: { "darwin-arm64": { ...macRecord, executable: "chrome" } } }))),
+        archives
+      })
+    }))
+
+  it.effect("passes a Windows archive's download whose executable is chrome.exe, and refuses one that names chrome", () =>
+    Effect.gen(function*() {
+      const archives = [
+        { platform: "linux-x64", path: archivePath },
+        { platform: "win32-x64", path: windowsArchivePath }
+      ]
+      const windowsRecord = {
+        ...recordOf(windowsArchive),
+        executable: windowsExecutable,
+        build: windowsBuild,
+        personaSchema: 1
+      }
+      assert.strictEqual(
+        yield* check({ served: signed(draftList(newest({ others: { "win32-x64": windowsRecord } }))), archives }),
+        "passed"
+      )
+      yield* refuses(`download for win32-x64 gives ${windowsArchive.name} other executable than`, {
+        served: signed(draftList(newest({ others: { "win32-x64": { ...windowsRecord, executable: "chrome" } } }))),
         archives
       })
     }))

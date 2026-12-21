@@ -14,6 +14,8 @@ import { gzipSync } from "node:zlib"
 import {
   archiveOf,
   copyFile,
+  headLength,
+  machineOf,
   readCopy,
   readLocationDatabase,
   releaseList,
@@ -36,7 +38,11 @@ import {
   machOArm64,
   machOFor,
   machOX64,
+  peArm64,
+  peFor,
+  peX64,
   universalArm64,
+  windowsExecutable,
   x64
 } from "./ReleaseFiles.ts"
 import { serveReleases } from "./ReleaseServer.ts"
@@ -126,6 +132,13 @@ const earlierWith = (fields: Record<string, unknown>) =>
 
 const databaseUrl = `https://releases.example/downloads/${databaseName}`
 
+/** A PE file whose DOS header gives its PE header's place as the last a 32-bit field holds. */
+const farHeader = (() => {
+  const head = peFor(peX64)
+  head.writeUInt32LE(0xffff_ffff, 0x3c)
+  return head
+})()
+
 const script = fileURLToPath(new URL("../scripts/write-release-list.ts", import.meta.url))
 
 describe("ReleaseListWriter", () => {
@@ -136,7 +149,10 @@ describe("ReleaseListWriter", () => {
 
   it.prop(
     "reads <platform>=<file> for a platform an archive is made for, whatever the file's name holds",
-    [Schema.Literals(["linux-x64", "linux-arm64", "darwin-arm64"]), Schema.String.check(Schema.isMinLength(1))],
+    [
+      Schema.Literals(["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"]),
+      Schema.String.check(Schema.isMinLength(1))
+    ],
     ([platform, path]) => {
       const archive = archiveOf(`${platform}=${path}`)
       assert.deepStrictEqual(Result.isSuccess(archive) ? archive.success : archive.failure, { platform, path })
@@ -149,18 +165,62 @@ describe("ReleaseListWriter", () => {
       ["linux-x64=", "Expected <platform>=<archive>"],
       [
         "=browser.tar.xz",
-        "No archive of Xrio Browser is made for : expected one of linux-x64, linux-arm64, darwin-arm64"
+        "No archive of Xrio Browser is made for : expected one of linux-x64, linux-arm64, darwin-arm64, win32-x64"
       ],
       ["Linux-x64=browser.tar.xz", "No archive of Xrio Browser is made for Linux-x64"],
       // Node names the processor x64, so no x64 machine would look for this one.
       ["linux-amd64=browser.tar.xz", "No archive of Xrio Browser is made for linux-amd64"],
       // An Intel Mac's: no archive is made for one.
       ["darwin-x64=browser.tar.xz", "No archive of Xrio Browser is made for darwin-x64"],
-      ["win32-x64=browser.tar.xz", "No archive of Xrio Browser is made for win32-x64"]
+      // Windows on arm64's: no archive is made for one.
+      ["win32-arm64=browser.tar.xz", "No archive of Xrio Browser is made for win32-arm64"]
     ] as const
   )("refuses %s as an archive", (argument, why) => {
     const archive = archiveOf(argument)
     assert.isTrue(Result.isFailure(archive) && archive.failure.startsWith(why), String(archive))
+  })
+
+  it.prop(
+    "reads a PE32+ executable's machine wherever its whole PE header lies within the bytes read, and none cut short",
+    [
+      // From the end of the DOS header to the last place a PE header with PE32+'s fixed fields alone fits.
+      Schema.Int.check(Schema.isBetween({ minimum: 64, maximum: headLength - 24 - 112 })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff })),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0xffff })),
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: headLength }))
+    ],
+    ([at, machine, length, short]) => {
+      // An optional header of PE32+'s fixed fields at least, as long as fits after `at` at most.
+      const optionalHeader = 112 + length % (headLength - 24 - at - 112 + 1)
+      const head = peFor(machine, { at, optionalHeader })
+      assert.strictEqual(machineOf.PE(head), machine)
+      // As the bytes read give it, followed by the rest of the file.
+      assert.strictEqual(machineOf.PE(Buffer.concat([head, Buffer.alloc(headLength)]).subarray(0, headLength)), machine)
+      assert.isUndefined(machineOf.PE(head.subarray(0, Math.max(0, head.length - short))))
+    }
+  )
+
+  it.each(
+    [
+      ["a DLL's", peFor(peX64, { characteristics: 0x2022 })],
+      ["an object file's, no executable image", peFor(peX64, { characteristics: 0x0020 })],
+      ["a 32-bit PE file's", peFor(peX64, { magic: 0x10b })],
+      // As the bytes read give it: whole but for its last byte.
+      ["one that ends past the bytes read", peFor(peX64, { at: headLength - 263 }).subarray(0, headLength)],
+      [
+        "one whose optional header is declared shorter than PE32+'s fixed fields",
+        peFor(peX64, { optionalHeader: 111 })
+      ],
+      // As the bytes read give it, the optional header declared 0xffff bytes long.
+      [
+        "one whose optional header is declared past the bytes read",
+        peFor(peX64, { optionalHeader: 0xffff }).subarray(0, headLength)
+      ],
+      ["one its DOS header places past any file", farHeader],
+      ["one of no PE signature", peFor(peX64).fill(0, 0x78, 0x7c)]
+    ] as const
+  )("reads no machine from a PE header that is %s", (_, head) => {
+    assert.isUndefined(machineOf.PE(head))
   })
 })
 
@@ -179,7 +239,13 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           { platform: "linux-x64", build: first, contents: { machine: x64 }, executable: "chrome" },
           { platform: "linux-arm64", build: second, contents: { machine: arm64 }, executable: "chrome" },
           // As the release signs it: an identifier of its own, which the packing tool gives the signed archive.
-          { platform: "darwin-arm64", build: rebuilt, contents: { macOS: true }, executable: macExecutable }
+          { platform: "darwin-arm64", build: rebuilt, contents: { macOS: true }, executable: macExecutable },
+          {
+            platform: "win32-x64",
+            build: "4455667788990011",
+            contents: { windows: true },
+            executable: windowsExecutable
+          }
         ] satisfies ReadonlyArray<{ platform: string; build: string; contents: Contents; executable: string }>).map((
           { build, contents, executable, platform }
         ) => {
@@ -545,6 +611,65 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
           `'s ${macExecutable} is no Mach-O executable built for darwin-arm64`
         ],
         [
+          "a Linux archive named as a Windows one",
+          (at: string) => [one(at, "win32-x64", "a.tar.xz")],
+          `holds no ${windowsExecutable}`
+        ],
+        [
+          "a Windows archive whose chrome.exe may not be run",
+          (at: string) => [one(at, "win32-x64", "a.tar.xz", { windows: true, executable: "not runnable" })],
+          `holds ${windowsExecutable} other than as one file its user may run`
+        ],
+        [
+          "a Windows archive whose chrome.exe is an ELF executable",
+          (at: string) => [one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: elfFor(x64) })],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          "a Windows archive whose chrome.exe is built for arm64",
+          (at: string) => [one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peArm64) })],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          "a Windows archive whose chrome.exe is a DLL",
+          (at: string) => [
+            one(at, "win32-x64", "a.tar.xz", {
+              windows: true,
+              executableBytes: peFor(peX64, { characteristics: 0x2022 })
+            })
+          ],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          // A byte short of its optional header's magic, though its signature and machine are whole.
+          "a Windows archive whose chrome.exe is cut short within its optional header's magic",
+          (at: string) => [
+            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64).subarray(0, 0x78 + 25) })
+          ],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          // Its magic whole, the rest of the 240 bytes its COFF header declares missing.
+          "a Windows archive whose chrome.exe is cut short within its optional header, after its magic",
+          (at: string) => [
+            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64).subarray(0, 0x78 + 26) })
+          ],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          // Whole, but its PE header ends a byte too far into the file for the bytes the writer reads.
+          "a Windows archive whose chrome.exe's PE header ends past the bytes read",
+          (at: string) => [
+            one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: peFor(peX64, { at: headLength - 263 }) })
+          ],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
+          "a Windows archive whose chrome.exe is a Mach-O executable",
+          (at: string) => [one(at, "win32-x64", "a.tar.xz", { windows: true, executableBytes: machOFor(machOArm64) })],
+          `'s ${windowsExecutable} is no PE executable built for win32-x64`
+        ],
+        [
           // A byte short of its 64-byte header, though its magic and machine are whole.
           "an archive whose chrome is cut short within its header",
           (at: string) => [one(at, "linux-x64", "a.tar.xz", { executableBytes: elfFor(x64).subarray(0, 63) })],
@@ -552,8 +677,8 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
         ],
         [
           "an archive for a platform without archives",
-          (at: string) => [one(at, "win32-x64", "a.tar.xz")],
-          "No archive of Xrio Browser is made for win32-x64"
+          (at: string) => [one(at, "win32-arm64", "a.tar.xz")],
+          "No archive of Xrio Browser is made for win32-arm64"
         ],
         ["no archive", () => [], "Name at least one archive"]
       ] as const
@@ -931,11 +1056,11 @@ layer(Layer.merge(NodeServices.layer, trustingTestKey), { excludeTestServices: t
               cwd: at,
               encoding: "utf8"
             })
-          const unlisted = command("https://releases.example/b/", "win32-x64=browser.tar.xz")
+          const unlisted = command("https://releases.example/b/", "win32-arm64=browser.tar.xz")
           assert.strictEqual(unlisted.status, 1, unlisted.stderr)
           assert.include(
             unlisted.stderr,
-            "win32-x64=browser.tar.xz: No archive of Xrio Browser is made for win32-x64"
+            "win32-arm64=browser.tar.xz: No archive of Xrio Browser is made for win32-arm64"
           )
           for (
             const [downloadsAt, secret, why] of [

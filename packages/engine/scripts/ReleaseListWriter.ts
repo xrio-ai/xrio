@@ -7,7 +7,8 @@
  * and built for that platform's processor (`platforms`): on Linux, `chrome`
  * at the archive's top, an ELF executable; on macOS,
  * `Chromium.app/Contents/MacOS/Chromium`, the app bundle's executable, a
- * 64-bit Mach-O executable for arm64.
+ * 64-bit Mach-O executable for arm64; on Windows, `chrome.exe` at the
+ * archive's top, a PE32+ executable for x86-64.
  */
 import { Clock, Effect, FileSystem, Match, Option, PlatformError, Result, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -30,11 +31,11 @@ type MachineReader = (head: Buffer) => number | undefined
 
 /**
  * How the machine an executable is built for is read from its first bytes,
- * for each format a platform's executable is in. Each needs its format's
- * whole header, so that a file cut short within it, which no system loads,
- * is none.
+ * as many as `headLength` gives, for each format a platform's executable is
+ * in. Each needs its format's whole header, so that a file cut short within
+ * it, which no system loads, is none.
  */
-const machineOf = {
+export const machineOf = {
   /**
    * A 64-bit little-endian ELF file, whose header is 64 bytes: its magic,
    * then 64-bit (2) and little-endian (1), and its machine at byte 18.
@@ -53,11 +54,41 @@ const machineOf = {
   "Mach-O": (head) =>
     head.length >= 32 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(12) === 2
       ? head.readUInt32LE(4)
+      : undefined,
+  /**
+   * A PE32+ executable, the format of a 64-bit Windows program: the DOS
+   * header's `MZ`, whose 32-bit little-endian field at byte 0x3c gives where
+   * the PE header starts; there, `PE\0\0`, then the COFF header and the
+   * optional header, each field's byte counted from the signature's first:
+   * the machine at byte 4, the optional header's length at byte 20 and, at
+   * byte 22, characteristics that mark an executable image (0x0002) and no
+   * DLL (0x2000); then the optional header, at byte 24, whose magic is
+   * PE32+'s 0x20b and whose length holds at least PE32+'s fixed fields, 112
+   * bytes.
+   * The whole PE header, the optional header to the length the COFF header
+   * gives, must be within the bytes read. The section table after it is not
+   * read, as ELF's program headers are not.
+   */
+  PE: (head) => {
+    if (head.length < 64 || head.readUInt16LE(0) !== 0x5a4d) return undefined
+    const at = head.readUInt32LE(0x3c)
+    if (at > head.length - 24 || head.readUInt32BE(at) !== 0x50450000) return undefined
+    const optionalHeader = head.readUInt16LE(at + 20)
+    return optionalHeader >= 112 && at + 24 + optionalHeader <= head.length
+        && (head.readUInt16LE(at + 22) & 0x2002) === 0x0002 && head.readUInt16LE(at + 24) === 0x20b
+      ? head.readUInt16LE(at + 4)
       : undefined
+  }
 } satisfies Record<string, MachineReader>
 
-/** How much of an executable `machineOf` reads: the longest of its formats' headers, ELF's. */
-const headLength = 64
+/**
+ * How much of an executable `machineOf` reads: the first 1024 bytes. They
+ * hold ELF's and Mach-O's whole headers, and a PE file's DOS header with the
+ * PE header it points to, which linkers put right after the DOS stub, a few
+ * hundred bytes in (lld, which builds Chromium for Windows, at 0x78). So a
+ * wrong file whose DOS header points far makes the writer read no further.
+ */
+export const headLength = 1024
 
 /** What an archive for a platform holds: its browser's executable, the format it is in, and the machine it is built for. */
 interface Layout {
@@ -71,16 +102,19 @@ interface Layout {
  * browser's executable inside its archive, as the packing tool puts it, and
  * what that executable is built for: on Linux, Chrome's own executable at
  * the archive's top; on macOS, the executable of the app bundle at the
- * archive's top, which loads the framework inside it. A platform with no
- * archive yet has none, and its archive is refused rather than listed with a
- * guess.
+ * archive's top, which loads the framework inside it; on Windows, Chrome's
+ * own executable at the archive's top, which loads `chrome.dll` beside it.
+ * A platform with no archive yet has none, as Windows on arm64, and its
+ * archive is refused rather than listed with a guess.
  */
 const platforms: Readonly<Record<string, Layout>> = {
   // EM_X86_64 and EM_AARCH64.
   "linux-x64": { executable: "chrome", format: "ELF", machine: 62 },
   "linux-arm64": { executable: "chrome", format: "ELF", machine: 183 },
   // CPU_TYPE_ARM64.
-  "darwin-arm64": { executable: "Chromium.app/Contents/MacOS/Chromium", format: "Mach-O", machine: 0x0100000c }
+  "darwin-arm64": { executable: "Chromium.app/Contents/MacOS/Chromium", format: "Mach-O", machine: 0x0100000c },
+  // IMAGE_FILE_MACHINE_AMD64.
+  "win32-x64": { executable: "chrome.exe", format: "PE", machine: 0x8664 }
 }
 
 /** What an archive for `platform` holds (`platforms`), or none for a platform without archives. */

@@ -53,6 +53,51 @@ export const universalArm64 = (() => {
   return header
 })()
 
+/** The PE machines of x86-64 and arm64 (`IMAGE_FILE_MACHINE_AMD64` and `IMAGE_FILE_MACHINE_ARM64`). */
+export const [peX64, peArm64] = [0x8664, 0xaa64]
+
+/** How a test's PE file differs from the start of a Windows build's `chrome.exe`. */
+export interface PeOptions {
+  /** Where its PE header starts, as its DOS header gives it: 0x78 by default, where lld puts it. */
+  readonly at?: number
+  /**
+   * Its COFF header's characteristics: by default an executable image
+   * (0x0002) that handles addresses past 2 GB (0x0020), as `chrome.exe`'s;
+   * with 0x2000, a DLL's.
+   */
+  readonly characteristics?: number
+  /** Its optional header's magic: PE32+'s 0x20b by default, or PE32's 0x10b. */
+  readonly magic?: number
+  /**
+   * Its optional header's length, as its COFF header gives it and as the
+   * file holds it: 240 by default, PE32+'s fixed fields and its 16 data
+   * directories, as `chrome.exe`'s.
+   */
+  readonly optionalHeader?: number
+}
+
+/**
+ * The start of a PE file for `machine`, as `options` say, whole as far as
+ * the writer reads one: its DOS header, then its PE header, the signature,
+ * the COFF header and the optional header, all zeros but its magic.
+ */
+export const peFor = (machine: number, options: PeOptions = {}) => {
+  const at = options.at ?? 0x78
+  const optionalHeader = options.optionalHeader ?? 240
+  const header = Buffer.alloc(at + 24 + Math.max(optionalHeader, 2))
+  header.write("MZ", 0, "latin1")
+  header.writeUInt32LE(at, 0x3c)
+  header.write("PE\0\0", at, "latin1")
+  header.writeUInt16LE(machine, at + 4)
+  header.writeUInt16LE(optionalHeader, at + 20)
+  header.writeUInt16LE(options.characteristics ?? 0x0022, at + 22)
+  header.writeUInt16LE(options.magic ?? 0x20b, at + 24)
+  return header
+}
+
+/** A Windows build's executable, at its archive's top, which the list gives as a Windows build's. */
+export const windowsExecutable = "chrome.exe"
+
 /** The app bundle at the top of a macOS build's archive, as the packing tool names it. */
 export const macBundle = "Chromium.app"
 
@@ -67,6 +112,11 @@ export interface Contents {
    * for arm64, beside a framework and the link to its current version.
    */
   readonly macOS?: boolean
+  /**
+   * Laid out as a Windows build's archive: its executable, `chrome.exe`, in
+   * `chrome`'s place, a PE32+ executable for x86-64.
+   */
+  readonly windows?: boolean
   /** Its executable's bytes, in place of an executable built for its platform. */
   readonly executableBytes?: Uint8Array
   /** Its build's version: `archiveVersion` by default. */
@@ -86,7 +136,8 @@ export interface Contents {
   /** The ELF machine its `chrome` is built for: x86-64 by default. */
   readonly machine?: number
   /**
-   * Its executable, `chrome` or, laid out for macOS, `macExecutable`: by
+   * Its executable, `chrome` or, laid out for macOS or Windows,
+   * `macExecutable` or `windowsExecutable`: by
    * default, an executable its user may run; one that may not be run; a
    * script; a link; a folder holding an executable; two executables of that
    * name; or none.
@@ -103,9 +154,9 @@ export interface Contents {
 
 /**
  * An archive, `name` in `folder`, as the packing tool makes one: an
- * `xrio-build.json` that names its build, a `chrome` its user may run, or a
- * macOS build's app bundle, and a file of its resources at its top,
- * compressed with xz.
+ * `xrio-build.json` that names its build, a `chrome` its user may run, a
+ * macOS build's app bundle or a Windows build's `chrome.exe`, and a file of
+ * its resources at its top, compressed with xz.
  */
 export const archiveIn = (folder: string, name: string, contents: Contents = {}) => {
   const tree = `${folder}/${name}.tree`
@@ -141,8 +192,10 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
   }
   const kind = contents.executable ?? "runnable"
   const macOS = contents.macOS === true
-  const executable = macOS ? macExecutable : "chrome"
-  const bytes = contents.executableBytes ?? (macOS ? machOFor(machOArm64) : elfFor(contents.machine ?? x64))
+  const windows = contents.windows === true
+  const executable = macOS ? macExecutable : windows ? windowsExecutable : "chrome"
+  const bytes = contents.executableBytes
+    ?? (macOS ? machOFor(machOArm64) : windows ? peFor(peX64) : elfFor(contents.machine ?? x64))
   if (macOS) {
     // The bundle's other parts, as the packing tool keeps them: its framework, and the link to its current version.
     const framework = `${tree}/${macBundle}/Contents/Frameworks/Chromium Framework.framework`
@@ -166,8 +219,8 @@ export const archiveIn = (folder: string, name: string, contents: Contents = {})
     entries.push(macBundle)
   } else if (kind === "folder") {
     // A folder's file alone, with no entry for the folder, as an archive may hold it.
-    entries.push("chrome/chrome")
-  } else if (kind !== "none") entries.push("chrome")
+    entries.push(`${executable}/chrome`)
+  } else if (kind !== "none") entries.push(executable)
   const archive = `${folder}/${name}`
   // Named twice, the executable goes in twice, each a file of its own rather than a link to the first.
   const [options, again] = kind === "twice" ? [["--hard-dereference"], [executable]] : [[], []]
