@@ -83,10 +83,7 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
-  let releaseData: () => void = () => undefined
-  const dataReleased = new Promise<void>((resolve) => {
-    releaseData = resolve
-  })
+  const dataReleased = Promise.withResolvers<void>()
   const catalog = Array.from(
     { length: 40_000 },
     (_, index) =>
@@ -188,7 +185,7 @@ const completeSite = Effect.gen(function*() {
         )
       )
     } else if (pathname === "/released-data") {
-      void dataReleased.then(() => response.writeHead(200, { "content-type": "application/json" }).end("{}"))
+      void dataReleased.promise.then(() => response.writeHead(200, { "content-type": "application/json" }).end("{}"))
     } else if (pathname === "/held-data") {
       const timer = setTimeout(
         () => response.writeHead(200, { "content-type": "application/json" }).end("{}"),
@@ -207,7 +204,7 @@ const completeSite = Effect.gen(function*() {
     } else response.writeHead(404).end()
   })
   const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-  return { origin, pictureEnded: () => pictureEnded, releaseData: () => releaseData() }
+  return { origin, pictureEnded: () => pictureEnded, releaseData: () => dataReleased.resolve() }
 })
 
 /** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
