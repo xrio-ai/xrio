@@ -6,6 +6,7 @@ import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import { mainContentOf } from "../src/MainContent.ts"
+import { mostElementsForPlaces } from "../src/Reading.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -2265,12 +2266,14 @@ describe("Content.render, the region of the page's own heading", () => {
 // How many times `effect` copies a whole document, through linkedom's
 // `Document.prototype.cloneNode`, which a document's copy for the search for
 // its main content calls.
-const documentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+const withDocumentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => vi.spyOn(parseHTML("<html></html>").Document.prototype, "cloneNode")),
-    (spy) => Effect.map(effect, () => spy.mock.calls.length),
+    (spy) => Effect.map(effect, (value) => ({ value, copies: spy.mock.calls.length })),
     (spy) => Effect.sync(() => spy.mockRestore())
   )
+const documentCopies = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(withDocumentCopies(effect), ({ copies }) => copies)
 
 describe("Content.render, the copy for the search for the main content", () => {
   it.effect("copies a page it searches, and not one too deep to search", () =>
@@ -2303,6 +2306,32 @@ describe("Content.render, the copy for the search for the main content", () => {
       )
       assert.strictEqual(yield* documentCopies(render(longPick, ["markdown"])), 1)
     }))
+
+  it.effect(
+    "keeps the pick of a page with more elements than the second search may mark, and searches one with fewer again",
+    () =>
+      Effect.gen(function*() {
+        // The event's page, its elements made up to about the bound with empty elements beside its region.
+        const event = Pages.eventBesideItsHeader(Pages.seatMapNote)
+        const own = parseHTML(event).document.querySelectorAll("*").length
+        const withElements = (elements: number) =>
+          event.replace("</body>", `<div class="filler">${"<i></i>".repeat(elements - own - 1)}</div></body>`)
+        const under = withElements(mostElementsForPlaces - 100)
+        const over = withElements(mostElementsForPlaces + 100)
+        const region = yield* withDocumentCopies(mainContentOutcomes(render(under, ["markdown"])))
+        assert.strictEqual(region.copies, 2)
+        assert.deepStrictEqual(region.value.outcomes, ["found"])
+        assert.include(region.value.value.markdown, "Sat, Mar 14, 8:00 PM")
+        assert.include(region.value.value.markdown, "Seat Map")
+        // Past the bound, the page is searched once, and the region is not taken: the pick stays Readability's.
+        const pick = yield* withDocumentCopies(mainContentOutcomes(render(over, ["markdown"])))
+        assert.strictEqual(pick.copies, 1)
+        assert.deepStrictEqual(pick.value.outcomes, ["found"])
+        assert.include(pick.value.value.markdown, "Seat Map")
+        assert.notInclude(pick.value.value.markdown, "Sat, Mar 14, 8:00 PM")
+      }),
+    120_000
+  )
 })
 
 describe("Content.render, any input", () => {

@@ -144,6 +144,40 @@ const largestPageForMainContent = 5 * 1024 * 1024
 // 64 levels, among about 8,900 pages of 134 hosts.
 const deepestPageForMainContent = 128
 
+// Pages with more elements than this are not searched a second time for the
+// region of their own heading (`mayTakeHeadingRegion`), and keep
+// Readability's pick: the second search's copy, marked with its elements'
+// places, costs memory with each element, and a Content worker that runs out
+// of its heap fails the read. Measured on pages of the rule's shape, the
+// smallest worker heap that reads one with the second search grows 5.0 to
+// 5.2 MB a thousand elements, on those measured: 951 to 1,025 MB at 200,000
+// elements, as one-letter `<b>`s or table rows of two-digit cells, filled to
+// 5 MB or not, and 1,452 to 1,536 MB at 300,000, against the 2,048 MB a
+// worker has. At this bound such a page takes 1,200 to 1,280 MB, under two
+// thirds of the heap. A table of 4.75 MiB of such cells, 470,000 elements,
+// took 2,145 MB with the second search and 1,714 MB without it. The pages
+// the rule is for hold far fewer: of the saved pages it reads again, the
+// largest holds 5,035.
+export const mostElementsForPlaces = 250_000
+
+/**
+ * Whether `root` holds more than `most` elements, counted without recursion
+ * and stopped at the first past it.
+ */
+const holdsMoreElementsThan = (root: Node, most: number): boolean => {
+  let count = 0
+  const pending: Array<Node> = [root]
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    for (const child of childrenOf(node)) {
+      if (!isElement(child)) continue
+      count++
+      if (count > most) return true
+      pending.push(child)
+    }
+  }
+  return false
+}
+
 /** Markdown and text of the whole page, and why: the page's main content was not searched for, or not taken. */
 const wholePage = (
   outcome: "fullPage" | "tooLarge" | "tooDeep" | "tooLittle" | "dialog" | "footer" | "outsideMain" | "frame"
@@ -310,7 +344,8 @@ const coverOf = (
  * (`markPlaces`), and the region's copy is made by it too, so that it
  * holds the page's `<noscript>`s, whose images it recovers: marked on every
  * element, they took a large page's read a seventh more memory, so only the
- * few pages that may need them pay it. `copyAgain` is undefined where no
+ * few pages that may need them pay it, and none with more elements than
+ * `mostElementsForPlaces`. `copyAgain` is undefined where no
  * script ran: such a page's `<noscript>`s are unwrapped in it, and its tree
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
@@ -346,8 +381,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * What `coverOf` gives for Readability's pick in `copy`, read without the
  * places of its parts; undefined, when places can be had (`withPlaces`),
  * for a pick that the region of the page's own heading may replace
- * (`mayTakeHeadingRegion`), which needs them. A function of its own, so that
- * nothing holds the pick, or the copy it was taken from, once it is done.
+ * (`mayTakeHeadingRegion`), which needs them, on a page of no more than
+ * `mostElementsForPlaces` elements. A function of its own, so that nothing
+ * holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
   copy: Document | undefined,
@@ -357,7 +393,8 @@ const searchedWithoutPlaces = (
   withPlaces: boolean
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
-  return withPlaces && main !== undefined && notContentBecause(main) === undefined && mayTakeHeadingRegion(main, page)
+  return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+      mayTakeHeadingRegion(main, page) && !holdsMoreElementsThan(page, mostElementsForPlaces)
     ? undefined
     : coverOf(main, page, [], base)
 }
