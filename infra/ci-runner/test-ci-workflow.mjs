@@ -109,7 +109,12 @@ const runElsewhere = new Map([
   ["infra/release/test-package-notes.mjs", "infra/release/test-version-release.sh"],
   ["infra/release/test-read-browser-archive.py", "infra/release/test-release-files.sh"],
   ["infra/release/test-sign-mac-app.sh", "on a Mac, with a Chromium checkout"],
-  ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"]
+  ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"],
+  ["infra/release/windows/test-install-client.ps1", "windows-signing-test.yml"],
+  ["infra/release/windows/test-one-time-code.ps1", "windows-signing-test.yml"],
+  ["infra/release/windows/test-parsers.ps1", "windows-signing-test.yml"],
+  ["infra/release/windows/test-sign-files.ps1", "windows-signing-test.yml"],
+  ["infra/release/windows/test-sign-in.ps1", "windows-signing-test.yml"]
 ])
 // A step that runs a tool's test directly: its whole script is one command,
 // the test's interpreter and its path, as the workflow writes every such step.

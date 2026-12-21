@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The signing client the release's Windows signing job installs: Certum's
+# SimplySign Desktop, which holds no key of its own and gives signtool the
+# certificate of a signed-in account through Windows' cryptographic providers.
+# install-client.ps1 downloads it from this address and installs it only when
+# the file's SHA-256 is this one, its Authenticode signature is valid and
+# names this publisher and its issuing authority, and its Windows Installer
+# product code is this one; sign-out.ps1 uninstalls the product of this code
+# alone. Certum publishes no checksum: the SHA-256 is the file as read when
+# this version was taken, and the product code its Property table's, read
+# then too. A new version is read and taken in a pull request of its own.
+version=9.4.5.95
+url=https://files.certum.eu/software/SimplySignDesktop/Windows/9.4.5.95/SimplySignDesktop-9.4.5.95-64-bit-en.msi
+sha256=6309e8b46f1f4e786288e777aef515a2c30d885165b71a21191e9941badebd6b
+publisher=O=Asseco Data Systems S.A.
+issuer=CN=Certum Extended Validation Code Signing 2021 CA
+# The product's name in its installer, as Windows lists it once installed:
+# proCertum SmartSign SimplySign Desktop.
+product={901B6CE3-99C4-4D72-BE26-D1AC47B77B48}
