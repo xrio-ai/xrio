@@ -18,7 +18,7 @@
 #   and the verified archive's checksum, xrio-browser-<version>.source.sha256,
 #   both made by stage-source.sh;
 # - a file named security that says `yes` or `no`: whether the build fixes a
-#   security issue, as each weekly Chromium update does, which the release
+#   security issue, as a Chromium update often does, which the release
 #   list tells each Engine.
 # Each archive, source part and the database is copied once into <out>, a folder that
 # must not exist, and each record read once, and every check reads the copy,

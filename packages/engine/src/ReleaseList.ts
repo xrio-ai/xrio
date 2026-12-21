@@ -93,7 +93,7 @@ export const Build = Schema.Struct({
   version: BuildVersion,
   /** Identifies retired nightly entries so stable release consumers can pass over them. */
   channel: Schema.optionalKey(Schema.Literal("next")),
-  /** Whether the build fixes a security issue, as each weekly Chromium update does. */
+  /** Whether the build fixes a security issue, as a Chromium update often does. */
   security: Schema.Boolean,
   /**
    * Its downloads, by platform as Node names it, the system and the
