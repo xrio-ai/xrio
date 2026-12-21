@@ -39,6 +39,11 @@ export const executablePath = process.env["XRIO_BROWSER_PATH"]
 export const paragraph = "The river runs from the mountains to the sea, past farms, towns and old stone bridges. "
   .repeat(6)
 
+/** A site's menu, which leads on into the site, as the site's own pages do. */
+const siteMenu = `<nav>${
+  Array.from({ length: 12 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+}</nav>`
+
 /** A page whose script fills it with an article 3 s after it loads, asking for nothing meanwhile. */
 const filledLate = page(
   `<script>addEventListener("load", () => setTimeout(() => { document.body.innerHTML = ${
@@ -585,11 +590,11 @@ export const site = makeTextSite({
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('http://127.0.0.1:1/unreachable'), 1500)</script>")
   ),
   // Pages that replace themselves but are no block: an article, and a site's
-  // own long page for a refusal.
+  // own long page for a refusal, among a menu that leads on into the site.
   "/diagnostic-self-replace": html(200, page(`<h1>First article</h1><p>${paragraph}</p>${selfReplace}`)),
   "/diagnostic-long-refusal": html(
     403,
-    page(`<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
+    page(`${siteMenu}<h1>Members only</h1><p>${paragraph}</p><p>${paragraph}</p>${selfReplace}`)
   ),
   "/diagnostic-text": html(
     200,

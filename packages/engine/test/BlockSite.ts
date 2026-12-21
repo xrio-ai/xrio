@@ -932,13 +932,17 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   },
   {
     path: "/refused-with-content",
-    about: "the site's own long page for a refusal, which is content",
+    about: "the site's own long page for a refusal, among its menu, which is content",
     expected: { _tag: "Result", status: 403, verdict: "ok" },
     answer: (response) =>
       send(
         response,
         403,
-        page(`<h1>Members only</h1>${"<p>This part of the site is for members. Sign in to read it.</p>".repeat(15)}`)
+        page(
+          `${siteMenu}<h1>Members only</h1>${
+            "<p>This part of the site is for members. Sign in to read it.</p>".repeat(15)
+          }`
+        )
       )
   },
   {
