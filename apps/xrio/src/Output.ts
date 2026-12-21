@@ -443,6 +443,30 @@ export const writeContent = Effect.fn("Output.writeContent")(function*(data: Con
   yield* writeLine("stdout", plain(data, format))
 })
 
+/** The line before a refused page written to standard error (`writeRefusedContent`). */
+export const refusedPageStart =
+  "xrio: the site refused the page; what it answered in its place follows, until the line \"xrio: end of what the site answered\". It is not the page's content"
+
+/** The line after a refused page written to standard error (`writeRefusedContent`). */
+export const refusedPageEnd = "xrio: end of what the site answered"
+
+/**
+ * Writes a page the site refused in its one Format to standard error,
+ * between lines that say it is what the site answered in place of the page
+ * asked for (`refusedPageStart`, `refusedPageEnd`), so that neither a reader
+ * nor a program that reads standard output takes it for the page's content.
+ * Its control and format characters are escaped (`printable`), as another
+ * program's lines are there. A page with no content in that Format, as a
+ * refusal without a body, writes nothing.
+ */
+export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(function*(data: Content, format: Format) {
+  const text = plain(data, format)
+  if (text === "") return
+  yield* writeLine("stderr", refusedPageStart)
+  yield* writeLine("stderr", printable(text))
+  yield* writeLine("stderr", refusedPageEnd)
+})
+
 /**
  * Writes a fetched page to standard output: the envelope as JSON, or the
  * content of its one Format as it is (`writeContent`). The envelope is read

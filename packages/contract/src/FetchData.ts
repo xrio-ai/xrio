@@ -45,8 +45,8 @@ export type ScriptResult = typeof ScriptResult.Type
 
 /**
  * The content of a fetched page, one field per requested Format: a result's
- * `data`, and the page a site refused, in `Blocked`, when the request asks
- * for it (`FetchRequest.blockedPage`). Its Formats' values, each written as
+ * `data`, and the page a site refused, in `Blocked`, unless the request
+ * sets `FetchRequest.blockedPage` to `false`. Its Formats' values, each written as
  * JSON, are at most `maxFormatsLength` characters together.
  */
 export const FetchData = Schema.Struct({

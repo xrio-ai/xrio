@@ -45,7 +45,7 @@ export const screenshotTimeMs = { viewport: 1_000, page: 12_000 } as const
  * compresses far below it. A Screenshot past it is not kept: the Fetch fails
  * with `InvalidRequest`, its message naming the bound, which the Retry Rules
  * do not try again, since another attempt draws the same page, and which is
- * not cached. A refused page's, asked for with `FetchRequest.blockedPage`, is
+ * not cached. A refused page's, which `Blocked` carries (`FetchRequest.blockedPage`), is
  * left out of `Blocked.page`, as one the browser failed to draw. A page that
  * goes on to another document while its image is drawn or checked, one it
  * comes back to included, has that image given up rather than refused: the

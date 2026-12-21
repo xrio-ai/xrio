@@ -33,6 +33,7 @@ import {
   writeContent,
   writeFetched,
   writePages,
+  writeRefusedContent,
   writeScreenshotOf
 } from "./Output.ts"
 import { pageFlags, pageOptionsOf } from "./PageOptions.ts"
@@ -359,8 +360,11 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
   }
 )
 
+/** A page the site refused, as a block carries it. */
+type RefusedPage = Content & { readonly screenshot?: { readonly data: string } }
+
 /**
- * Writes a page the site refused, `page`, asked for with `--blocked-page`,
+ * Writes a page the site refused, `page`, with `--blocked-page` given,
  * before the block is told: its Screenshot to its file, and its content as
  * a fetched page's, unless the error, written as JSON, carries it. What is
  * told of the Screenshot is beside the block, which says what the site did:
@@ -370,7 +374,7 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
  */
 const writeRefusedPage = Effect.fn("xrio.fetch.writeRefusedPage")(
   function*(
-    page: (Content & { readonly screenshot?: { readonly data: string } }) | undefined,
+    page: RefusedPage | undefined,
     asked: Asked,
     json: boolean
   ) {
@@ -391,15 +395,31 @@ const writeRefusedPage = Effect.fn("xrio.fetch.writeRefusedPage")(
 )
 
 /**
+ * Writes `page`, the page a site refused that a block carries, before the
+ * block is told, as `--blocked-page` asks: given, as `writeRefusedPage`
+ * writes it; by default, without `--json`, its content on standard error,
+ * marked as what the site answered in place of the page
+ * (`writeRefusedContent`), so that standard output stays as empty as for
+ * any other failure, and nothing is written to `--screenshot`'s file; and
+ * with `--no-blocked-page`, or by default with `--json`, whose error
+ * carries the page, nothing.
+ */
+const writeBlockedPage = (page: RefusedPage | undefined, asked: Asked, input: FetchInput) =>
+  Option.match(input.blockedPage, {
+    onNone: () => page === undefined || input.json ? Effect.void : writeRefusedContent(page, asked.format),
+    onSome: (given) => given ? writeRefusedPage(page, asked, input.json) : Effect.void
+  })
+
+/**
  * Writes `error`, an error the Fetch ended with, as either path does: a
- * Block asked for with `--blocked-page` after its page (`writeRefusedPage`),
- * and every error as its error body with `--json`, or a line on standard
- * error, under `requestId`; without `--json`, `xrio` exits as an internal
- * failure when it cannot write that line either.
+ * Block after its page (`writeBlockedPage`), and every error as its error
+ * body with `--json`, or a line on standard error, under `requestId`;
+ * without `--json`, `xrio` exits as an internal failure when it cannot
+ * write that line either.
  */
 const writeFailed = Effect.fn("xrio.fetch.writeFailed")(
   function*(error: XrioError, asked: Asked, input: FetchInput, requestId: string | undefined) {
-    if (error._tag === "Blocked" && input.blockedPage) yield* writeRefusedPage(error.page, asked, input.json)
+    if (error._tag === "Blocked") yield* writeBlockedPage(error.page, asked, input)
     return yield* failWith(error, requestId, input.json)
   }
 )
@@ -411,15 +431,14 @@ const decodeReadPage = Schema.decodeUnknownOption(ReadFetchResponse.fields.data)
  * know, as the Engine gave it, and ends with its type's code or an internal
  * failure's (`exitCodeOf`), with a script's error, when its details hold
  * one, on the lines after its line, as for an error it knows. A Block among
- * them, as one holding a Verdict this `xrio` does not know, asked for with
- * `--blocked-page`, is written after its page as its details give it, which
- * the client reads openly.
+ * them, as one holding a Verdict this `xrio` does not know, is written
+ * after its page as its details give it, which the client reads openly
+ * (`writeBlockedPage`).
  */
 const writeUnknown = Effect.fn("xrio.fetch.writeUnknown")(
   function*(error: UnknownError, asked: Asked, input: FetchInput) {
-    if (error.type === "blocked" && input.blockedPage) {
-      const page = Option.getOrUndefined(decodeReadPage(error.details?.["page"]))
-      yield* writeRefusedPage(page, asked, input.json)
+    if (error.type === "blocked") {
+      yield* writeBlockedPage(Option.getOrUndefined(decodeReadPage(error.details?.["page"])), asked, input)
     }
     return yield* failWithUnknownError(error, input.json)
   }

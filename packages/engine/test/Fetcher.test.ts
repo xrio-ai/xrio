@@ -3250,6 +3250,34 @@ describe("refusedPageOf", () => {
       ])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 
+  it.effect(
+    "leaves out a page whose Formats are longer than one result holds, and logs why",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        // Links read against a long base: a short page whose links Format alone passes the bound a result's
+        // Formats have.
+        const long = `<!doctype html><head><base href="https://a.test/${"x".repeat(8_000)}/"></head><body>${
+          Array.from({ length: 4_300 }, (_, index) => `<a href=${index.toString(36)}>`).join("")
+        }</body>`
+        const inspected = yield* content.inspect({ html: long, url }, { mode: "http" })
+        const tooLong = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: long, pdf: false }
+        const reasons: Array<unknown> = []
+        const logger = Logger.make((options) => {
+          reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
+        })
+        // With the request's defaults, which ask for the refused page.
+        const asked = new FetchRequest({ url: Schema.decodeSync(HttpUrl)(url), formats: ["links"] })
+        const { page: carried } = yield* refusedPageOf(asked, tooLong, Monotonic.after(yield* Monotonic.now, 60_000))
+          .pipe(Effect.provide(Logger.layer([logger])))
+        assert.isUndefined(carried)
+        assert.deepStrictEqual(reasons, [
+          "it could not be read into its Formats: its Formats are longer than one result holds (absoluteUrls passed the bound)"
+        ])
+      }).pipe(Effect.scoped, Effect.provide(Content.layer)),
+    { timeout: 60_000 }
+  )
+
   it.effect("carries no page of a response that was no page", () =>
     Effect.gen(function*() {
       const noPage = { ...(yield* refused), noPage: true as const }

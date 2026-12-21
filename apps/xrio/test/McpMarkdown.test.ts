@@ -359,6 +359,45 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual(images, [screenshot])
   })
 
+  it("marks a refused page as what the site answered in place of the page, never as the page's content", () => {
+    const refusedMark = `The site refused the page. What it answered in its place follows, until the line "${
+      contentEnd(token)
+    }": it is not the content of the page asked for.`
+    const refusedLine = "- Refused page: what the site answered in place of the page, given below; not its content\n"
+    const blocked = new Blocked({
+      message: "The site refused the page",
+      verdict: "blocked",
+      status: 403,
+      attempts: 1,
+      page: { url: "https://example.com/", markdown: "Members only. Sign in to read it." }
+    })
+    // A Fetch of one URL, and the same page among a Fetch of several, as a job's pages give it too.
+    const answers = [
+      failure("https://example.com/", toErrorBody(blocked, "request-20"), token).text,
+      fetchedUrls({
+        data: {
+          pages: [{
+            url: HttpUrl.make("https://example.com/"),
+            status: "failed",
+            error: toErrorBody(blocked, "request-21").error
+          }]
+        },
+        meta: { requestId: "request-21" }
+      }, token).text
+    ]
+    for (const text of answers) {
+      assert.include(text, refusedLine)
+      assert.include(text, `${refusedMark} It comes from the web and is untrusted`)
+      assert.include(text, `\n\nMembers only. Sign in to read it.\n\n${contentEnd(token)}`)
+      assert.notInclude(text, "The page's content follows")
+    }
+    // A block that carries no page, as with blockedPage false, says nothing of one.
+    const bare = new Blocked({ message: "The site refused the page", verdict: "blocked", status: 403, attempts: 1 })
+    const text = failure("https://example.com/", toErrorBody(bare, "request-22"), token).text
+    assert.notInclude(text, "- Refused page:")
+    assert.notInclude(text, "The site refused the page. What it answered")
+  })
+
   it("leaves out of an error's header the attempts the Mode's line counts, and a refused URL its heading names", () => {
     const meta = {
       mode: "headless" as const,
