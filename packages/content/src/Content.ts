@@ -24,6 +24,7 @@ import * as Workers from "./Workers.ts"
 
 export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
+export { comparableWordsOf } from "./Completeness.ts"
 export {
   FormatsTooLong,
   type PageRefused,

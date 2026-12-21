@@ -112,6 +112,17 @@ const unspacedLetter = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p
 const comparable = (text: string): string =>
   text.toLowerCase().replace(unspacedLetter, " $1 ").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
 
+/**
+ * The words of Markdown as the check compares texts: its images and links
+ * read as their text, then `comparable`'s words, in order; none for Markdown
+ * with no letter, mark or digit. The score that decides whether `auto` may
+ * return a read early counts runs of them.
+ */
+export const comparableWordsOf = (markdown: string): Array<string> => {
+  const words = comparable(linksAsText(markdown))
+  return words === "" ? [] : words.split(" ")
+}
+
 /** The number of code points in `texts` together. */
 const totalCodePointsOf = (texts: ReadonlyArray<string>): number =>
   texts.reduce((sum, text) => sum + codePointsOf(text), 0)
