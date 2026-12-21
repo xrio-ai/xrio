@@ -380,8 +380,14 @@ export interface EngineOptions {
    * of 1,240 sites none of which it was fitted on, 99.28% of the reads it
    * returned early held at least half of a browser's read of the same page
    * (1,101 of 1,109; 95% interval 98.58% to 99.63%), and it returned 32.6%
-   * of reads early. A page whose text arrives late with nothing pending can
-   * still be returned incomplete. The reads at fixed moments are its cost.
+   * of reads early. Each read is decided on once the Engine has read it as
+   * `http` Mode does, so where the browser's read comes first that is
+   * returned instead: allowing for that time, estimated from its size,
+   * 99.15% of the reads the Engine itself returns early held half (928 of
+   * 936; 98.32% to 99.57%), 27.5% of reads. A page whose text arrives late
+   * with nothing pending can still be returned incomplete, and so can one
+   * whose request the browser reports only after a decision has counted the
+   * page's requests. The reads at fixed moments are its cost.
    * Its Markdown and text then end with the drawn text its main content left
    * out, under a heading of their own, its other Formats are as `http` Mode
    * makes them, and its `meta.mode` is `http`. Any other page is read by the
