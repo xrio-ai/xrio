@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { ReleaseList, SessionPool } from "@xrio-ai/engine"
 import { unknownKey, unreadableOwnLibrary } from "@xrio-ai/engine/test/BuildFolder"
-import { Effect, Exit, FileSystem, Option, Result, Schema } from "effect"
+import { Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { pinOfListFile, writePin } from "../scripts/PinnedBuildWriter.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 
@@ -130,8 +130,8 @@ describe("PinnedBuildWriter", () => {
           assert.isDefined(pinned, platform)
           if (pinned === undefined) continue
           for (const listUrl of listUrls) {
-            const usable = PinnedBuild.downloadIn(list, listUrl, pin.version, pinned, platform)
-            assert.deepStrictEqual(Result.isSuccess(usable) ? usable.success.download : usable.failure, listed)
+            const usable = yield* PinnedBuild.downloadIn(list, listUrl, pin.version, pinned, platform)
+            assert.deepStrictEqual(usable.download, listed)
           }
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))

@@ -556,11 +556,13 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const address = reads.releaseList.value
   const listUrl = new URL(address)
   const list = yield* readNewerList(address, reads.stateDirectory.value, notDone)
-  const usable = PinnedBuild.downloadIn(list, listUrl, version, pinned, platform)
-  if (Result.isFailure(usable)) {
-    return yield* notDone(`Xrio Browser ${version} cannot be installed: ${usable.failure}`)
-  }
-  const done = yield* BrowserBuilds.install(directory, version, usable.success, listUrl, runnable, {
+  const usable = yield* PinnedBuild.downloadIn(list, listUrl, version, pinned, platform).pipe(
+    Effect.catchTag(
+      "PinnedDownloadRefused",
+      (error) => notDone(`Xrio Browser ${version} cannot be installed: ${error.reason}`)
+    )
+  )
+  const done = yield* BrowserBuilds.install(directory, version, usable, listUrl, runnable, {
     keeps: isPinned,
     running
   }).pipe(

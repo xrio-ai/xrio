@@ -10,6 +10,7 @@
   "references": [
     { "path": "tsconfig.src.json" },
     { "path": "../../packages/content/tsconfig.src.json" },
-    { "path": "../../packages/engine/tsconfig.src.json" }
+    { "path": "../../packages/engine/tsconfig.src.json" },
+    { "path": "../../packages/engine/tsconfig.test.json" }
   ]
 }
