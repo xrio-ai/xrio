@@ -62,6 +62,7 @@ function Case([string]$what, [string]$mode, [scriptblock]$call, [string]$refusal
       if (-not $refusal) { "it failed: $message" }
       elseif (-not $message.StartsWith($refusal, [StringComparison]::Ordinal)) { "it was refused with: $message" }
       elseif ($message.Contains('GEZDGNBV') -or $message.Contains($login)) { 'its message holds the link or the address' }
+      elseif ($message.Contains('text-of-a-field')) { 'its message holds the text of a field' }
     }
     if ($null -eq $problem -and $after) { $problem = & $after $fake }
   } finally {
@@ -89,7 +90,7 @@ Case 'signs in: the address and the code reach their fields, and the certificate
   elseif ($lines[0] -cne $login) { 'the address field did not get the address' }
   elseif ($lines[1] -cne '062674') { "the code field got $($lines[1]), not 062674" }
 }
-Case 'an error window of the client ends the wait, with its text' 'refuses' {
+Case 'an error window of the client ends the wait, with its labels and never its fields' 'refuses' {
   param($fake) Invoke-SignIn -ProcessId $fake.Process.Id -Login $login -Link $link -Record $record -Wait 30 -Now $now
 } 'the client answered the sign-in with another window: SimplySign Desktop | Invalid user name or token' $null
 Case 'no certificate within the wait' 'nothing' {

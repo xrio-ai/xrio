@@ -7,7 +7,8 @@
 # says:
 # - signs-in: imports the certificate of Pfx, as the client gives the store
 #   the account's certificate once signed in;
-# - refuses: shows a second window, as the client shows an error;
+# - refuses: shows a second window, as the client shows an error, with a
+#   label and a field that holds text;
 # - nothing: nothing more.
 # Modes no-code and two-windows show a window without the code's field, or a
 # second window beside the sign-in window, from the start.
@@ -67,6 +68,8 @@ $ok.Add_Click({
       $refusal = New-Object System.Windows.Forms.Form
       $refusal.Text = 'SimplySign Desktop'
       $null = $refusal.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = 'Invalid user name or token'; AutoSize = $true }))
+      # A field with text in it, which the sign-in's refusal must not read.
+      $null = $refusal.Controls.Add((New-Object System.Windows.Forms.TextBox -Property @{ Text = 'text-of-a-field'; Top = 40 }))
       $refusal.Show()
     }
   }

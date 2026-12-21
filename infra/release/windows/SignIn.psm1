@@ -12,11 +12,23 @@ Import-Module (Join-Path $PSScriptRoot 'OneTimeCode.psm1')
 Import-Module (Join-Path $PSScriptRoot 'SignInWindow.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Signing.psm1')
 
+# The texts of a window's visible labels and buttons, never of its fields:
+# Windows gives another process an edit field's text, a hidden one's too, and
+# a window the client shows after a refused sign-in may hold the address or
+# the code.
+function Get-ShownTexts {
+  param([Parameter(Mandatory)][IntPtr]$Window)
+  [XrioSigning.Windows]::ChildrenOf($Window) |
+    Where-Object { $_.Visible -and $_.Text -ne '' -and $_.ClassName -notmatch 'EDIT' } |
+    ForEach-Object { $_.Text }
+}
+
 # Signs the account in through the sign-in window of the process ProcessId.
 # Login is the account's address and Link its otpauth:// link; neither is
 # printed, and every message here names what failed, never a value. Waits at
 # most Wait seconds for the certificate; a window of the client's other than
-# the sign-in window, such as an error, ends the wait at once, its text given.
+# the sign-in window, such as an error, ends the wait at once, its title and
+# the texts of its labels and buttons given, never of its fields.
 # Now gives the time, so that a test can hold it.
 function Invoke-SignIn {
   param(
@@ -55,7 +67,7 @@ function Invoke-SignIn {
     if ($other.Count -gt 0) {
       $texts = @(foreach ($window in $other) {
         $described = [XrioSigning.Windows]::Describe($window)
-        (@($described.Text) + @([XrioSigning.Windows]::ChildrenOf($window) | Where-Object { $_.Visible -and $_.Text -ne '' } | ForEach-Object { $_.Text })) -join ' | '
+        (@($described.Text) + @(Get-ShownTexts $window)) -join ' | '
       })
       throw "the client answered the sign-in with another window: $($texts -join '; ')"
     }
