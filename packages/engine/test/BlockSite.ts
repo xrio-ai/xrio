@@ -163,22 +163,23 @@ export const keyboardHelpPage = page(
   "<title>Pair your keyboard</title>"
 )
 
+// A long notice about cookies, with one link, as a site shows beside its own pages and beside one served in their
+// place.
+const cookieSettings = "<div class=\"cookie-settings\"><h2>Your choices</h2><p>The shop keeps a few small files on " +
+  "this device. One remembers what is in your basket, one keeps you signed in between pages, and one tells us how " +
+  "many people looked at each page last week. We never sell what they hold, and we keep none of it for more than a " +
+  "year. Tick the boxes below to say which of them the shop may keep, and press the button to keep your choice. You " +
+  "can come back and change it at any time from the link at the foot of every page.</p><h3>The basket</h3><p>" +
+  "Without it, the shop forgets what you chose as soon as you leave the page.</p><h3>Counting visits</h3><p>It " +
+  "tells us which pages people read, and nothing about who they are.</p><a href=\"/choices\">More about your " +
+  "choices</a><button>Keep my choice</button></div>"
+
 /**
  * A refusal served with 200 that states only its status, beside a long notice
  * of the site's own about cookies, past what a thin page holds, with one link.
  * Written for these tests.
  */
-export const refusalStatusPage = page(
-  "<main><p>STATUS: 403</p></main>" +
-    "<div class=\"cookie-settings\"><h2>Your choices</h2><p>The shop keeps a few small files on this device. One " +
-    "remembers what is in your basket, one keeps you signed in between pages, and one tells us how many people " +
-    "looked at each page last week. We never sell what they hold, and we keep none of it for more than a year. " +
-    "Tick the boxes below to say which of them the shop may keep, and press the button to keep your choice. You " +
-    "can come back and change it at any time from the link at the foot of every page.</p><h3>The basket</h3><p>" +
-    "Without it, the shop forgets what you chose as soon as you leave the page.</p><h3>Counting visits</h3><p>It " +
-    "tells us which pages people read, and nothing about who they are.</p><a href=\"/choices\">More about your " +
-    "choices</a><button>Keep my choice</button></div>"
-)
+export const refusalStatusPage = page("<main><p>STATUS: 403</p></main>" + cookieSettings)
 
 /**
  * A site's own reference page that lists HTTP statuses, each its own term,
@@ -445,6 +446,67 @@ export const noErrorsPage = page(
   "<h1>All systems working</h1><p>No errors occurred in the last 24 hours.</p>",
   "<title>Status</title>"
 )
+
+/**
+ * A notice served in place of a site's page that says the visit is paused,
+ * past thin beside a long notice about cookies, with three links, in words
+ * that name no check, refusal or CAPTCHA the Verdict reads. Written for these
+ * tests.
+ */
+export const pausedVisitPage = page(
+  "<main><h1>Your visit is paused</h1><p>Something about this visit looked different from usual. Please wait a " +
+    "few minutes, then come back.</p><p><a href=\"/\">Home</a> <a href=\"/help\">Help</a></p></main>" +
+    cookieSettings,
+  "<title>One moment, please</title>"
+)
+
+/**
+ * A short page with a CAPTCHA, as a network that asks its visitor to sign in
+ * may serve, in words that name no check, refusal or CAPTCHA the Verdict
+ * reads, and no link. Written for these tests.
+ */
+export const networkCaptchaPage = page(
+  "<h1>Before you go on</h1><p>Type the letters you see.</p><div id=\"captcha-box\"></div>",
+  "<title>Network sign-in</title>"
+)
+
+/**
+ * A site's own short page about an address it could not read, with its menu
+ * and footer, which lead on into the site. Written for these tests.
+ */
+export const badRequestPage = page(
+  `${siteMenu}<main><h1>We could not read that address</h1><p>Check it for a typo, or start again from the ` +
+    `home page.</p></main>${shopFooter}`,
+  "<title>Bad request - The Shop</title>"
+)
+
+/**
+ * A server's own bare page about a bad request, with no link, as a web
+ * server answers an address it cannot read. Written for these tests.
+ */
+export const bareBadRequestPage = page(
+  "<h1>400 Bad Request</h1><p>The request could not be understood.</p><hr><p>server</p>",
+  "<title>400 Bad Request</title>"
+)
+
+/**
+ * A site's own short form that says what to correct, with one link, as a
+ * site answers a form whose content it could not take. Written for these
+ * tests.
+ */
+export const invalidFormPage = page(
+  "<h1>Join the newsletter</h1><p>Enter a valid email address.</p><form method=\"post\"><label>Email " +
+    "<input name=\"email\" type=\"email\" value=\"reader@\"></label><button>Join</button></form>" +
+    "<p><a href=\"/\">Back to the shop</a></p>",
+  "<title>Join the newsletter</title>"
+)
+
+/**
+ * A site's own bare page about a form sent with a token that has expired, with
+ * no link, as a web framework answers a stale form's post with page expired
+ * (419). Written for these tests.
+ */
+export const pageExpiredPage = page("<h1>419</h1><p>Page Expired</p>", "<title>Page Expired</title>")
 
 // A site's own page: an article, and a menu that leads on into the site.
 const sitesOwnPage = (more: string) => page(`${siteMenu}${rivers}${more}`, "<title>Rivers</title>")
@@ -898,14 +960,81 @@ export const blockPages: ReadonlyArray<BlockPage> = [
   },
   {
     path: "/refused-with-content",
-    about: "the site's own long page for a refusal, which is content",
-    expected: { _tag: "Result", status: 403, verdict: "ok" },
+    about: "the site's own long page for a refusal, with no link, which leads nowhere: turned away",
+    expected: { _tag: "Blocked", verdict: "blocked" },
     answer: (response) =>
       send(
         response,
         403,
         page(`<h1>Members only</h1>${"<p>This part of the site is for members. Sign in to read it.</p>".repeat(15)}`)
       )
+  },
+  {
+    path: "/refused-with-content-among-a-menu",
+    about: "the same long page for a refusal, among the site's menu, which leads on: content",
+    expected: { _tag: "Result", status: 403, verdict: "ok" },
+    answer: (response) =>
+      send(
+        response,
+        403,
+        page(
+          `${siteMenu}<h1>Members only</h1>${
+            "<p>This part of the site is for members. Sign in to read it.</p>".repeat(15)
+          }`
+        )
+      )
+  },
+  {
+    path: "/paused",
+    about: "a notice that says the visit is paused, past thin beside a long cookie notice, with three links, " +
+      "answered with an unregistered client error",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 498, pausedVisitPage)
+  },
+  {
+    path: "/network-captcha",
+    about: "a short page with a CAPTCHA and no link, answered with 511, network authentication required",
+    expected: { _tag: "Blocked", verdict: "captcha" },
+    answer: (response) => send(response, 511, networkCaptchaPage)
+  },
+  {
+    path: "/bad-request",
+    about: "the site's own short page about an address it could not read, among its menu, answered with 400",
+    expected: { _tag: "Result", status: 400, verdict: "ok" },
+    answer: (response) => send(response, 400, badRequestPage)
+  },
+  {
+    path: "/bad-request-bare",
+    about: "a server's own bare page about a bad request, with no link, answered with 400",
+    expected: { _tag: "Result", status: 400, verdict: "ok" },
+    answer: (response) => send(response, 400, bareBadRequestPage)
+  },
+  {
+    path: "/invalid-form",
+    about: "a site's own short form that says what to correct, with one link, answered with 422",
+    expected: { _tag: "Result", status: 422, verdict: "ok" },
+    answer: (response) => send(response, 422, invalidFormPage)
+  },
+  {
+    path: "/page-expired",
+    about: "a site's own bare page about an expired form, with no link, answered with 419, page expired",
+    expected: { _tag: "Result", status: 419, verdict: "ok" },
+    answer: (response) => send(response, 419, pageExpiredPage)
+  },
+  {
+    path: "/gone",
+    about: "the site's own short page with no link about a page that is gone, answered with 410",
+    expected: { _tag: "Result", status: 410, verdict: "ok" },
+    answer: (response) => send(response, 410, page("<h1>Gone</h1><p>This page was taken down.</p>"))
+  },
+  {
+    path: "/api-error",
+    about: "an API's JSON answer to a request it cannot take, answered with 422",
+    expected: { _tag: "Result", status: 422, verdict: "ok" },
+    answer: (response) =>
+      send(response, 422, JSON.stringify({ error: "The field 'size' must be a number." }), {
+        "content-type": "application/json"
+      })
   },
   {
     path: "/maintenance",
@@ -1195,6 +1324,13 @@ export const blockPages: ReadonlyArray<BlockPage> = [
       "a help page whose body holds only a frame as large as the page, written with srcdoc, with a relative base of its own",
     expected: { _tag: "Result", status: 200, verdict: "ok" },
     answer: (response) => send(response, 200, helpViewerPage("<base href=\"assets/\">"))
+  },
+  {
+    path: "/turned-away-with-a-notice-in-a-frame",
+    about:
+      "a page answered with a client error no standard names, whose body holds only a frame as large as the page, whose document is a notice served with 200 that names no refusal",
+    expected: { _tag: "Blocked", verdict: "blocked" },
+    answer: (response) => send(response, 498, fillingFramePage("/incident-notice-frame"))
   },
   {
     path: "/refused-with-a-long-notice-in-a-frame",

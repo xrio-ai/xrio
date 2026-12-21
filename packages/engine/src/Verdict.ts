@@ -27,6 +27,13 @@ export type Attempt =
      * the address of any other document says nothing of a check.
      */
     readonly askedFor: string | undefined
+    /**
+     * Whether the document is an HTML page, by the media type its response
+     * names: not a PDF, an image, a drawing, XML, JSON or text, which a site
+     * serves as its own answer, as an API answers a request it cannot take,
+     * where it serves a page in place of the one asked for.
+     */
+    readonly htmlPage: boolean
     readonly status: number
     readonly signals: Content.PageSignals
     /** The delay of the response's `Refresh` header, when it has one (see `Content.refreshDelayOf`). */
@@ -52,14 +59,65 @@ export type Attempt =
 
 // The statuses with which a site refuses a page: unauthorized, which a site's
 // check in the browser answers with too; forbidden; method not allowed, which
-// a site has no reason to answer a page's GET with; and too many requests. And
-// accepted, with which sites hold a page back while their check in the browser
-// runs: it means a request still being processed, which an ordinary page is
-// rarely answered with.
+// a page's GET is rarely answered with, though a page that takes only a form's
+// post answers one so; and too many requests. And accepted, with which sites
+// hold a page back while their check in the browser runs: it means a request
+// still being processed, which an ordinary page is rarely answered with.
 const refusals = new Set([202, 401, 403, 405, 429])
 
 /** Whether a site answering with `status` refuses the page asked for, as a block's verdict reads it. */
 export const refusesBy = (status: number): boolean => refusals.has(status)
+
+// The client errors with which a site refuses its visitor rather than the
+// request: unauthorized, payment required, forbidden, too many requests, and
+// unavailable for legal reasons.
+const visitorRefusals: ReadonlySet<number> = new Set([401, 402, 403, 429, 451])
+
+// The client errors named for what was wrong with the request, the page asked
+// for or the visitor's own session: those IANA's registry of HTTP statuses
+// lists, 418 aside, which it lists as unused, but for the refusals above; and
+// those widely used servers name so, page expired (419), as a stale form's
+// token, login time-out (440), retry with (449), and a request's headers too
+// large or its certificate missing, wrong or sent to the wrong port (494 to
+// 497).
+const namedClientErrors: ReadonlySet<number> = new Set([
+  ...Array.from({ length: 18 }, (_, index) => 400 + index),
+  419,
+  421,
+  422,
+  423,
+  424,
+  425,
+  426,
+  428,
+  429,
+  431,
+  440,
+  449,
+  451,
+  494,
+  495,
+  496,
+  497
+])
+
+/**
+ * Whether a site answering with `status` turns its visitor away, as a page
+ * that leads nowhere served with it reads (`judge`): a client error with
+ * which a site refuses its visitor (401, 402, 403, 429 or 451), any other
+ * client error but those named below, as 418, 439, 463, 464 or 498, and
+ * network authentication required (511), with which a network asks its
+ * visitor to sign in before it reaches any site. Not a client error named
+ * for what was wrong with the request, the page asked for or the visitor's
+ * own session, as bad request (400), method not allowed (405), which a page
+ * that takes only a form's post answers, a form's unprocessable content
+ * (422), page expired (419), not found (404) or gone (410), whose page is the
+ * site's own answer; nor the server's errors, 500 to 504 among them, with
+ * which a site says it failed.
+ */
+export const turnsAwayBy = (status: number): boolean =>
+  status === 511 || visitorRefusals.has(status) ||
+  (status >= 400 && status < 500 && !namedClientErrors.has(status))
 
 // A page with fewer words than this is too thin to be a site's own page about
 // the refusal.
@@ -349,7 +407,7 @@ const botCheckSentTo = (attempt: Loaded): Verdict | undefined => {
 }
 
 /**
- * Whether the page stands in place of the site's own, in any of the four
+ * Whether the page stands in place of the site's own, in any of the five
  * ways `judge` describes.
  */
 const standsInForTheSite = (attempt: Loaded): boolean => {
@@ -362,6 +420,7 @@ const standsInForTheSite = (attempt: Loaded): boolean => {
   if (signals.passwordField) return false
   if (refusals.has(status) && signals.titleRefusesAccess) return true
   if (!leadsNowhere) return false
+  if (attempt.htmlPage && turnsAwayBy(status)) return true
   if (signals.suspectsABot || signals.statesItIsForbidden) return true
   return refusals.has(status) ? saysSo || signals.captcha : thin && (saysSo || signals.namesAProtection)
 }
@@ -416,7 +475,7 @@ const blockOf = (attempt: Loaded): Verdict => {
  * root.
  *
  * A page is a block when it stands in place of the site's own, which it shows
- * in one of four ways:
+ * in one of five ways:
  *
  * - The site refused it (401, 403, 405 or 429) or answered it with 202, as
  *   sites hold a page back while a check in the browser runs, and the page is
@@ -447,9 +506,30 @@ const blockOf = (attempt: Loaded): Verdict => {
  *   cookies. A page about HTTP statuses names others, or 403 again, or names
  *   it in a heading, and is not read so; its limits are
  *   `PageSignals.statesItIsForbidden`'s.
+ * - Answered with a status with which a site turns its visitor away
+ *   (`turnsAwayBy`): 401, 402, 403, 429 or 451, any other client error but
+ *   those named below, as 418, 439, 463, 464 or 498, or 511, network
+ *   authentication required, the page is an HTML page that leads nowhere,
+ *   at any length and whatever it says, in any language. A site's own page
+ *   served with such a status leads on into the site, while a page that
+ *   turns its visitor away offers a link or two, though a long notice about
+ *   cookies may come with it. A client error named for what was wrong with
+ *   the request, the page asked for or the visitor's own session, as bad
+ *   request (400), method not allowed (405), a form's unprocessable content
+ *   (422), page expired (419), not found (404) or gone (410), is the site's
+ *   own answer, whose page may lead nowhere, as a bare page about a
+ *   malformed request or a form that says what to correct does; the
+ *   server's errors, 500 to 504 among them, say the site failed, not that it
+ *   turned the visitor away. A document that is no HTML page, as an API's
+ *   JSON answer, is the site's own answer too (`Attempt`'s `htmlPage`). Its
+ *   limits: a site's own page served so that leads nowhere, as a members'
+ *   page that only says it is for members, is read as a block too, and so
+ *   tried again in another Session; a page that turns its visitor away
+ *   among ten links or more is not read so; nor is one served with a client
+ *   error named for the request, as 400.
  *
  * What a page says, and a CAPTCHA on a long one, never make a page with a
- * password field a block in these four ways: that is a sign-in page, which
+ * password field a block in these five ways: that is a sign-in page, which
  * may say access is restricted.
  *
  * But a sign-in page the site sent its visitor to as a bot is `blocked`,
