@@ -505,7 +505,10 @@ const unwrittenOnStderr: ReadonlySet<Format> = new Set(["html", "rawHtml"])
 export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(function*(data: Content, format: Format) {
   const text = plain(data, format)
   if (text === "") return
-  if (unwrittenOnStderr.has(format)) return yield* writeLine("stderr", refusedHtmlWhere)
+  if (unwrittenOnStderr.has(format)) {
+    yield* writeLine("stderr", refusedHtmlWhere)
+    return
+  }
   const cleaned = (yield* cleanedOwnText(text, printable)).split("\n")
   yield* writeLine("stderr", refusedPageStart)
   yield* writeLine("stderr", cleaned.map((line) => `${refusedLineMark}${withoutRelativeQuery(line)}`).join("\n"))
