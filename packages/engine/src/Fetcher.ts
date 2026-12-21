@@ -5809,6 +5809,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
   ) {
     const startedAt = yield* Monotonic.now
     const requests = new CompleteReadInputs.RequestLog()
+    // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
+    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own.
     yield* page.observe(requestEvents, (event) => requests.add(event))
     const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
     if (Option.isNone(streaming)) {
@@ -5948,8 +5950,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * as `scheduled` gives them, each read the same way, and at each the
    * longer of the document's read and the DOM's, in 5-word runs, is returned
    * when the score there reaches its threshold, the DOM's read is judged
-   * `ok`, and no document, script or fetch is pending in any frame but those
-   * to analytics, advertising and monitoring hosts
+   * `ok`, and no document, script or fetch is pending but those to
+   * analytics, advertising and monitoring hosts, of the requests the page's
+   * own DevTools session reports, those of its frames that run in its
+   * process: a frame in a process of its own is not seen
    * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
    * `requests` as they stood as each read ended. A read that would be
    * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a

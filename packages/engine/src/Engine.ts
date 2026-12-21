@@ -382,7 +382,9 @@ export interface EngineOptions {
    * ms, the DOM; a read judged `ok` is returned at the first of those moments
    * where the score reaches its threshold, at 1,000 and 2,000 ms only while
    * no document, script or fetch is pending but those to analytics,
-   * advertising and monitoring hosts. Measured on 2026-12-21 on 3,402 pages
+   * advertising and monitoring hosts, of the requests the page's own
+   * DevTools session reports: a frame in a process of its own, as a
+   * cross-site frame can be, is not seen. Measured on 2026-12-21 on 3,402 pages
    * of 1,240 sites none of which it was fitted on, 99.28% of the reads it
    * decided to return early held at least half of a browser's read of the
    * same page (1,101 of 1,109, observed; 95% interval 98.58% to 99.63%), and

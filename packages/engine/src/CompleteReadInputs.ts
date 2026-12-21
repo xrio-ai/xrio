@@ -119,8 +119,10 @@ interface LoggedRequest {
 }
 
 /**
- * The requests of a page, from its `Network` events, every frame's, by the
- * browser's own timestamps. The main document is the first `Document`
+ * The requests of a page, from the `Network` events its own DevTools session
+ * reports, by the browser's own timestamps: those of every frame that runs
+ * in the page's process, and none of a frame that runs in a process of its
+ * own, as a cross-site frame can, which reports on a session of its own. The main document is the first `Document`
  * request, whose frame is the main frame, and its finished or failed load is
  * the body end every time is counted from. A redirect ends the request
  * before it, and the request it leads to is one of its own.
@@ -141,7 +143,7 @@ export class RequestLog {
 
   /**
    * How many documents, scripts and fetches are pending now, as the safe
-   * gate counts them: sent, in any frame, with no end seen yet.
+   * gate counts them: sent, in any frame the log reads, with no end seen yet.
    */
   contentPending(): number {
     let count = 0
@@ -307,8 +309,8 @@ const classOf = (record: RequestRecord): RequestClass => {
 }
 
 /**
- * The inputs that hang on what is pending at `t`, over every request, any
- * frame's, whenever it started: how many are pending, of them data and
+ * The inputs that hang on what is pending at `t`, over every request the
+ * log holds, any frame's it reads, whenever it started: how many are pending, of them data and
  * scripts, and by class; how long since the last end that showed; how many
  * content requests (`contentTypes`) are pending, and how long since one last
  * started and last ended. A wait is at most `longestWait`.
@@ -488,7 +490,8 @@ const networkNames = {
 /**
  * Whether a DOM read's moment `t` may serve at all, by the safe gate: no
  * document, script or fetch request (XHR, Fetch, EventSource) pending in
- * any of the page's frames, whenever it started.
+ * any frame `RequestLog` reads, whenever it started; a frame in a process of
+ * its own is not among them.
  */
 export const safeGateOpen = (records: ReadonlyArray<RequestRecord>, t: number): boolean =>
   !records.some((record) => isPendingAt(record, t) && contentTypes.has(record.type ?? ""))
