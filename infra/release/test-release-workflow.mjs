@@ -1812,6 +1812,12 @@ const edits = [
     "      - name: Sign, time stamp and check the files\n",
     "      - name: Something more\n        timeout-minutes: 3\n        run: infra/release/windows/make-stand-ins.ps1\n      - name: Sign, time stamp and check the files\n"
   ],
+  // sign-files.ps1 signs with the release's own certificate, the one certificate.txt names, and no other.
+  [
+    "15",
+    "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\"\n",
+    "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\" -Certificate \"$env:RUNNER_TEMP\\certificate.txt\"\n"
+  ],
   ["16", "    tags:\n", "    tags:\n      - \"release-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n"],
   ["17", "      windows: ${{ steps.windows.outputs.name }}\n", ""],
   ["17", "      windows-manifest: ${{ steps.windows.outputs.manifest }}\n", ""],
