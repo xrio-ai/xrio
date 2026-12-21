@@ -15,10 +15,12 @@
 # deleted seconds before, by its id, on 2026-12-07, and no longer did 20
 # seconds later; so, against a listing that lags the same way, each name is
 # then listed again, every 10 seconds for a minute, until none of it is
-# listed, and each id still listed is deleted again, so that a deletion
-# GitHub refused for a moment is tried again within that minute. It ends 0
-# once no artifact of the five names is listed, whatever failed before, and
-# 1 when one is still listed, or cannot be listed, after the minute.
+# listed, and each id still listed is deleted again before the next
+# listing, so that a deletion GitHub refused for a moment is tried again
+# within that minute, and the last listing reads the last deletion's
+# result. It ends 0 once no artifact of the five names is listed, whatever
+# failed before, and 1 when one is still listed, or cannot be listed, at
+# the last listing.
 set -euo pipefail
 
 failed=0
@@ -44,15 +46,18 @@ for name in "${names[@]}"; do
         echo "No artifact named $name is listed."
         continue 2
       fi
-      for id in $ids; do
-        if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" >/dev/null 2>&1; then
-          echo "Deleted the artifact $name ($id) again."
-        fi
-      done
+    else
+      ids=""
     fi
-    ((try == 7)) || sleep 10
+    ((try < 7)) || break
+    for id in $ids; do
+      if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" >/dev/null 2>&1; then
+        echo "Deleted the artifact $name ($id) again."
+      fi
+    done
+    sleep 10
   done
-  echo "::error::An artifact named $name is still listed, or cannot be listed, a minute after the deletions."
+  echo "::error::An artifact named $name is still listed, or cannot be listed, at the last listing, a minute after the deletions."
   failed=1
 done
 exit "$failed"

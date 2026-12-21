@@ -418,18 +418,19 @@ jobs:
   # The wait for windows' approval, bounded: windows starts only once the
   # environment's reviewer approves it, while the artifacts files uploaded,
   # and the macOS ones, wait for it, downloadable, and expire after a day.
-  # This job reads windows' state at its start and once a minute after,
+  # This job reads the run's jobs at its start and once a minute after,
   # each read cut at 20 seconds, until the window's end: a deadline on the
   # clock, the window's minutes after files ended, when GitHub asks the
-  # approval, read from the run's jobs, so that neither a runner slow to
-  # start this job nor slow reads move it. When that time cannot be read,
-  # the window runs from this job's own start, and the log says so. Once
-  # windows has started, or ended, as when it was rejected, this job ends;
-  # the read at the window's end is for a windows approved in its last
-  # moments, which is let run, since the run then takes its ordinary path
-  # and remove-artifacts deletes the artifacts when it ends, and deleting
-  # them under a windows already taking them would fail a signing the
-  # reviewer approved. When windows has not started, the job deletes the artifacts that hold
+  # approval, so that neither a runner slow to start this job nor slow reads
+  # move it. Each read gives windows' state and files' end. Until a read
+  # gives that end as a time no later than this job's start, the window
+  # runs from this job's own start, and the log says so. Once windows has started, or ended, as when it was rejected,
+  # this job ends. A windows the read at the window's end finds started is
+  # let run, since the run then takes its ordinary path and remove-artifacts
+  # deletes the artifacts when it ends, and deleting them under a windows
+  # already taking them would fail a signing the reviewer approved; one
+  # approved but still queued then is not. When windows has not started by
+  # the window's end, the job deletes the artifacts that hold
   # the release's files, by remove-artifacts.sh, so that they stop being
   # downloadable whatever happens next: a windows approved after that finds
   # no files, fails at their download and signs nothing. Then it asks for
@@ -469,24 +470,38 @@ jobs:
           job="the Windows files, signed"
           files="the release's files, gathered and checked"
           # The window runs from when files ended, when GitHub asked windows'
-          # approval, or, when that time cannot be read, from now.
-          now=$(date +%s)
-          ended=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq ".jobs[] | select(.name == \"$files\") | .completed_at") || ended=""
-          if [[ $ended =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && asked=$(date -d "$ended" +%s) &&
-            ((asked <= now)); then
-            echo "The window is $window minutes from $ended, when the job \"$files\" ended and the approval was asked."
-          else
-            asked=$now
-            echo "::warning::The time the job \"$files\" ended could not be read: the window is $window minutes from this job's start."
-          fi
-          # Whether windows has started or ended.
+          # approval; until a read gives that time, from this job's start.
+          # files ended before this job started, so a later time is not read.
+          start=$(date +%s)
+          deadline=$((start + window * 60))
+          anchored=""
+          # One read of the run's jobs, cut at 20 seconds: windows' state, and
+          # files' end, which sets the deadline the first time it reads as a
+          # time no later than this job's start. Whether windows has started
+          # or ended.
           started() {
-            state=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-              --jq ".jobs[] | select(.name == \"$job\") | .status") && [[ $state == in_progress || $state == completed ]]
+            local jobs name status ended asked
+            jobs=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name == \"$job\" or .name == \"$files\") | [.name, .status, .completed_at // \"\"] | @tsv") ||
+              jobs=""
+            state=""
+            while IFS=$'\t' read -r name status ended; do
+              if [[ $name == "$job" ]]; then
+                state=$status
+              elif [[ $name == "$files" && -z $anchored && $ended =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+                asked=$(date -d "$ended" +%s) && ((asked <= start)); then
+                anchored=$ended
+                deadline=$((asked + window * 60))
+                echo "The window is $window minutes from $ended, when the job \"$files\" ended and the approval was asked."
+              fi
+            done <<<"$jobs"
+            [[ $state == in_progress || $state == completed ]]
           }
-          deadline=$((asked + window * 60))
           until started; do
+            if [[ -z $anchored && -z ${warned:-} ]]; then
+              warned=1
+              echo "::warning::The time the job \"$files\" ended could not be read: the window runs from this job's start until a read gives it."
+            fi
             if (($(date +%s) >= deadline)); then
               echo "::error::The job \"$job\" has not started within $window minutes of its approval being asked: deleting the release's artifacts, then asking GitHub to cancel the run."
               if bash infra/release/remove-artifacts.sh; then
