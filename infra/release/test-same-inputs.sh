@@ -27,6 +27,13 @@ fail() {
 repository=$work/repository
 git init -q "$repository"
 cp -R "$root/browser" "$repository/browser"
+# Longer names of files in browser/xrio than a pipe holds, so that picking
+# the input changed below holds however many files the browser has: a few
+# files under long folder names, which keep the repository quick to hash.
+padding=$repository/browser/xrio
+for _ in $(seq 14); do padding+=/$(printf 'padding%.0s' {1..35}); done
+mkdir -p "$padding"
+for number in $(seq 80); do : >"$padding/$number.txt"; done
 mkdir -p "$repository/infra/ci-runner"
 cp "$root/infra/ci-runner/browser-inputs.sh" "$repository/infra/ci-runner/"
 committed() { # <message>
