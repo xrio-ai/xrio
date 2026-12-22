@@ -32,27 +32,22 @@ try {
   # A try that fails as curl counts a failure transient (a connection not
   # made in 30 s, a transfer under 1 KiB/s for 60 s, a name not resolved, or
   # an HTTP status of 408, 429, 500, 502, 503 or 504) is made again, three
-  # times at most, after a pause of 10 s, or a longer one when the server's
-  # Retry-After asks for it; curl decides on no new try once 10 minutes
-  # have passed since the first began. Any other failure, as a connection
-  # cut mid-transfer, ends the download at once. The step's limit of 15
-  # minutes is the hard stop of all the tries. Before each new try curl
-  # empties the file of what the failed one wrote, and a download that fails
-  # is removed below, so the file checked is what one whole try brought. A
-  # step its limit ends leaves the part it had, which nothing after it
-  # reads: the sign-in runs only after this step succeeded, and sign-out.ps1
-  # leaves a file at the download path alone.
-  # curl's lines, its notes of a try made again among them, which it writes
-  # to its error stream, are printed as it writes them, so that the log
-  # holds them even when the step's limit ends curl, and, written so, they
-  # stop nothing.
-  & {
-    $ErrorActionPreference = 'Continue'
-    & "$env:SystemRoot\System32\curl.exe" --fail --no-progress-meter --proto '=https' --proto-redir '=https' `
-      --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 10 --retry-max-time 600 `
-      --output $msi $pinned.url 2>&1 | ForEach-Object { Write-Host "$_" }
-  }
+  # times at most, 10 s apart, and none starts once 10 minutes have passed,
+  # so that the last starts with at least 5 of the step's 15 minutes left,
+  # more than the slowest download seen took. Any other failure, as a
+  # connection cut mid-transfer, ends the download at once. Before each new
+  # try curl empties the file of what the failed one wrote, and a download
+  # that fails is removed below, so the file checked is what one whole try
+  # brought.
+  # Through Invoke-Native, so that curl's notes of a try made again, which
+  # it writes to its error stream, are printed and stop nothing.
+  $out = Invoke-Native "$env:SystemRoot\System32\curl.exe" @(
+    '--fail', '--no-progress-meter', '--proto', '=https', '--proto-redir', '=https',
+    '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60',
+    '--retry', '3', '--retry-delay', '10', '--retry-max-time', '600',
+    '--output', $msi, $pinned.url)
   $status = $LASTEXITCODE
+  if ($out) { Write-Output $out }
   if ($status -ne 0) { throw "the download of $($pinned.url) failed with status $status" }
   $sha256 = Get-Sha256 $msi
   if ($sha256 -cne $pinned.sha256) { throw "the client's installer has the SHA-256 $sha256, not the pinned $($pinned.sha256)" }
