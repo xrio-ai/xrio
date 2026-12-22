@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-ai/driver"
-import { Effect, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Schema } from "effect"
 import { createServer } from "node:http"
 import { unloadDenied } from "../persona/FieldTrials.ts"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -194,7 +194,7 @@ const FilePickers = Schema.Struct({
  * reports. DevTools' own file chooser interception cannot: the renderer
  * applies it before it asks the browser for a picker, so before the browser
  * checks the window's size. Gives how each picker ended, with the warnings
- * the browser writes: `warned(count)` gives them once `count` have come, and
+ * the browser writes: `warnedTwice` gives them once two have come, and
  * `warnedWithin` those that came within two seconds of the pickers' end.
  */
 const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(settings?: Browser.RequestSettings) {
@@ -209,10 +209,15 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
     bounds.width !== undefined && bounds.height !== undefined && (bounds.width < 400 || bounds.height < 300),
     `the window, ${bounds.width}x${bounds.height}, is under 400x300 on a side`
   )
-  const warnings = (yield* page.listen("Log.entryAdded")).pipe(
-    Stream.filter(({ entry }) => entry.level === "warning"),
-    Stream.map(({ entry }) => entry.text)
-  )
+  // Every warning, as the connection reads it, and when the two a suppressed
+  // pair writes have come.
+  const warnings: Array<string> = []
+  const twoWarned = Deferred.makeUnsafe<void>()
+  yield* page.observe(["Log.entryAdded"], ({ params: { entry } }) => {
+    if (entry.level !== "warning") return
+    warnings.push(entry.text)
+    if (warnings.length === 2) Deferred.doneUnsafe(twoWarned, Exit.void)
+  })
   yield* page.send("Log.enable")
   const fileInput = yield* evaluate(
     page,
@@ -247,13 +252,20 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
   const pickers = yield* Schema.decodeUnknownEffect(FilePickers)({ fileInput, showOpenFilePicker })
   // The browser writes a picker's warning before it ends the picker, but on
   // another channel to the renderer, so the page can learn the picker ended
-  // first: a warning is waited for as it comes.
-  const warned = (count: number) => Stream.runCollect(Stream.take(warnings, count))
+  // first: a pair's two warnings are waited for as they come, and given with
+  // any other written by then.
+  const warnedTwice = Effect.fn("FieldTrialState.warnedTwice")(function*() {
+    yield* Deferred.await(twoWarned)
+    return [...warnings]
+  })
   // An absence has no event to wait for, so it is read over two seconds after
   // the pickers' end. Too short a window could only let the case pass with a
   // warning that came later, never fail it with one that did not come.
-  const warnedWithin = Stream.runCollect(Stream.interruptWhen(warnings, Effect.sleep("2 seconds")))
-  return { ...pickers, warned, warnedWithin }
+  const warnedWithin = Effect.fn("FieldTrialState.warnedWithin")(function*() {
+    yield* Effect.sleep("2 seconds")
+    return [...warnings]
+  })
+  return { ...pickers, warnedTwice, warnedWithin }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (it) => {
@@ -349,7 +361,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
       const pickers = yield* readFilePickers()
       assert.strictEqual(pickers.fileInput, "cancel")
       assert.strictEqual(pickers.showOpenFilePicker.name, "AbortError", pickers.showOpenFilePicker.message)
-      assert.deepStrictEqual(yield* pickers.warnedWithin, [])
+      assert.deepStrictEqual(yield* pickers.warnedWithin(), [])
     }))
 
   // Patch "Present Chrome stable's field-trial state". The control: the
@@ -359,6 +371,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
       const pickers = yield* readFilePickers(withFeatures(["FileChooserMinWindowSize"]))
       assert.strictEqual(pickers.fileInput, "cancel")
       assert.strictEqual(pickers.showOpenFilePicker.name, "AbortError", pickers.showOpenFilePicker.message)
-      assert.deepStrictEqual(yield* pickers.warned(2), [pickerSuppressed, pickerSuppressed])
+      assert.deepStrictEqual(yield* pickers.warnedTwice(), [pickerSuppressed, pickerSuppressed])
     }))
 })
