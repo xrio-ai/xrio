@@ -1424,7 +1424,10 @@ const pickPartMark = "data-xrio-pick-part"
 // this one by the place of their runs in a list of them.
 const undrawnMark = "data-xrio-undrawn"
 const undrawnTextMark = "data-xrio-undrawn-text"
-const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark]
+// Marks an element of the copy with the places, among the texts right inside it, of the text cleaning put in place of
+// what the browser drew nothing of (`DrawnParts.standIns`).
+const standInsMark = "data-xrio-stand-ins"
+const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark, standInsMark]
 
 /**
  * A copy of `region`, a part of the page around its own heading, made by
@@ -1480,7 +1483,8 @@ const regionCopyOf = (
     ),
     ...[...drawn?.undrawnText ?? []].filter(([element]) => region.contains(element)).map(([element, runs]) =>
       [element, undrawnTextMark, String(undrawnTexts.push(runs) - 1)] as const
-    )
+    ),
+    ...standInsIn(region, drawn?.standIns ?? noTexts)
   ]
   // The page's own attributes of the marks' names, set aside while the region is copied.
   const pagesOwn = [region, ...region.querySelectorAll("*")].flatMap((element) =>
@@ -1514,6 +1518,14 @@ const regionCopyOf = (
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
     if ((isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) part.remove()
   }
+  // The text cleaning put in place of what the browser drew nothing of, before the runs are placed, as the browser's
+  // runs do not hold it; but for the pick's own text.
+  for (const part of [copied, ...copied.querySelectorAll(`[${standInsMark}]`)]) {
+    const places = part.getAttribute(standInsMark)
+    if (places === null || part.hasAttribute(pickPartMark)) continue
+    const texts = childrenOf(part).filter(isText)
+    for (const at of places.split(",")) texts[Number(at)]?.remove()
+  }
   for (const part of [copied, ...copied.querySelectorAll(`[${undrawnTextMark}]`)]) {
     const runs = undrawnTexts[Number(part.getAttribute(undrawnTextMark) ?? Number.NaN)]
     if (runs === undefined || part.hasAttribute(pickPartMark)) continue
@@ -1533,6 +1545,23 @@ const regionCopyOf = (
   }
   loadLazyImages(copied)
   return copied
+}
+
+const noTexts: ReadonlySet<Text> = new Set()
+
+/**
+ * The marks of `standIns` inside `region` (`standInsMark`): on the element
+ * each stands right inside, the places of those it holds among the texts
+ * right inside it, which a copy keeps.
+ */
+const standInsIn = (region: Element, standIns: ReadonlySet<Text>): Array<readonly [Element, string, string]> => {
+  const places = new Map<Element, Array<number>>()
+  for (const text of standIns) {
+    const parent = text.parentElement
+    if (parent === null || !region.contains(parent)) continue
+    places.set(parent, [...places.get(parent) ?? [], childrenOf(parent).filter(isText).indexOf(text)])
+  }
+  return [...places].map(([element, at]) => [element, standInsMark, at.join(",")] as const)
 }
 
 /** Whether `element` is or holds an element that carries `mark` in the region's copy. */

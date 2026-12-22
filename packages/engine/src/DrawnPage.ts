@@ -27,9 +27,13 @@ const textNode = 3
  * object whose `visibility` is `visible`, so that what `display: none` hides
  * on it or an element around it, which makes none, and what `visibility:
  * hidden` hides, are not. Each run of text is read trimmed, as Content reads
- * its own, and the text an element holds is hashed element by element in
- * the order the snapshot walks them, however each is split into runs
- * (`Content.textsHashOf`). Undefined for no document.
+ * its own, and what the render takes from the elements an element holds,
+ * their text and the attributes it gives (`Content.renderedAttributesOf`),
+ * is hashed element by element in the order the snapshot walks them
+ * (`Content.textsHashOf`). Undefined for no document, and for a snapshot
+ * whose text, each text node's and attribute's value counted as often as it
+ * is read, is longer than `mostTextRead`, however few bytes the snapshot's
+ * table of strings, which gives a repeated string once, took.
  */
 export const drawnPageOf = (
   snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult,
@@ -43,6 +47,16 @@ export const drawnPageOf = (
   const names = nodes.nodeName ?? []
   const values = nodes.nodeValue ?? []
   const count = types.length
+  const attributes = nodes.attributes ?? []
+  // What reading the snapshot reads, bounded before it is read.
+  let textRead = 0
+  for (let node = 0; node < count; node++) {
+    if (types[node] === textNode) textRead += strings[values[node] ?? -1]?.length ?? 0
+    else if (Content.renderedAttributesOf((strings[names[node] ?? -1] ?? "").toLowerCase()).length > 0) {
+      for (const value of attributes[node] ?? []) textRead += strings[value]?.length ?? 0
+    }
+  }
+  if (textRead > mostTextRead) return undefined
   const pseudo = new Set(nodes.pseudoType?.index ?? [])
   const inShadow = new Set(nodes.shadowRootType?.index ?? [])
   const drawn = Array.from({ length: count }, (): boolean => false)
@@ -90,7 +104,17 @@ export const drawnPageOf = (
   // For each walked element drawn nothing of, the outermost such element around it or itself, and the runs of each
   // walked element inside such an outermost one, element by element in walk order, for the hash of its text.
   const undrawnRoot = new Map<number, number>()
-  const textsIn = new Map<number, Array<ReadonlyArray<string>>>()
+  const textsIn = new Map<number, Array<Content.WalkedText>>()
+  // The values of the attributes of an element the render gives, as Content reads them.
+  const renderedAttributes = (node: number) => {
+    const pairs = attributes[node] ?? []
+    return Content.renderedAttributesOf(nameOf(node).toLowerCase()).flatMap((wanted) => {
+      for (let at = 0; at + 1 < pairs.length; at += 2) {
+        if (strings[pairs[at] ?? -1] === wanted) return [strings[pairs[at + 1] ?? -1] ?? ""]
+      }
+      return []
+    })
+  }
   for (let node = 0; node < count; node++) {
     if (!walked(node)) continue
     const at = walkedNames.length
@@ -104,7 +128,7 @@ export const drawnPageOf = (
         undrawnAt.push({ at, node })
         textsIn.set(node, [])
       }
-      textsIn.get(root)?.push(runs?.map((run) => run.text) ?? [])
+      textsIn.get(root)?.push({ runs: runs?.map((run) => run.text) ?? [], attributes: renderedAttributes(node) })
     } else if (runs !== undefined && holdsUndrawnRun.has(node)) undrawnText.push({ at, runs })
   }
   return {
@@ -128,6 +152,14 @@ const drawnWithinMs = 5_000
  * pages' snapshots were 0.7 MB at the median and 2.4 MB at p90.
  */
 export const maxDrawnBytes = Connection.MessageBytes.make(16 * 1024 * 1024)
+
+/**
+ * The most text, in characters, `drawnPageOf` reads of a snapshot: a
+ * snapshot's table of strings gives a string once however many nodes hold
+ * it, so its bytes do not bound what reading it reads. A snapshot of 16 MiB,
+ * most of it a script's text, read once, took up to 0.5 seconds.
+ */
+const mostTextRead = 16 * 1024 * 1024
 
 /**
  * How long reading a snapshot of `maxDrawnBytes` is given, in milliseconds,
@@ -157,17 +189,18 @@ type DocumentNow = () => Effect.Effect<
  * snapshot does not come by then or within `drawnWithinMs`, or the browser
  * cannot give it.
  */
-export const askedBy = <A>(
+export const askedBy = Effect.fn("DrawnPage.askedBy")(function*<A>(
   endsBy: Monotonic.Moment,
   ask: Effect.Effect<A | undefined, unknown>,
   read: (asked: A) => Effect.Effect<Content.DrawnPage | undefined, unknown>
-): Effect.Effect<Content.DrawnPage | undefined> =>
-  Effect.gen(function*() {
+) {
+  return yield* Effect.gen(function*() {
     const msLeft = endsBy - readingMs - (yield* Monotonic.now)
     if (msLeft < leastAskMs) return undefined
     const asked = yield* ask.pipe(Effect.timeoutOption(Duration.millis(Math.min(msLeft, drawnWithinMs))))
     return asked._tag === "Some" && asked.value !== undefined ? yield* read(asked.value) : undefined
   }).pipe(Effect.orElseSucceed(() => undefined))
+})
 
 /**
  * Asks the browser what it drew of the page `page` shows, as `drawnPageOf`

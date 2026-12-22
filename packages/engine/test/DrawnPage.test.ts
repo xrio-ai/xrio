@@ -16,6 +16,7 @@ interface Written {
   readonly layout?: "visible" | "hidden"
   readonly pseudo?: true
   readonly inShadow?: true
+  readonly attributes?: Readonly<Record<string, string>>
 }
 
 /** A layout snapshot of one document holding `written`, in the shape the browser gives it. */
@@ -48,6 +49,9 @@ const snapshotOf = (written: ReadonlyArray<Written>): Protocol.DOMSnapshot.Captu
         nodeType: written.map((node) => node.type),
         nodeName: written.map((node) => string(node.name)),
         nodeValue: written.map((node) => string(node.value ?? "")),
+        attributes: written.map((node) =>
+          Object.entries(node.attributes ?? {}).flatMap(([name, value]) => [string(name), string(value)])
+        ),
         pseudoType: rare((node) => node.pseudo === true, "before"),
         shadowRootType: rare((node) => node.inShadow === true, "open")
       },
@@ -62,6 +66,32 @@ const snapshotOf = (written: ReadonlyArray<Written>): Protocol.DOMSnapshot.Captu
     }]
   }
 }
+
+/** The hash of elements' text, each given as its runs, with no attribute the render gives. */
+const textsOf = (...elements: ReadonlyArray<ReadonlyArray<string>>) =>
+  Content.textsHashOf(elements.map((runs) => ({ runs, attributes: [] })))
+
+/** What the browser drew nothing of: a link to `href` a class hides. */
+const linkTo = (href: string) =>
+  drawnPageOf(snapshotOf([
+    { parent: -1, type: 9, name: "#document" },
+    { parent: 0, type: 1, name: "HTML", layout: "visible" },
+    { parent: 1, type: 1, name: "BODY", layout: "visible" },
+    { parent: 2, type: 1, name: "A", attributes: { class: "held-notice", href } },
+    { parent: 3, type: 3, name: "#text", value: "Buy tickets" }
+  ]))?.undrawn
+
+/** A page of `scripts` scripts, each holding one text of 2 MiB, which the snapshot gives once. */
+const scriptsOf = (scripts: number) =>
+  snapshotOf([
+    { parent: -1, type: 9, name: "#document" },
+    { parent: 0, type: 1, name: "HTML", layout: "visible" },
+    { parent: 1, type: 1, name: "HEAD" },
+    ...Array.from({ length: scripts }, (_, at): ReadonlyArray<Written> => [
+      { parent: 2, type: 1, name: "SCRIPT" },
+      { parent: 3 + 2 * at, type: 3, name: "#text", value: "x".repeat(2 * 1024 * 1024) }
+    ]).flat()
+  ])
 
 describe("drawnPageOf", () => {
   it("gives the elements the browser drew nothing of, and those it drew none of the text of, as Content walks them", () => {
@@ -119,11 +149,11 @@ describe("drawnPageOf", () => {
       // The head, not the title inside it; the notice; the paragraph; the shadow root's style; the SVG's title. Each
       // with the hash of the text inside it, element by element.
       undrawn: [
-        { at: 1, text: Content.textsHashOf([[], ["Tides"]]) },
-        { at: 5, text: Content.textsHashOf([["Sold out"]]) },
-        { at: 8, text: Content.textsHashOf([["Members only"]]) },
-        { at: 11, text: Content.textsHashOf([[]]) },
-        { at: 13, text: Content.textsHashOf([[]]) }
+        { at: 1, text: textsOf([], ["Tides"]) },
+        { at: 5, text: textsOf(["Sold out"]) },
+        { at: 8, text: textsOf(["Members only"]) },
+        { at: 11, text: textsOf([]) },
+        { at: 13, text: textsOf([]) }
       ],
       // The element hidden around the one shown, with its own text, which is not drawn, as its only run.
       undrawnText: [{ at: 6, runs: [{ text: "Last seats", drawn: false }] }]
@@ -156,12 +186,24 @@ describe("drawnPageOf", () => {
     assert.deepStrictEqual(drawnPageOf(snapshot), {
       elements: names.length,
       names: Content.namesHashOf(names),
-      undrawn: [{ at: 3, text: Content.textsHashOf([["Members only"]]) }, { at: 4, text: Content.textsHashOf([[]]) }],
+      undrawn: [{ at: 3, text: textsOf(["Members only"]) }, { at: 4, text: textsOf([]) }],
       undrawnText: [{
         at: 2,
         runs: [{ text: "Tickets at the door", drawn: true }, { text: "Presale access only", drawn: false }]
       }]
     })
+  })
+
+  it("hashes a hidden link's target with its text, so that two links of the same words to different pages hash apart", () => {
+    assert.deepStrictEqual(linkTo("/presale"), [
+      { at: 2, text: Content.textsHashOf([{ runs: ["Buy tickets"], attributes: ["/presale"] }]) }
+    ])
+    assert.notDeepEqual(linkTo("/presale"), linkTo("/public-sale"))
+  })
+
+  it("reads nothing of a snapshot whose text, counted as often as nodes hold it, passes the bound", () => {
+    assert.isDefined(drawnPageOf(scriptsOf(7)))
+    assert.isUndefined(drawnPageOf(scriptsOf(9)))
   })
 
   it("gives nothing for a snapshot with no document", () => {

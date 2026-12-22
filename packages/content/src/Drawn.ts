@@ -86,33 +86,72 @@ export const namesHashOf = (names: Iterable<string>): number => {
 }
 
 /**
- * A hash of the text of elements in the order a browser walks them
- * (`drawnOrderOf`), each given as the runs of text right inside it, in
- * their order: each element's characters in order, white space set aside,
- * so that a run split or joined otherwise hashes the same, as Content's
- * parse, once it has put shadow roots in place, joins two runs that stand
- * side by side; and the elements in their order, each closed by a step of
- * its own. So two items that hold the same words in another order, as
- * "from Harbor to Central" and "from Central to Harbor", hash apart, and a
- * walk the browser makes in another order than Content's hashes apart too.
+ * What the render takes from an element itself, for `textsHashOf`: the runs
+ * of text right inside it, trimmed, in their order, and the values of the
+ * attributes it gives as text or as a link (`renderedAttributesOf`).
  */
-export const textsHashOf = (elements: Iterable<Iterable<string>>): number => {
+export interface WalkedText {
+  readonly runs: ReadonlyArray<string>
+  readonly attributes: ReadonlyArray<string>
+}
+
+/**
+ * The attributes whose values the render gives of an element named `name`,
+ * lowercased: a link's target and an image's alternative text.
+ */
+export const renderedAttributesOf = (name: string): ReadonlyArray<string> =>
+  name === "a" ? ["href"] : name === "img" ? ["alt"] : []
+
+/**
+ * A hash of what the render takes from elements, in the order a browser
+ * walks them (`drawnOrderOf`), each as `WalkedText` gives it: each run's
+ * words in order, the boundaries between them kept but not what white space
+ * parts them, so that a run split or joined otherwise at a space hashes the
+ * same, as Content's parse, once it has put shadow roots in place, joins two
+ * runs that stand side by side; then each attribute's value whole; and the
+ * elements in their order, each closed by a step of its own. So two elements
+ * that hash alike give the render the same, and a swap of two that do not,
+ * as "Group A 12 seats" and "Group A1 2 seats", or two links of the same
+ * words to different pages, hashes apart, as does a walk the browser makes
+ * in another order than Content's.
+ */
+export const textsHashOf = (elements: Iterable<WalkedText>): number => {
   let hash = fnvOffset
-  for (const runs of elements) {
+  const take = (code: number) => {
+    hash = Math.imul(hash ^ code, fnvPrime) >>> 0
+  }
+  const takeAll = (text: string) => {
+    for (let at = 0; at < text.length; at++) take(text.charCodeAt(at))
+  }
+  for (const { attributes, runs } of elements) {
     for (const run of runs) {
-      const characters = run.replace(whiteSpacesEverywhere, "")
-      for (let at = 0; at < characters.length; at++) {
-        hash = Math.imul(hash ^ characters.charCodeAt(at), fnvPrime) >>> 0
+      for (const word of run.split(whiteSpaces)) {
+        if (word === "") continue
+        takeAll(word)
+        take(wordStep)
       }
     }
-    // A step for each element, so that text moved from one element to the next hashes apart.
-    hash = Math.imul(hash, fnvPrime) >>> 0
+    for (const value of attributes) {
+      take(attributeStep)
+      takeAll(value)
+    }
+    take(elementStep)
   }
   return hash
 }
 
-/** White space, as `String.prototype.trim` takes it off a run of text: one character of it, and any of it anywhere. */
+// What `textsHashOf` takes after a word, before an attribute's value and after an element: none a character of text.
+const wordStep = 0x1_0000
+const attributeStep = 0x1_0001
+const elementStep = 0x1_0002
+
+/** The words of `texts`, in order, what white space parts. */
+const wordsOf = (texts: ReadonlyArray<string>): Array<string> =>
+  texts.flatMap((text) => text.split(whiteSpaces)).filter((word) => word !== "")
+
+/** White space as `String.prototype.trim` reads it: one character, a stretch, and every stretch of a text. */
 const whiteSpace = /\s/u
+const whiteSpaces = /\s+/u
 const whiteSpacesEverywhere = /\s+/gu
 
 /**
@@ -155,20 +194,27 @@ const ownTextsOf = (element: Element): Array<string> =>
   holdsNothingWalked(element) ? [] : ownTextOf(element).map((text) => (text.textContent ?? "").trim())
 
 /**
- * The runs of text right inside `element` and inside each element in it a
- * browser walks, trimmed, element by element in the order it walks them
- * (`drawnOrderOf`), as `textsHashOf` hashes them.
+ * What the render takes from `element` and from each element in it a
+ * browser walks, element by element in the order it walks them
+ * (`drawnOrderOf`), as `textsHashOf` hashes it.
  */
-export const walkedTextsOf = (element: Element): Array<Array<string>> => drawnOrderOf(element).map(ownTextsOf)
+export const walkedTextsOf = (element: Element): Array<WalkedText> =>
+  drawnOrderOf(element).map((each) => ({
+    runs: ownTextsOf(each),
+    attributes: renderedAttributesOf(each.localName.toLowerCase()).flatMap((name) => each.getAttribute(name) ?? [])
+  }))
 
 /**
  * The elements of a page that a browser drew nothing of, and those it drew
  * some of the text right inside of but not all, with every run of that text
- * as it walked them (`DrawnPage`).
+ * as it walked them (`DrawnPage`); and `standIns`, the text cleaning puts in
+ * place of an element of `undrawn`, as an image's `alt` in place of an image
+ * with no address (`absolutizeUrls`), which cleaning adds to as it makes it.
  */
 export interface DrawnParts {
   readonly undrawn: ReadonlySet<Element>
   readonly undrawnText: ReadonlyMap<Element, ReadonlyArray<Run>>
+  readonly standIns: Set<Text>
 }
 
 /**
@@ -199,7 +245,7 @@ export const drawnPartsOf = (document: Document, drawn: DrawnPage): DrawnParts |
     if (element === undefined || undrawnRunsIn(element, runs) === undefined) return undefined
     undrawnText.set(element, runs)
   }
-  return { undrawn, undrawnText }
+  return { undrawn, undrawnText, standIns: new Set() }
 }
 
 /** A part of a run of text that a browser did not draw, `length` characters from `at` (`undrawnRunsIn`). */
@@ -214,7 +260,7 @@ export interface UndrawnRun {
  * right inside `element`, `runs` being every run of that text as the browser
  * walked them (`DrawnPage.undrawnText`): read character by character, white
  * space set aside, the browser's runs in order spell what `element`'s own
- * text spells, so that each run is placed where it stands, whatever repeats
+ * text spells, in the same words, so that each run is placed where it stands, whatever repeats
  * it and however Content's parse has split or joined the runs, as it joins
  * a shadow root's text with its slot's beside it. Undefined where the two do
  * not spell the same, as where the page changed between the browser's read
@@ -235,6 +281,10 @@ export const undrawnRunsIn = (element: Element, runs: ReadonlyArray<Run>): Array
     }
   }
   if (runs.map((run) => run.text.replace(whiteSpacesEverywhere, "")).join("") !== spelled) return undefined
+  // And the same words: "Group A 12" is not "Group A1 2".
+  const ownWords = wordsOf(ownTextOf(element).map((text) => text.data))
+  const runWords = wordsOf(runs.map((run) => run.text))
+  if (ownWords.length !== runWords.length || ownWords.some((word, at) => word !== runWords[at])) return undefined
   const found: Array<UndrawnRun> = []
   let next = 0
   for (const run of runs) {

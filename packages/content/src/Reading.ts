@@ -322,6 +322,24 @@ const withBlocksOf = (result: string, given: string): string => {
   return missing.length === 0 ? result : [result, ...missing].join("\n\n")
 }
 
+/**
+ * Whether `made`, Markdown or text with the region of the page's heading,
+ * gives a block of `given`, what was given before, more often than `given`
+ * does, blocks read as `withBlocksOf` reads them.
+ */
+const givesTwice = ({ given, made }: { readonly made: string | undefined; readonly given: string | undefined }) => {
+  if (made === undefined || given === undefined) return false
+  const madeCounts = blockCountsOf(made)
+  return [...blockCountsOf(given)].some(([block, times]) => (madeCounts.get(block) ?? 0) > times)
+}
+
+/** How often each block of `text` stands in it, blocks read as `withBlocksOf` reads them. */
+const blockCountsOf = (text: string): Map<string, number> => {
+  const counts = new Map<string, number>()
+  for (const block of blocksOf(text)) counts.set(block, (counts.get(block) ?? 0) + 1)
+  return counts
+}
+
 /** `body` under `top`, a blank line apart, leaving out whichever is empty. */
 const withHeading = (body: string, top: string | undefined): string =>
   [top, body].filter((part) => part !== undefined && part !== "").join("\n\n")
@@ -433,7 +451,7 @@ const coverOf = (
       // What was given before, Readability's pick under the heading Readability took out of it, but for a heading
       // made from the page's title as Readability reads it, put above a pick with no `<h1>` where it took none
       // out, whose place the region's own heading takes.
-      before: { element: main.element, heading: takenOut }
+      before: { element: main.element, heading: takenOut, pick: main }
     } as const
   }
   return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
@@ -505,8 +523,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
  * no more than `mostElements` elements; for such a pick on a page whose
- * drawing is `unknown`, the pick with `wantsDrawn`, on a page of no more
- * than `mostElementsForDrawing` too. A function of its own, so
+ * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
@@ -519,10 +536,8 @@ const searchedWithoutPlaces = (
   drawn: DrawnParts | "unknown" | undefined
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
-  // A page whose drawing is not known yet is asked about only up to the bound on that.
-  const most = drawn === "unknown" ? Math.min(mostElements, mostElementsForDrawing) : mostElements
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, most)
+    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
@@ -628,8 +643,16 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     : yield* Effect.try({ try: () => drawnPartsOf(document, told) ?? "unknown", catch: unreadable })
   const baseElement = baseOf(document, { scripting: scriptsRan })
   const base = baseUrlOf(baseElement, pageUrl)
+  // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
+  // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
+  // its pick is given alone.
+  const tooLargeToAsk = drawn === "unknown" && holdsMoreElementsThan(document, mostElementsForDrawing)
+  // The text cleaning puts in place of an element the browser drew nothing of is not drawn either.
+  const standIn = typeof drawn === "object"
+    ? (image: Element, text: Text) => void (drawn.undrawn.has(image) && drawn.standIns.add(text))
+    : undefined
   const cleanedWithin = yield* Effect.try({
-    try: () => clean(document, base, baseElement, maxFormatsLength),
+    try: () => clean(document, base, baseElement, maxFormatsLength, standIn),
     catch: unreadable
   })
   if (!cleanedWithin) return yield* tooLong("absoluteUrls")
@@ -704,40 +727,68 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       base,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
-      mostElements,
+      tooLargeToAsk ? 0 : mostElements,
       drawn
     )
   const { main } = found
-  const element = main?.element ?? bodyOf(document)
-  const heading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
   // What was given before the region of the page's heading, where the region is given with it.
   const before = "before" in found ? found.before : undefined
-  if (wantsMarkdown) {
-    const made = yield* Effect.try({
-      try: () => markdownOf(element, heading, scriptsRan),
-      catch: madeTooLong("markdown")
+  // Markdown and text of `element` under `heading`, each with what `given`, what was given before, gives, made by the
+  // same functions, only to hold that each of its blocks is in what is given. Markdown too long to be written out
+  // before failed as too long: it gave none.
+  const formatsOf = (
+    element: Element,
+    heading: string | undefined,
+    given: { readonly element: Element; readonly heading: string | undefined } | undefined
+  ) =>
+    Effect.gen(function*() {
+      const markdown = wantsMarkdown
+        ? yield* Effect.try({
+          try: () => {
+            const made = markdownOf(element, heading, scriptsRan)
+            return {
+              made,
+              given: made === undefined || given === undefined
+                ? undefined
+                : markdownOf(given.element, given.heading, scriptsRan)
+            }
+          },
+          catch: madeTooLong("markdown")
+        })
+        : undefined
+      if (markdown !== undefined && markdown.made === undefined) return yield* tooLong("markdown")
+      const text = wantsText
+        ? yield* Effect.try({
+          try: () => ({
+            made: textFor(element, heading),
+            given: given === undefined ? undefined : textFor(given.element, given.heading)
+          }),
+          catch: madeTooLong("text")
+        })
+        : undefined
+      return { markdown, text }
     })
-    if (made === undefined) return yield* tooLong("markdown")
-    // What was given before, made by the same function, only to hold that each of its blocks is in what is given.
-    // Markdown too long to be written out before failed as too long: it gave none.
-    const markdown = before === undefined ? made : yield* Effect.try({
-      try: () => {
-        const given = markdownOf(before.element, before.heading, scriptsRan)
-        return given === undefined ? made : withBlocksOf(made, given)
-      },
-      catch: madeTooLong("markdown")
-    })
+  const regionFormats = yield* formatsOf(
+    main?.element ?? bodyOf(document),
+    main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main),
+    before
+  )
+  // Where what the browser did not draw was cut from the region, a block of the pick given more often than the pick
+  // gives it, as a line of the page's header that says what a block says once a hidden word after it is cut, gives the
+  // pick alone, as where the region is not given.
+  const formats = before !== undefined && typeof drawn === "object" &&
+      [regionFormats.markdown, regionFormats.text].some((made) => made !== undefined && givesTwice(made))
+    ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
+    : regionFormats
+  if (formats.markdown !== undefined) {
+    const { given, made = "" } = formats.markdown
+    const markdown = given === undefined ? made : withBlocksOf(made, given)
     yield* budget.take("markdown", jsonLength(markdown))
     rendered.markdown = markdown
   }
-  if (wantsText) {
-    const text = yield* Effect.try({
-      try: () => {
-        const made = textFor(element, heading)
-        return before === undefined ? made : withBlocksOf(made, textFor(before.element, before.heading))
-      },
-      catch: madeTooLong("text")
-    })
+  if (formats.text !== undefined) {
+    const { given, made } = formats.text
+    const text = given === undefined ? made : withBlocksOf(made, given)
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }

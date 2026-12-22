@@ -36,7 +36,7 @@ export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLe
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
-export { type Drawing, DrawnPage, namesHashOf, textsHashOf } from "./Drawn.ts"
+export { type Drawing, DrawnPage, namesHashOf, renderedAttributesOf, textsHashOf, type WalkedText } from "./Drawn.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -107,7 +107,8 @@ const secondRenderTimes = 4
  * `drawing` says: with nothing for HTML no browser drew; for one a browser
  * drew, as `unknown` first, and again with what the browser drew only where
  * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
- * says. The first render is given where the browser cannot say, where no
+ * says. The first render is given where the browser cannot say, where the
+ * render with what it drew fails, as where its Formats are too long, where no
  * more than `secondRenderTimes` what the first render took is left of
  * `drawing.msLeft` once it has, and where that time runs out first, which
  * stops the ask and a render in a worker. Each ask is logged, and each page
@@ -128,11 +129,15 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
     Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))
   const again = Effect.gen(function*() {
     const drawn = yield* drawing.drawn
-    if (drawn === undefined) return yield* notGiven("The browser could not say what it drew")
+    if (drawn === undefined) {
+      return yield* notGiven("The browser was not asked, as too little time was left, or could not say what it drew")
+    }
     if ((yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
       return yield* notGiven("Too little time is left to render the page again with what the browser drew")
     }
-    const second = yield* renderWith(drawn)
+    // A render with the region that fails, as one whose Formats are then too long, gives the first in its place.
+    const second = yield* renderWith(drawn).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    if (second === undefined) return yield* notGiven("The render with what the browser drew failed")
     if (second.wantsDrawn !== true) return second
     return yield* notGiven("What the browser drew is not of the page's HTML as parsed")
   })
