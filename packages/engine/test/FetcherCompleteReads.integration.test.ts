@@ -78,7 +78,11 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `/catalog-fetching`, `/catalog` whose script fetches `/released-data`
  * `fetchesAfterMs` after the navigation started, about as long after its
  * body's end, before the catalog is parsed, which the site answers once
- * `releaseData` is run; and the IP echo endpoint. `pictureEnded` says whether the held
+ * `releaseData` is run; `/canvas-shell` and `/noscript-shell`, an app's
+ * header and menu with a paragraph of fallback, a `<canvas>`'s or a
+ * `<noscript>`'s, which a browser that runs the page's scripts does not
+ * show, whose script adds one short line, with the picture `/short` has;
+ * and the IP echo endpoint. `pictureEnded` says whether the held
  * picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -112,6 +116,23 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/moved") {
       const timer = setTimeout(() => answer(page(article, "<title>Rivers of Europe</title>")), movedMs)
       response.on("close", () => clearTimeout(timer))
+    } else if (pathname === "/note.xml") {
+      response.writeHead(200, { "content-type": "application/xml" }).end(
+        "<note><to>Rivers</to><body>Bridges</body></note>"
+      )
+    } else if (pathname === "/canvas-shell" || pathname === "/noscript-shell") {
+      const fallback = pathname === "/canvas-shell"
+        ? `<canvas width="800" height="600"><p>${paragraph}</p></canvas>`
+        : `<noscript><p>${paragraph}</p></noscript>`
+      answer(
+        page(
+          `<header><a href="/">Rivers</a><nav><a href="/maps">Maps</a><a href="/routes">Routes</a></nav></header>`
+            + `<main>${fallback}<p id="status"></p></main>`
+            + `<script>document.getElementById("status").textContent = "Dashboard ready"</script>`
+            + `<img src="/briefly-held.png" alt="">`,
+          "<title>Rivers dashboard</title>"
+        )
+      )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
     } else if (pathname === "/short") {
@@ -304,6 +325,20 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       60_000 * timeScale
     )
 
+    it.effect(
+      "warns of no frame on a complete read of a short document that is no HTML page",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          const { result, returned } = yield* fetchLogged(origin, "/note.xml").pipe(Effect.provide(engine))
+          assert.strictEqual(result.meta.verdict, "ok")
+          // Read early, from the document as it arrived, which is the case this holds.
+          assert.isDefined(returned)
+          assert.notProperty(result.meta, "warnings")
+        }),
+      60_000 * timeScale
+    )
+
     it.effect("gives a complete read in the Formats the request asks for alone", () =>
       Effect.gen(function*() {
         const { engine, origin } = yield* engineBeside(true)
@@ -372,6 +407,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, 1_000])
           assert.isDefined(returned)
           assert.isBelow(result.meta.timingsMs.total, brieflyHeldMs + 1_000 * timeScale)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "warns of no frame on a DOM's read it returns, leaving out the fallback a browser that ran the scripts hides",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt("1000") })
+          for (const path of ["/canvas-shell", "/noscript-shell"]) {
+            const { read, result, returned } = yield* fetchLogged(origin, path).pipe(Effect.provide(engine))
+            // The DOM's read, returned at 1,000 ms in the attempt's Mode, which is the case this holds.
+            assert.deepStrictEqual([result.meta.mode, result.meta.verdict, read?.["returnedAt"]], [
+              "headless",
+              "ok",
+              1_000
+            ], path)
+            assert.isDefined(returned, path)
+            assert.include(result.data.markdown ?? "", "Dashboard ready", path)
+            assert.deepStrictEqual(result.meta.warnings, ["frameOnly"], path)
+          }
         }),
       60_000 * timeScale
     )

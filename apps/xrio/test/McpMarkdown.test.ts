@@ -309,6 +309,21 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual<unknown>(images, [{ screenshot }])
   })
 
+  it("says under the Verdict what a result's warning means and what to do, and gives no warning for a result without one", () => {
+    const response = loaded({ url: "https://example.com/", markdown: "x" })
+    const warned = fetched("https://example.com/", {
+      ...response,
+      meta: { ...response.meta, warnings: ["frameOnly"] }
+    }, token)
+    assert.include(
+      warned.text,
+      "- Verdict: ok\n- Warning: frameOnly: the page showed little but its header, menus, side panels and footer, as "
+        + "an app not yet drawn, an empty search, an error or a sign-in page does; if you expected more, fetch it "
+        + "again with a \"waitFor\" for what you expect\n"
+    )
+    assert.deepStrictEqual(linesStarting(fetched("https://example.com/", response, token).text, "- Warning:"), [])
+  })
+
   it("says a page not from the cache was loaded, and one from it when it was read and how to read it fresh", () => {
     const now = fetched("https://example.com/", loaded({ url: "https://example.com/", markdown: "x" }), token)
     assert.include(now.text, "- Obtained: loaded, not from the cache\n")

@@ -6,10 +6,11 @@ import * as Content from "../src/Content.ts"
 import { refreshDelayOf } from "../src/Signals.ts"
 import * as Pages from "./Pages.ts"
 
-const inspect = (html: string, mode: ResolvedMode = "headless") =>
+const inspect = (html: string, mode: ResolvedMode = "headless", options: { readonly scriptsRan?: boolean } = {}) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode }))).signals
+    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode, ...options })))
+      .signals
   }).pipe(Effect.provide(Content.layer))
 
 /** Whether a page titled `title` names signing in, as `PageSignals.titleNamesSignIn` reads it. */
@@ -21,6 +22,30 @@ const titleNamesSignIn = (title: string) =>
 /** `text` in upper case, in lower case, or as written. */
 const casedAs = (letterCase: "upper" | "lower" | "as written", text: string) =>
   letterCase === "upper" ? text.toUpperCase() : letterCase === "lower" ? text.toLowerCase() : text
+
+/** A paragraph of a page's own text, longer than a page that shows only its frame shows beside it. */
+const paragraph = "Rivers carry water from the hills to the sea, and towns grew up where people could cross them. " +
+  "Old stone bridges still stand at many of those crossings, and some carry traffic every day. " +
+  "Ferries still cross where the rivers grew too wide to bridge."
+
+/**
+ * A page whose header, menus and footer, its frame, are drawn around `content`: a site's name, a menu of
+ * eight links and a search, and a footer with its links and notice.
+ */
+const framed = (content: string) =>
+  `<body><header><a href="/">Shop</a><nav>${
+    Array.from({ length: 8 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+  }</nav><form><input name="q" placeholder="Search"></form></header>${content}<footer><a href="/help">Help</a>` +
+  `<a href="/terms">Terms</a><p>© 2026 Shop. All rights reserved.</p></footer></body>`
+
+/**
+ * An app's shell whose header holds a menu longer than the 200 characters a page may show beside its frame, and
+ * `inHeader` after it.
+ */
+const shellWithLongMenu = (inHeader: string) =>
+  `<body><header><a href="/">Shop</a><nav>${
+    Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+  }</nav>${inHeader}</header><div id="app"></div></body>`
 
 /** A page that refreshes with the given `content`. */
 const refreshingPage = (content: string) =>
@@ -50,6 +75,8 @@ describe("Content.inspect", () => {
         statesItIsForbidden: false,
         namesAnError: false,
         onlyAFrame: false,
+        // A page this short shows no more than a frame would.
+        frameOnly: true,
         asksToContinue: false
       })
     }))
@@ -1399,6 +1426,129 @@ describe("Content.inspect", () => {
         ]
       ) {
         assert.isFalse((yield* inspect(page)).onlyAFrame, page)
+      }
+    }))
+
+  it.effect("notices a page that shows little but its frame: an app not yet drawn, an empty search, a sign-in", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          framed(`<div id="app"></div>`),
+          framed(`<main><p>Loading</p></main>`),
+          framed(`<main><h1>Search</h1><p>No results for "kettle".</p></main>`),
+          framed(`<main><form><input name="user"><input type="password"><button>Sign in</button></form></main>`),
+          // At the bounds: 200 characters beside the frame, 1,500 in all.
+          framed(`<main><p>${"a".repeat(200)}</p></main>`),
+          `<body><header>${"b".repeat(1_300)}</header><p>${"a".repeat(200)}</p></body>`,
+          // What a reader is not shown counts for neither bound.
+          framed(`<main><div hidden><p>${paragraph}</p></div><p style="display: none">${paragraph}</p></main>`),
+          framed(`<main></main><script>const text = ${JSON.stringify(paragraph)}</script><style>p {}</style>`),
+          `<body></body>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).frameOnly, page)
+      }
+    }))
+
+  it.effect("reads no text a browser draws nowhere for either bound: a <noscript> where scripts ran, a drawing's names, a fallback", () =>
+    Effect.gen(function*() {
+      const fallback = framed(`<div id="app"></div><noscript><p>${paragraph}</p></noscript>`)
+      assert.isTrue((yield* inspect(fallback, "headless")).frameOnly)
+      // In `http` Mode no script ran, and the Formats keep what `<noscript>` holds, so the page shows it.
+      assert.isFalse((yield* inspect(fallback, "http")).frameOnly)
+      for (
+        const page of [
+          framed(`<main><svg><title>${paragraph}</title><desc>${paragraph}</desc><circle r="5"></circle></svg></main>`),
+          framed(`<main><video src="/clip.mp4">${paragraph}</video><iframe src="/frame">${paragraph}</iframe></main>`),
+          framed(`<main><math><annotation>${paragraph}</annotation><mi>x</mi></math></main>`)
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).frameOnly, page)
+      }
+    }))
+
+  it.effect("reads a header whose heading a reader is not shown as part of the frame: a closed dialog's, a <noscript>'s where scripts ran", () =>
+    Effect.gen(function*() {
+      assert.isTrue((yield* inspect(shellWithLongMenu(`<dialog><h1>Country and language</h1></dialog>`))).frameOnly)
+      const noscript = shellWithLongMenu(`<noscript><h1>Turn on JavaScript to see the store.</h1></noscript>`)
+      assert.isTrue((yield* inspect(noscript, "headless")).frameOnly)
+      // In `http` Mode no script ran, so a reader is shown the heading, and the header holds the page's content.
+      assert.isFalse((yield* inspect(noscript, "http")).frameOnly)
+    }))
+
+  it.effect("reads a page hidden whole by its body or its root, as an app's until it starts, as showing nothing", () =>
+    Effect.gen(function*() {
+      const page = framed(`<main><p>${paragraph}</p></main>`)
+      assert.isFalse((yield* inspect(page)).frameOnly)
+      for (const body of [`<body style="display: none">`, `<body hidden>`]) {
+        assert.isTrue((yield* inspect(page.replace("<body>", body))).frameOnly, body)
+      }
+      for (const root of [`<html style="display: none">`, `<html hidden>`]) {
+        assert.isTrue((yield* inspect(`${root}${page}</html>`)).frameOnly, root)
+      }
+    }))
+
+  it.effect("reads a <canvas>'s fallback as unseen where scripts ran, and as shown where they did not", () =>
+    Effect.gen(function*() {
+      const page = framed(`<main><canvas width="800" height="600"><p>${paragraph}</p></canvas></main>`)
+      assert.isTrue((yield* inspect(page, "headless")).frameOnly)
+      assert.isFalse((yield* inspect(page, "http")).frameOnly)
+      // A browser's DOM, read as `http` Mode reads a document, where the page's scripts ran.
+      assert.isTrue((yield* inspect(page, "http", { scriptsRan: true })).frameOnly)
+      const noscript = framed(`<main><noscript><p>${paragraph}</p></noscript></main>`)
+      assert.isTrue((yield* inspect(noscript, "http", { scriptsRan: true })).frameOnly)
+    }))
+
+  it.effect("reads an empty search's suggestions, a <datalist>'s, as never drawn in place", () =>
+    Effect.gen(function*() {
+      const places = Array.from({ length: 24 }, (_, index) => `<option>Harbor town ${index}</option>`).join("")
+      const page = framed(
+        `<main><form><input name="to" list="places"><datalist id="places">${places}</datalist>`
+          + `<button>Search</button></form></main>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(page, mode)).frameOnly, mode)
+      }
+    }))
+
+  it.effect("reads what a modal dialog's page marks hidden behind it as shown", () =>
+    Effect.gen(function*() {
+      // An article a newsletter's modal dialog covers, which the page marks hidden while it is open, is still the
+      // page's content, as the main content reads it.
+      const behindModal = framed(
+        `<main aria-hidden="true"><article><h2>Rivers</h2><p>${paragraph}</p></article></main>`
+          + `<div role="dialog" aria-modal="true"><p>Subscribe</p><button>Close</button></div>`
+      )
+      assert.isFalse((yield* inspect(behindModal)).frameOnly)
+    }))
+
+  it.effect("counts the text a drawing draws as shown", () =>
+    Effect.gen(function*() {
+      assert.isFalse(
+        (yield* inspect(framed(`<main><svg><text x="0" y="20">${paragraph}</text></svg></main>`))).frameOnly
+      )
+    }))
+
+  it.effect("counts each bound in Unicode code points, so a character outside the Basic Multilingual Plane is one", () =>
+    Effect.gen(function*() {
+      assert.isTrue((yield* inspect(framed(`<main><p>${"😀".repeat(200)}</p></main>`))).frameOnly)
+      assert.isFalse((yield* inspect(framed(`<main><p>${"😀".repeat(201)}</p></main>`))).frameOnly)
+    }))
+
+  it.effect("reads a page that shows more than 200 characters beside its frame, or 1,500 in all, as more than its frame", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          framed(`<main><p>${"a".repeat(201)}</p></main>`),
+          `<body><header>${"b".repeat(1_301)}</header><p>${"a".repeat(200)}</p></body>`,
+          framed(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`),
+          // A header that holds the page's main heading holds its content, and is no part of its frame.
+          `<body><header><h1>Rivers of Europe</h1><p>${paragraph}</p></header></body>`,
+          // A menu inside a section is the section's own, and no part of the page's frame.
+          `<body><section><nav>${paragraph}</nav></section></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).frameOnly, page)
       }
     }))
 })

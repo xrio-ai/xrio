@@ -51,6 +51,9 @@ ResolvedMode = Literal["http", "headless", "headed"]
 Verdict = Literal["ok", "blocked", "challenge", "captcha", "empty", "error", "timeout"]
 """What the Engine read an attempt's page as."""
 
+ResultWarning = Literal["frameOnly"]
+"""Something the Engine noticed about a page it read as ``ok`` that the Verdict does not say."""
+
 PersonaOs = Literal["windows", "macos", "linux"]
 """An operating system a Session can present."""
 
@@ -694,6 +697,12 @@ class Meta(_Result):
     """How long it took."""
     cost: Cost
     """What it cost."""
+    warnings: list[Annotated[ResultWarning | str, _OPEN]] | None = None
+    """What the Engine noticed about the page that its ``ok`` does not say.
+
+    ``frameOnly``: the page showed little but its header, menus, side panels and footer, as an app not yet drawn, an
+    empty search, an error or a sign-in page does; fetch it again with a wait for what you expect.
+    """
 
 
 class FailureMeta(_Result):

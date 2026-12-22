@@ -74,6 +74,7 @@ import {
   skippedPageProblem,
   SucceededPage,
   Verdict,
+  Warning,
   withoutFragment
 } from "xrio-contract"
 
@@ -119,7 +120,8 @@ const ReadMeta = Schema.Struct({
   ...Meta.fields,
   verdict: openSet(Verdict),
   mode: openWithin(ResolvedMode, Mode.literals),
-  session: ReadSession
+  session: ReadSession,
+  warnings: Schema.optionalKey(Schema.Array(openSet(Warning)))
 })
 
 /** An error's `meta` (`FailureMeta`), as a client reads it. */

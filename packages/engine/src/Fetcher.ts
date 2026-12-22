@@ -67,7 +67,8 @@ import {
   Timeout,
   toErrorBody,
   type Verdict as VerdictName,
-  Verdict as Verdicts
+  Verdict as Verdicts,
+  type Warning
 } from "xrio-contract"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
@@ -2750,6 +2751,12 @@ interface Fetched {
    */
   readonly notHtml?: true
   /**
+   * A document that is no HTML page, in any Mode, as an image, plain text,
+   * XML or a drawing: it has no frame of its own, so its result warns of none
+   * (`warningsOf`).
+   */
+  readonly noFrame?: true
+  /**
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
    * to the browser (`Page.maxHandBackBytes`), so that none of it ran, or a
@@ -2784,6 +2791,8 @@ interface CompleteRead {
   readonly rendered: Content.Rendered
   readonly readAs?: "http"
   readonly shownAsText?: true
+  /** A document that is no HTML page, which has no frame of its own (`Fetched.noFrame`). */
+  readonly noFrame?: true
   readonly startedAt: Monotonic.Moment
   readonly kept: Effect.Effect<void>
 }
@@ -3014,6 +3023,19 @@ const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page
   }
   return data
 })
+
+/**
+ * What a Fetch's result warns of its page, `meta.warnings` (`Warning`): that
+ * a page judged `ok` shows little but its frame (`PageSignals.frameOnly`),
+ * read from the parse its Formats are rendered from. Only an HTML page has a
+ * frame, so a PDF, a document of another type in any Mode (`noFrame`), and
+ * one shown as its text, warn of none.
+ */
+export const warningsOf = (page: Fetched): ReadonlyArray<Warning> =>
+  page.verdict === "ok" && !page.pdf && page.noFrame === undefined && page.shownAsText === undefined &&
+    page.inspected.signals.frameOnly
+    ? ["frameOnly"]
+    : []
 
 /**
  * What `make` gives, when it is made by `deadline`: none when no time is left
@@ -4494,7 +4516,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * as for a frame's document that renamed itself. `actionsToRun` says the
    * request's actions are still to run on the page (`Verdict.Attempt`'s).
    * The response's media type says whether the document is an HTML page
-   * (`Verdict.Attempt`'s `htmlPage`).
+   * (`Verdict.Attempt`'s `htmlPage`). `scriptsRan` says whether the page's
+   * scripts ran where its HTML was taken (`Content.InspectOptions`).
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
@@ -4502,13 +4525,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>,
-    { actionsToRun = false, judgedAt = source.url }: {
+    { actionsToRun = false, judgedAt = source.url, scriptsRan }: {
       readonly actionsToRun?: boolean
       readonly judgedAt?: string
+      readonly scriptsRan?: boolean
     } = {}
   ) {
     const refreshHeader = headerOf(response.headers, "refresh")
-    const inspected = yield* content.inspect(source, { mode })
+    const inspected = yield* content.inspect(source, scriptsRan === undefined ? { mode } : { mode, scriptsRan })
     const verdict = Verdict.judge({
       _tag: "Loaded",
       url: judgedAt,
@@ -4608,12 +4632,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
             drawnSizes,
             { actionsToRun }
           ))
-          if (pdf || !read.inspected.signals.onlyAFrame) return read
+          // The response of the document judged, which a frame that fills the page replaces with its own below.
+          const ofThePage = { ...read, shownResponse: response }
+          if (pdf || !read.inspected.signals.onlyAFrame) return ofThePage
           const found = yield* HeldRead.untilAnswered(
             Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
           )
-          if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : read
-          if (found._tag === "None") return read
+          if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : ofThePage
+          if (found._tag === "None") return ofThePage
           const { frame } = found
           // Its links read as the browser reads them: against its own address, or, for one a script wrote or a
           // `srcdoc`, against the page's base, with its own `<base>` read against that as Content reads it.
@@ -4638,7 +4664,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
           const refused = refusedBy(response.status) && isBlock(read.verdict)
-          return refused && !isBlock(framed.verdict) ? { ...framed, verdict: read.verdict } : framed
+          const ofTheFrame = { ...framed, shownResponse: framesOwn }
+          return refused && !isBlock(framed.verdict) ? { ...ofTheFrame, verdict: read.verdict } : ofTheFrame
         })
         const judgedNow = yield* keep(judgedRead)
         if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, ...judgedNow }
@@ -5952,7 +5979,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Formats with the left-out text, and the lengths the completeness check
    * holds a read to. Each Content step is taken `inTurn`; none, as
    * `abandoned`, for a read no longer wanted as its turn comes. Its parse is
-   * held apart (`KeepRead.apart`), for it to be returned.
+   * held apart (`KeepRead.apart`), for it to be returned. `scriptsRan` says
+   * whether `source` is a DOM the browser built, where the page's scripts
+   * ran, rather than the document as it was served.
    */
   const measuredRead = Effect.fn("Fetcher.measuredRead")(function*(
     source: Content.Source,
@@ -5960,10 +5989,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     request: FetchRequest,
     keep: KeepRead,
-    inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
+    inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>,
+    scriptsRan: boolean
   ) {
     return yield* keep.apart(Effect.gen(function*() {
-      const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", []))
+      const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", [], { scriptsRan }))
       if (Option.isNone(judgedRead)) return "abandoned" as const
       const { inspected, verdict } = judgedRead.value
       const renderedRead = yield* inTurn(inspected.render({
@@ -6052,7 +6082,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const asked = askedForAPage(served.mediaType, request.url)
     // The response each read is judged with: the document's, its body read as its media type.
     const answered = { status, headers: response.headers, mimeType: served.mediaType }
-    const read = yield* measuredRead(source, asked, answered, request, keep, inTurn).pipe(
+    const read = yield* measuredRead(source, asked, answered, request, keep, inTurn, false).pipe(
       Effect.catch(unreadApart)
     )
     // Every parse held apart and not returned is let go once the decision is made.
@@ -6075,7 +6105,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           inspected: chosen.inspected,
           rendered: Struct.pick(chosen.measured.rendered, request.formats),
           ...(of === "document" ? { readAs: "http" as const } : {}),
-          ...(served.shownAsText ? { shownAsText: true as const } : {})
+          ...(served.shownAsText ? { shownAsText: true as const } : {}),
+          ...(fillsItself({ mimeType: served.mediaType }) ? {} : { noFrame: true as const })
         }
         return { at, read: { value, kept: held.kept, released: held.released } }
       })
@@ -6122,7 +6153,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           answered,
           request,
           keep,
-          inTurn
+          inTurn,
+          true
         ).pipe(Effect.catch(unreadApart))
         releases.push(domRead.released)
         if (typeof domRead.value === "string") {
@@ -7057,7 +7089,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         verdict,
         inspected,
         pdf: served._tag === "Pdf",
-        ...(served._tag === "Page" && served.shownAsText ? { shownAsText: true as const } : {})
+        ...(served._tag === "Page" && served.shownAsText ? { shownAsText: true as const } : {}),
+        ...(served._tag === "Page" && !fillsItself({ mimeType: served.mediaType }) ? { noFrame: true as const } : {})
       }
       return fetched
     }
@@ -7119,7 +7152,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           rendered: read.rendered,
           pdf: false,
           ...(read.readAs === undefined ? {} : { readAs: read.readAs }),
-          ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText })
+          ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText }),
+          ...(read.noFrame === undefined ? {} : { noFrame: read.noFrame })
         }
         return fetched
       })
@@ -7268,7 +7302,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const ended = raced
       if (ended._tag === "NotGot") return ended.value
-      const { navigation, pdf, response, verdict, inspected, screenshot, scripts } = ended.value
+      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts } = ended.value
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
@@ -7277,7 +7311,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         pdf,
         screenshot,
         scripts,
-        ...(fillsItself(response) ? {} : { notHtml: true as const })
+        ...(fillsItself(response) ? {} : { notHtml: true as const }),
+        // The document the result is made from, the frame's own where one fills the page.
+        ...(fillsItself(shownResponse) ? {} : { noFrame: true as const })
       }
       return fetched
     })
@@ -7541,6 +7577,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return yield* refused
         }
         const data = yield* dataOf(request, page)
+        const warnings = warningsOf(page)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)
         const meta: Meta = {
@@ -7553,7 +7590,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           cached: false,
           attempts,
           timingsMs: { total: yield* elapsed },
-          cost: used
+          cost: used,
+          ...(warnings.length === 0 ? {} : { warnings })
         }
         const result: FetchResponse = { data, meta }
         return result

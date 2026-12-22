@@ -489,10 +489,109 @@ const isFooterElement = (element: Element): boolean =>
  * page that keeps its returns policy there does, holds the page's content.
  */
 const framePartsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> =>
-  elements.filter((element) =>
-    isFrame(element) && !isFooterElement(element) && !hasAncestor(element, isFrame) && !holdsContent(element) &&
-    !hasAncestor(element, isSection)
-  )
+  elements.filter((element) => isFramePart(element) && !isFooterElement(element))
+
+/**
+ * Whether an element is a part of the page's frame (`isFrame`), its footer
+ * among them: one inside no other, holding no `<h1>`, article or main region
+ * as `holds` reads it (`holdsContent` unless given), and inside no section
+ * (`isSection`).
+ */
+const isFramePart = (element: Element, holds: (element: Element) => boolean = holdsContent): boolean =>
+  isFrame(element) && !hasAncestor(element, isFrame) && !holds(element) && !hasAncestor(element, isSection)
+
+/**
+ * Whether `element` holds the page's content as `holdsContent` reads it, in
+ * a part a reader sees: an `<h1>`, article or main region that `unseen`
+ * does not name, nor anything around it up to `element`, so that a heading
+ * a reader is not shown, as a closed dialog's or a `<noscript>`'s, leaves a
+ * header part of the frame.
+ */
+const holdsShownContent = (element: Element, unseen: (node: Node) => boolean): boolean =>
+  [element, ...element.querySelectorAll("*")].some((part) => {
+    if (!(part.localName === "h1" || isArticle(part) || isMainRegion(part))) return false
+    for (let around: Element | null = part; around !== null; around = around.parentElement) {
+      if (unseen(around)) return false
+      if (around === element) return true
+    }
+    return true
+  })
+
+/**
+ * The most characters a page may show outside its frame's parts
+ * (`isFramePart`) and still show only its frame (`showsOnlyItsFrame`).
+ */
+const mostTextBesideFrame = 200
+
+/**
+ * The most characters a page may show in all and still show only its frame
+ * (`showsOnlyItsFrame`).
+ */
+const mostTextOfFrameOnly = 1_500
+
+/**
+ * Whether the page whose body is `body` shows little but its frame, as an
+ * app that has drawn its header and menus and not yet its content does, or
+ * an empty search, an error or a sign-in page: at most
+ * `mostTextBesideFrame` characters of the text a reader sees outside the
+ * frame's parts (`isFramePart`), and at most `mostTextOfFrameOnly` in all,
+ * as Unicode code points, each text node's white space collapsed. What a
+ * reader sees is read one way for both, the text and the content a part of
+ * the frame holds (`holdsShownContent`): no node `isHidden` hides, but what
+ * the page marks hidden behind a modal dialog (`behindModalOf`), as the
+ * main content reads it, nor one `unseen` names, with all under it, as the
+ * caller's reading of what a browser never draws. The body and each element
+ * around it are read first, so a page hidden whole by one of them, as an
+ * app's until it starts, shows nothing.
+ *
+ * The walk first reads whether a modal dialog is open over the page, which
+ * looks at every element once. It then keeps a stack of its own and ends
+ * once the page has shown more than either bound, so it reads the text up
+ * to the node that passes one, with what is hidden or unseen before it;
+ * whether an element of the frame holds the page's content is read once for
+ * each outermost one that text stands in, over all it holds.
+ */
+export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
+  const behindModal = behindModalOf(body.ownerDocument)
+  const unseenByReader = (node: Node): boolean => isHidden(node, behindModal) || unseen(node)
+  const holds = (element: Element) => holdsShownContent(element, unseenByReader)
+  // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
+  const parts = new Map<Element, boolean>()
+  const inFramePart = (text: Text): boolean => {
+    let outermost: Element | undefined
+    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+      if (isFrame(element)) outermost = element
+    }
+    if (outermost === undefined) return false
+    const known = parts.get(outermost)
+    if (known !== undefined) return known
+    const part = isFramePart(outermost, holds)
+    parts.set(outermost, part)
+    return part
+  }
+  let shown = 0
+  let beside = 0
+  for (let around: Element | null = body; around !== null; around = around.parentElement) {
+    if (unseenByReader(around)) return true
+  }
+  const pending = childrenOf(body).toReversed()
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (unseenByReader(node)) continue
+    if (isText(node)) {
+      let length = 0
+      for (const _ of collapseWhiteSpace(node.data)) length += 1
+      if (length === 0) continue
+      shown += length
+      if (shown > mostTextOfFrameOnly) return false
+      if (!inFramePart(node)) beside += length
+      if (beside > mostTextBesideFrame) return false
+    } else {
+      // One at a time: spread into one call, a long list of children overflows the stack.
+      for (const child of childrenOf(node).toReversed()) pending.push(child)
+    }
+  }
+  return true
+}
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
