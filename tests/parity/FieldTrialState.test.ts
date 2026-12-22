@@ -253,7 +253,7 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
   // The browser writes a picker's warning before it ends the picker, but on
   // another channel to the renderer, so the page can learn the picker ended
   // first: a pair's two warnings are waited for as they come, and given with
-  // any other written by then.
+  // any other received by then.
   const warnedTwice = Effect.fn("FieldTrialState.warnedTwice")(function*() {
     yield* Deferred.await(twoWarned)
     return [...warnings]
