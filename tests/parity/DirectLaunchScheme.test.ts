@@ -2,13 +2,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page, Targets } from "@xrio-ai/driver"
-import { Effect, FileSystem, Option } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { createServer } from "node:http"
 import { linuxSessionsFor } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, launch } from "./Launch.ts"
 import { standIns } from "./ProgramStandIns.ts"
-import { attributeOf } from "./Report.ts"
+import { attributeOf, reportOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { buildPersonaSkip, onLinux, personasHere, withoutPersonas } from "./Skips.ts"
 
@@ -108,16 +108,23 @@ if (way.endsWith("-trusted")) {
 }
 </script>`
 
-const readingOf = (reading: {
-  navigations?: ReadonlyArray<string>
-  beforeunload?: number
-  hidden?: boolean
-  blur?: boolean
-  opened?: "null" | "window"
-  closedAfter2s?: boolean
-  frameLoads?: number
-  hasFocus?: boolean
-}) => ({
+/**
+ * What the page writes to `data-reading`. `threw` is kept, so that a try that
+ * threw differs from every expected reading, none of which has it.
+ */
+const Reading = Schema.Struct({
+  navigations: Schema.Array(Schema.String),
+  beforeunload: Schema.Int,
+  hidden: Schema.Boolean,
+  blur: Schema.Boolean,
+  hasFocus: Schema.Boolean,
+  opened: Schema.optionalKey(Schema.Literals(["null", "window"])),
+  closedAfter2s: Schema.optionalKey(Schema.Boolean),
+  frameLoads: Schema.optionalKey(Schema.Int),
+  threw: Schema.optionalKey(Schema.String)
+})
+
+const readingOf = (reading: Partial<Omit<typeof Reading.Type, "threw">>): typeof Reading.Type => ({
   navigations: [],
   beforeunload: 0,
   hidden: false,
@@ -238,9 +245,7 @@ const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, 
     yield* Page.navigate(target, url, { until: "load", maxWait: "10 seconds" })
   }
   if (way.endsWith("-trusted")) yield* clickThrough(browser, target)
-  const reading = JSON.parse(
-    yield* attributeOf(target, { attribute: "data-reading" }).pipe(Effect.timeout(browserEventBound))
-  ) as unknown
+  const reading = yield* reportOf(target, Reading, { attribute: "data-reading" })
   return { reading, calls: yield* fileSystem.readFileString(calls) }
 })
 
