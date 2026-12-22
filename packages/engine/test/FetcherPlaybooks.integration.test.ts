@@ -408,7 +408,6 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const playbooks = yield* Playbooks
         const { received } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
-        // The requests of one Fetch.
         const sentFor = (path: string) =>
           Effect.gen(function*() {
             const before = received.length
