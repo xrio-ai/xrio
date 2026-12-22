@@ -9,7 +9,10 @@
 # pinned SHA-256: the installer that wrote it has). An installer it refuses is
 # removed before the script fails, so nothing after it can hand it to Windows
 # Installer. Every refusal ends the script with an error, so that the job
-# signs nothing with a client it has not checked.
+# signs nothing with a client it has not checked. A download that fails is
+# tried again, up to four tries in all, as the comment at it says, and is
+# checked only once a try has brought it whole; test-install-retry.ps1 tests
+# that.
 #
 # Usage: install-client.ps1 <folder for the download> [-Pin <record>]
 # Pin is simplysign.txt but in the test of the refusals.
@@ -26,8 +29,26 @@ $null = New-Item -ItemType Directory -Path $Folder
 $msi = Join-Path $Folder 'SimplySignDesktop.msi'
 try {
   # Windows' own curl, over HTTPS alone, refusing any redirect away from it.
-  & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --proto '=https' --proto-redir '=https' --output $msi $pinned.url
-  if ($LASTEXITCODE -ne 0) { throw "the download of $($pinned.url) failed with status $LASTEXITCODE" }
+  # A try that fails as curl counts a failure transient (a connection not
+  # made in 30 s, a transfer under 1 KiB/s for 60 s, a name not resolved, or
+  # an HTTP status of 408, 429, 500, 502, 503 or 504) is made again, three
+  # times at most, 10 s apart, and none starts once 10 minutes have passed,
+  # so that the last starts with at least 5 of the step's 15 minutes left,
+  # more than the slowest download seen took. Any other failure, as a
+  # connection cut mid-transfer, ends the download at once. Before each new
+  # try curl empties the file of what the failed one wrote, and a download
+  # that fails is removed below, so the file checked is what one whole try
+  # brought.
+  # Through Invoke-Native, so that curl's notes of a try made again, which
+  # it writes to its error stream, are printed and stop nothing.
+  $out = Invoke-Native "$env:SystemRoot\System32\curl.exe" @(
+    '--fail', '--no-progress-meter', '--proto', '=https', '--proto-redir', '=https',
+    '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60',
+    '--retry', '3', '--retry-delay', '10', '--retry-max-time', '600',
+    '--output', $msi, $pinned.url)
+  $status = $LASTEXITCODE
+  if ($out) { Write-Output $out }
+  if ($status -ne 0) { throw "the download of $($pinned.url) failed with status $status" }
   $sha256 = Get-Sha256 $msi
   if ($sha256 -cne $pinned.sha256) { throw "the client's installer has the SHA-256 $sha256, not the pinned $($pinned.sha256)" }
   $null = Assert-Publisher $msi $pinned.publisher $pinned.issuer

@@ -384,8 +384,12 @@ jobs:
           if ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "The files job gave no SHA-256 of the Windows files' manifest." }
           $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\unsigned\manifest.txt").Hash.ToLowerInvariant()
           if ($sum -cne $env:SHA256) { throw "The Windows files' manifest has the SHA-256 $sum, not the $env:SHA256 the files job gave." }
+      # The vendor's download took 65 to 123 s on these runners on
+      # 2026-12-22, and install-client.ps1 tries it up to four times,
+      # starting none after 10 minutes; the job's 60 minutes hold every
+      # step's limit together, so the sign-out still runs.
       - name: Install the signing client
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
       # The one step given the account's sign-in and one-time-code link, each
       # by its own name.

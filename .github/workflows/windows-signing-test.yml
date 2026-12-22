@@ -4,7 +4,8 @@ name: Windows signing test
 # The Windows release signing's scripts, tested on the kind of runner the
 # release's signing job is to use, with everything real but the account. The workflow
 # installs the signing vendor's client, once its pinned SHA-256 and publisher
-# signature are checked, and starts it with no account to locate its sign-in
+# signature are checked, through a stand-in proxy that fails the download's
+# first try, and starts it with no account to locate its sign-in
 # window, filling nothing; the sign-in itself is tested against a stand-in
 # window, and the signing with a certificate made in the job and trusted on
 # this runner alone, against the vendor's real time stamp server. A job of
@@ -32,7 +33,7 @@ jobs:
   test:
     name: Windows signing, without an account
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Windows PowerShell, with no profile and never waiting for input, so
     # that a script that would ask for a value fails instead of hanging.
     defaults:
@@ -45,7 +46,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: infra/release/windows
+          sparse-checkout: |
+            infra/ci-runner/watch-listeners.ps1
+            infra/release/windows
+          sparse-checkout-cone-mode: false
       - name: Test the one-time code
         timeout-minutes: 2
         run: infra/release/windows/test-one-time-code.ps1
@@ -76,10 +80,30 @@ jobs:
         timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: infra/release/windows/new-test-certificate.ps1 -Subject 'CN=Xrio signing rehearsal' -Record "$env:RUNNER_TEMP\certificate.txt"
-      - name: Install the signing client
-        timeout-minutes: 5
+      # The client installed as the release's step installs it, through a
+      # stand-in proxy that fails its download's first try, after a download
+      # whose every try the proxy fails. The proxy listens on 127.0.0.1, so
+      # the step runs under the listener watch.
+      - name: Start the listener watch
+        timeout-minutes: 3
         if: ${{ !cancelled() }}
-        run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - name: Install the signing client, through a download that fails once, after one that always fails
+        # The release's limit, 15 minutes, and the four tries of the download
+        # that always fails, about three minutes.
+        timeout-minutes: 20
+        if: ${{ !cancelled() }}
+        run: |
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$env:RUNNER_TEMP\listeners"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          infra/release/windows/test-install-retry.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stop the listener watch
+        timeout-minutes: 3
+        if: always()
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
       - name: Locate the client's sign-in window, filling nothing
         timeout-minutes: 3
         if: ${{ !cancelled() }}
