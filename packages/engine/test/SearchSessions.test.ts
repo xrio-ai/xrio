@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CdpProtocolError, type Page } from "@xrio-ai/driver"
+import { CdpProtocolError, CdpTimeout, type Page } from "@xrio-ai/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
@@ -481,6 +481,43 @@ describe("SearchSessions.poolLender", () => {
       )
       assert.deepStrictEqual(beside, [[], []])
       assert.deepStrictEqual(yield* Effect.forEach(counted, (usage) => usage.browserMs), [50])
+    }))
+
+  it.effect("fails a readying whose close of the last Search's page goes unanswered, whether or not the browser still lists the page", () =>
+    Effect.gen(function*() {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const page = { send: () => Effect.void } as unknown as Page.Page
+      // The page the Session's targets hold, and whether the browser lists it.
+      const timedOut = new CdpTimeout({ method: "Target.closeTarget", timeoutMs: 30_000 })
+      const readying = (listed: boolean) => {
+        const session = {
+          id: "S1",
+          xrioBrowser: true,
+          browserRetired: Effect.never,
+          browserIsRetired: Effect.succeed(false),
+          transferred: Effect.succeed(0),
+          browserMs: Effect.succeed(0),
+          targets: Effect.succeed([{ targetId: "P1", type: "page" }]),
+          browserContext: {
+            connection: {
+              send: (method: string) =>
+                method === "Target.getTargets"
+                  ? Effect.succeed({ targetInfos: listed ? [{ targetId: "P1", type: "page" }] : [] })
+                  : Effect.fail(timedOut)
+            }
+          },
+          openPage: Effect.succeed(page)
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        const kept = session as unknown as Session
+        return Effect.scoped(
+          SearchSessions.poolLender(() => "https://results.example").refresh(kept, "bing", () => Effect.void)
+        )
+      }
+      // Neither is the browser's answer that it will not close the page, so neither is read as one: the readying
+      // fails as the close did, and the Search takes a Fresh Session.
+      assert.deepStrictEqual(yield* Effect.flip(readying(false)), timedOut)
+      assert.deepStrictEqual(yield* Effect.flip(readying(true)), timedOut)
     }))
 
   it.effect("lends a kept Session again once the browser has closed its last Search's page, or no longer has it, and closes one whose page the browser refuses to close", () =>
