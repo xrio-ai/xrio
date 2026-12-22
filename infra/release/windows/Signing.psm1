@@ -123,8 +123,8 @@ function Read-Manifest {
 # The SHA-256 a SHA256SUMS file gives the file Name, in lowercase, from lines
 # as `sha256sum --binary` or `sha256sum` writes them: "<SHA-256> *<name>" or
 # "<SHA-256>  <name>", a name with no white space that does not start with
-# "*". A line of another form is refused, and so is a file that names Name
-# other than once.
+# "*", as no name of a release's files does. A line of another form is
+# refused, and so is a file that names Name other than once.
 function Read-SumsLine {
   param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
   $given = @(foreach ($line in [System.IO.File]::ReadAllLines($Path)) {

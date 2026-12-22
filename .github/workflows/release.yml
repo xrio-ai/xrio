@@ -908,17 +908,21 @@ jobs:
   # from, and the signed list from the artifact release-list-signed, which
   # sign made and whose list upload-list uploaded to the draft. It holds the
   # archive to its line of the SHA256SUMS that draft gave as its output
-  # sums: the file draft uploaded to the draft, and the one attest attests.
+  # sums: the file draft uploaded to the draft, and the one whose digests
+  # attest attests.
   # check-draft.sh then checks the draft's own archive against the draft's
   # own SHA256SUMS; requires every file of the draft to have been uploaded
   # by github-actions[bot] between the run's start and its last update;
   # requires each archive's attestation by this workflow, for the tag, at the
   # run's commit; and requires this job to have passed, by its name. So the
   # bytes checked here are those a person downloads, by the SHA-256s the
-  # draft gives them. This job is the first of two checks of the signed
-  # archive: the second, a step of the release's guide before a person
-  # publishes the draft, sends the archive downloaded from the draft through
-  # the Windows browser checks. In this order, each step running only once
+  # draft gives them. It is the second of two checks of the Windows build a
+  # release ships: the first, a step of the release's guide before the tag
+  # is pushed, sends the same archive, unsigned, through the Windows browser
+  # checks; pack.py --signed then holds the signed archive to it entry by
+  # entry and byte for byte but for each PE file's Authenticode table and
+  # checksum; and this job checks the signed bytes and starts them. In this
+  # order, each step running only once
   # every step before it passed, so that no code installed after them can
   # make a refused archive pass:
   # 1. verify-archive.ps1, with Windows' own tools, Microsoft's signtool and
@@ -934,7 +938,8 @@ jobs:
   #    the repository is public: before then, sign signs the list with a
   #    throwaway key that this checkout does not trust, so a rehearsal says
   #    it left the install out.
-  # The listener watch runs from before the first step to after the last.
+  # The listener watch runs from after the checkout, before the archive is
+  # taken, to after the last step.
   # A stated limit: remove-artifacts waits for this job, so release-files
   # stays downloadable for its minutes too.
   windows-verify:
