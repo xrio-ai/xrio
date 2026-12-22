@@ -287,6 +287,12 @@ export const site = makeTextSite({
     body:
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\"><text x=\"0\" y=\"20\">Rivers</text></svg>"
   },
+  // A page whose body is one frame as large as the page, which shows a short notice in plain text.
+  "/framed-notice": html(
+    200,
+    page(`<iframe src="/notice.txt" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>`)
+  ),
+  "/notice.txt": { status: 200, type: "text/plain", body: "Closed for maintenance until noon." },
   // An app's page that has drawn its header, menus and footer, and no content, as when its data never came.
   "/app-shell": html(
     200,

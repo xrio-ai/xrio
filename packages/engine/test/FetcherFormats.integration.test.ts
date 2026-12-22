@@ -67,6 +67,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               assert.notProperty(meta, "warnings", `${path} in ${mode}`)
             }
           }
+          // A page a frame fills is read from the frame's document, here plain text, which has no frame either.
+          const framed = yield* fetchPath("/framed-notice")
+          assert.include(framed.data.markdown ?? "", "Closed for maintenance")
+          assert.notProperty(framed.meta, "warnings")
         }))
 
       it.effect("fetches a page's main content, and says how it was obtained", () =>

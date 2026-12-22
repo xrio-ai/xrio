@@ -345,8 +345,8 @@ export const PageSignals = Schema.Struct({
    * and does not draw; and `<noscript>`, where the page's scripts ran, which
    * a browser that runs them never shows, but not in `http` Mode, whose
    * Formats keep it. Read from the HTML alone, so text a stylesheet hides
-   * counts, and a page whose content a frame or a drawing holds shows only
-   * its frame here; and a short page whose own text is no longer than that,
+   * counts, and a page whose content is an image, a canvas or a frame's own
+   * document, which hold no text of the page's, shows only its frame here; and a short page whose own text is no longer than that,
    * as a short notice is, does too.
    */
   frameOnly: Schema.Boolean,

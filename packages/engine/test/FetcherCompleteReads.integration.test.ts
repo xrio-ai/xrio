@@ -112,6 +112,10 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/moved") {
       const timer = setTimeout(() => answer(page(article, "<title>Rivers of Europe</title>")), movedMs)
       response.on("close", () => clearTimeout(timer))
+    } else if (pathname === "/note.xml") {
+      response.writeHead(200, { "content-type": "application/xml" }).end(
+        "<note><to>Rivers</to><body>Bridges</body></note>"
+      )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
     } else if (pathname === "/short") {
@@ -300,6 +304,20 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.isAtMost(bodyEnded, decided)
           assert.isAtMost(decided, returnedAfter)
           assert.isBelow(returnedAfter, result.meta.timingsMs.total)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "warns of no frame on a complete read of a short document that is no HTML page",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          const { result, returned } = yield* fetchLogged(origin, "/note.xml").pipe(Effect.provide(engine))
+          assert.strictEqual(result.meta.verdict, "ok")
+          // Read early, from the document as it arrived, which is the case this holds.
+          assert.isDefined(returned)
+          assert.notProperty(result.meta, "warnings")
         }),
       60_000 * timeScale
     )

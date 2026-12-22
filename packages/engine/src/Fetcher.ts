@@ -2791,6 +2791,8 @@ interface CompleteRead {
   readonly rendered: Content.Rendered
   readonly readAs?: "http"
   readonly shownAsText?: true
+  /** A document that is no HTML page, which has no frame of its own (`Fetched.noFrame`). */
+  readonly noFrame?: true
   readonly startedAt: Monotonic.Moment
   readonly kept: Effect.Effect<void>
 }
@@ -4628,12 +4630,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
             drawnSizes,
             { actionsToRun }
           ))
-          if (pdf || !read.inspected.signals.onlyAFrame) return read
+          // The response of the document judged, which a frame that fills the page replaces with its own below.
+          const ofThePage = { ...read, shownResponse: response }
+          if (pdf || !read.inspected.signals.onlyAFrame) return ofThePage
           const found = yield* HeldRead.untilAnswered(
             Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
           )
-          if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : read
-          if (found._tag === "None") return read
+          if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : ofThePage
+          if (found._tag === "None") return ofThePage
           const { frame } = found
           // Its links read as the browser reads them: against its own address, or, for one a script wrote or a
           // `srcdoc`, against the page's base, with its own `<base>` read against that as Content reads it.
@@ -4658,7 +4662,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
           const refused = refusedBy(response.status) && isBlock(read.verdict)
-          return refused && !isBlock(framed.verdict) ? { ...framed, verdict: read.verdict } : framed
+          const ofTheFrame = { ...framed, shownResponse: framesOwn }
+          return refused && !isBlock(framed.verdict) ? { ...ofTheFrame, verdict: read.verdict } : ofTheFrame
         })
         const judgedNow = yield* keep(judgedRead)
         if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, ...judgedNow }
@@ -6095,7 +6100,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           inspected: chosen.inspected,
           rendered: Struct.pick(chosen.measured.rendered, request.formats),
           ...(of === "document" ? { readAs: "http" as const } : {}),
-          ...(served.shownAsText ? { shownAsText: true as const } : {})
+          ...(served.shownAsText ? { shownAsText: true as const } : {}),
+          ...(fillsItself({ mimeType: served.mediaType }) ? {} : { noFrame: true as const })
         }
         return { at, read: { value, kept: held.kept, released: held.released } }
       })
@@ -7140,7 +7146,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           rendered: read.rendered,
           pdf: false,
           ...(read.readAs === undefined ? {} : { readAs: read.readAs }),
-          ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText })
+          ...(read.shownAsText === undefined ? {} : { shownAsText: read.shownAsText }),
+          ...(read.noFrame === undefined ? {} : { noFrame: read.noFrame })
         }
         return fetched
       })
@@ -7289,7 +7296,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const ended = raced
       if (ended._tag === "NotGot") return ended.value
-      const { navigation, pdf, response, verdict, inspected, screenshot, scripts } = ended.value
+      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts } = ended.value
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
@@ -7298,7 +7305,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         pdf,
         screenshot,
         scripts,
-        ...(fillsItself(response) ? {} : { notHtml: true as const, noFrame: true as const })
+        ...(fillsItself(response) ? {} : { notHtml: true as const }),
+        // The document the result is made from, the frame's own where one fills the page.
+        ...(fillsItself(shownResponse) ? {} : { noFrame: true as const })
       }
       return fetched
     })

@@ -1457,6 +1457,28 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads a header with a closed dialog of its own heading as part of the frame, and what a modal dialog hides as shown", () =>
+    Effect.gen(function*() {
+      const closedDialog = `<body><header><a href="/">Shop</a><nav>${
+        Array.from({ length: 20 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+      }</nav><dialog><h1>Country and language</h1></dialog></header><div id="app"></div></body>`
+      assert.isTrue((yield* inspect(closedDialog)).frameOnly)
+      // An article a newsletter's modal dialog covers, which the page marks hidden while it is open, is still the
+      // page's content, as the main content reads it.
+      const behindModal = framed(
+        `<main aria-hidden="true"><article><h2>Rivers</h2><p>${paragraph}</p></article></main>`
+          + `<div role="dialog" aria-modal="true"><p>Subscribe</p><button>Close</button></div>`
+      )
+      assert.isFalse((yield* inspect(behindModal)).frameOnly)
+    }))
+
+  it.effect("counts the text a drawing draws as shown", () =>
+    Effect.gen(function*() {
+      assert.isFalse(
+        (yield* inspect(framed(`<main><svg><text x="0" y="20">${paragraph}</text></svg></main>`))).frameOnly
+      )
+    }))
+
   it.effect("counts each bound in Unicode code points, so a character outside the Basic Multilingual Plane is one", () =>
     Effect.gen(function*() {
       assert.isTrue((yield* inspect(framed(`<main><p>${"😀".repeat(200)}</p></main>`))).frameOnly)
