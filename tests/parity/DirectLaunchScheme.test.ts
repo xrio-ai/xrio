@@ -173,6 +173,9 @@ const expected = (scheme: Scheme, way: Way, registered: Scheme, where: Where) =>
     case "location-replace-script":
     case "meta-refresh-script":
       return readingOf({ navigations: [`replace ${addressOf(scheme)}`], beforeunload: 1 })
+    case "form-submit-script":
+      // A form sent by GET gives its address an empty query.
+      return readingOf({ navigations: [`push ${addressOf(scheme)}?`], beforeunload: 1 })
     default:
       return readingOf({ navigations: [`push ${addressOf(scheme)}`], beforeunload: 1 })
   }
