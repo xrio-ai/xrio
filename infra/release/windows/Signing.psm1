@@ -204,4 +204,13 @@ function Assert-Certificate {
   if ($Certificate.Issuer -cne $Record.issuer) { throw "${What}: its certificate's issuer is $($Certificate.Issuer), not $($Record.issuer)" }
 }
 
-Export-ModuleMember -Function Invoke-Native, Read-Record, Read-Manifest, Read-SumsLine, Test-PortableExecutable, Get-ProductCode, Test-ProductInstalled, Get-Sha256, Assert-Publisher, Test-NamePart, Read-SignedFiles, Find-SignTool, Assert-SignedBy, Assert-Certificate
+# Refuses a repository whose visibility, as What gives it, is not exactly
+# public: the release's Windows signing runs only in a public repository, the
+# one kind in which GitHub holds windows-signing's required reviewer on the
+# organization's plan.
+function Assert-Public {
+  param([AllowEmptyString()][string]$Visibility, [Parameter(Mandatory)][string]$What)
+  if ($Visibility -cne 'public') { throw "$What gives the repository's visibility as '$Visibility', not public" }
+}
+
+Export-ModuleMember -Function Invoke-Native, Read-Record, Read-Manifest, Read-SumsLine, Test-PortableExecutable, Get-ProductCode, Test-ProductInstalled, Get-Sha256, Assert-Publisher, Test-NamePart, Read-SignedFiles, Find-SignTool, Assert-SignedBy, Assert-Certificate, Assert-Public

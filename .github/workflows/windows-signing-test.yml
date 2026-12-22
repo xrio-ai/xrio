@@ -57,6 +57,10 @@ jobs:
         timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-parsers.ps1
+      - name: Test the refusal to sign unless the repository is public
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: infra/release/windows/test-check-public.ps1
       - name: Test the sign-in, against a stand-in window
         timeout-minutes: 5
         if: ${{ !cancelled() }}
