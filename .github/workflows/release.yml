@@ -77,10 +77,13 @@ name: Release
 # of retries, an artifact is left. Either stays downloadable until a person
 # cancels the run, which lets remove-artifacts delete it, or until its day
 # of retention ends; the job's log says what was not done and what to do.
-# Until the job
-# list puts the signed files in place of the archive's own, it refuses a
-# release that holds a Windows archive, so that no draft holds one
-# unsigned.
+# The job list takes the signed files, checked, to put in place of the
+# archive's own, packed by browser/tools/pack.py --signed once it has
+# checked each against the unsigned one and its signer against
+# infra/release/windows/certificate.txt, so that the draft's Windows
+# archive, SHA256SUMS, the list and the attestation are those of the
+# signed files, and no draft holds a Windows archive whose files are
+# unsigned or signed by another certificate.
 #
 # No job that can write the repository, or holds a secret, installs
 # dependencies, restores a cache or runs on our own runners, which keep what
@@ -556,13 +559,6 @@ jobs:
           persist-credentials: false
       - name: Remove what earlier jobs left in /tmp
         run: bash infra/ci-runner/cleanup-tmp.sh
-      # Until this job puts the signed Windows files in place of the
-      # archive's own, no draft holds a Windows archive.
-      - name: Refuse a Windows archive, whose signed files are not put in place yet
-        if: needs.files.outputs.windows != ''
-        run: |
-          echo "::error::The release holds a Windows archive, and this workflow does not put its signed files in place yet."
-          exit 1
       - run: pnpm install --frozen-lockfile
       - name: Gather the release's files
         id: gather
@@ -600,8 +596,34 @@ jobs:
         env:
           MACOS: ${{ needs.files.outputs.macos }}
         run: |
-          bash infra/release/place-signed-mac.sh "$RUNNER_TEMP/release" "$MACOS" \
+          bash infra/release/place-signed.sh "$RUNNER_TEMP/release" "$MACOS" \
             "$RUNNER_TEMP/macos-signed/macos-signed.tar"
+      - name: Take the signed Windows files
+        if: needs.files.outputs.windows != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed
+          path: ${{ runner.temp }}/windows-signed
+      - name: Check the signed files against the SHA-256 windows gave
+        if: needs.files.outputs.windows != ''
+        env:
+          SHA256: ${{ needs.windows.outputs.sha256 }}
+        run: |
+          [[ $SHA256 =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::The job windows gave no SHA-256 of the signed files."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/windows-signed/windows-signed.tar" | sha256sum --check --strict
+      # So that no draft holds a Windows archive whose files are not signed
+      # by the release's certificate: the signed archive takes the unsigned
+      # one's name, and SHA256SUMS is written again.
+      - name: Put the signed Windows archive in place
+        if: needs.files.outputs.windows != ''
+        env:
+          WINDOWS: ${{ needs.files.outputs.windows }}
+        run: |
+          bash infra/release/place-signed.sh "$RUNNER_TEMP/release" "$WINDOWS" \
+            "$RUNNER_TEMP/windows-signed/windows-signed.tar"
       # Its release's tag and the list's id go in earlier, empty with no
       # release published, and to draft as the output earlier.
       - name: Fetch the list of the newest published release
@@ -755,7 +777,8 @@ jobs:
   # attesting action with its job's token: the job that holds the permission
   # to sign runs nothing of the repository's. The attestation says which
   # workflow and commit uploaded the archives; they were built and packed
-  # before the run. A failed attestation fails the run while the release is
+  # before the run, and the job list packed the macOS and Windows ones again
+  # with their signed files. A failed attestation fails the run while the release is
   # still a draft, so that it is not published. This job, sign and
   # upload-list each name the jobs they wait for in their condition: GitHub
   # skips a job by default when any job before it in the chain was skipped,

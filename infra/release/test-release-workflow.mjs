@@ -49,7 +49,8 @@
 //    list handed on and before the upload; no step runs release-files.sh
 //    itself; list writes the list with write-release-list.ts, as the list's
 //    unsigned text among the files it gathered, the location database's
-//    credit among them, once the signed macOS archive is in place, and
+//    credit among them, once the signed macOS and Windows archives are in
+//    place, and
 //    draft uploads every file list handed on, by a step that gives the
 //    upload the run's commit and the release the list was written on, as
 //    list's output earlier;
@@ -101,8 +102,8 @@
 //    files again and refuses archives other than those files gathered, by
 //    their SHA256SUMS, takes the signed app only when files names a macOS
 //    archive, checks it against macos's SHA-256, and puts a macOS archive in
-//    place only from it, by place-signed-mac.sh, given the gathered files,
-//    the name files gave and the checked app.
+//    place only from it, by place-signed.sh, given the gathered files, the
+//    name files gave and the checked app.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos,
 //    windows, list and draft, whatever they did, checks out
 //    remove-artifacts.sh alone and runs it, by one step and no other
@@ -173,9 +174,13 @@
 //    windows takes the artifact, checks the manifest against that SHA-256
 //    before anything else runs, signs the files it took, by that manifest,
 //    and gives them to list as the artifact windows-signed, a tar file with
-//    its SHA-256 as windows's output sha256; and list refuses a release that
-//    holds a Windows archive, by a step before it installs anything, until
-//    it puts the signed files in place. Run here, files' step takes nothing
+//    its SHA-256 as windows's output sha256; and list takes windows-signed
+//    only when files names a Windows archive, checks it against windows's
+//    SHA-256, and puts a Windows archive in place only from it, by
+//    place-signed.sh, given the gathered files, the name files gave and the
+//    checked files, and nothing else: no certificate, so that their signer
+//    is held to the release's certificate.txt, which place-signed.sh alone
+//    names. Run here, files' step takes nothing
 //    and gives nothing from a release without a Windows archive, takes the
 //    listed files of one and gives its name and its manifest's SHA-256, and
 //    fails, giving nothing, for two Windows archives or for one whose PE
@@ -1171,13 +1176,17 @@ const problems = (text, script = removeScript) => {
     found.push("6: draft does not give the SHA256SUMS it uploads, once it has checked what list gave")
   }
   const listOrder = jobs.list?.steps ?? []
-  const listPlacedAt = listOrder.findIndex((step) => step.name === "Put the signed macOS archive in place")
+  const listPlacedAt = ["macOS", "Windows"].map((system) =>
+    listOrder.findIndex((step) => step.name === `Put the signed ${system} archive in place`)
+  )
   const listWrittenAt = listOrder.findIndex((step) =>
     (step.run ?? "").includes("packages/engine/scripts/write-release-list.ts")
   )
   const handedAt = listOrder.findIndex((step) => step.id === "manifest")
-  if (listPlacedAt === -1 || listWrittenAt <= listPlacedAt || handedAt <= listWrittenAt) {
-    found.push("6: list does not write the list once the signed macOS archive is in place, and before the hand-off")
+  if (listPlacedAt.some((at) => at === -1 || listWrittenAt <= at) || handedAt <= listWrittenAt) {
+    found.push(
+      "6: list does not write the list once the signed macOS and Windows archives are in place, and before the hand-off"
+    )
   }
   for (const [name, job] of Object.entries(jobs)) {
     if ((job.steps ?? []).some((step) => (step.run ?? "").includes("release-files.sh"))) {
@@ -1395,7 +1404,7 @@ const problems = (text, script = removeScript) => {
   const taken = artifact(list, "download", "macos-signed")
   const checked = listSteps.find((step) => (step.run ?? "").includes("macos-signed.tar\" | sha256sum --check --strict"))
   const placed = listSteps.find((step) => step.name === "Put the signed macOS archive in place")
-  const placeRun = "bash infra/release/place-signed-mac.sh \"$RUNNER_TEMP/release\" \"$MACOS\" \\\n"
+  const placeRun = "bash infra/release/place-signed.sh \"$RUNNER_TEMP/release\" \"$MACOS\" \\\n"
     + "  \"$RUNNER_TEMP/macos-signed/macos-signed.tar\""
   const order = [gather, taken[0], checked, placed].map((step) => listSteps.indexOf(step))
   if (
@@ -1599,13 +1608,25 @@ const problems = (text, script = removeScript) => {
   ) {
     found.push("17: windows does not give list the files it signed as windows-signed, with its SHA-256")
   }
-  const refusal = listSteps.find((step) => step.if === hasWindows && step.name?.startsWith("Refuse a Windows archive"))
-  const installedAt = listSteps.findIndex((step) => (step.run ?? "").includes("pnpm install"))
+  const signedTaken = artifact(list, "download", "windows-signed")
+  const signedChecked = listSteps.find((step) =>
+    (step.run ?? "").trim().endsWith(
+      "\necho \"$SHA256  $RUNNER_TEMP/windows-signed/windows-signed.tar\" | sha256sum --check --strict"
+    )
+  )
+  const windowsPlaced = listSteps.find((step) => step.name === "Put the signed Windows archive in place")
+  const windowsPlaceRun = "bash infra/release/place-signed.sh \"$RUNNER_TEMP/release\" \"$WINDOWS\" \\\n"
+    + "  \"$RUNNER_TEMP/windows-signed/windows-signed.tar\""
+  const windowsOrder = [gather, signedTaken[0], signedChecked, windowsPlaced].map((step) => listSteps.indexOf(step))
   if (
-    refusal === undefined || !refusal.run.trim().endsWith("\nexit 1") || listSteps.indexOf(refusal) > installedAt
-    || artifact(list, "download", "windows-signed").length !== 0
+    signedTaken.length !== 1 || signedTaken[0].with.path !== "${{ runner.temp }}/windows-signed"
+    || [signedTaken[0], signedChecked, windowsPlaced].some((step) => step?.if !== hasWindows)
+    || JSON.stringify(signedChecked.env) !== JSON.stringify({ SHA256: "${{ needs.windows.outputs.sha256 }}" })
+    || (windowsPlaced?.run ?? "").trim() !== windowsPlaceRun
+    || JSON.stringify(windowsPlaced.env) !== JSON.stringify({ WINDOWS: "${{ needs.files.outputs.windows }}" })
+    || windowsOrder.some((index, at) => index === -1 || (at > 0 && index <= windowsOrder[at - 1]))
   ) {
-    found.push("17: list does not refuse a release that holds a Windows archive before it installs anything")
+    found.push("17: list puts a Windows archive in place other than from the signed files windows gave, checked")
   }
 
   // 18. The wait for windows' approval, bounded.
@@ -2113,7 +2134,11 @@ const edits = [
     "      - name: Put the signed macOS archive in place\n        if: needs.files.outputs.macos != ''\n",
     "      - name: Put the signed macOS archive in place\n        if: always()\n"
   ],
-  ["12", "          bash infra/release/place-signed-mac.sh", "          echo infra/release/place-signed-mac.sh"],
+  [
+    "12",
+    "          bash infra/release/place-signed.sh \"$RUNNER_TEMP/release\" \"$MACOS\"",
+    "          echo \"$MACOS\""
+  ],
   ["12", "            \"$RUNNER_TEMP/macos-signed/macos-signed.tar\"\n", "            \"$RUNNER_TEMP/macos-signed\"\n"],
   [
     "12",
@@ -2374,13 +2399,53 @@ const edits = [
   ["12", " && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}", " }}"],
   [
     "17",
-    "        if: needs.files.outputs.windows != ''\n        run: |\n          echo \"::error::The release holds a Windows archive",
-    "        if: false\n        run: |\n          echo \"::error::The release holds a Windows archive"
+    "      - name: Take the signed Windows files\n        if: needs.files.outputs.windows != ''\n",
+    "      - name: Take the signed Windows files\n"
   ],
   [
     "17",
-    "          exit 1\n      - run: pnpm install --frozen-lockfile",
-    "          exit 0\n      - run: pnpm install --frozen-lockfile"
+    "          name: windows-signed\n          path: ${{ runner.temp }}/windows-signed\n",
+    "          name: windows-signed\n          path: ${{ runner.temp }}/release\n"
+  ],
+  [
+    "17",
+    "      - name: Check the signed files against the SHA-256 windows gave\n        if: needs.files.outputs.windows != ''\n",
+    "      - name: Check the signed files against the SHA-256 windows gave\n        if: always()\n"
+  ],
+  [
+    "17",
+    "          SHA256: ${{ needs.windows.outputs.sha256 }}\n",
+    "          SHA256: ${{ needs.files.outputs.windows-manifest }}\n"
+  ],
+  [
+    "17",
+    "          echo \"$SHA256  $RUNNER_TEMP/windows-signed/windows-signed.tar\" | sha256sum --check --strict\n",
+    "          echo \"$SHA256  $RUNNER_TEMP/windows-signed/windows-signed.tar\" | sha256sum --check --strict || true\n"
+  ],
+  [
+    "17",
+    "      - name: Put the signed Windows archive in place\n        if: needs.files.outputs.windows != ''\n",
+    "      - name: Put the signed Windows archive in place\n        if: always()\n"
+  ],
+  [
+    "17",
+    "          bash infra/release/place-signed.sh \"$RUNNER_TEMP/release\" \"$WINDOWS\"",
+    "          echo \"$WINDOWS\""
+  ],
+  [
+    "17",
+    "          WINDOWS: ${{ needs.files.outputs.windows }}\n",
+    "          WINDOWS: ${{ needs.files.outputs.windows }}\n          CERTIFICATE: certificate.txt\n"
+  ],
+  [
+    "17",
+    "            \"$RUNNER_TEMP/windows-signed/windows-signed.tar\"\n      # Its release's tag",
+    "            \"$RUNNER_TEMP/windows-signed/windows-signed.tar\" --certificate \"$RUNNER_TEMP/certificate.txt\"\n      # Its release's tag"
+  ],
+  [
+    "6",
+    "      - name: Put the signed Windows archive in place\n",
+    "      - name: Put the signed Windows archive in its place\n"
   ]
 ]
 

@@ -583,7 +583,7 @@ export interface WriteOptions {
   readonly locationDatabase: string
   /** The URL of the folder its archives and its location database are downloaded from, ending in `/` (`downloadsAtProblem`). */
   readonly downloadsAt: string
-  /** Whether the build fixes a security issue, as each weekly Chromium update does. */
+  /** Whether the build fixes a security issue. */
   readonly security: boolean
   /** The bytes of the list it is added to, as it is served, signed (`ReleaseList.verifiedText`), if any. */
   readonly previous?: Uint8Array | undefined

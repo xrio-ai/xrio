@@ -17,6 +17,7 @@ import html
 import importlib.util
 import io
 import json
+import math
 import os
 import plistlib
 import random
@@ -3526,13 +3527,13 @@ class MacSignedTest(SignedApp, unittest.TestCase):
         self.assertEqual(existing.stderr, f"pack.py: {archive} exists already\n")
 
 
-PLACE = REPOSITORY / "infra/release/place-signed-mac.sh"
+PLACE = REPOSITORY / "infra/release/place-signed.sh"
 MAC_ARCHIVE = f"xrio-browser-{VERSION}-darwin-arm64.tar.xz"
 LINUX_ARCHIVE = f"xrio-browser-{VERSION}-linux-x64.tar.xz"
 
 
 class PlaceSignedMacTest(SignedApp, unittest.TestCase):
-    """infra/release/place-signed-mac.sh, as the release's list job runs it,
+    """infra/release/place-signed.sh, as the release's list job runs it,
     with this pack.py, on SignedApp's archive and app, in a release folder
     as release-files.sh writes it."""
 
@@ -3540,7 +3541,7 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
         super().setUp()
         release_tools = self.fixture.repo / "infra/release"
         release_tools.mkdir(parents=True)
-        for script in ("release-names.sh", "place-signed-mac.sh"):
+        for script in ("release-names.sh", "place-signed.sh"):
             shutil.copy(PLACE.parent / script, release_tools / script)
         self.place_signed = release_tools / PLACE.name
         self.release = self.root / "release"
@@ -3605,9 +3606,9 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
 
         sums = (self.release / "SHA256SUMS").read_text()
         for name, change, refusal in (
-            (LINUX_ARCHIVE, None, "is not a macOS archive's name"),
-            (f"../release/{MAC_ARCHIVE}", None, "is not a macOS archive's name"),
-            (f"{MAC_ARCHIVE}.part", None, "is not a macOS archive's name"),
+            (LINUX_ARCHIVE, None, "is not a macOS or Windows archive's name"),
+            (f"../release/{MAC_ARCHIVE}", None, "is not a macOS or Windows archive's name"),
+            (f"{MAC_ARCHIVE}.part", None, "is not a macOS or Windows archive's name"),
             (f"xrio-browser-{VERSION}-darwin-x64.tar.xz", None, "holds no archive"),
             (MAC_ARCHIVE, lambda: self.write_sums(LINUX_ARCHIVE), f"SHA256SUMS does not name {MAC_ARCHIVE}"),
             (MAC_ARCHIVE, lambda: rewrite(sums + "not a sum\n"), "a line sha256sum --binary does not write: not a sum"),
@@ -3622,6 +3623,642 @@ class PlaceSignedMacTest(SignedApp, unittest.TestCase):
                 tar = self.signed_tar()
                 before = self.files()
                 placed = self.place(tar, name)
+                self.assertNotEqual(placed.returncode, 0)
+                self.assertIn(refusal, placed.stderr)
+                self.assertEqual(self.files(), before)
+
+
+def der(tag, *parts):
+    """The DER element of TAG whose content is PARTS, written one after
+    another."""
+    value = b"".join(parts)
+    if len(value) < 0x80:
+        return bytes([tag, len(value)]) + value
+    octets = len(value).to_bytes((len(value).bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(octets)]) + octets + value
+
+
+def der_integer(number):
+    return der(0x02, number.to_bytes(number.bit_length() // 8 + 1, "big"))
+
+
+def der_oid(dotted):
+    return der(0x06, pack.object_identifier(dotted))
+
+
+def der_algorithm(dotted):
+    return der(0x30, der_oid(dotted), der(0x05))
+
+
+SHA256_OID = "2.16.840.1.101.3.4.2.1"
+SHA256_WITH_RSA_OID = "1.2.840.113549.1.1.11"
+SPC_INDIRECT_DATA_OID = "1.3.6.1.4.1.311.2.1.4"
+# The DER of a SHA-256 DigestInfo up to its hash, as RFC 8017 gives it.
+DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+SMALL_PRIMES = (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47)
+
+
+def probable_prime(generator, bits):
+    """A prime of BITS bits drawn from GENERATOR, by Miller and Rabin's test."""
+    while True:
+        candidate = generator.getrandbits(bits) | 1 << (bits - 1) | 1
+        if any(candidate % small == 0 for small in SMALL_PRIMES):
+            continue
+        odd, twos = candidate - 1, 0
+        while odd % 2 == 0:
+            odd, twos = odd // 2, twos + 1
+        for _ in range(24):
+            power = pow(generator.randrange(2, candidate - 1), odd, candidate)
+            if power in (1, candidate - 1):
+                continue
+            for _ in range(twos - 1):
+                power = pow(power, 2, candidate)
+                if power == candidate - 1:
+                    break
+            else:
+                break
+        else:
+            return candidate
+
+
+class TestKey:
+    """An RSA key of 1024 bits for a test alone, the same for the same
+    SEED, which signs as PKCS #1 v1.5 with SHA-256 does."""
+
+    def __init__(self, seed):
+        generator = random.Random(seed)
+        self.exponent = 65537
+        while True:
+            first, second = probable_prime(generator, 512), probable_prime(generator, 512)
+            totient = (first - 1) * (second - 1)
+            if first != second and math.gcd(self.exponent, totient) == 1:
+                break
+        self.modulus = first * second
+        self.private = pow(self.exponent, -1, totient)
+
+    def sign(self, data):
+        size = (self.modulus.bit_length() + 7) // 8
+        info = DIGEST_INFO + hashlib.sha256(data).digest()
+        encoded = b"\0\1" + b"\xff" * (size - 3 - len(info)) + b"\0" + info
+        return pow(int.from_bytes(encoded, "big"), self.private, self.modulus).to_bytes(size, "big")
+
+
+class TestCertificate:
+    """A self-signed code-signing certificate for a test alone, named NAME,
+    of the key of SEED, with its record in certificate.txt's form."""
+
+    def __init__(self, name, seed, serial):
+        self.key = TestKey(seed)
+        self.serial = serial
+        self.name = der(0x30, der(0x31, der(0x30, der_oid("2.5.4.3"), der(0x0C, name.encode()))))
+        rsa = der(0x30, der_integer(self.key.modulus), der_integer(self.key.exponent))
+        public = der(0x30, der_algorithm("1.2.840.113549.1.1.1"), der(0x03, b"\0" + rsa))
+        validity = der(0x30, der(0x17, b"261201000000Z"), der(0x17, b"271201000000Z"))
+        body = der(0x30, der(0xA0, der_integer(2)), der_integer(serial), der_algorithm(SHA256_WITH_RSA_OID),
+                   self.name, validity, self.name, public)
+        self.der = der(0x30, body, der_algorithm(SHA256_WITH_RSA_OID), der(0x03, b"\0" + self.key.sign(body)))
+
+    def record(self, path):
+        """Writes the certificate's record to PATH, as
+        new-test-certificate.ps1 writes one, with Windows' line ends."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes("".join(f"{line}\r\n" for line in (
+            f"sha1={hashlib.sha1(self.der).hexdigest().upper()}",
+            f"sha256={hashlib.sha256(self.der).hexdigest().upper()}",
+            "subject=CN=Xrio signing test", "issuer=CN=Xrio signing test", "timestamp=http://time.certum.pl",
+        )).encode())
+        return path
+
+
+# The test's certificates: the one a record names, another, and the
+# signing key of a third party who puts the first one's certificate in
+# their signature.
+SIGNER = TestCertificate("Xrio signing test", 1836, 41)
+OTHER = TestCertificate("Xrio signing test, another", 1837, 42)
+
+
+def attribute(dotted, *values):
+    return der(0x30, der_oid(dotted), der(0x31, *values))
+
+
+def time_stamp(imprint):
+    """An RFC 3161 token that dates IMPRINT, as the time stamp server
+    answers, its own signature left out, which no check here reads."""
+    info = der(0x30, der_integer(1), der_oid("1.2.3.4"), der(0x30, der_algorithm(SHA256_OID), der(0x04, imprint)),
+               der_integer(7), der(0x18, b"20261222000000Z"))
+    content = der(0x30, der_oid("1.2.840.113549.1.9.16.1.4"), der(0xA0, der(0x04, info)))
+    signed = der(0x30, der_integer(3), der(0x31, der_algorithm(SHA256_OID)), content, der(0x31))
+    return der(0x30, der_oid("1.2.840.113549.1.7.2"), der(0xA0, signed))
+
+
+def authenticode_signed(data, signer=SIGNER, *, key=None, of=None, stamped=True, stamp_of=None, unsigned=b"",
+                        padding=None, after=b"", algorithms=None, parts=None):
+    """DATA, a PE file, signed as signtool signs one with /fd sha256 and an
+    RFC 3161 time stamp, by SIGNER's certificate, with its KEY in place of
+    the certificate's, for the bytes OF in place of DATA's where given, with
+    the time stamp of the signature STAMP_OF where given, or none unless
+    STAMPED, with the attributes UNSIGNED beside it, with PADDING in place
+    of the zero bytes before the table, AFTER at the table's end, and
+    ALGORITHMS as the SignedData's digest algorithms where given. PARTS, a
+    dict where given, gets the DER of what the signer signs and is checked
+    by: the content, the signed attributes and the signature."""
+    padded = data + (padding if padding is not None else bytes(-len(data) % 8))
+    entry = pack.certificate_entry(lambda offset, length: data[offset : offset + length])
+    hashed = of if of is not None else padded
+    digest = hashlib.sha256(hashed[: entry.checksum] + hashed[entry.checksum + 4 : entry.entry] + hashed[entry.entry + 8 :])
+    image = der(0x30, der_oid("1.3.6.1.4.1.311.2.1.15"), der(0x30, der(0x03, b"\0"), der(0xA0, der(0xA2, der(0x80)))))
+    indirect = image + der(0x30, der_algorithm(SHA256_OID), der(0x04, digest.digest()))
+    attributes = sorted((
+        attribute("1.2.840.113549.1.9.3", der_oid(SPC_INDIRECT_DATA_OID)),
+        attribute("1.2.840.113549.1.9.4", der(0x04, hashlib.sha256(indirect).digest())),
+        attribute("1.3.6.1.4.1.311.2.1.12", der(0x30)),
+    ))
+    signature = (key or signer.key).sign(der(0x31, *attributes))
+    if parts is not None:
+        parts.update(indirect=der(0x30, indirect), attributes=der(0xA0, *attributes), signature=der(0x04, signature))
+    stamps = attribute("1.3.6.1.4.1.311.3.3.1", time_stamp(hashlib.sha256(stamp_of or signature).digest())) if stamped else b""
+    fields = [der_integer(1), der(0x30, signer.name, der_integer(signer.serial)), der_algorithm(SHA256_OID),
+              der(0xA0, *attributes), der_algorithm("1.2.840.113549.1.1.1"), der(0x04, signature)]
+    if stamps or unsigned:
+        fields.append(der(0xA1, stamps, unsigned))
+    signed_data = der(0x30, der_integer(1), algorithms if algorithms is not None else der(0x31, der_algorithm(SHA256_OID)),
+                      der(0x30, der_oid(SPC_INDIRECT_DATA_OID), der(0xA0, der(0x30, indirect))),
+                      der(0xA0, signer.der, OTHER.der if signer is not OTHER else SIGNER.der), der(0x31, der(0x30, *fields)))
+    content = der(0x30, der_oid("1.2.840.113549.1.7.2"), der(0xA0, signed_data)) + after
+    table = struct.pack("<IHH", 8 + len(content), 0x0200, 0x0002) + content
+    table += bytes(-len(table) % 8)
+    file = bytearray(padded + table)
+    struct.pack_into("<I", file, entry.checksum, 0x5EED)
+    struct.pack_into("<II", file, entry.entry, len(padded), len(table))
+    return bytes(file)
+
+
+# The release's certificate record, and its thumbprints as its own lines
+# give them, read here apart from pack.py's reader, so that the tests hold
+# whichever certificate the record names, a renewed one too.
+RELEASE_RECORD = REPOSITORY / "infra/release/windows/certificate.txt"
+RELEASE_THUMBPRINTS = tuple(
+    next(line.split("=", 1)[1].lower() for line in RELEASE_RECORD.read_text().splitlines() if line.startswith(f"{key}="))
+    for key in ("sha1", "sha256")
+)
+
+
+class AuthenticodeTest(unittest.TestCase):
+    """The parts of the Authenticode reader that the signed packing's tests
+    below do not reach through its interface."""
+
+    def test_encodes_object_identifiers_as_der_does(self):
+        self.assertEqual(pack.object_identifier("2.16.840.1.101.3.4.2.1").hex(), "608648016503040201")
+        self.assertEqual(pack.object_identifier("1.3.6.1.4.1.311.2.1.4").hex(), "2b0601040182370201" "04")
+
+    def test_refuses_lengths_der_does_not_write(self):
+        for data, refusal in (
+            (b"\x30\x80\x00\x00", "a length DER does not write"),
+            (b"\x30\x81\x05abcde", "a length DER does not write"),
+            (b"\x30\x82\x00\x05abcde", "a length DER does not write"),
+            (b"\x30\x05abc", "an element cut short"),
+            (b"\x30\x82\x01", "an element cut short"),
+            (b"\x30\x81", "an element cut short"),
+            (b"\x1f\x01\x00", "a tag number past 30, which this reader does not take"),
+        ):
+            with self.subTest(data=data), self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
+                pack.der_element(data, 0)
+
+    def test_reads_a_certificate_record_as_certificate_txt_gives_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "certificate.txt"
+            path.write_text(
+                "# A certificate's record.\nsha1=0123456789ABCDEF0123456789ABCDEF01234567\n"
+                f"sha256={'89ABCDEF' * 8}\nsubject=CN=Someone\ntimestamp=http://time.example\n"
+            )
+            self.assertEqual(pack.read_certificate_record(path),
+                             pack.Thumbprints("0123456789abcdef0123456789abcdef01234567", "89abcdef" * 8))
+            self.assertEqual(pack.read_certificate_record(RELEASE_RECORD), pack.Thumbprints(*RELEASE_THUMBPRINTS))
+            for text, refusal in (
+                ("# a comment\n", "gives no SHA-1 and SHA-256 thumbprint"),
+                ("sha1=0123456789ABCDEF0123456789ABCDEF01234567\nsha256=88\n", "gives no SHA-1 and SHA-256 thumbprint"),
+                ("sha1=a\nsha1=b\n", "a key=value given once: sha1=b"),
+                ("thumbprint\n", "a key=value given once: thumbprint"),
+            ):
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    with self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
+                        pack.read_certificate_record(path)
+
+
+def certificate_table(signed):
+    """The certificate table of SIGNED, a PE file, and the SHA-256 of the
+    file as Authenticode hashes it."""
+    entry = pack.certificate_entry(lambda offset, length: signed[offset : offset + length])
+    hashed = signed[: entry.checksum] + signed[entry.checksum + 4 : entry.entry] + signed[entry.entry + 8 : entry.offset]
+    return signed[entry.offset :], hashlib.sha256(hashed).digest()
+
+
+def der_tree(generator, depth):
+    """A DER element drawn from GENERATOR: a constructed one of up to four
+    others while DEPTH lasts, or a primitive one of up to 300 octets, so
+    that lengths of one, two and three octets are each drawn."""
+    if depth and generator.random() < 0.5:
+        return der(generator.choice((0x30, 0x31, 0xA0, 0xA1)), *(der_tree(generator, depth - 1) for _ in range(generator.randrange(5))))
+    return der(generator.choice((0x02, 0x04, 0x06, 0x80)), generator.randbytes(generator.choice((0, 1, 127, 128, 255, 256, 300))))
+
+
+def read_tree(element):
+    """ELEMENT, read by pack.py's reader, as nested tuples of its tag and
+    its content: its fields where it is constructed."""
+    if element.tag & 0x20:
+        return element.tag, [read_tree(field) for field in pack.der_fields(element, element.tag, "tree")]
+    return element.tag, element.value
+
+
+def written_tree(data):
+    """DATA, an element der_tree() wrote, as read_tree() gives one, read
+    from the encoding itself."""
+    tag, length, at = data[0], data[1], 2
+    if length & 0x80:
+        count = length & 0x7F
+        length, at = int.from_bytes(data[2 : 2 + count], "big"), 2 + count
+    value = data[at : at + length]
+    if not tag & 0x20:
+        return tag, value
+    fields, offset = [], 0
+    while offset < len(value):
+        field = written_tree(value[offset:])
+        fields.append(field)
+        offset += element_size(value[offset:])
+    return tag, fields
+
+
+def element_size(data):
+    """The size of the DER element at the start of DATA, header included."""
+    length, at = data[1], 2
+    if length & 0x80:
+        count = length & 0x7F
+        length, at = int.from_bytes(data[2 : 2 + count], "big"), 2 + count
+    return at + length
+
+
+class AuthenticodePropertyTest(unittest.TestCase):
+    """The DER and Authenticode readers on generated input: every element
+    der_tree() writes is read back as written, and every change to a
+    signature is refused, or passes only outside what the signer signs and
+    is checked by, and never fails with anything but a PackError."""
+
+    def test_reads_back_every_generated_element_as_it_was_written(self):
+        generator = random.Random(2836)
+        for _ in range(300):
+            data = der_tree(generator, 3)
+            element, end = pack.der_element(data, 0)
+            self.assertEqual((end, element.whole), (len(data), data))
+            self.assertEqual(read_tree(element), written_tree(data))
+            with self.assertRaises(pack.PackError):
+                pack.der_element(data[: generator.randrange(len(data))], 0)
+
+    def test_refuses_every_change_to_what_the_signer_signs_and_fails_with_a_pack_error_alone(self):
+        parts = {}
+        table, digest = certificate_table(authenticode_signed(portable_executable(False) + b"stand-in", parts=parts))
+        thumbprints = pack.Thumbprints(hashlib.sha1(SIGNER.der).hexdigest(), hashlib.sha256(SIGNER.der).hexdigest())
+        pack.check_authenticode(table, digest, thumbprints)
+        held = [(table.find(part), table.find(part) + len(part)) for part in (*parts.values(), SIGNER.der)]
+        self.assertTrue(all(start > 0 for start, _ in held))
+        generator = random.Random(1836)
+        for case in range(600):
+            at = generator.randrange(len(table))
+            changed = {
+                "flip": lambda: table[:at] + bytes([table[at] ^ 1 << generator.randrange(8)]) + table[at + 1 :],
+                "cut": lambda: table[:at],
+                "insert": lambda: table[:at] + bytes([generator.randrange(256)]) + table[at:],
+                "delete": lambda: table[:at] + table[at + 1 :],
+            }
+            kind = generator.choice(sorted(changed))
+            mutated = changed[kind]()
+            with self.subTest(case=case, kind=kind, at=at):
+                try:
+                    pack.check_authenticode(mutated, digest, thumbprints)
+                except pack.PackError:
+                    continue
+                self.assertNotIn(kind, ("cut", "insert", "delete"))
+                self.assertFalse(any(start <= at < end for start, end in held), "a change to what the signer signs passed")
+
+    def test_refuses_an_empty_digest_algorithm_with_a_pack_error(self):
+        table, digest = certificate_table(authenticode_signed(portable_executable(False), algorithms=der(0x31, der(0x30))))
+        thumbprints = pack.Thumbprints(hashlib.sha1(SIGNER.der).hexdigest(), hashlib.sha256(SIGNER.der).hexdigest())
+        with self.assertRaisesRegex(pack.PackError, "its signature's digest algorithm is not SHA-256"):
+            pack.check_authenticode(table, digest, thumbprints)
+
+
+# The files the release signs, which the stand-in archive holds as PE files,
+# each of another length, some of them not a multiple of eight.
+SIGNED_FILES = [
+    line for line in (REPOSITORY / "infra/release/windows/signed-files.txt").read_text().splitlines()
+    if line and not line.startswith("#")
+]
+WINDOWS_OTHER_FILES = {
+    "locales/en-US.pak": b"locale", "resources.pak": b"resources", "LICENSE": b"license", "NOTICE": b"notice",
+    "THIRD_PARTY_NOTICES.html": b"notices", "xrio-browser.spdx.json": b"{}", "personas/desktop-a.json": b"{}",
+}
+
+
+class SignedWindows:
+    """A Windows build's archive as pack() writes one, its PE files
+    stand-ins of each listed name, and those files as the release's job
+    windows gives them, signed by SIGNER's certificate, whose record is
+    self.record."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.built = {name: portable_executable(False) + name.encode() * (index + 1) for index, name in enumerate(SIGNED_FILES)}
+        tree = self.root / "tree"
+        modes = {}
+        for name, data in {**self.built, **WINDOWS_OTHER_FILES}.items():
+            Fixture.write(tree / name, data)
+            modes[name] = pack.EXECUTABLE if name in self.built else pack.REGULAR
+        build = pack.payload_identifier("0123456789abcdef", tree, modes, {})
+        said = {"version": VERSION, "build": build, "variant": "release", "inputs": "0123456789abcdef", "personaSchema": 1}
+        (tree / pack.BUILD_FILE).write_text(json.dumps(said, indent=2) + "\n")
+        modes[pack.BUILD_FILE] = pack.REGULAR
+        self.unsigned = self.root / "unsigned.tar.xz"
+        pack.write(self.unsigned, tree, modes, {})
+        self.record = SIGNER.record(self.root / "certificate.txt")
+        self.signed = {name: authenticode_signed(data) for name, data in self.built.items()}
+
+    def signed_tar(self, files=None):
+        """A tar file of FILES, by default self.signed, as Windows' tar writes
+        the folder that holds them, from inside it."""
+        folder = self.root / "files"
+        shutil.rmtree(folder, ignore_errors=True)
+        for name, data in (self.signed if files is None else files).items():
+            Fixture.write(folder / name, data)
+        path = self.root / "signed.tar"
+        path.unlink(missing_ok=True)
+        with tarfile.open(path, "w") as tar:
+            tar.add(folder, arcname=".")
+        return path
+
+
+class WindowsSignedTest(SignedWindows, unittest.TestCase):
+    """pack.py --signed with a certificate's record, on SignedWindows'
+    archive and files."""
+
+    def pack_signed(self, files=None, record=None, name="signed.tar.xz"):
+        archive = self.root / name
+        return archive, pack.pack_signed_windows(self.unsigned, self.signed_tar(files), archive, record or self.record)
+
+    def refused(self, refusal, files=None, record=None):
+        """Asserts that the packing of FILES, signed by the certificate of
+        RECORD, is refused with REFUSAL and leaves nothing behind."""
+        tar = self.signed_tar(files)
+        before = set(self.root.iterdir())
+        with self.assertRaisesRegex(pack.PackError, refusal):
+            pack.pack_signed_windows(self.unsigned, tar, self.root / "signed.tar.xz", record or self.record)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def with_file(self, name, data):
+        return {**self.signed, name: data}
+
+    def test_holds_the_unsigned_archive_byte_for_byte_but_the_signed_files_and_the_build_identifier(self):
+        archive, (build, sizes) = self.pack_signed()
+        with tarfile.open(self.unsigned, "r:xz") as before, tarfile.open(archive, "r:xz") as after:
+            old, new = before.getmembers(), after.getmembers()
+            self.assertEqual([member.name for member in old], [member.name for member in new])
+            for first, second in zip(old, new):
+                self.assertEqual((first.mode, first.type, first.mtime, first.uid, first.uname),
+                                 (second.mode, second.type, second.mtime, second.uid, second.uname))
+                if not first.isfile():
+                    continue
+                data = after.extractfile(second).read()
+                if first.name in self.signed:
+                    self.assertEqual(data, self.signed[first.name])
+                elif first.name == pack.BUILD_FILE:
+                    said = json.loads(before.extractfile(first).read())
+                    self.assertEqual(json.loads(data), {**said, "build": build})
+                    self.assertNotEqual(build, said["build"])
+                else:
+                    self.assertEqual(data, before.extractfile(first).read())
+        tree = pack.unpacked(archive, self.root / "unpacked")
+        shipped = {name: mode for name, mode in tree.modes.items() if name != pack.BUILD_FILE}
+        self.assertEqual(pack.payload_identifier("0123456789abcdef", tree.folder, shipped, {}), build)
+        self.assertEqual(set(sizes), set(tree.modes))
+        again, _ = self.pack_signed(name="again.tar.xz")
+        self.assertEqual(again.read_bytes(), archive.read_bytes())
+
+    def test_refuses_files_that_are_unsigned_or_signed_by_another_certificate(self):
+        self.refused("chrome.dll is not signed", self.with_file("chrome.dll", self.built["chrome.dll"]))
+        other = hashlib.sha1(OTHER.der).hexdigest()
+        self.refused(f"chrome.exe: it is signed by the certificate {other}, not {hashlib.sha1(SIGNER.der).hexdigest()}",
+                     self.with_file("chrome.exe", authenticode_signed(self.built["chrome.exe"], OTHER)))
+
+    def test_names_the_thumbprint_that_differs_when_only_the_sha256_does(self):
+        record = self.root / "typo.txt"
+        record.write_text(self.record.read_text().replace(f"sha256={hashlib.sha256(SIGNER.der).hexdigest().upper()}",
+                                                          f"sha256={'0' * 64}"))
+        self.refused(f"chrome.exe: its signer's certificate {hashlib.sha1(SIGNER.der).hexdigest()} has the SHA-256 "
+                     f"thumbprint {hashlib.sha256(SIGNER.der).hexdigest()}, not {'0' * 64}", record=record)
+
+    def test_refuses_a_file_signed_by_another_key_with_the_certificate_in_its_signature(self):
+        forged = authenticode_signed(self.built["chrome.exe"], key=OTHER.key)
+        self.refused("chrome.exe: its signature is not one its signer's key made", self.with_file("chrome.exe", forged))
+
+    def test_refuses_a_file_whose_signature_is_of_other_bytes(self):
+        other = bytearray(self.built["chrome.exe"])
+        other[200] ^= 1
+        self.refused("chrome.exe: its signature is of other bytes than the file's",
+                     self.with_file("chrome.exe", authenticode_signed(self.built["chrome.exe"], of=bytes(other))))
+
+    def test_refuses_a_file_changed_beyond_what_signing_changes(self):
+        signed = self.signed["chrome.exe"]
+        for changed, why in (
+            (signed[:100] + bytes([signed[100] ^ 1]) + signed[101:], "a byte of the build's"),
+            (signed[:60] + b"\x80\0\0\0" + signed[64:], "where its header starts"),
+        ):
+            with self.subTest(why=why):
+                self.refused("chrome.exe as signed (differs from the build's|is not the build's PE file)",
+                             self.with_file("chrome.exe", changed))
+        name = next(name for name, data in self.built.items() if len(data) % 8)
+        self.refused(f"{name} as signed differs from the build's",
+                     self.with_file(name, authenticode_signed(self.built[name], padding=b"\1" * (-len(self.built[name]) % 8))))
+        self.refused(f"{name}'s certificate table is not where signing appends one",
+                     self.with_file(name, authenticode_signed(self.built[name], padding=bytes(8 - len(self.built[name]) % 8 + 8))))
+
+    def test_refuses_a_signature_with_more_than_signing_writes_or_without_its_time_stamp(self):
+        data = self.built["chrome.exe"]
+        nested = attribute("1.3.6.1.4.1.311.2.4.1", der(0x30))
+        for signed, refusal in (
+            (authenticode_signed(data, stamped=False), "its signature has other than one RFC 3161 time stamp and nothing else unsigned"),
+            (authenticode_signed(data, unsigned=nested), "its signature has other than one RFC 3161 time stamp and nothing else unsigned"),
+            (authenticode_signed(data, stamp_of=b"another signature"), "its signature's time stamp is of another signature"),
+            (authenticode_signed(data, after=b"\1"), "its certificate table holds more than its signature"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.refused(f"chrome.exe: {re.escape(refusal)}", self.with_file("chrome.exe", signed))
+
+    def test_names_each_refused_file_once(self):
+        files = {**self.signed, "chrome.dll": self.built["chrome.dll"], "chrome.exe": self.built["chrome.exe"]}
+        tar = self.signed_tar(files)
+        with self.assertRaises(pack.PackError) as refusal:
+            pack.pack_signed_windows(self.unsigned, tar, self.root / "signed.tar.xz", self.record)
+        message = str(refusal.exception)
+        self.assertTrue(message.startswith(f"the signed files are not the build's, signed by {hashlib.sha1(SIGNER.der).hexdigest()}: "))
+        self.assertEqual((message.count("chrome.dll is not signed"), message.count("chrome.exe is not signed")), (1, 1))
+
+    def test_refuses_a_tar_file_of_other_files_than_the_archives_pe_files(self):
+        extra = {**self.signed, "extra.dll": self.signed["chrome.dll"]}
+        missing = {name: data for name, data in self.signed.items() if name != "ffmpeg.dll"}
+        for files in (extra, missing):
+            with self.subTest(files=sorted(files)):
+                self.refused("not the archive's PE files", files)
+
+    def test_refuses_a_tar_file_not_as_the_job_windows_writes_it(self):
+        def entry(name, kind=tarfile.REGTYPE, data=b"", target=""):
+            info = tarfile.TarInfo(name)
+            info.type, info.size, info.linkname = kind, len(data), target
+            return info, io.BytesIO(data)
+
+        for entries, refusal in (
+            ([entry("chrome.exe", data=b"x")], "holds 'chrome.exe', which is no file of the folder"),
+            ([entry("./sub/chrome.exe", data=b"x")], "holds './sub/chrome.exe', which is no file of the folder"),
+            ([entry("./chrome.exe", tarfile.SYMTYPE, target="chrome.dll")], "holds './chrome.exe', which is no file"),
+            ([entry("./..", tarfile.DIRTYPE)], r"holds '\./\.\.', which is no file"),
+            ([entry("./chrome.exe", data=b"x"), entry("./chrome.exe", data=b"x")], "holds chrome.exe twice"),
+        ):
+            with self.subTest(refusal=refusal):
+                tar = self.root / "made.tar"
+                with tarfile.open(tar, "w") as made:
+                    for info, data in entries:
+                        made.addfile(info, data)
+                with self.assertRaisesRegex(pack.PackError, refusal):
+                    pack.pack_signed_windows(self.unsigned, tar, self.root / "signed.tar.xz", self.record)
+                self.assertFalse((self.root / "signed.tar.xz").exists())
+
+    def test_refuses_an_unsigned_archive_that_pack_py_did_not_write_of_a_windows_build(self):
+        def other_bytes(tree):
+            (tree.folder / "resources.pak").write_bytes(b"other")
+
+        def build_file_on_one_line(tree):
+            said = json.loads((tree.folder / pack.BUILD_FILE).read_text())
+            (tree.folder / pack.BUILD_FILE).write_text(json.dumps(said) + "\n")
+
+        def without_chrome_exe(tree):
+            tree.modes.pop("chrome.exe")
+
+        original = self.unsigned
+        for change, refusal in (
+            (other_bytes, "xrio-build.json does not identify its files as pack.py writes it"),
+            (build_file_on_one_line, "xrio-build.json does not identify its files as pack.py writes it"),
+            (without_chrome_exe, "is no archive of a Windows build that pack.py wrote"),
+        ):
+            with self.subTest(refusal=refusal):
+                tree = pack.unpacked(original, self.root / "changed")
+                change(tree)
+                self.unsigned = self.root / "changed.tar.xz"
+                pack.write(self.unsigned, tree.folder, tree.modes, tree.targets)
+                shutil.rmtree(tree.folder)
+                self.refused(refusal)
+                self.unsigned.unlink()
+
+    def test_says_what_it_wrote_and_why_it_refused(self):
+        archive = self.root / "signed.tar.xz"
+        command = [sys.executable, "-I", str(TOOL), "--signed", "--certificate", str(self.record),
+                   str(self.unsigned), str(self.signed_tar()), str(archive)]
+        packed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        build = json.loads(tarfile.open(archive, "r:xz").extractfile(pack.BUILD_FILE).read())["build"]
+        self.assertIn(f"archive {archive}: build {build}, ", packed.stdout)
+        archive.unlink()
+        command[5] = str(RELEASE_RECORD)
+        refused = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"it is signed by the certificate {hashlib.sha1(SIGNER.der).hexdigest()}, "
+                      f"not {RELEASE_THUMBPRINTS[0]}", refused.stderr)
+        self.assertFalse(archive.exists())
+
+
+class CheckSameButTest(unittest.TestCase):
+    """check_same_but(), which reads a signed archive against its unsigned
+    one entry by entry."""
+
+    def test_refuses_an_archive_that_differs_but_in_the_names_given(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"a.dll": b"a", "b.pak": b"b", "c/d.pak": b"d"}
+
+            def written(name, changed=None, modes=None):
+                tree = root / name
+                for path, data in {**files, **(changed or {})}.items():
+                    Fixture.write(tree / path, data)
+                archive = root / f"{name}.tar.xz"
+                pack.write(archive, tree, {path: pack.REGULAR for path in {**files, **(changed or {})}} | (modes or {}), {})
+                return archive
+
+            unsigned = written("unsigned")
+            pack.check_same_but(unsigned, written("signed", {"a.dll": b"signed a"}), {"a.dll"})
+            for archive, refusal in (
+                (written("bytes", {"b.pak": b"c"}), "holds b.pak with other bytes"),
+                (written("size", {"b.pak": b"bb"}), "holds b.pak with other bytes"),
+                (written("mode", modes={"b.pak": pack.EXECUTABLE}), "holds b.pak with another header"),
+                (written("more", {"e.pak": b"e"}), "does not hold .*'s entries in its order"),
+            ):
+                with self.subTest(refusal=refusal), self.assertRaisesRegex(pack.PackError, refusal):
+                    pack.check_same_but(unsigned, archive, {"a.dll"})
+
+
+WINDOWS_ARCHIVE = f"xrio-browser-{VERSION}-win32-x64.tar.xz"
+
+
+class PlaceSignedWindowsTest(SignedWindows, unittest.TestCase):
+    """infra/release/place-signed.sh, as the release's list job runs it, on
+    SignedWindows' archive and files, in a release folder as
+    release-files.sh writes it, with the certificate's record beside the
+    script as the repository has the release's."""
+
+    def setUp(self):
+        super().setUp()
+        repo = self.root / "repo"
+        for name in ("browser/tools/pack.py", "infra/release/release-names.sh", "infra/release/place-signed.sh"):
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPOSITORY / name, repo / name)
+        self.place_signed = repo / "infra/release/place-signed.sh"
+        self.certificate = repo / "infra/release/windows/certificate.txt"
+        self.certificate.parent.mkdir()
+        self.release = self.root / "release"
+        self.release.mkdir()
+        shutil.copy(self.unsigned, self.release / WINDOWS_ARCHIVE)
+        (self.release / LINUX_ARCHIVE).write_bytes(b"linux")
+        with open(self.release / "SHA256SUMS", "w") as sums:
+            subprocess.run(["sha256sum", "--binary", "--", LINUX_ARCHIVE, WINDOWS_ARCHIVE], cwd=self.release, stdout=sums, check=True)
+
+    def place(self, tar):
+        return subprocess.run(["bash", str(self.place_signed), str(self.release), WINDOWS_ARCHIVE, str(tar)],
+                              capture_output=True, text=True)
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.release.iterdir()}, sorted(path.name for path in self.root.iterdir())
+
+    def test_puts_the_archive_signed_by_the_certificate_beside_it_in_place(self):
+        shutil.copy(self.record, self.certificate)
+        expected = self.root / "expected.tar.xz"
+        tar = self.signed_tar()
+        pack.pack_signed_windows(self.unsigned, tar, expected, self.record)
+        placed = self.place(tar)
+        self.assertEqual(placed.returncode, 0, placed.stderr)
+        self.assertEqual((self.release / WINDOWS_ARCHIVE).read_bytes(), expected.read_bytes())
+        sums = [line.split(" *") for line in (self.release / "SHA256SUMS").read_text().splitlines()]
+        self.assertEqual(sums, [[sha256(b"linux"), LINUX_ARCHIVE], [sha256(expected.read_bytes()), WINDOWS_ARCHIVE]])
+
+    def test_refuses_files_signed_by_a_test_certificate_by_the_releases_own_record_and_changes_nothing(self):
+        shutil.copy(RELEASE_RECORD, self.certificate)
+        for files, refusal in (
+            (None, f"it is signed by the certificate {hashlib.sha1(SIGNER.der).hexdigest()}, not {RELEASE_THUMBPRINTS[0]}"),
+            ({name: authenticode_signed(data, OTHER) for name, data in self.built.items()},
+             f"it is signed by the certificate {hashlib.sha1(OTHER.der).hexdigest()}, not {RELEASE_THUMBPRINTS[0]}"),
+            (self.built, "chrome.exe is not signed"),
+        ):
+            with self.subTest(refusal=refusal):
+                tar = self.signed_tar(files)
+                before = self.files()
+                placed = self.place(tar)
                 self.assertNotEqual(placed.returncode, 0)
                 self.assertIn(refusal, placed.stderr)
                 self.assertEqual(self.files(), before)

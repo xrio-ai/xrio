@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Pack a Linux, Windows or macOS build of Xrio Browser into an archive of
-the form `xrio browser update` downloads and unpacks. The release list
-carries Linux and macOS archives so far: its writer refuses a Windows one.
+the form `xrio browser update` downloads and unpacks, which the release
+list carries for each system.
 
     pack.py [--variant VARIANT] [--require-inventory] SRC REPO OUT ARCHIVE
     pack.py --inventory-only SRC REPO OUT
     pack.py --list SRC OUT
     pack.py --library REPO FOLDER
-    pack.py --signed UNSIGNED SIGNED ARCHIVE
+    pack.py --signed [--certificate RECORD] UNSIGNED SIGNED ARCHIVE
     pack.py --tests [--variant VARIANT] SRC REPO OUT BUNDLE
 
 SRC is the src directory of the Chromium checkout the build was made from,
@@ -64,6 +64,27 @@ leaves the packaging folder out: the archive's xrio-build.json gives the same ve
 inputs and Persona schema, and the identifier of what this archive ships,
 so that the release list, SHA256SUMS and an install's checks are those of
 the signed archive.
+
+With --signed and --certificate, it writes ARCHIVE from UNSIGNED, the
+archive it wrote of a Windows build, and SIGNED, a tar file of that
+archive's PE files alone as the release signed them, on Windows, each
+with an Authenticode signature. It needs no Windows. SIGNED must hold
+exactly the archive's PE files, found by their header, and each must be
+the one as built, the same bytes but for the header's CheckSum and its
+certificate table's entry, with fewer than eight zero bytes and the
+signature appended, as signtool appends one. The signature must be of
+those bytes, by the certificate whose SHA-1 and SHA-256 thumbprints the
+record RECORD gives, in the form of infra/release/windows/certificate.txt:
+the signer is read from the signature and its RSA signature checked with
+that certificate's key, so that a file signed by another certificate, a
+test's own among them, is refused as an unsigned one is. The signature
+must also be dated by an RFC 3161 time stamp of it; the time stamp
+server's own signature, and the certificate's chain, are Windows' to
+check. Then it packs the unsigned archive again with those files in
+place of the unsigned ones, and its xrio-build.json with the identifier
+of what this archive ships, the rest of it as it was, and reads the two
+archives entry by entry before it publishes: every entry but those files
+and xrio-build.json the same, header and bytes, and in the same order.
 
 With --library, it writes into FOLDER, which must not exist, what an
 archive of REPO's browser version carries of its Persona library: its
@@ -289,6 +310,7 @@ import filecmp
 import fnmatch
 import hashlib
 import html
+import itertools
 import json
 import lzma
 import os
@@ -1570,20 +1592,30 @@ def same_but_signature(built, signed, name):
 
 # A PE file's optional header's magic, PE32's and PE32+'s, with where its
 # data directories start in it; the certificate table, where an Authenticode
-# signature is, is the fifth of them, each eight bytes.
+# signature is, is the fifth of them, each eight bytes. The header's
+# CheckSum is at the same place in both.
 PE_DIRECTORIES = {0x10B: 96, 0x20B: 112}
 CERTIFICATE_TABLE = 4
+PE_CHECKSUM = 64
 
 
-def has_signature(read, name):
-    """Whether the PE file NAME, whose bytes READ(offset, length) gives, is
-    signed: whether its header gives it a certificate table, where Windows
-    reads an Authenticode signature from. None for a file that is not PE,
-    and False for one whose header is cut short or of no kind Windows runs:
-    what Windows would not load as signed. A build of Xrio Browser signs
-    none of its binaries, and every binary of Microsoft's that Chromium's
-    build copies into a Windows output is signed, so a signed binary in an
-    output directory is one the build copied from another."""
+class CertificateEntry(NamedTuple):
+    """Where a PE file's header keeps what an Authenticode signature changes
+    in it, by offset in the file: its CheckSum, at CHECKSUM, and its
+    certificate table's entry, at ENTRY, which gives the table's OFFSET and
+    SIZE, both 0 in a file no one signed."""
+
+    checksum: int
+    entry: int
+    offset: int
+    size: int
+
+
+def certificate_entry(read):
+    """The CertificateEntry of the PE file whose bytes READ(offset, length)
+    gives. None for a file that is not PE, and False for one whose header is
+    cut short, of no kind Windows runs, or gives no certificate table: what
+    Windows would not load as signed."""
     dos = read(0, 64)
     if len(dos) < 64 or dos[:2] != b"MZ":
         return None
@@ -1598,8 +1630,24 @@ def has_signature(read, name):
     if len(optional) < directories + 8 * (CERTIFICATE_TABLE + 1):
         return False
     count, = struct.unpack_from("<I", optional, directories - 4)
-    offset, size = struct.unpack_from("<II", optional, directories + 8 * CERTIFICATE_TABLE)
-    return count > CERTIFICATE_TABLE and offset != 0 and size != 0
+    if count <= CERTIFICATE_TABLE:
+        return False
+    entry = directories + 8 * CERTIFICATE_TABLE
+    offset, size = struct.unpack_from("<II", optional, entry)
+    return CertificateEntry(at + 24 + PE_CHECKSUM, at + 24 + entry, offset, size)
+
+
+def has_signature(read, name):
+    """Whether the PE file NAME, whose bytes READ(offset, length) gives, is
+    signed: whether its header gives it a certificate table, where Windows
+    reads an Authenticode signature from. None for a file that is not PE,
+    and False for one whose header is cut short or of no kind Windows runs:
+    what Windows would not load as signed. A build of Xrio Browser signs
+    none of its binaries, and every binary of Microsoft's that Chromium's
+    build copies into a Windows output is signed, so a signed binary in an
+    output directory is one the build copied from another."""
+    entry = certificate_entry(read)
+    return entry and entry.offset != 0 and entry.size != 0
 
 
 class Refusing(NamedTuple):
@@ -2690,6 +2738,461 @@ def pack_signed(unsigned, signed, archive, repo=REPOSITORY):
     return build, sizes
 
 
+def object_identifier(dotted):
+    """The DER content octets of the object identifier DOTTED."""
+    first, second, *rest = (int(arc) for arc in dotted.split("."))
+    encoded = bytearray()
+    for arc in (40 * first + second, *rest):
+        octets = [arc & 0x7F]
+        arc >>= 7
+        while arc:
+            octets.append(0x80 | arc & 0x7F)
+            arc >>= 7
+        encoded += bytes(reversed(octets))
+    return bytes(encoded)
+
+
+# An Authenticode signature as Microsoft's signtool writes one, with
+# /fd sha256 and an RFC 3161 time stamp: a WIN_CERTIFICATE of revision 2.0
+# holding a PKCS #7 SignedData, appended as the file's certificate table
+# after the zero bytes that bring the file to a multiple of eight. Its
+# content, an SpcIndirectDataContent, gives the SHA-256 of the file but for
+# the CheckSum, the table's entry and the table itself; its one signer signs
+# the content with RSA, and its time stamp, an RFC 3161 token, is of that
+# signature.
+WIN_CERTIFICATE = struct.Struct("<IHH")
+WIN_CERT_REVISION_2_0 = 0x0200
+WIN_CERT_TYPE_PKCS_SIGNED_DATA = 0x0002
+SEQUENCE, SET, INTEGER, BIT_STRING, OCTET_STRING, NULL, OBJECT = 0x30, 0x31, 0x02, 0x03, 0x04, 0x05, 0x06
+FIRST, SECOND = 0xA0, 0xA1
+SIGNED_DATA = object_identifier("1.2.840.113549.1.7.2")
+SPC_INDIRECT_DATA = object_identifier("1.3.6.1.4.1.311.2.1.4")
+SPC_PE_IMAGE_DATA = object_identifier("1.3.6.1.4.1.311.2.1.15")
+SHA256_ALGORITHM = object_identifier("2.16.840.1.101.3.4.2.1")
+RSA_ENCRYPTION = object_identifier("1.2.840.113549.1.1.1")
+SHA256_WITH_RSA = object_identifier("1.2.840.113549.1.1.11")
+CONTENT_TYPE = object_identifier("1.2.840.113549.1.9.3")
+MESSAGE_DIGEST = object_identifier("1.2.840.113549.1.9.4")
+RFC3161_TIME_STAMP = object_identifier("1.3.6.1.4.1.311.3.3.1")
+TST_INFO = object_identifier("1.2.840.113549.1.9.16.1.4")
+# The DER of a SHA-256 DigestInfo up to its hash, which an RSA signature of
+# PKCS #1 v1.5 holds.
+SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+class Der(NamedTuple):
+    """A DER element: its TAG, its content octets VALUE, and the element
+    WHOLE, its tag and length included."""
+
+    tag: int
+    value: bytes
+    whole: bytes
+
+
+def der_element(data, at):
+    """The DER element at AT in DATA, and where it ends. Refused: one cut
+    short, of BER's indefinite length or a length longer than it needs,
+    neither of which DER writes; and one of a tag number past 30, which DER
+    writes in a form of more octets that no part of an Authenticode
+    signature uses, so this reader takes none."""
+    if len(data) - at < 2:
+        raise PackError("its signature holds an element cut short")
+    if data[at] & 0x1F == 0x1F:
+        raise PackError("its signature holds a tag number past 30, which this reader does not take")
+    length, head = data[at + 1], 2
+    if length & 0x80:
+        count = length & 0x7F
+        given = data[at + 2 : at + 2 + count]
+        if 1 <= count <= 4 and len(given) < count:
+            raise PackError("its signature holds an element cut short")
+        if not 1 <= count <= 4 or given[0] == 0 or (count == 1 and given[0] < 0x80):
+            raise PackError("its signature holds a length DER does not write")
+        length, head = int.from_bytes(given, "big"), 2 + count
+    end = at + head + length
+    if end > len(data):
+        raise PackError("its signature holds an element cut short")
+    return Der(data[at], data[at + head : end], data[at:end]), end
+
+
+def der_fields(element, tag, what, count=None):
+    """The elements ELEMENT holds, which must be of TAG and hold COUNT of
+    them where it is given, and WHAT names in a refusal."""
+    if element.tag != tag:
+        raise PackError(f"its signature's {what} is not where Authenticode puts it")
+    fields, at = [], 0
+    while at < len(element.value):
+        field, at = der_element(element.value, at)
+        fields.append(field)
+    if count is not None and len(fields) != count:
+        raise PackError(f"its signature's {what} holds {len(fields)} elements, not {count}")
+    return fields
+
+
+def der_only(element, tag, what):
+    """The one element that ELEMENT, of TAG, holds."""
+    return der_fields(element, tag, what, 1)[0]
+
+
+def der_integer(element, what):
+    """The positive integer ELEMENT is."""
+    if element.tag != INTEGER or not element.value or element.value[0] & 0x80:
+        raise PackError(f"its signature's {what} is no positive integer")
+    return int.from_bytes(element.value, "big")
+
+
+def require_algorithm(element, identifiers, what):
+    """Refuses ELEMENT unless it is an AlgorithmIdentifier of one of
+    IDENTIFIERS, with no parameters or a NULL."""
+    fields = der_fields(element, SEQUENCE, what)
+    parameters = [(field.tag, field.value) for field in fields[1:]]
+    named = fields and fields[0].tag == OBJECT and fields[0].value in identifiers
+    if not named or parameters not in ([], [(NULL, b"")]):
+        raise PackError(f"its signature's {what} is not {' or '.join(map(algorithm_name, identifiers))}")
+
+
+def algorithm_name(identifier):
+    """What a refusal calls the algorithm IDENTIFIER names."""
+    return {SHA256_ALGORITHM: "SHA-256", RSA_ENCRYPTION: "RSA", SHA256_WITH_RSA: "RSA with SHA-256"}[identifier]
+
+
+class Thumbprints(NamedTuple):
+    """A certificate's SHA-1 and SHA-256 thumbprints, in lowercase
+    hexadecimal: the hashes of the whole certificate as Windows gives them."""
+
+    sha1: str
+    sha256: str
+
+
+def read_certificate_record(path):
+    """The Thumbprints that the record at PATH, in the form of
+    infra/release/windows/certificate.txt, gives: its lines but those that
+    start with # and blank ones are key=value, none given twice, among them
+    a sha1 and a sha256 of the right length in hexadecimal."""
+    fields = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, given, value = line.partition("=")
+        if not given or key in fields:
+            raise PackError(f"{path} holds a line other than a key=value given once: {line}")
+        fields[key] = value
+    sha1, sha256 = fields.get("sha1", ""), fields.get("sha256", "")
+    if not re.fullmatch(r"[0-9A-Fa-f]{40}", sha1) or not re.fullmatch(r"[0-9A-Fa-f]{64}", sha256):
+        raise PackError(f"{path} gives no SHA-1 and SHA-256 thumbprint of a certificate")
+    return Thumbprints(sha1.lower(), sha256.lower())
+
+
+def rsa_signs(modulus, exponent, signature, digest):
+    """Whether SIGNATURE is the RSA signature of PKCS #1 v1.5 that the key
+    of MODULUS and EXPONENT makes of the SHA-256 DIGEST. It reads nothing
+    secret, so its time says nothing an attacker could use."""
+    size = (modulus.bit_length() + 7) // 8
+    if len(signature) != size or int.from_bytes(signature, "big") >= modulus:
+        return False
+    encoded = pow(int.from_bytes(signature, "big"), exponent, modulus).to_bytes(size, "big")
+    info = SHA256_DIGEST_INFO + digest
+    return encoded == b"\0\1" + b"\xff" * (size - 3 - len(info)) + b"\0" + info
+
+
+def signer_certificate(certificates, issuer_and_serial):
+    """Of CERTIFICATES, the certificates set of a SignedData, the one that
+    ISSUER_AND_SERIAL, a SignerInfo's, names, by its issuer's DER and its
+    serial number: its whole DER, and its RSA key's modulus and exponent."""
+    issuer, serial = der_fields(issuer_and_serial, SEQUENCE, "signer's issuer and serial number", 2)
+    named = []
+    for certificate in certificates:
+        tbs = der_fields(certificate, SEQUENCE, "certificate", 3)[0]
+        fields = der_fields(tbs, SEQUENCE, "certificate's body")
+        if fields and fields[0].tag == FIRST:
+            fields = fields[1:]
+        if len(fields) >= 6 and (fields[0].whole, fields[2].whole) == (serial.whole, issuer.whole):
+            named.append((certificate, fields[5]))
+    if len(named) != 1:
+        raise PackError(f"its signature holds {len(named)} certificates of its signer, not one")
+    certificate, key_info = named[0]
+    algorithm, key = der_fields(key_info, SEQUENCE, "signer's public key", 2)
+    require_algorithm(algorithm, (RSA_ENCRYPTION,), "signer's key algorithm")
+    if key.tag != BIT_STRING or key.value[:1] != b"\0":
+        raise PackError("its signature's signer's public key is no RSA key")
+    modulus, exponent = der_fields(der_element(key.value, 1)[0], SEQUENCE, "signer's RSA key", 2)
+    return certificate.whole, der_integer(modulus, "signer's modulus"), der_integer(exponent, "signer's exponent")
+
+
+def attributes_of(element, what):
+    """The values of each attribute of ELEMENT, a set of PKCS #9
+    attributes, by its type: refused if one is given twice."""
+    attributes = {}
+    for attribute in der_fields(element, element.tag, what):
+        kind, values = der_fields(attribute, SEQUENCE, f"{what}' attribute", 2)
+        if kind.tag != OBJECT or kind.value in attributes:
+            raise PackError(f"its signature's {what} give an attribute twice, or one of no type")
+        attributes[kind.value] = der_fields(values, SET, f"{what}' attribute values")
+    return attributes
+
+
+def time_stamp_imprint(token):
+    """The hash that TOKEN, an RFC 3161 time stamp token, dates: the
+    messageImprint of its TSTInfo, which must be a SHA-256."""
+    kind, content = der_fields(token, SEQUENCE, "time stamp", 2)
+    if kind.tag != OBJECT or kind.value != SIGNED_DATA:
+        raise PackError("its signature's time stamp is no SignedData")
+    fields = der_fields(der_only(content, FIRST, "time stamp"), SEQUENCE, "time stamp's SignedData")
+    if len(fields) < 4:
+        raise PackError("its signature's time stamp's SignedData is cut short")
+    encapsulated, info = der_fields(fields[2], SEQUENCE, "time stamp's content", 2)
+    if encapsulated.tag != OBJECT or encapsulated.value != TST_INFO:
+        raise PackError("its signature's time stamp holds no TSTInfo")
+    octets = der_only(info, FIRST, "time stamp's content")
+    if octets.tag != OCTET_STRING:
+        raise PackError("its signature's time stamp's TSTInfo is not where RFC 3161 puts it")
+    tst, end = der_element(octets.value, 0)
+    if end != len(octets.value):
+        raise PackError("its signature's time stamp's TSTInfo is followed by more")
+    fields = der_fields(tst, SEQUENCE, "TSTInfo")
+    if len(fields) < 3:
+        raise PackError("its signature's TSTInfo is cut short")
+    algorithm, hashed = der_fields(fields[2], SEQUENCE, "time stamp's imprint", 2)
+    require_algorithm(algorithm, (SHA256_ALGORITHM,), "time stamp's imprint algorithm")
+    if hashed.tag != OCTET_STRING:
+        raise PackError("its signature's time stamp's imprint holds no hash")
+    return hashed.value
+
+
+def check_authenticode(table, digest, thumbprints):
+    """Refuses TABLE, a PE file's certificate table, unless it holds one
+    Authenticode signature, of the file whose SHA-256 as Authenticode hashes
+    it is DIGEST, by the certificate of THUMBPRINTS, which a valid RSA
+    signature of SHA-256 shows made it, and dated by a time stamp of that
+    signature. The time stamp server's own signature, and the certificate's
+    chain, are Windows' to check, as the release's signing job does with
+    signtool: this check holds the signer to one certificate, whatever chain
+    it has."""
+    if len(table) < WIN_CERTIFICATE.size:
+        raise PackError("its certificate table is cut short")
+    length, revision, kind = WIN_CERTIFICATE.unpack_from(table)
+    if (revision, kind) != (WIN_CERT_REVISION_2_0, WIN_CERT_TYPE_PKCS_SIGNED_DATA):
+        raise PackError("its certificate table holds no Authenticode signature of revision 2.0")
+    if not WIN_CERTIFICATE.size < length <= len(table) or (length + 7) // 8 * 8 != len(table):
+        raise PackError("its certificate table holds other than one signature")
+    content_info, end = der_element(table, WIN_CERTIFICATE.size)
+    if end > length or any(table[end:]):
+        raise PackError("its certificate table holds more than its signature")
+    kind, signed_data = der_fields(content_info, SEQUENCE, "content", 2)
+    if kind.tag != OBJECT or kind.value != SIGNED_DATA:
+        raise PackError("its signature is no SignedData")
+    fields = der_fields(der_only(signed_data, FIRST, "SignedData"), SEQUENCE, "SignedData")
+    if len(fields) < 4 or any(field.tag != FIRST for field in fields[3:-1]):
+        raise PackError(
+            "its signature's SignedData holds other than its digest algorithms, content, certificates and signer"
+        )
+    _, algorithms, content, *certificates, signers = fields
+    require_algorithm(der_only(algorithms, SET, "digest algorithms"), (SHA256_ALGORITHM,), "digest algorithm")
+    kind, indirect = der_fields(content, SEQUENCE, "content", 2)
+    if kind.tag != OBJECT or kind.value != SPC_INDIRECT_DATA:
+        raise PackError("its signature's content is no SpcIndirectDataContent")
+    indirect = der_only(indirect, FIRST, "content")
+    data, message = der_fields(indirect, SEQUENCE, "SpcIndirectDataContent", 2)
+    image = der_fields(data, SEQUENCE, "signed data")
+    if not image or image[0].tag != OBJECT or image[0].value != SPC_PE_IMAGE_DATA:
+        raise PackError("its signature is of no PE file's image")
+    algorithm, hashed = der_fields(message, SEQUENCE, "message digest", 2)
+    require_algorithm(algorithm, (SHA256_ALGORITHM,), "file's digest algorithm")
+    if hashed.tag != OCTET_STRING or hashed.value != digest:
+        raise PackError("its signature is of other bytes than the file's")
+    certificates = [certificate for held in certificates for certificate in der_fields(held, FIRST, "certificates")]
+    signer = der_only(signers, SET, "signers")
+    fields = der_fields(signer, SEQUENCE, "signer")
+    if len(fields) not in (6, 7) or fields[3].tag != FIRST or (len(fields) == 7 and fields[6].tag != SECOND):
+        raise PackError("its signature's signer holds other than Authenticode's fields, signed attributes among them")
+    _, issuer_and_serial, digest_algorithm, signed, signature_algorithm, signature, *unsigned = fields
+    certificate, modulus, exponent = signer_certificate(certificates, issuer_and_serial)
+    signer_thumbprints = Thumbprints(hashlib.sha1(certificate).hexdigest(), hashlib.sha256(certificate).hexdigest())
+    if signer_thumbprints.sha1 != thumbprints.sha1:
+        raise PackError(f"it is signed by the certificate {signer_thumbprints.sha1}, not {thumbprints.sha1}")
+    if signer_thumbprints.sha256 != thumbprints.sha256:
+        raise PackError(f"its signer's certificate {signer_thumbprints.sha1} has the SHA-256 thumbprint "
+                        f"{signer_thumbprints.sha256}, not {thumbprints.sha256}")
+    require_algorithm(digest_algorithm, (SHA256_ALGORITHM,), "signer's digest algorithm")
+    require_algorithm(signature_algorithm, (RSA_ENCRYPTION, SHA256_WITH_RSA), "signature algorithm")
+    attributes = attributes_of(signed, "signed attributes")
+    content_type = [(value.tag, value.value) for value in attributes.get(CONTENT_TYPE, [])]
+    message_digest = [(value.tag, value.value) for value in attributes.get(MESSAGE_DIGEST, [])]
+    content_digest = hashlib.sha256(indirect.value).digest()
+    if content_type != [(OBJECT, SPC_INDIRECT_DATA)] or message_digest != [(OCTET_STRING, content_digest)]:
+        raise PackError("its signature's signed attributes are not of its content")
+    if signature.tag != OCTET_STRING:
+        raise PackError("its signature's signer holds no signature")
+    # The signer signs its attributes as a SET, though they are written as
+    # [0] in place of the SET's tag.
+    if not rsa_signs(modulus, exponent, signature.value, hashlib.sha256(bytes([SET]) + signed.whole[1:]).digest()):
+        raise PackError("its signature is not one its signer's key made")
+    stamps = attributes_of(unsigned[0], "unsigned attributes") if unsigned else {}
+    if list(stamps) != [RFC3161_TIME_STAMP] or len(stamps[RFC3161_TIME_STAMP]) != 1:
+        raise PackError("its signature has other than one RFC 3161 time stamp and nothing else unsigned")
+    if time_stamp_imprint(stamps[RFC3161_TIME_STAMP][0]) != hashlib.sha256(signature.value).digest():
+        raise PackError("its signature's time stamp is of another signature")
+
+
+def certificate_entry_of(path):
+    """The CertificateEntry of the file at PATH, as certificate_entry()
+    gives it."""
+    with open(path, "rb") as file:
+        def read(offset, length):
+            file.seek(offset)
+            return file.read(length)
+
+        return certificate_entry(read)
+
+
+def read_span(file, start, end):
+    """The bytes of FILE from START to END, a block at a time."""
+    file.seek(start)
+    left = end - start
+    while left > 0:
+        block = file.read(min(left, 1 << 20))
+        if not block:
+            raise PackError(f"{file.name} ends before {end}")
+        yield block
+        left -= len(block)
+
+
+def check_signed_pe(built, signed, name, thumbprints):
+    """Refuses SIGNED, the PE file NAME as the release signed it, unless it
+    is BUILT, the file as built, unsigned, with an Authenticode signature by
+    the certificate of THUMBPRINTS added as signtool adds one: the same bytes
+    but for the header's CheckSum and its certificate table's entry, then
+    fewer than eight zero bytes, to a multiple of eight, then the table, to
+    the file's end, holding what check_authenticode() reads."""
+    before, after = certificate_entry_of(built), certificate_entry_of(signed)
+    if not before or before.offset or before.size:
+        raise PackError(f"{name} as built is not an unsigned PE file Windows runs")
+    if not after or (after.checksum, after.entry) != (before.checksum, before.entry):
+        raise PackError(f"{name} as signed is not the build's PE file")
+    if (after.offset, after.size) == (0, 0):
+        raise PackError(f"{name} is not signed")
+    size, total = built.stat().st_size, signed.stat().st_size
+    if after.offset != (size + 7) // 8 * 8 or after.size == 0 or after.offset + after.size != total:
+        raise PackError(f"{name}'s certificate table is not where signing appends one to the file as built")
+    with open(built, "rb") as first, open(signed, "rb") as second:
+        head = after.entry + 8
+        heads = [bytearray(b"".join(read_span(file, 0, head))) for file in (first, second)]
+        for kept in heads:
+            kept[after.checksum : after.checksum + 4] = bytes(4)
+            kept[after.entry : after.entry + 8] = bytes(8)
+        same = heads[0] == heads[1] and all(
+            left == right for left, right in zip(read_span(first, head, size), read_span(second, head, size))
+        )
+        if not same or any(b"".join(read_span(second, size, after.offset))):
+            raise PackError(f"{name} as signed differs from the build's but for what signing changes")
+        digest = hashlib.sha256()
+        for start, end in ((0, after.checksum), (after.checksum + 4, after.entry), (after.entry + 8, after.offset)):
+            for block in read_span(second, start, end):
+                digest.update(block)
+        table = b"".join(read_span(second, after.offset, total))
+    try:
+        check_authenticode(table, digest.digest(), thumbprints)
+    except PackError as error:
+        raise PackError(f"{name}: {error}") from None
+
+
+def signed_windows_files(signed, folder):
+    """Unpacks SIGNED, a tar file of a folder of files as Windows' tar
+    writes one from inside it, ./ before each name, as the release's job
+    windows gives the files it signed, into FOLDER, which it makes. Gives
+    their names. Refused: anything but that folder and files in it, each
+    named once."""
+    folder.mkdir()
+    names = []
+    with tarfile.open(signed) as tar:
+        for member in tar:
+            if member.name == "." and member.isdir():
+                continue
+            name = member.name.removeprefix("./")
+            named = member.name == f"./{name}" and re.fullmatch(r"[A-Za-z0-9_.-]+", name) and name not in (".", "..")
+            if not member.isfile() or not named:
+                raise PackError(f"{signed} holds {member.name!r}, which is no file of the folder of signed files")
+            if name in names:
+                raise PackError(f"{signed} holds {name} twice")
+            names.append(name)
+            with tar.extractfile(member) as content, open(folder / name, "xb") as written:
+                shutil.copyfileobj(content, written)
+    return names
+
+
+def check_same_but(unsigned, archive, changed):
+    """Refuses ARCHIVE unless it holds UNSIGNED's entries in UNSIGNED's
+    order, each with the same name, type, mode, owner, date and link
+    target, and, but those CHANGED names, the same bytes."""
+    header = ("type", "mode", "uid", "gid", "uname", "gname", "mtime", "linkname")
+    with tarfile.open(unsigned, "r:xz") as before, tarfile.open(archive, "r:xz") as after:
+        for old, new in itertools.zip_longest(before, after):
+            if old is None or new is None or old.name != new.name:
+                raise PackError(f"{archive} does not hold {unsigned}'s entries in its order")
+            if any(getattr(old, field) != getattr(new, field) for field in header):
+                raise PackError(f"{archive} holds {old.name} with another header than {unsigned}'s")
+            if old.name in changed or not old.isfile():
+                continue
+            if old.size != new.size:
+                raise PackError(f"{archive} holds {old.name} with other bytes than {unsigned}'s")
+            with before.extractfile(old) as first, after.extractfile(new) as second:
+                while block := first.read(1 << 20):
+                    if second.read(len(block)) != block:
+                        raise PackError(f"{archive} holds {old.name} with other bytes than {unsigned}'s")
+
+
+def pack_signed_windows(unsigned, signed, archive, certificate):
+    """Packs into ARCHIVE the Windows build whose archive pack() wrote as
+    UNSIGNED, with its PE files as signed in SIGNED, a tar file of them as
+    the release's job windows gives it, once check_signed_pe() has checked
+    each against the one as built and its signer against the certificate
+    the record at CERTIFICATE gives the thumbprints of. SIGNED must hold
+    exactly UNSIGNED's PE files, found by their header. Every other file of
+    UNSIGNED goes in as it is, and its xrio-build.json with the identifier
+    of what this archive ships in place of the unsigned one's; then
+    check_same_but() reads the two archives entry by entry, so that an
+    archive differing in anything else is never published. Gives the
+    archive's identifier, and the sizes of its files by their paths in it."""
+    if archive.exists():
+        raise PackError(f"{archive} exists already")
+    thumbprints = read_certificate_record(certificate)
+    with tempfile.TemporaryDirectory(prefix=".packing-", dir=archive.parent) as scratch:
+        built = unpacked(unsigned, Path(scratch) / "built")
+        if WINDOWS.executable not in built.modes or BUILD_FILE not in built.modes or built.targets:
+            raise PackError(f"{unsigned} is no archive of a Windows build that pack.py wrote")
+        text = (built.folder / BUILD_FILE).read_text()
+        try:
+            said = json.loads(text)
+        except ValueError:
+            said = None
+        shipped = {name: mode for name, mode in built.modes.items() if name != BUILD_FILE}
+        if not (isinstance(said, dict) and isinstance(said.get("inputs"), str) and isinstance(said.get("build"), str)
+                and text == json.dumps(said, indent=2) + "\n"
+                and payload_identifier(said["inputs"], built.folder, shipped, {}) == said["build"]):
+            raise PackError(f"{unsigned}'s {BUILD_FILE} does not identify its files as pack.py writes it")
+        portable = sorted(name for name in shipped if read_with(has_signature, built.folder / name, name) is not None)
+        names = signed_windows_files(signed, Path(scratch) / "signed")
+        if sorted(names) != portable:
+            raise PackError(f"{signed} holds {sorted(names)}, not the archive's PE files, {portable}")
+        problems = []
+        for name in portable:
+            try:
+                check_signed_pe(built.folder / name, Path(scratch) / "signed" / name, name, thumbprints)
+            except PackError as error:
+                problems.append(str(error))
+        if problems:
+            raise PackError(f"the signed files are not the build's, signed by {thumbprints.sha1}: {'; '.join(problems)}")
+        for name in portable:
+            os.replace(Path(scratch) / "signed" / name, built.folder / name)
+        build = payload_identifier(said["inputs"], built.folder, shipped, {})
+        (built.folder / BUILD_FILE).write_text(json.dumps(dict(said, build=build), indent=2) + "\n")
+        partial = Path(scratch) / "archive.tar.xz"
+        write(partial, built.folder, built.modes, built.targets)
+        sizes = check(partial, built.modes, built.targets)
+        check_same_but(unsigned, partial, {*portable, BUILD_FILE})
+        publish(partial, archive)
+    return build, sizes
+
+
 def build_paths(src, out):
     """The paths in OUT of the files and links the archive takes from the
     build itself, sorted, for a Linux or Windows build of any variant and a
@@ -2708,14 +3211,20 @@ def main(arguments):
     if arguments[:1] == ["--signed"]:
         parser = argparse.ArgumentParser(
             prog="pack.py --signed",
-            description="Pack a macOS build's archive again with its app as signed.",
+            description="Pack a macOS build's archive again with its app as signed, or a Windows build's with its PE files.",
         )
-        parser.add_argument("unsigned", type=Path, help="the archive pack.py wrote of the macOS build")
-        parser.add_argument("signed", type=Path, help="a tar file of the signed app alone")
+        parser.add_argument(
+            "--certificate", type=Path, help="for a Windows build, the record of the certificate its files must be signed by"
+        )
+        parser.add_argument("unsigned", type=Path, help="the archive pack.py wrote of the build")
+        parser.add_argument("signed", type=Path, help="a tar file of the signed app alone, or of the signed PE files")
         parser.add_argument("archive", type=Path, help="the .tar.xz to write")
         options = parser.parse_args(arguments[1:])
         try:
-            build, sizes = pack_signed(options.unsigned, options.signed, options.archive)
+            if options.certificate is None:
+                build, sizes = pack_signed(options.unsigned, options.signed, options.archive)
+            else:
+                build, sizes = pack_signed_windows(options.unsigned, options.signed, options.archive, options.certificate)
         except (PackError, OSError, tarfile.TarError) as error:
             print(f"pack.py: {error}", file=sys.stderr)
             return 1
