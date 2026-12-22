@@ -3,20 +3,25 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
+import { Content } from "@xrio-ai/content"
 import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio-ai/content/test/Pdfs"
 import { Browser, Png } from "@xrio-ai/driver"
 import { Context, Duration, Effect, FileSystem, Layer, Logger, References, Schema, Scope } from "effect"
 import { createServer } from "node:http"
 import { FetchRequest, type FetchResponse, maxFormatsLength, Screenshot } from "xrio-contract"
 import type { BrowserLimitsSettings } from "../src/BrowserHealth.ts"
+import * as Cache from "../src/Cache.ts"
 import type { CompleteReadScore } from "../src/CompleteReadScore.ts"
 import * as Cost from "../src/Cost.ts"
 import { DiagnosticOptions } from "../src/Diagnostic.ts"
 import * as Engine from "../src/Engine.ts"
 import * as Fetcher from "../src/Fetcher.ts"
+import * as Guard from "../src/Guard.ts"
 import { type PlaybookSettingsInput } from "../src/Playbook.ts"
+import * as Politeness from "../src/Politeness.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
 import type { ProxySource } from "../src/SessionPool.ts"
+import * as Storage from "../src/Storage.ts"
 import { checkInAFrame, failedPage, page, passingCheckPage } from "./BlockSite.ts"
 import { perlProgram } from "./BrowserFilters.ts"
 import { libraryBesideWrapper } from "./BuildFolder.ts"
@@ -827,6 +832,29 @@ export const engineLayer = (options: {
       ...(options.completeReadScore === undefined ? {} : { completeReadScore: options.completeReadScore })
     })
   }))
+
+/**
+ * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
+ * `options` and the Engine's other services as the tests' Engine has them
+ * but for Content, read in the calling process, and its cache, empty: for
+ * an option the Engine does not let its settings give.
+ */
+export const fetcherOver = <S>(engine: Context.Context<S>, options: Fetcher.FetcherOptions) =>
+  Effect.gen(function*() {
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+    const built = yield* Layer.build(
+      Fetcher.layer(options).pipe(
+        Layer.provide(Layer.mergeAll(
+          Content.layer,
+          Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
+          Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
+          Politeness.layer(unlimited),
+          Layer.succeedContext(engine)
+        ))
+      )
+    )
+    return Context.get(built, Fetcher.Fetcher)
+  })
 
 /**
  * The Engine with the local site beside it, which stands in for the web.

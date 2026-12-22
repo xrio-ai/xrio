@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
 import type { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
 import type { DocumentBody, DocumentInputsRead, Mark, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+import type { Drawn } from "./Drawn.ts"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { workerScript } from "./Files.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
@@ -68,7 +69,8 @@ export interface WorkersOptions {
 /** A page a worker inspected, which renders from the parse that worker holds. */
 interface WorkerInspected {
   readonly signals: PageSignals
-  readonly render: (options: FormatOptions) => Effect.Effect<RenderedPage, ReadFailure>
+  /** Renders the page, told what the browser drew of it, where it is given (`RenderOptions.drawn`). */
+  readonly render: (options: FormatOptions, drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>
 }
 
 /** Pages read in worker processes, as `Reading.ts` reads them in the calling one, and PDFs as `PdfReading.ts` reads them. */
@@ -777,12 +779,18 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
         const { signals } = yield* read(worker, inspection, { holds: (answer) => answer.held ? page : undefined })
         const inspected: WorkerInspected = {
           signals,
-          render: (formats) =>
+          render: (formats, drawn) =>
             callOn(() => slot, (owner) =>
-              read(owner, owner.client.Render({ page, source, options: { ...formats, mode } }), { own: page }).pipe(
-                Effect.tap(() =>
-                  Effect.sync(() => void (rendered = true))
-                )
+              read(
+                owner,
+                owner.client.Render({
+                  page,
+                  source,
+                  options: { ...formats, mode, ...(drawn === undefined ? {} : { drawn }) }
+                }),
+                { own: page }
+              ).pipe(
+                Effect.tap(() => Effect.sync(() => void (rendered = true)))
               ))
         }
         return inspected

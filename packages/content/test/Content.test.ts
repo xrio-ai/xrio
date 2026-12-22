@@ -3,10 +3,12 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
-import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
+import { type Format, maxFormatsLength, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { renderPage } from "../src/Reading.ts"
+import { mostElementsForDrawing, renderPage } from "../src/Reading.ts"
+import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -19,15 +21,60 @@ const pageUrl = "https://example.com/blog/tides"
 const render = (
   html: string,
   formats: ReadonlyArray<Format>,
-  options: { readonly url?: string; readonly fullPage?: boolean; readonly mode?: ResolvedMode } = {}
+  options: {
+    readonly url?: string
+    readonly fullPage?: boolean
+    readonly mode?: ResolvedMode
+    readonly drawn?: DrawnPage | "unknown"
+  } = {}
 ) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
     return yield* content.render(
       { html, url: options.url ?? pageUrl },
-      { formats, fullPage: options.fullPage ?? false, mode: options.mode ?? "headless" }
+      {
+        formats,
+        fullPage: options.fullPage ?? false,
+        mode: options.mode ?? "headless",
+        ...(options.drawn === undefined ? {} : { drawn: options.drawn })
+      }
     )
   }).pipe(Effect.provide(Content.layer))
+
+/** Inspects a page in `headless` Mode and renders its Markdown and text, as `drawing` says a browser drew it. */
+const inspectedAs = (html: string, drawing: Content.Drawing) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+    return yield* inspected.render({ formats: ["markdown", "text"], fullPage: false }, drawing)
+  }).pipe(Effect.scoped, Effect.provide(Content.layer))
+
+/** A browser that says it drew `drawn` of the page. */
+const browserGiving = (drawn: DrawnPage | undefined): Content.Drawing => ({
+  _tag: "Browser",
+  drawn: Effect.succeed(drawn),
+  msLeft: Effect.succeed(60_000)
+})
+
+/**
+ * `Pages.eventBesideItsHeader`, whose header also holds a notice its
+ * stylesheet hides by a class, a reminder hidden by `aria-hidden` and an
+ * offer hidden by an inline style, beside the promotion its `hidden`
+ * attribute hides.
+ */
+const eventWithHeldNotice = Pages.eventBesideItsHeader(Pages.seatMapNote)
+  .replace("</title></head>", "</title><style>.held-notice { display: none }</style></head>")
+  .replace(
+    "<span hidden>Promo code inside</span>",
+    `<ul><li class="held-notice">Sold out</li></ul><span hidden>Promo code inside</span>` +
+      `<span aria-hidden="true">Members save more</span><span style="display: none">Gift cards here</span>`
+  )
+
+/** `eventWithHeldNotice` made up to `elements` elements with empty ones beside its heading's region. */
+const eventWithHeldNoticeOf = (elements: number) => {
+  const own = parseHTML(eventWithHeldNotice).document.querySelectorAll("*").length
+  return eventWithHeldNotice.replace("</body>", `<div>${"<i></i>".repeat(elements - own - 1)}</div></body>`)
+}
 
 /** Measures what a page shows, read in `mode`, with the Content service that runs in this process. */
 const inspect = (html: string, mode: ResolvedMode = "headless") =>
@@ -1897,6 +1944,12 @@ describe("Content.render, a main content that is not what the page shows", () =>
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1
 
+/** Holds that no block of `value`, Markdown or text, what blank lines part, is given twice. */
+const assertNoBlockTwice = (value: string, message: string) => {
+  const blocks = value.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
+  assert.deepStrictEqual(blocks.filter((block, at) => blocks.indexOf(block) !== at), [], message)
+}
+
 // The event's page laid out otherwise: each gives the header beside the block, and the block, but not the menu.
 const eventLayouts = (html: string, layout: string) =>
   Effect.gen(function*() {
@@ -1939,6 +1992,449 @@ describe("Content.render, the region of the page's own heading", () => {
       ),
       "without a wrapper"
     ))
+
+  it.effect("leaves out of the region what the browser drew nothing of, where a stylesheet hides it by a class", () =>
+    Effect.gen(function*() {
+      const html = eventWithHeldNotice
+      const drawn = drawnAs(html, { undrawn: ".held-notice" })
+      for (
+        const rendered of [
+          yield* inspectedAs(html, browserGiving(drawn)),
+          yield* render(html, ["markdown", "text"], { drawn })
+        ]
+      ) {
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          // The region, with what is shown.
+          for (const expected of ["Sat, Mar 14, 8:00 PM", "12 Pier Street, Fernvale", "Seat Map"]) {
+            assert.include(value, expected, format)
+          }
+          // Not what the stylesheet hides, nor what Content leaves out already: by the `hidden` attribute,
+          // `aria-hidden` and an inline style.
+          for (const unexpected of ["Sold out", "Promo code inside", "Members save more", "Gift cards here"]) {
+            assert.notInclude(value, unexpected, format)
+          }
+          assertNoBlockTwice(value, format)
+        }
+      }
+    }))
+
+  it.effect("leaves out the text right inside an element the browser drew none of the text of, and keeps what it drew inside", () =>
+    Effect.gen(function*() {
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Last seats tonight <b class="shown">Box office opens at noon</b></li>`
+      )
+      const rendered = yield* render(html, ["text"], { drawn: drawnAs(html, { undrawnText: ".faded" }) })
+      assert.include(rendered.text ?? "", "Box office opens at noon")
+      assert.notInclude(rendered.text ?? "", "Last seats tonight")
+    }))
+
+  it.effect("leaves out the text right inside the region's own element that the browser did not draw", () =>
+    Effect.gen(function*() {
+      // The element that holds both the heading and the block, hidden by `visibility: hidden` around what it shows.
+      const html = eventWithHeldNotice.replace(`<div id="app">`, `<div id="app">Private sale starts tomorrow`)
+      const rendered = yield* render(html, ["text"], { drawn: drawnAs(html, { undrawnText: "#app" }) })
+      assert.include(rendered.text ?? "", "Sat, Mar 14, 8:00 PM")
+      assert.notInclude(rendered.text ?? "", "Private sale starts tomorrow")
+    }))
+
+  it.effect("leaves out only the runs of text right inside an element that the browser did not draw", () =>
+    Effect.gen(function*() {
+      // As a shadow root's host whose slot a class hides beside text the shadow root shows: in runs of their own, and
+      // in one, as Content's parse joins them once it has put the shadow root in place; and where a run shown says
+      // what the run hidden says first.
+      const cases = [
+        { door: "Tickets at the door<br>Presale access only", runs: ["Tickets at the door", "Presale access only"] },
+        { door: "Tickets at the door Presale access only", runs: ["Tickets at the door", "Presale access only"] },
+        {
+          door: "Sold out last night. Sold out Today: tickets available",
+          runs: ["Sold out last night.", "Sold out", "Today: tickets available"]
+        }
+      ]
+      for (const { door, runs } of cases) {
+        const html = eventWithHeldNotice.replace(
+          `<li class="held-notice">Sold out</li>`,
+          `<li class="door">${door}</li>`
+        )
+        const told = drawnAs(html, { undrawnText: ".door" })
+        const withRuns = (given: ReadonlyArray<{ readonly text: string; readonly drawn: boolean }>) => ({
+          ...told,
+          undrawnText: told.undrawnText.map(({ at }) => ({ at, runs: given }))
+        })
+        const drawn = withRuns(runs.map((text, at) => ({ text, drawn: at !== 1 })))
+        const text = (yield* render(html, ["text"], { drawn })).text ?? ""
+        for (const [at, run] of runs.entries()) {
+          if (at === 1) assert.notInclude(text.replace(runs[0] ?? "", ""), run, door)
+          else assert.include(text, run, door)
+        }
+        // Not where the runs the browser gives do not spell the element's text, as where the page changed.
+        assert.deepStrictEqual(
+          yield* render(html, ["text"], { drawn: withRuns([{ text: "Presale access", drawn: false }]) }),
+          yield* render(html, ["text"], { drawn: "unknown" }),
+          door
+        )
+      }
+    }))
+
+  it.effect("gives the pick alone where a run of text the browser did not draw cannot be placed once the page is cleaned", () =>
+    Effect.gen(function*() {
+      // An item hidden by `visibility: hidden` around a child shown, with an image of no address beside its text,
+      // whose `alt` cleaning turns into text, so that the runs the browser gives no longer spell the item's text.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Private sale starts tomorrow <img alt="Members only"> <b>Box office opens at noon</b></li>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], { drawn: drawnAs(html, { undrawnText: ".faded" }) })
+      assert.notInclude(rendered.text, "Private sale starts tomorrow")
+      assert.deepStrictEqual(rendered, yield* render(html, ["markdown", "text"], { drawn: "unknown" }))
+    }))
+
+  it.effect("leaves out the text of an image the browser drew nothing of, which cleaning gives in its place", () =>
+    Effect.gen(function*() {
+      // An image with no address, which cleaning turns into its `alt`, hidden by a class.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li>Box office opens at noon <img class="held-notice" alt="Presale access only"></li>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+      for (const format of ["markdown", "text"] as const) {
+        assert.include(rendered[format], "12 Pier Street, Fernvale", format)
+        assert.include(rendered[format], "Box office opens at noon", format)
+        assert.notInclude(rendered[format], "Presale access only", format)
+      }
+    }))
+
+  it.effect("gives the pick alone where cutting what the browser did not draw leaves a block of the pick twice", () =>
+    Effect.gen(function*() {
+      // The header says what the block's status says, with a hidden word for members after it: cut, the header's
+      // line is the block's.
+      const html = eventWithHeldNotice.replace(" <button>Find similar events</button>", "").replace(
+        `<ul><li class="held-notice">Sold out</li></ul>`,
+        `<p>This event has started, so ticket sales online have ended for it.` +
+          ` <span class="held-notice">Members may still call.</span></p>`
+      )
+      const unknown = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+      const rendered = yield* render(html, ["markdown", "text"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+      for (const format of ["markdown", "text"] as const) assertNoBlockTwice(rendered[format] ?? "", format)
+      assert.deepStrictEqual(rendered, unknown)
+    }))
+
+  it.effect("leaves out a hidden run of text though the block says the same", () =>
+    Effect.gen(function*() {
+      // An item of the header whose own text is hidden by `visibility: hidden` around a child shown, its text what a
+      // heading of the block says.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Seat Map <b>Box office opens at noon</b></li><li class="held-notice">Sold out</li>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice", undrawnText: ".faded" })
+      })
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.include(value, "Box office opens at noon", format)
+        assert.strictEqual(value.split("Seat Map").length - 1, 1, format)
+        assertNoBlockTwice(value, format)
+      }
+    }))
+
+  it.effect("leaves out of the region what is hidden inside a part of the pick that Readability left out of it", () =>
+    Effect.gen(function*() {
+      // Inside the seat map's section, which Readability keeps: a giveaway the `hidden` attribute hides, and an offer
+      // in an `<aside>` a class hides, both of which Readability leaves out of its pick.
+      const html = eventWithHeldNotice.replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><span hidden>Backstage giveaway</span>` +
+          `<aside class="offer"><a href="/offer">Private offer</a></aside>`
+      )
+      const pick = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .seats [hidden], .offer" })
+      })
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.notInclude(pick[format], "Private offer", format)
+        assert.include(value, "12 Pier Street, Fernvale", format)
+        for (const unexpected of ["Backstage giveaway", "Private offer", "Sold out"]) {
+          assert.notInclude(value, unexpected, format)
+        }
+        assertNoBlockTwice(value, format)
+      }
+    }))
+
+  it.effect("gives the pick alone where only what is hidden inside a part of the pick makes the region large enough", () =>
+    Effect.gen(function*() {
+      // The event's header with fewer items, so that its region shows less than twice the pick, and an offer in an
+      // `<aside>` a class hides inside the seat map's section, which Readability leaves out of its pick, that would
+      // make it more.
+      const html = eventWithHeldNotice.replace(
+        /<li>(?:Doors open|All ages|Tickets from|Seated|Runs about|Bar opens|No re-entry|Step-free)[^<]*<\/li>/g,
+        ""
+      ).replace(
+        "</p></section>",
+        `</p><aside class="offer"><p>Members of the hall club are offered a private sale of the best seats in the ` +
+          `house, on the floor and the balcony, from the morning before the box office opens.</p></aside></section>`
+      )
+      const pick = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+      assert.notInclude(pick.text, "12 Pier Street, Fernvale")
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .offer" })
+      })
+      assert.deepStrictEqual(rendered, pick)
+    }))
+
+  it.effect("keeps the page's heading whole where it is the title Readability gives its pick, hidden text and all", () =>
+    Effect.gen(function*() {
+      // A badge in the page's heading that a class hides. Readability takes the heading out of its pick as its
+      // title, which Markdown and text give with the pick as it is, so the region gives it once, as the pick does.
+      const html = eventWithHeldNotice.replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        `<h1>Harbor Lights Quartet <span class="badge">Members</span></h1>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .badge" })
+      })
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.include(value, "Sat, Mar 14, 8:00 PM", format)
+        assert.strictEqual(value.split("Harbor Lights Quartet").length - 1, 1, format)
+        assertNoBlockTwice(value, format)
+      }
+    }))
+
+  it.effect("gives the pick alone where the heading the HTML gives is one the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      // A copy of the header for narrow screens, before the one shown, which a stylesheet hides on a wide one. The
+      // heading is the one the HTML alone gives, the hidden copy, so that no page the HTML alone gives the pick alone
+      // of is widened.
+      const html = eventWithHeldNotice.replace(
+        `<div class="event-top">`,
+        `<div class="narrow"><h1>Harbor Lights Quartet</h1><p>Backstage giveaway</p></div><div class="event-top">`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".narrow, .held-notice" })
+      })
+      assert.deepStrictEqual(rendered, yield* render(html, ["markdown", "text"], { drawn: "unknown" }))
+      assert.notInclude(rendered.text ?? "", "Backstage giveaway")
+    }))
+
+  it.effect("gives the pick alone where the page moved its elements between its HTML and what the browser drew", () =>
+    Effect.gen(function*() {
+      for (
+        const [hidden, shown] of [
+          ["Sold out", "Box office opens at noon"],
+          // Two items of the same characters, and two of the same words in another order.
+          ["Gate 12 opens at 8:00 PM", "Gate 21 opens at 8:00 PM"],
+          ["Shuttle from Harbor to Central", "Shuttle from Central to Harbor"],
+          ["Adults $20 Children $10", "Adults $10 Children $20"],
+          // Two of the same characters in the same order, parted otherwise.
+          ["Group A 12 seats", "Group A1 2 seats"]
+        ]
+      ) {
+        const html = eventWithHeldNotice.replace(
+          `<li class="held-notice">Sold out</li>`,
+          `<li class="held-notice">${hidden}</li><li>${shown}</li>`
+        )
+        // The two items swapped by the time the browser is asked: the same elements, of the same names, in the same
+        // order.
+        const swapped = html.replace(
+          `<li class="held-notice">${hidden}</li><li>${shown}</li>`,
+          `<li>${shown}</li><li class="held-notice">${hidden}</li>`
+        )
+        const unknown = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+        const drawn = drawnAs(swapped, { undrawn: ".held-notice" })
+        assert.deepStrictEqual(yield* render(html, ["markdown", "text"], { drawn }), unknown, hidden)
+        // As where the runs of text it says it did not draw are not the element's.
+        const runs = drawnAs(swapped, { undrawnText: ".held-notice" })
+        assert.deepStrictEqual(yield* render(html, ["markdown", "text"], { drawn: runs }), unknown, hidden)
+      }
+      // Two links of the same text to different pages, as two buttons to buy tickets, one hidden.
+      const links = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="held-notice"><a href="/presale">Buy tickets</a></li><li><a href="/public-sale">Buy tickets</a></li>`
+      )
+      const swappedLinks = links.replace(
+        `<li class="held-notice"><a href="/presale">Buy tickets</a></li><li><a href="/public-sale">Buy tickets</a></li>`,
+        `<li><a href="/public-sale">Buy tickets</a></li><li class="held-notice"><a href="/presale">Buy tickets</a></li>`
+      )
+      assert.deepStrictEqual(
+        yield* render(links, ["markdown", "text"], { drawn: drawnAs(swappedLinks, { undrawn: ".held-notice" }) }),
+        yield* render(links, ["markdown", "text"], { drawn: "unknown" })
+      )
+    }))
+
+  it.effect("gives the region where two items the browser walked in another order would be given alike", () =>
+    Effect.gen(function*() {
+      // A menu shown twice, once for each width of screen, the copy for narrow screens hidden: swapped or not, what
+      // the region gives is the same, so the browser's word is used.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="held-notice"><a href="/seats">Seat guide</a></li><li><a href="/seats">Seat guide</a></li>`
+      )
+      const rendered = yield* render(html, ["text"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+      assert.include(rendered.text, "12 Pier Street, Fernvale")
+      assert.strictEqual(occurrences(rendered.text ?? "", "Seat guide"), 1)
+    }))
+
+  it.effect("gives the render without the region where the time for asking the browser runs out", () =>
+    Effect.gen(function*() {
+      const unknown = yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: "unknown" })
+      // The browser does not answer in the time left.
+      assert.deepStrictEqual(
+        yield* inspectedAs(eventWithHeldNotice, { _tag: "Browser", drawn: Effect.never, msLeft: Effect.succeed(0) }),
+        unknown
+      )
+      // It answers, but too little time is left to render again, which nothing could stop on the Engine's thread.
+      let asked = 0
+      const late: Content.Drawing = {
+        _tag: "Browser",
+        drawn: Effect.succeed(drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })),
+        msLeft: Effect.sync(() => asked++ === 0 ? 60_000 : 0)
+      }
+      assert.deepStrictEqual(yield* inspectedAs(eventWithHeldNotice, late), unknown)
+      assert.strictEqual(asked, 2)
+    }))
+
+  it.effect("reads no mark of its own in a page's attributes of the same name", () =>
+    Effect.gen(function*() {
+      const html = eventWithHeldNotice.replace(
+        "<li>Sat, Mar 14, 8:00 PM</li>",
+        `<li data-xrio-undrawn data-xrio-undrawn-text="0">Sat, Mar 14, 8:00 PM</li>`
+      )
+      assert.include(html, "data-xrio-undrawn")
+      for (
+        const rendered of [
+          yield* render(html, ["text"]),
+          yield* render(html, ["text"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+        ]
+      ) {
+        assert.include(rendered.text ?? "", "Sat, Mar 14, 8:00 PM")
+      }
+    }))
+
+  it.effect("gives the pick alone where a browser drew the page but cannot say what it drew", () =>
+    Effect.gen(function*() {
+      const rendered = yield* inspectedAs(eventWithHeldNotice, browserGiving(undefined))
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.include(value, "Seat Map", format)
+        for (const unexpected of ["12 Pier Street, Fernvale", "Sold out"]) assert.notInclude(value, unexpected, format)
+      }
+      // As Content gives it told it is unknown, and as when what the browser gives is not of this page.
+      const unknown = yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: "unknown" })
+      assert.deepStrictEqual(rendered, unknown)
+      const otherPage = { ...drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" }), names: 0 }
+      assert.deepStrictEqual(yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: otherPage }), unknown)
+      const fewer = drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })
+      assert.deepStrictEqual(
+        yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: { ...fewer, elements: fewer.elements - 1 } }),
+        unknown
+      )
+    }))
+
+  it.effect("asks the browser what it drew only of a page whose region around its heading may be given", () =>
+    Effect.gen(function*() {
+      let asked = 0
+      const drawing: Content.Drawing = {
+        _tag: "Browser",
+        drawn: Effect.sync(() => {
+          asked++
+          return undefined
+        }),
+        msLeft: Effect.succeed(60_000)
+      }
+      yield* inspectedAs(articleInside(1), drawing)
+      assert.strictEqual(asked, 0)
+      yield* inspectedAs(eventWithHeldNotice, drawing)
+      assert.strictEqual(asked, 1)
+    }))
+
+  it.effect(
+    "asks the browser what it drew only of a page of no more elements than the bound on that",
+    () =>
+      Effect.gen(function*() {
+        for (
+          const [elements, asks] of [[mostElementsForDrawing - 100, 1], [mostElementsForDrawing + 100, 0]] as const
+        ) {
+          const html = eventWithHeldNoticeOf(elements)
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return drawnAs(html, { undrawn: ".held-notice" })
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const rendered = yield* inspectedAs(html, drawing)
+          assert.strictEqual(asked, asks, String(elements))
+          // The region, without what the browser did not draw, where it was asked; the pick alone where it was not.
+          assert.strictEqual(rendered.text?.includes("12 Pier Street, Fernvale"), asks === 1, String(elements))
+          assert.notInclude(rendered.text, "Sold out", String(elements))
+        }
+      }),
+    60_000
+  )
+
+  it.effect(
+    "counts a page's elements as the browser walks them, before cleaning takes its scripts out",
+    () =>
+      Effect.gen(function*() {
+        // Under the bound once its scripts are taken out, over it as the browser walks it.
+        const html = eventWithHeldNoticeOf(mostElementsForDrawing - 100).replace(
+          "</body>",
+          `${"<script></script>".repeat(200)}</body>`
+        )
+        let asked = 0
+        const drawing: Content.Drawing = {
+          _tag: "Browser",
+          drawn: Effect.sync(() => {
+            asked++
+            return drawnAs(html, { undrawn: ".held-notice" })
+          }),
+          msLeft: Effect.succeed(600_000)
+        }
+        yield* inspectedAs(html, drawing)
+        assert.strictEqual(asked, 0)
+      }),
+    60_000
+  )
+
+  it.effect(
+    "gives the render without the region where the render with it fails, as when its Formats are too long",
+    () =>
+      Effect.gen(function*() {
+        const html = eventWithHeldNotice
+        const drawn = drawnAs(html, { undrawn: ".held-notice" })
+        const pick = (yield* render(html, ["markdown"], { drawn: "unknown" })).markdown ?? ""
+        // A page whose served HTML fills the bound on Formats but for the pick's Markdown, as JSON writes them.
+        const rawHtml = "x".repeat(maxFormatsLength - JSON.stringify(pick).length - 2)
+        const rendered = yield* Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html, rawHtml, url: pageUrl }, { mode: "headless" })
+          return yield* inspected.render({ formats: ["rawHtml", "markdown"], fullPage: false }, browserGiving(drawn))
+        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+        assert.strictEqual(rendered.markdown, pick)
+      }),
+    60_000
+  )
+
+  it.effect("gives the region as the HTML alone shows it where no browser drew the page", () =>
+    Effect.gen(function*() {
+      // A page saved and given to Content, with nothing to say what a browser would draw of it: what a stylesheet
+      // hides is not known.
+      for (
+        const rendered of [
+          yield* inspectedAs(eventWithHeldNotice, { _tag: "NoBrowser" }),
+          yield* render(eventWithHeldNotice, ["markdown", "text"])
+        ]
+      ) {
+        for (const expected of ["12 Pier Street, Fernvale", "Seat Map", "Sold out"]) {
+          assert.include(rendered.text ?? "", expected)
+        }
+      }
+    }))
 
   it.effect("keeps a side panel of notes in the region around the page's heading, though Readability leaves it out", () =>
     Effect.gen(function*() {

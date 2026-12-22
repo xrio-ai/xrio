@@ -3,6 +3,7 @@ import { htmlToMarkdown } from "@mdream/js"
 import { Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
+import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
@@ -75,7 +76,16 @@ export const RenderOptions = Schema.Struct({
    * keeps what its `<noscript>` holds, as a browser with scripting off shows
    * it; in a browser Mode, scripts ran and `<noscript>` shows nothing.
    */
-  mode: ResolvedMode
+  mode: ResolvedMode,
+  /**
+   * What the browser drew of the page, for the region around the page's own
+   * heading (`headingRegionOf`), which leaves out what it did not draw: not
+   * given where no browser drew the HTML, and the region is given as the
+   * HTML alone shows it; `unknown` where one drew it but what it drew is not
+   * known, and the region is not given, but `RenderedPage.wantsDrawn` says
+   * when it may be, given what the browser drew.
+   */
+  drawn: Schema.optionalKey(Drawn)
 })
 export type RenderOptions = typeof RenderOptions.Type
 
@@ -121,7 +131,14 @@ export type MainContentOutcome = typeof MainContentOutcome.Type
 export const RenderedPage = Schema.Struct({
   rendered: Rendered,
   parsed: Schema.Boolean,
-  mainContent: Schema.optionalKey(MainContentOutcome)
+  mainContent: Schema.optionalKey(MainContentOutcome),
+  /**
+   * Given a render whose `drawn` was `unknown`, which so gave Readability's
+   * pick, where the region around the page's own heading may be given in
+   * its place once what the browser drew is known: it is the render to make
+   * again with it.
+   */
+  wantsDrawn: Schema.optionalKey(Schema.Literal(true))
 })
 export type RenderedPage = typeof RenderedPage.Type
 
@@ -160,6 +177,18 @@ const deepestPageForMainContent = 128
 // the rule is for hold far fewer: of the saved pages it reads again, the
 // largest holds 5,035.
 export const mostElementsForPlaces = 250_000
+
+/**
+ * The most elements a page a browser drew may hold for the browser to be
+ * asked what it drew of it, for the region around its heading
+ * (`RenderedPage.wantsDrawn`); a page of more gives Readability's pick, as
+ * before that region was given. Asking, and rendering the page again with
+ * the answer, add to a Fetch as the page grows: measured on pages of the
+ * rule's shape, a whole Fetch took 0.6 seconds more at the median at 14,000
+ * elements, about a second more at 20,000, and 9.2 seconds more at 240,000.
+ * The saved pages the region rule widens hold 837 to 5,035 elements.
+ */
+export const mostElementsForDrawing = 15_000
 
 /**
  * Whether `root` holds more than `most` elements, counted without recursion
@@ -293,6 +322,24 @@ const withBlocksOf = (result: string, given: string): string => {
   return missing.length === 0 ? result : [result, ...missing].join("\n\n")
 }
 
+/**
+ * Whether `made`, Markdown or text with the region of the page's heading,
+ * gives a block of `given`, what was given before, more often than `given`
+ * does, blocks read as `withBlocksOf` reads them.
+ */
+const givesTwice = ({ given, made }: { readonly made: string | undefined; readonly given: string | undefined }) => {
+  if (made === undefined || given === undefined) return false
+  const madeCounts = blockCountsOf(made)
+  return [...blockCountsOf(given)].some(([block, times]) => (madeCounts.get(block) ?? 0) > times)
+}
+
+/** How often each block of `text` stands in it, blocks read as `withBlocksOf` reads them. */
+const blockCountsOf = (text: string): Map<string, number> => {
+  const counts = new Map<string, number>()
+  for (const block of blocksOf(text)) counts.set(block, (counts.get(block) ?? 0) + 1)
+  return counts
+}
+
 /** `body` under `top`, a blank line apart, leaving out whichever is empty. */
 const withHeading = (body: string, top: string | undefined): string =>
   [top, body].filter((part) => part !== undefined && part !== "").join("\n\n")
@@ -372,8 +419,9 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * region the page marks or the page's frame, its header, menus, side panels
  * and footer; the region of the page's own heading, when the pick holds none
  * of it and is a part of that region (`headingRegionOf`), copied by
- * `copyPart` with its URLs made absolute against `base`, which holds that
- * heading, so that none is put above it (`holdsHeading`); or else the whole
+ * `copyPart` with its URLs made absolute against `base`, without what
+ * `drawn` says the browser did not draw, which holds that heading, so that
+ * none is put above it (`holdsHeading`); or else the whole
  * page when the pick holds too little of the page's, as
  * `leastMainContentCharacters` says. The whole page's text is read only for
  * a pick short enough to be too little.
@@ -383,6 +431,7 @@ const coverOf = (
   page: Document,
   places: Places,
   base: URL,
+  drawn: DrawnParts | undefined,
   copyPart: (element: Element) => Node = (element) => element.cloneNode(true)
 ) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
@@ -391,7 +440,7 @@ const coverOf = (
   const tooLittle = isTooLittle(main, page)
   // A pick too little to be taken gives the whole page, as it did before, and no region of the heading.
   const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
-  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut)
+  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut, drawn)
   if (places.length > 0) unmarkPlaces(main.element)
   // The region holds the page's own heading where the page shows it, so no heading is put above it.
   if (region !== undefined) {
@@ -402,7 +451,7 @@ const coverOf = (
       // What was given before, Readability's pick under the heading Readability took out of it, but for a heading
       // made from the page's title as Readability reads it, put above a pick with no `<h1>` where it took none
       // out, whose place the region's own heading takes.
-      before: { element: main.element, heading: takenOut }
+      before: { element: main.element, heading: takenOut, pick: main }
     } as const
   }
   return tooLittle ? wholePage("tooLittle") : { main, outcome: { _tag: "Outcome", outcome: "found" } as const }
@@ -424,6 +473,11 @@ const coverOf = (
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
  * `deepestPageForMainContent`.
+ *
+ * The region leaves out what `drawn` says the browser did not draw. Where a
+ * browser drew the page but what it drew is `unknown`, a pick the region
+ * may replace is not searched again: the pick is given, with `wantsDrawn`,
+ * since the region would give text the browser may not show.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -431,17 +485,27 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean,
   copyAgain: ((node: Node) => Node) | undefined,
-  mostElements: number
+  mostElements: number,
+  drawn: DrawnParts | "unknown" | undefined
 ) {
   return yield* Effect.try({
     try: () => {
-      const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined, mostElements)
+      const searched = searchedWithoutPlaces(
+        takeCopy(),
+        page,
+        base,
+        scriptsRan,
+        copyAgain !== undefined,
+        mostElements,
+        drawn
+      )
       if (searched !== undefined) return searched
-      // Left to this search only where `copyAgain` is given.
+      // Left to this search only where `copyAgain` is given and what the browser drew is not unknown.
       const copy = copyAgain?.(page)
-      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base)
+      const parts = drawn === "unknown" ? undefined : drawn
+      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, copyAgain)
+      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, parts, copyAgain)
     },
     catch: unreadable
   })
@@ -458,8 +522,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * for a pick that the region of the page's own heading may replace
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
- * no more than `mostElements` elements. A function of its own, so that nothing
- * holds the pick, or the copy it was taken from, once it is done.
+ * no more than `mostElements` elements; for such a pick on a page whose
+ * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * that nothing holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
   copy: Document | undefined,
@@ -467,13 +532,14 @@ const searchedWithoutPlaces = (
   base: URL,
   scriptsRan: boolean,
   withPlaces: boolean,
-  mostElements: number
+  mostElements: number,
+  drawn: DrawnParts | "unknown" | undefined
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
-  return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-      mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
-    ? undefined
-    : coverOf(main, page, [], base)
+  const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
+  return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
 
 /**
@@ -567,10 +633,26 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const scriptsRan = options.mode !== "http"
   const parsedHere = parsed === undefined
   const document = parsed ?? (yield* parse(source.html, { scripting: scriptsRan })).document
+  // What the browser drew, matched to the page as parsed, before anything of it moves; `unknown` where the
+  // browser's walk of the page does not agree with the parse's, as for a page it gave unknown.
+  const told = options.drawn
+  const drawn = told === undefined || !scriptsRan
+    ? undefined
+    : told === "unknown"
+    ? "unknown"
+    : yield* Effect.try({ try: () => drawnPartsOf(document, told) ?? "unknown", catch: unreadable })
   const baseElement = baseOf(document, { scripting: scriptsRan })
   const base = baseUrlOf(baseElement, pageUrl)
+  // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
+  // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
+  // its pick is given alone.
+  const tooLargeToAsk = drawn === "unknown" && holdsMoreElementsThan(document, mostElementsForDrawing)
+  // The text cleaning puts in place of an element the browser drew nothing of is not drawn either.
+  const standIn = typeof drawn === "object"
+    ? (image: Element, text: Text) => void (drawn.undrawn.has(image) && drawn.standIns.add(text))
+    : undefined
   const cleanedWithin = yield* Effect.try({
-    try: () => clean(document, base, baseElement, maxFormatsLength),
+    try: () => clean(document, base, baseElement, maxFormatsLength, standIn),
     catch: unreadable
   })
   if (!cleanedWithin) return yield* tooLong("absoluteUrls")
@@ -645,43 +727,73 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       base,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
-      mostElements
+      tooLargeToAsk ? 0 : mostElements,
+      drawn
     )
   const { main } = found
-  const element = main?.element ?? bodyOf(document)
-  const heading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
   // What was given before the region of the page's heading, where the region is given with it.
   const before = "before" in found ? found.before : undefined
-  if (wantsMarkdown) {
-    const made = yield* Effect.try({
-      try: () => markdownOf(element, heading, scriptsRan),
-      catch: madeTooLong("markdown")
+  // Markdown and text of `element` under `heading`, each with what `given`, what was given before, gives, made by the
+  // same functions, only to hold that each of its blocks is in what is given. Markdown too long to be written out
+  // before failed as too long: it gave none.
+  const formatsOf = (
+    element: Element,
+    heading: string | undefined,
+    given: { readonly element: Element; readonly heading: string | undefined } | undefined
+  ) =>
+    Effect.gen(function*() {
+      const markdown = wantsMarkdown
+        ? yield* Effect.try({
+          try: () => {
+            const made = markdownOf(element, heading, scriptsRan)
+            return {
+              made,
+              given: made === undefined || given === undefined
+                ? undefined
+                : markdownOf(given.element, given.heading, scriptsRan)
+            }
+          },
+          catch: madeTooLong("markdown")
+        })
+        : undefined
+      if (markdown !== undefined && markdown.made === undefined) return yield* tooLong("markdown")
+      const text = wantsText
+        ? yield* Effect.try({
+          try: () => ({
+            made: textFor(element, heading),
+            given: given === undefined ? undefined : textFor(given.element, given.heading)
+          }),
+          catch: madeTooLong("text")
+        })
+        : undefined
+      return { markdown, text }
     })
-    if (made === undefined) return yield* tooLong("markdown")
-    // What was given before, made by the same function, only to hold that each of its blocks is in what is given.
-    // Markdown too long to be written out before failed as too long: it gave none.
-    const markdown = before === undefined ? made : yield* Effect.try({
-      try: () => {
-        const given = markdownOf(before.element, before.heading, scriptsRan)
-        return given === undefined ? made : withBlocksOf(made, given)
-      },
-      catch: madeTooLong("markdown")
-    })
+  const regionFormats = yield* formatsOf(
+    main?.element ?? bodyOf(document),
+    main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main),
+    before
+  )
+  // Where what the browser did not draw was cut from the region, a block of the pick given more often than the pick
+  // gives it, as a line of the page's header that says what a block says once a hidden word after it is cut, gives the
+  // pick alone, as where the region is not given.
+  const formats = before !== undefined && typeof drawn === "object" &&
+      [regionFormats.markdown, regionFormats.text].some((made) => made !== undefined && givesTwice(made))
+    ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
+    : regionFormats
+  if (formats.markdown !== undefined) {
+    const { given, made = "" } = formats.markdown
+    const markdown = given === undefined ? made : withBlocksOf(made, given)
     yield* budget.take("markdown", jsonLength(markdown))
     rendered.markdown = markdown
   }
-  if (wantsText) {
-    const text = yield* Effect.try({
-      try: () => {
-        const made = textFor(element, heading)
-        return before === undefined ? made : withBlocksOf(made, textFor(before.element, before.heading))
-      },
-      catch: madeTooLong("text")
-    })
+  if (formats.text !== undefined) {
+    const { given, made } = formats.text
+    const text = given === undefined ? made : withBlocksOf(made, given)
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }
-  return page(parsedHere, found.outcome)
+  const result = page(parsedHere, found.outcome)
+  return "wantsDrawn" in found ? { ...result, wantsDrawn: true as const } : result
 })
 
 /**

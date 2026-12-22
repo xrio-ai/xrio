@@ -31,7 +31,8 @@ const absoluteUrl = (value: string, base: URL): string | undefined => {
  * empty `href` points at the page itself and stays; an empty `src` loads
  * nothing and goes. An image left without a source takes the one a script
  * would have loaded, or else becomes its alternative text, as a browser
- * shows an image it cannot load.
+ * shows an image it cannot load, which `replaced` is told of, with the text
+ * put in its place.
  *
  * Gives false, and stops partway, once the URLs it has written are longer,
  * together, than those they replaced by more than `maxGrowth` characters: a
@@ -41,7 +42,8 @@ const absoluteUrl = (value: string, base: URL): string | undefined => {
 export const absolutizeUrls = (
   root: Document | Element,
   base: URL,
-  maxGrowth: number = Number.POSITIVE_INFINITY
+  maxGrowth: number = Number.POSITIVE_INFINITY,
+  replaced?: (image: Element, text: Text) => void
 ): boolean => {
   let growth = 0
   for (const element of root.querySelectorAll(urlAttributes.map((name) => `[${name}]`).join(", "))) {
@@ -65,7 +67,9 @@ export const absolutizeUrls = (
       .map((name) => absoluteUrl(image.getAttribute(name) ?? "", base))
       .find((url) => url !== undefined)
     if (lazy === undefined) {
-      image.replaceWith(image.ownerDocument.createTextNode(image.getAttribute("alt") ?? ""))
+      const text = image.ownerDocument.createTextNode(image.getAttribute("alt") ?? "")
+      image.replaceWith(text)
+      replaced?.(image, text)
       continue
     }
     image.setAttribute("src", lazy)
@@ -92,13 +96,14 @@ const removeUnshown = (document: Document): void => {
  * hidden elements out. Gives false, and stops partway, once its URLs made
  * absolute have lengthened the page by more than `maxGrowth` characters, as
  * `absolutizeUrls` says, the base's own `href`, written as `base`, counted
- * first.
+ * first; `replaced` is told of each image it gives its text in place of.
  */
 export const clean = (
   document: Document,
   base: URL,
   baseElement: Element | undefined,
-  maxGrowth: number = Number.POSITIVE_INFINITY
+  maxGrowth: number = Number.POSITIVE_INFINITY,
+  replaced?: (image: Element, text: Text) => void
 ): boolean => {
   removeUnshown(document)
   for (const node of descendantsOf(document)) {
@@ -117,7 +122,7 @@ export const clean = (
     if (element === baseElement) element.setAttribute("href", base.href)
     else element.removeAttribute("href")
   }
-  return absolutizeUrls(document, base, maxGrowth - baseGrowth)
+  return absolutizeUrls(document, base, maxGrowth - baseGrowth, replaced)
 }
 
 /** An element taken out of a page, with where it stood, so that a copy of the page can be made with it (`copyWith`). */

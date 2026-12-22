@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Layer, type Scope, Semaphore } from "effect"
 import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
 import {
   type CheckedFormats,
@@ -17,6 +17,7 @@ import {
   type MarkInputsRead,
   markInputsRead
 } from "./CompleteReadText.ts"
+import type { Drawing, Drawn } from "./Drawn.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -35,6 +36,7 @@ export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLe
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+export { type Drawing, DrawnPage, namesHashOf, renderedAttributesOf, textsHashOf, type WalkedText } from "./Drawn.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -80,9 +82,71 @@ export interface InspectOptions {
 export interface Inspected {
   /** What the whole page shows, for judging its Verdict. */
   readonly signals: PageSignals
-  /** The page in the requested Formats, as the Mode it was inspected for reads it. */
-  readonly render: (options: FormatOptions) => Effect.Effect<Rendered, ReadFailure>
+  /**
+   * The page in the requested Formats, as the Mode it was inspected for
+   * reads it, and, for the region around the page's own heading, as
+   * `drawing` says the browser drew it: a page a browser drew is rendered
+   * without the region first, and rendered again with it, once the browser
+   * is asked what it drew, only where the region may be given.
+   */
+  readonly render: (options: FormatOptions, drawing: Drawing) => Effect.Effect<Rendered, ReadFailure>
 }
+
+/**
+ * How many times what a page's first render took must be left before the
+ * time for asking the browser ends for the render again to start: that
+ * render searches for the region around the page's heading too, and took 1.6
+ * times the first on a page of the content corpus and 3.1 times it on a page
+ * of 240,000 elements, and a render on the Engine's own thread, with no
+ * worker, cannot be stopped once it starts.
+ */
+const secondRenderTimes = 4
+
+/**
+ * Renders a page with `renderWith`, told what the browser drew of it as
+ * `drawing` says: with nothing for HTML no browser drew; for one a browser
+ * drew, as `unknown` first, and again with what the browser drew only where
+ * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
+ * says. The first render is given where the browser cannot say, where the
+ * render with what it drew fails, as where its Formats are too long, where no
+ * more than `secondRenderTimes` what the first render took is left of
+ * `drawing.msLeft` once it has, and where that time runs out first, which
+ * stops the ask and a render in a worker. Each ask is logged, and each page
+ * whose region is then not given, with why, so that how often each happens
+ * can be read.
+ */
+const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
+  renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
+  drawing: Drawing
+) {
+  if (drawing._tag === "NoBrowser") return yield* renderWith(undefined)
+  const startedAt = yield* Clock.currentTimeMillis
+  const first = yield* renderWith("unknown")
+  if (first.wantsDrawn !== true) return first
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
+  yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
+  const notGiven = (why: string) =>
+    Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))
+  const again = Effect.gen(function*() {
+    const drawn = yield* drawing.drawn
+    if (drawn === undefined) {
+      return yield* notGiven("The browser was not asked, as too little time was left, or could not say what it drew")
+    }
+    if ((yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
+      return yield* notGiven("Too little time is left to render the page again with what the browser drew")
+    }
+    // A render with the region that fails, as one whose Formats are then too long, gives the first in its place.
+    const second = yield* renderWith(drawn).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    if (second === undefined) return yield* notGiven("The render with what the browser drew failed")
+    if (second.wantsDrawn !== true) return second
+    return yield* notGiven("What the browser drew is not of the page's HTML as parsed")
+  })
+  const msLeft = yield* drawing.msLeft
+  const outOfTime = Effect.sleep(Duration.millis(msLeft)).pipe(
+    Effect.andThen(notGiven("The time for asking the browser what it drew ran out"))
+  )
+  return yield* Effect.raceFirst(again, outOfTime)
+})
 
 /**
  * Turns a page's HTML into Formats: Markdown and text of its main content or
@@ -266,11 +330,11 @@ const heldInThisProcess = (
   let held = parsed
   return {
     signals,
-    render: (formats: FormatOptions) =>
+    render: (formats: FormatOptions, drawn: Drawn | undefined) =>
       around(Effect.suspend(() => {
         const document = held
         held = undefined
-        return renderPage(source, { ...formats, mode }, document)
+        return renderPage(source, { ...formats, mode, ...(drawn === undefined ? {} : { drawn }) }, document)
       }))
   }
 }
@@ -299,7 +363,10 @@ const inTheCallingProcess = {
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
       Effect.map((inspected): Inspected => {
         const held = heldInThisProcess(source, mode, inspected)
-        return { signals: held.signals, render: (formats) => renderedBy(held.render(formats)) }
+        return {
+          signals: held.signals,
+          render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
+        }
       }),
       Effect.withSpan("Content.inspect")
     )
@@ -458,7 +525,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,
-            render: (formats) => renderedBy(render(formats))
+            render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => render(formats, drawn), drawing))
           })),
           Effect.withSpan("Content.inspect")
         )
