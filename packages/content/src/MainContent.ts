@@ -1444,13 +1444,18 @@ const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark]
  * Where `drawn` gives what the browser drew of the page, the copy is also
  * without what it drew nothing of, and without the runs of text right
  * inside an element, the region's own and the heading included, that it did
- * not draw (`DrawnParts`), whatever text they show: what is inside a part of
- * the pick stays as the pick gives it, and of an element it drew nothing of
- * that holds parts of the pick, only those stay, with what holds them. A
- * block of the pick is never lost so, as each is given in what Markdown and
- * text give wherever the region places it (`withBlocksOf`). The marks this
- * needs are the copy's own: an element of the page that carries one of
- * their names gives the copy none of it.
+ * not draw (`DrawnParts`), whatever text they show, but for what Readability
+ * kept: `parts`, every element of the page whose copy is in the pick, and
+ * the text right inside each, stay as the pick gives them, so that a block
+ * of the pick stands in the region as it is in the pick, while what
+ * Readability left out of a part, as a notice a class hides inside a
+ * section it kept, goes as anywhere else in the region. Of an element it
+ * drew nothing of, only the parts of the pick in it stay, with what holds
+ * them. Undefined, so that the pick is given alone, where a run of text the
+ * browser did not draw cannot be placed in the copy, as where cleaning the
+ * page turned an image's `alt` beside it into text. The marks this needs
+ * are the copy's own: an element of the page that carries one of their
+ * names gives the copy none of it.
  */
 const regionCopyOf = (
   region: Element,
@@ -1495,7 +1500,6 @@ const regionCopyOf = (
   for (const part of copied.querySelectorAll("*")) {
     if (!copied.contains(part)) continue
     if (part.hasAttribute(undrawnMark)) {
-      if (isInsidePickPart(part)) continue
       if (holdsMark(part, pickPartMark)) keepOnlyPickParts(part)
       else part.remove()
       continue
@@ -1506,9 +1510,11 @@ const regionCopyOf = (
   }
   for (const part of [copied, ...copied.querySelectorAll(`[${undrawnTextMark}]`)]) {
     const runs = undrawnTexts[Number(part.getAttribute(undrawnTextMark) ?? Number.NaN)]
-    if (runs === undefined || isInsidePickPart(part)) continue
+    if (runs === undefined || part.hasAttribute(pickPartMark)) continue
+    const placed = undrawnRunsIn(part, runs)
+    if (placed === undefined) return undefined
     // Each text's runs cut from its end first, so that where the others stand does not move.
-    const found = (undrawnRunsIn(part, runs) ?? []).toSorted((one, other) => other.at - one.at)
+    const found = placed.toSorted((one, other) => other.at - one.at)
     for (const { text, at, length } of found) text.data = text.data.slice(0, at) + text.data.slice(at + length)
     for (const { text } of found) if (text.parentNode !== null && text.data.trim() === "") text.remove()
   }
@@ -1527,29 +1533,21 @@ const regionCopyOf = (
 const holdsMark = (element: Element, mark: string): boolean =>
   element.hasAttribute(mark) || element.querySelector(`[${mark}]`) !== null
 
-/** Whether `element` is, or is inside, a part of the pick, by its mark in the region's copy. */
-const isInsidePickPart = (element: Element): boolean => {
-  for (let at: Element | null = element; at !== null; at = at.parentElement) {
-    if (at.hasAttribute(pickPartMark)) return true
-  }
-  return false
-}
-
 /**
- * Takes out of `element`, which a browser drew nothing of and which holds
- * parts of the pick, all but those parts and what holds them, by their
- * marks; what holds them only is taken through the same way.
+ * Takes out of `element`, which a browser drew nothing of and which is or
+ * holds parts of the pick, all but those parts, the text right inside each,
+ * and what holds them, by their marks.
  */
 const keepOnlyPickParts = (element: Element): void => {
   const pending: Array<Element> = [element]
   for (let holder = pending.pop(); holder !== undefined; holder = pending.pop()) {
+    const picks = holder.hasAttribute(pickPartMark)
     for (const child of childrenOf(holder)) {
-      if (!isElement(child)) {
-        if (isText(child)) child.remove()
-      } else if (!holdsMark(child, pickPartMark)) {
+      if (isElement(child)) {
+        if (holdsMark(child, pickPartMark)) pending.push(child)
+        else child.remove()
+      } else if (isText(child) && !picks) {
         child.remove()
-      } else if (!child.hasAttribute(pickPartMark)) {
-        pending.push(child)
       }
     }
   }
@@ -1824,13 +1822,13 @@ export const headingRegionOf = (
     : regionBesideShortPick(innermostHolderOf([pick, heading]), mains.length === 0 ? undefined : inMain)
   if (region === undefined || inFrame(region)) return undefined
   // A heading Readability took out of the pick as its title is the pick's own text, given with it as it is, hidden
-  // parts and all, so the region gives it whole too, as a part of the pick, and not twice.
+  // parts and all, so the region gives it whole too, every element in it a part of the pick, and not twice.
   const headingIsPicks = takenOutHeading !== undefined &&
     collapseWhiteSpace(heading.textContent ?? "") === takenOutHeading
   const copied = regionCopyOf(
     region,
     heading,
-    headingIsPicks ? [heading, ...placed] : placed,
+    headingIsPicks ? [heading, ...heading.querySelectorAll("*"), ...placed] : placed,
     copy,
     shownTextOf(main.element),
     drawn

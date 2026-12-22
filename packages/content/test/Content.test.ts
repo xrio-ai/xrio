@@ -1938,6 +1938,12 @@ describe("Content.render, a main content that is not what the page shows", () =>
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1
 
+/** Holds that no block of `value`, Markdown or text, what blank lines part, is given twice. */
+const assertNoBlockTwice = (value: string, message: string) => {
+  const blocks = value.split(/\n{2,}/).map((block) => block.replace(/\s+/g, " ").trim()).filter((block) => block !== "")
+  assert.deepStrictEqual(blocks.filter((block, at) => blocks.indexOf(block) !== at), [], message)
+}
+
 // The event's page laid out otherwise: each gives the header beside the block, and the block, but not the menu.
 const eventLayouts = (html: string, layout: string) =>
   Effect.gen(function*() {
@@ -2002,6 +2008,7 @@ describe("Content.render, the region of the page's own heading", () => {
           for (const unexpected of ["Sold out", "Promo code inside", "Members save more", "Gift cards here"]) {
             assert.notInclude(value, unexpected, format)
           }
+          assertNoBlockTwice(value, format)
         }
       }
     }))
@@ -2064,6 +2071,19 @@ describe("Content.render, the region of the page's own heading", () => {
       }
     }))
 
+  it.effect("gives the pick alone where a run of text the browser did not draw cannot be placed once the page is cleaned", () =>
+    Effect.gen(function*() {
+      // An item hidden by `visibility: hidden` around a child shown, with an image of no address beside its text,
+      // whose `alt` cleaning turns into text, so that the runs the browser gives no longer spell the item's text.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Private sale starts tomorrow <img alt="Members only"> <b>Box office opens at noon</b></li>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], { drawn: drawnAs(html, { undrawnText: ".faded" }) })
+      assert.notInclude(rendered.text, "Private sale starts tomorrow")
+      assert.deepStrictEqual(rendered, yield* render(html, ["markdown", "text"], { drawn: "unknown" }))
+    }))
+
   it.effect("leaves out a hidden run of text though the block says the same", () =>
     Effect.gen(function*() {
       // An item of the header whose own text is hidden by `visibility: hidden` around a child shown, its text what a
@@ -2079,7 +2099,53 @@ describe("Content.render, the region of the page's own heading", () => {
         const value = rendered[format] ?? ""
         assert.include(value, "Box office opens at noon", format)
         assert.strictEqual(value.split("Seat Map").length - 1, 1, format)
+        assertNoBlockTwice(value, format)
       }
+    }))
+
+  it.effect("leaves out of the region what is hidden inside a part of the pick that Readability left out of it", () =>
+    Effect.gen(function*() {
+      // Inside the seat map's section, which Readability keeps: a giveaway the `hidden` attribute hides, and an offer
+      // in an `<aside>` a class hides, both of which Readability leaves out of its pick.
+      const html = eventWithHeldNotice.replace(
+        "<h2>Seat Map</h2>",
+        `<h2>Seat Map</h2><span hidden>Backstage giveaway</span>` +
+          `<aside class="offer"><a href="/offer">Private offer</a></aside>`
+      )
+      const pick = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .seats [hidden], .offer" })
+      })
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.notInclude(pick[format], "Private offer", format)
+        assert.include(value, "12 Pier Street, Fernvale", format)
+        for (const unexpected of ["Backstage giveaway", "Private offer", "Sold out"]) {
+          assert.notInclude(value, unexpected, format)
+        }
+        assertNoBlockTwice(value, format)
+      }
+    }))
+
+  it.effect("gives the pick alone where only what is hidden inside a part of the pick makes the region large enough", () =>
+    Effect.gen(function*() {
+      // The event's header with fewer items, so that its region shows less than twice the pick, and an offer in an
+      // `<aside>` a class hides inside the seat map's section, which Readability leaves out of its pick, that would
+      // make it more.
+      const html = eventWithHeldNotice.replace(
+        /<li>(?:Doors open|All ages|Tickets from|Seated|Runs about|Bar opens|No re-entry|Step-free)[^<]*<\/li>/g,
+        ""
+      ).replace(
+        "</p></section>",
+        `</p><aside class="offer"><p>Members of the hall club are offered a private sale of the best seats in the ` +
+          `house, on the floor and the balcony, from the morning before the box office opens.</p></aside></section>`
+      )
+      const pick = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+      assert.notInclude(pick.text, "12 Pier Street, Fernvale")
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .offer" })
+      })
+      assert.deepStrictEqual(rendered, pick)
     }))
 
   it.effect("keeps the page's heading whole where it is the title Readability gives its pick, hidden text and all", () =>
@@ -2097,6 +2163,7 @@ describe("Content.render, the region of the page's own heading", () => {
         const value = rendered[format] ?? ""
         assert.include(value, "Sat, Mar 14, 8:00 PM", format)
         assert.strictEqual(value.split("Harbor Lights Quartet").length - 1, 1, format)
+        assertNoBlockTwice(value, format)
       }
     }))
 
