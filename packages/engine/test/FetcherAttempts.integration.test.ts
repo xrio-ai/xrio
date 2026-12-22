@@ -928,7 +928,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             "my $killed = 0;",
             "while (my $message = <STDIN>) {",
             String
-              .raw`  if (!$killed && (($launch == 1 && $message =~ /"method":"Page\.navigate".*\/article"/) || ($launch == 2 && $message =~ /"method":"Page\.getFrameTree"/))) {`,
+              .raw`  if (!$killed && (($launch == 1 && $message =~ /"method":"(?:Page\.navigate|Xrio\.navigateThrough)".*\/article"/) || ($launch == 2 && $message =~ /"method":"Page\.getFrameTree"/))) {`,
             "    $killed = 1;",
             "    kill 'KILL', $ARGV[1] if getppid() == $ARGV[1];",
             "    next;",
