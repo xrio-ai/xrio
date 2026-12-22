@@ -64,7 +64,7 @@ describe("Content.render, a page near the bound on elements of the second search
         const drawing: Content.Drawing = {
           _tag: "Browser",
           drawn: Effect.sync(() => drawnAs(html, {})),
-          endsBy: Effect.never
+          msLeft: Effect.succeed(600_000)
         }
         const region = yield* Effect.gen(function*() {
           const content = yield* Content.Content

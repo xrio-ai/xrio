@@ -53,7 +53,7 @@ const inspectedAs = (html: string, drawing: Content.Drawing) =>
 const browserGiving = (drawn: DrawnPage | undefined): Content.Drawing => ({
   _tag: "Browser",
   drawn: Effect.succeed(drawn),
-  endsBy: Effect.never
+  msLeft: Effect.succeed(60_000)
 })
 
 /**
@@ -2029,83 +2029,138 @@ describe("Content.render, the region of the page's own heading", () => {
   it.effect("leaves out only the runs of text right inside an element that the browser did not draw", () =>
     Effect.gen(function*() {
       // As a shadow root's host whose slot a class hides beside text the shadow root shows: in runs of their own, and
-      // in one, as Content's parse joins them once it has put the shadow root in place.
-      for (const door of ["Tickets at the door<br>Presale access only", "Tickets at the door Presale access only"]) {
+      // in one, as Content's parse joins them once it has put the shadow root in place; and where a run shown says
+      // what the run hidden says first.
+      const cases = [
+        { door: "Tickets at the door<br>Presale access only", runs: ["Tickets at the door", "Presale access only"] },
+        { door: "Tickets at the door Presale access only", runs: ["Tickets at the door", "Presale access only"] },
+        {
+          door: "Sold out last night. Sold out Today: tickets available",
+          runs: ["Sold out last night.", "Sold out", "Today: tickets available"]
+        }
+      ]
+      for (const { door, runs } of cases) {
         const html = eventWithHeldNotice.replace(
           `<li class="held-notice">Sold out</li>`,
           `<li class="door">${door}</li>`
         )
         const told = drawnAs(html, { undrawnText: ".door" })
-        const drawn = {
+        const withRuns = (given: ReadonlyArray<{ readonly text: string; readonly drawn: boolean }>) => ({
           ...told,
-          undrawnText: told.undrawnText.map(({ at }) => ({ at, texts: ["Presale access only"] }))
+          undrawnText: told.undrawnText.map(({ at }) => ({ at, runs: given }))
+        })
+        const drawn = withRuns(runs.map((text, at) => ({ text, drawn: at !== 1 })))
+        const text = (yield* render(html, ["text"], { drawn })).text ?? ""
+        for (const [at, run] of runs.entries()) {
+          if (at === 1) assert.notInclude(text.replace(runs[0] ?? "", ""), run, door)
+          else assert.include(text, run, door)
         }
-        const rendered = yield* render(html, ["text"], { drawn })
-        assert.include(rendered.text ?? "", "Tickets at the door", door)
-        assert.notInclude(rendered.text ?? "", "Presale access only", door)
-        // Not where the run does not stand between white space, as part of a word.
-        const within = { ...told, undrawnText: told.undrawnText.map(({ at }) => ({ at, texts: ["access on"] })) }
+        // Not where the runs the browser gives do not spell the element's text, as where the page changed.
         assert.deepStrictEqual(
-          yield* render(html, ["text"], { drawn: within }),
+          yield* render(html, ["text"], { drawn: withRuns([{ text: "Presale access", drawn: false }]) }),
           yield* render(html, ["text"], { drawn: "unknown" }),
           door
         )
       }
     }))
 
-  it.effect("takes the page's heading the browser drew, where the page holds a copy it hides, and leaves out what is beside that copy", () =>
+  it.effect("leaves out a hidden run of text though the block says the same", () =>
     Effect.gen(function*() {
-      // A copy of the header for narrow screens, before the one shown, which a stylesheet hides on a wide one; and an
-      // item of the header hidden by a class that says what a heading of the block says.
-      const html = eventWithHeldNotice
-        .replace(
-          `<div class="event-top">`,
-          `<div class="narrow"><h1>Harbor Lights Quartet</h1><p>Backstage giveaway</p></div><div class="event-top">`
-        )
-        .replace(`<li class="held-notice">Sold out</li>`, `<li class="held-notice"><a href="/seats">Seat Map</a></li>`)
+      // An item of the header whose own text is hidden by `visibility: hidden` around a child shown, its text what a
+      // heading of the block says.
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Seat Map <b>Box office opens at noon</b></li><li class="held-notice">Sold out</li>`
+      )
       const rendered = yield* render(html, ["markdown", "text"], {
-        drawn: drawnAs(html, { undrawn: ".narrow, .held-notice" })
+        drawn: drawnAs(html, { undrawn: ".held-notice", undrawnText: ".faded" })
       })
       for (const format of ["markdown", "text"] as const) {
         const value = rendered[format] ?? ""
-        assert.include(value, "Sat, Mar 14, 8:00 PM", format)
-        assert.notInclude(value, "Backstage giveaway", format)
+        assert.include(value, "Box office opens at noon", format)
         assert.strictEqual(value.split("Seat Map").length - 1, 1, format)
       }
     }))
 
+  it.effect("keeps the page's heading whole where it is the title Readability gives its pick, hidden text and all", () =>
+    Effect.gen(function*() {
+      // A badge in the page's heading that a class hides. Readability takes the heading out of its pick as its
+      // title, which Markdown and text give with the pick as it is, so the region gives it once, as the pick does.
+      const html = eventWithHeldNotice.replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        `<h1>Harbor Lights Quartet <span class="badge">Members</span></h1>`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".held-notice, .badge" })
+      })
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.include(value, "Sat, Mar 14, 8:00 PM", format)
+        assert.strictEqual(value.split("Harbor Lights Quartet").length - 1, 1, format)
+      }
+    }))
+
+  it.effect("gives the pick alone where the heading the HTML gives is one the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      // A copy of the header for narrow screens, before the one shown, which a stylesheet hides on a wide one. The
+      // heading is the one the HTML alone gives, the hidden copy, so that no page the HTML alone gives the pick alone
+      // of is widened.
+      const html = eventWithHeldNotice.replace(
+        `<div class="event-top">`,
+        `<div class="narrow"><h1>Harbor Lights Quartet</h1><p>Backstage giveaway</p></div><div class="event-top">`
+      )
+      const rendered = yield* render(html, ["markdown", "text"], {
+        drawn: drawnAs(html, { undrawn: ".narrow, .held-notice" })
+      })
+      assert.deepStrictEqual(rendered, yield* render(html, ["markdown", "text"], { drawn: "unknown" }))
+      assert.notInclude(rendered.text ?? "", "Backstage giveaway")
+    }))
+
   it.effect("gives the pick alone where the page moved its elements between its HTML and what the browser drew", () =>
     Effect.gen(function*() {
-      const html = eventWithHeldNotice.replace(
-        `<li class="held-notice">Sold out</li>`,
-        `<li class="held-notice">Sold out</li><li>Box office opens at noon</li>`
-      )
-      // The two items swapped by the time the browser is asked: the same elements, of the same names, in the same order.
-      const swapped = html.replace(
-        `<li class="held-notice">Sold out</li><li>Box office opens at noon</li>`,
-        `<li>Box office opens at noon</li><li class="held-notice">Sold out</li>`
-      )
-      const drawn = drawnAs(swapped, { undrawn: ".held-notice" })
-      assert.deepStrictEqual(
-        yield* render(html, ["markdown", "text"], { drawn }),
-        yield* render(html, ["markdown", "text"], { drawn: "unknown" })
-      )
-      // As where the runs of text it says it did not draw are not the element's.
-      const texts = drawnAs(swapped, { undrawnText: ".held-notice" })
-      assert.deepStrictEqual(
-        yield* render(html, ["markdown", "text"], { drawn: texts }),
-        yield* render(html, ["markdown", "text"], { drawn: "unknown" })
-      )
+      for (
+        const [hidden, shown] of [
+          ["Sold out", "Box office opens at noon"],
+          // Two items of the same characters.
+          ["Gate 12 opens at 8:00 PM", "Gate 21 opens at 8:00 PM"]
+        ]
+      ) {
+        const html = eventWithHeldNotice.replace(
+          `<li class="held-notice">Sold out</li>`,
+          `<li class="held-notice">${hidden}</li><li>${shown}</li>`
+        )
+        // The two items swapped by the time the browser is asked: the same elements, of the same names, in the same
+        // order.
+        const swapped = html.replace(
+          `<li class="held-notice">${hidden}</li><li>${shown}</li>`,
+          `<li>${shown}</li><li class="held-notice">${hidden}</li>`
+        )
+        const unknown = yield* render(html, ["markdown", "text"], { drawn: "unknown" })
+        const drawn = drawnAs(swapped, { undrawn: ".held-notice" })
+        assert.deepStrictEqual(yield* render(html, ["markdown", "text"], { drawn }), unknown, hidden)
+        // As where the runs of text it says it did not draw are not the element's.
+        const runs = drawnAs(swapped, { undrawnText: ".held-notice" })
+        assert.deepStrictEqual(yield* render(html, ["markdown", "text"], { drawn: runs }), unknown, hidden)
+      }
     }))
 
   it.effect("gives the render without the region where the time for asking the browser runs out", () =>
     Effect.gen(function*() {
-      const rendered = yield* inspectedAs(eventWithHeldNotice, {
+      const unknown = yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: "unknown" })
+      // The browser does not answer in the time left.
+      assert.deepStrictEqual(
+        yield* inspectedAs(eventWithHeldNotice, { _tag: "Browser", drawn: Effect.never, msLeft: Effect.succeed(0) }),
+        unknown
+      )
+      // It answers, but too little time is left to render again, which nothing could stop on the Engine's thread.
+      let asked = 0
+      const late: Content.Drawing = {
         _tag: "Browser",
-        drawn: Effect.never,
-        endsBy: Effect.void
-      })
-      assert.deepStrictEqual(rendered, yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: "unknown" }))
+        drawn: Effect.succeed(drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })),
+        msLeft: Effect.sync(() => asked++ === 0 ? 60_000 : 0)
+      }
+      assert.deepStrictEqual(yield* inspectedAs(eventWithHeldNotice, late), unknown)
+      assert.strictEqual(asked, 2)
     }))
 
   it.effect("reads no mark of its own in a page's attributes of the same name", () =>
@@ -2154,7 +2209,7 @@ describe("Content.render, the region of the page's own heading", () => {
           asked++
           return undefined
         }),
-        endsBy: Effect.never
+        msLeft: Effect.succeed(60_000)
       }
       yield* inspectedAs(articleInside(1), drawing)
       assert.strictEqual(asked, 0)

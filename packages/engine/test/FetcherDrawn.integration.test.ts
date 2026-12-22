@@ -72,6 +72,11 @@ const builtParts = `
 <noscript><p>Turn on scripts</p></noscript>
 <iframe srcdoc="<p>Framed</p>" width="10" height="10"></iframe>`
 
+/** A page that shows nothing but a frame of `src` that fills it. */
+const framePage = (src: string) =>
+  `<!DOCTYPE html><html><head><title>Harbor Lights Quartet | Fernvale Tickets</title></head>
+<body style="margin: 0"><iframe src="${src}" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe></body></html>`
+
 const eventSite = makeTextSite({
   "/trace": { status: 200, body: "ip=93.184.216.34\nloc=de\n" },
   "/event": html(200, eventPage()),
@@ -79,6 +84,8 @@ const eventSite = makeTextSite({
     200,
     eventPage({ head: `<style>header h1::before { content: "Live: " }</style>`, beside: builtParts })
   ),
+  // A page a frame of the event's page, of the page's own site, fills.
+  "/event-framed": html(200, framePage("/event")),
   // Its snapshot is long, by a script's text no browser shows, past a bound of 64 KiB.
   "/event-long": html(200, eventPage({ head: `<script type="text/plain">${"No seats left. ".repeat(8_000)}</script>` }))
 })
@@ -113,6 +120,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser, and the r
           assert.include(built, "Tickets at the door")
           for (const unexpected of ["Presale access only", "Gift cards sold out", "Ask at the bar"]) {
             assert.notInclude(built, unexpected)
+          }
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "leaves out what the browser does not draw of a frame that fills the page, of the page's site or another",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* eventSite
+          // A page of another site, which the browser shows from a renderer process of its own, filled by the event's.
+          const elsewhere = yield* makeTextSite({
+            "/": html(200, framePage(`${origin.replace("127.0.0.1", "localhost")}/event`))
+          })
+          const engine = yield* Layer.build(engineLayer({ echoEndpoint: `${origin}/trace` }))
+          for (const page of [`${origin}/event-framed`, `${elsewhere.origin}/`]) {
+            const fetcher = yield* Fetcher.Fetcher.pipe(Effect.provide(engine))
+            const { data } = yield* fetcher.fetch(yield* request({ url: page, mode: "headless" }))
+            const markdown = data.markdown ?? ""
+            for (const expected of ["12 Pier Street, Fernvale", "Seat Map", "Box office opens at noon"]) {
+              assert.include(markdown, expected, page)
+            }
+            for (const unexpected of ["Sold out", "Last seats tonight"]) assert.notInclude(markdown, unexpected, page)
           }
         }),
       60_000 * timeScale

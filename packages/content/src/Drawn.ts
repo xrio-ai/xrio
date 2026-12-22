@@ -2,6 +2,10 @@
 import { type Effect, Schema } from "effect"
 import { childrenOf, isElement, isHtmlElement, isText } from "./Parsing.ts"
 
+/** A run of text right inside an element, trimmed, and whether the browser drew it (`DrawnPage.undrawnText`). */
+export const Run = Schema.Struct({ text: Schema.String, drawn: Schema.Boolean })
+export type Run = typeof Run.Type
+
 /**
  * What a browser drew of a page, from its layout, as positions among the
  * page's elements in the order `drawnOrderOf` walks them: the elements it
@@ -11,8 +15,9 @@ import { childrenOf, isElement, isHtmlElement, isText } from "./Parsing.ts"
  * (`walkedTextsOf`, `textsHashOf`); and the elements it drew something inside
  * of but not all of their own text, as an element hidden by `visibility:
  * hidden` around one shown, or a shadow root's host whose slot a class hides
- * beside text it shows, each with the runs of text right inside it it did
- * not draw, each trimmed (`undrawnRunsIn`). Each is given only where the element around it is not
+ * beside text it shows, each with every run of text right inside it, in the
+ * order the browser walks them, trimmed, and whether it drew it
+ * (`undrawnRunsIn`). Each is given only where the element around it is not
  * given as drawn nothing already. `elements` and `names` hold the two walks,
  * the browser's of the page it drew and Content's of the HTML it was given,
  * together: how many elements the browser walked, and their names as
@@ -24,7 +29,7 @@ export const DrawnPage = Schema.Struct({
   elements: Schema.Int,
   names: Schema.Int,
   undrawn: Schema.Array(Schema.Struct({ at: Schema.Int, text: Schema.Int })),
-  undrawnText: Schema.Array(Schema.Struct({ at: Schema.Int, texts: Schema.Array(Schema.String) }))
+  undrawnText: Schema.Array(Schema.Struct({ at: Schema.Int, runs: Schema.Array(Run) }))
 })
 export type DrawnPage = typeof DrawnPage.Type
 
@@ -45,16 +50,17 @@ export type Drawn = typeof Drawn.Type
  * the HTML alone shows it; `Browser` for a page a browser drew, with `drawn`,
  * which asks the browser what it drew of the page as the inspection read it,
  * or gives undefined when it cannot say, and the region is then not given;
- * and `endsBy`, which completes when that ask and the render again with its
- * answer must end, as the time a read keeps for them runs out, and the
- * render without the region is given in their place.
+ * and `msLeft`, how many milliseconds are left before that ask and the
+ * render again with its answer must end, as the time a read keeps for them
+ * runs out, past which the render without the region is given in their
+ * place.
  */
 export type Drawing =
   | { readonly _tag: "NoBrowser" }
   | {
     readonly _tag: "Browser"
     readonly drawn: Effect.Effect<DrawnPage | undefined>
-    readonly endsBy: Effect.Effect<void>
+    readonly msLeft: Effect.Effect<number>
   }
 
 /** A 32-bit FNV-1a hash's start and its multiplier. */
@@ -81,31 +87,31 @@ export const namesHashOf = (names: Iterable<string>): number => {
 
 /**
  * A hash of runs of text however they are ordered, split into runs or
- * spaced: the sum of a hash of each of their characters that is not white
- * space. A browser's walk and Content's of the same element meet its text in
- * orders that can differ, as where a shadow root's text stands beside what
- * its host's slots hold, and in runs split otherwise, as Content's parse,
- * once it has put shadow roots in place, joins two runs that stand side by
- * side. Additive, so that the hash of an element's text is the sum of its
- * runs'.
+ * spaced: the sum of a hash of each of their words, what white space parts.
+ * A browser's walk and Content's of the same element meet its text in orders
+ * that can differ, as where a shadow root's text stands beside what its
+ * host's slots hold, and in runs split otherwise, as Content's parse, once it
+ * has put shadow roots in place, joins two runs that stand side by side.
+ * Each word is hashed in its own order, so that two items that hold the same
+ * characters, as "Gate 12" and "Gate 21", hash apart. Additive, so that the
+ * hash of an element's text is the sum of its runs'.
  */
 export const textsHashOf = (texts: Iterable<string>): number => {
   let sum = 0
   for (const text of texts) {
-    for (const character of text) {
-      if (whiteSpace.test(character)) continue
-      // MurmurHash3's finalizer of the code point, so that characters spread over the hash before they are summed.
-      let hash = character.codePointAt(0) ?? 0
-      hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b)
-      hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
-      sum = (sum + ((hash ^ (hash >>> 16)) >>> 0)) >>> 0
+    for (const word of text.split(whiteSpaces)) {
+      if (word === "") continue
+      let hash = fnvOffset
+      for (let at = 0; at < word.length; at++) hash = Math.imul(hash ^ word.charCodeAt(at), fnvPrime) >>> 0
+      sum = (sum + hash) >>> 0
     }
   }
   return sum
 }
 
-/** White space, as `String.prototype.trim` takes it off a run of text. */
+/** White space, as `String.prototype.trim` takes it off a run of text: one character of it, and a stretch of it. */
 const whiteSpace = /\s/u
+const whiteSpaces = /\s+/u
 
 /**
  * A page's elements, or an element's and those inside it, in the order a
@@ -151,12 +157,12 @@ export const walkedTextsOf = (element: Element): Array<string> => drawnOrderOf(e
 
 /**
  * The elements of a page that a browser drew nothing of, and those it drew
- * some of the text right inside of but not all, with the runs it did not
- * draw, trimmed (`DrawnPage`).
+ * some of the text right inside of but not all, with every run of that text
+ * as it walked them (`DrawnPage`).
  */
 export interface DrawnParts {
   readonly undrawn: ReadonlySet<Element>
-  readonly undrawnText: ReadonlyMap<Element, ReadonlyArray<string>>
+  readonly undrawnText: ReadonlyMap<Element, ReadonlyArray<Run>>
 }
 
 /**
@@ -181,11 +187,11 @@ export const drawnPartsOf = (document: Document, drawn: DrawnPage): DrawnParts |
     if (element === undefined || textsHashOf(walkedTextsOf(element)) !== text) return undefined
     undrawn.add(element)
   }
-  const undrawnText = new Map<Element, ReadonlyArray<string>>()
-  for (const { at, texts } of drawn.undrawnText) {
+  const undrawnText = new Map<Element, ReadonlyArray<Run>>()
+  for (const { at, runs } of drawn.undrawnText) {
     const element = order[at]
-    if (element === undefined || undrawnRunsIn(element, texts) === undefined) return undefined
-    undrawnText.set(element, texts)
+    if (element === undefined || undrawnRunsIn(element, runs) === undefined) return undefined
+    undrawnText.set(element, runs)
   }
   return { undrawn, undrawnText }
 }
@@ -198,50 +204,53 @@ export interface UndrawnRun {
 }
 
 /**
- * Where each of `runs`, runs of text right inside `element` that a browser
- * did not draw, as `DrawnPage.undrawnText` names them, stands in the text
- * right inside it: in a run of its own, or, as where Content's parse has
- * joined it with a run beside it, inside one, between white space or the
- * run's ends; undefined where one of them does not stand there, as where the
- * page changed between the browser's read of its HTML and its read of what
- * it drew. No two of them are found in the same place.
+ * Where the runs of `runs` that a browser did not draw stand in the text
+ * right inside `element`, `runs` being every run of that text as the browser
+ * walked them (`DrawnPage.undrawnText`): read character by character, white
+ * space set aside, the browser's runs in order spell what `element`'s own
+ * text spells, so that each run is placed where it stands, whatever repeats
+ * it and however Content's parse has split or joined the runs, as it joins
+ * a shadow root's text with its slot's beside it. Undefined where the two do
+ * not spell the same, as where the page changed between the browser's read
+ * of its HTML and its read of what it drew, or the browser walked the runs
+ * in another order than Content's parse holds them.
  */
-export const undrawnRunsIn = (element: Element, runs: ReadonlyArray<string>): Array<UndrawnRun> | undefined => {
-  const texts = ownTextOf(element)
-  // Each run's text, the places already found blanked out, so that no two are found in one.
-  const left = texts.map((text) => text.data)
+export const undrawnRunsIn = (element: Element, runs: ReadonlyArray<Run>): Array<UndrawnRun> | undefined => {
+  // Each character of the element's own text that is not white space, where it stands.
+  const places: Array<{ readonly text: Text; readonly at: number }> = []
+  let spelled = ""
+  for (const text of ownTextOf(element)) {
+    const { data } = text
+    for (let at = 0; at < data.length; at++) {
+      const character = data.charAt(at)
+      if (whiteSpace.test(character)) continue
+      places.push({ text, at })
+      spelled += character
+    }
+  }
+  if (runs.map((run) => run.text.replace(whiteSpacesEverywhere, "")).join("") !== spelled) return undefined
   const found: Array<UndrawnRun> = []
+  let next = 0
   for (const run of runs) {
-    const place = placeOf(left, run)
-    if (place === undefined) return undefined
-    const text = texts[place.index]
-    const data = left[place.index]
-    if (text === undefined || data === undefined) return undefined
-    left[place.index] = data.slice(0, place.at) + " ".repeat(run.length) + data.slice(place.at + run.length)
-    found.push({ text, at: place.at, length: run.length })
+    const length = run.text.replace(whiteSpacesEverywhere, "").length
+    const from = next
+    next += length
+    if (run.drawn) continue
+    // The run's characters, in stretches of one text each.
+    for (let at = from; at < next;) {
+      const first = places[at]
+      if (first === undefined) return undefined
+      let last = first
+      while (at + 1 < next && places[at + 1]?.text === first.text) last = places[++at] ?? last
+      found.push({ text: first.text, at: first.at, length: last.at + 1 - first.at })
+      at++
+    }
   }
   return found
 }
 
-/** Where `run` stands in one of `data`, a run of its own first, then between white space or a run's ends. */
-const placeOf = (
-  data: ReadonlyArray<string>,
-  run: string
-): { readonly index: number; readonly at: number } | undefined => {
-  const whole = data.findIndex((each) => each.trim() === run)
-  if (whole !== -1) return { index: whole, at: data[whole]?.indexOf(run) ?? -1 }
-  for (let index = 0; index < data.length; index++) {
-    const each = data[index] ?? ""
-    for (let at = each.indexOf(run); at !== -1; at = each.indexOf(run, at + 1)) {
-      const before = each[at - 1]
-      const after = each[at + run.length]
-      if ((before === undefined || whiteSpace.test(before)) && (after === undefined || whiteSpace.test(after))) {
-        return { index, at }
-      }
-    }
-  }
-  return undefined
-}
+/** White space anywhere in a run of text. */
+const whiteSpacesEverywhere = /\s+/gu
 
 /** Whether a browser drew nothing of `element`, as `parts` say: of it, or of an element around it. */
 export const isUndrawnIn = (parts: DrawnParts, element: Element): boolean => {

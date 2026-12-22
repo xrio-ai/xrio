@@ -3049,7 +3049,7 @@ const requestEvents = [
 const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched, drawnBy: Monotonic.Moment) {
   const drawing: Content.Drawing = page.drawing._tag === "NoBrowser" ? page.drawing : {
     ...page.drawing,
-    endsBy: Effect.flatMap(Monotonic.now, (now) => Effect.sleep(Duration.millis(Math.max(0, drawnBy - now))))
+    msLeft: Effect.map(Monotonic.now, (now) => Math.max(0, drawnBy - now))
   }
   // A PDF has no menus or other parts around its content to leave out.
   const rendered = page.rendered ??
@@ -4708,11 +4708,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // A page the site refused with its status stays a block though its frame, which shows the refusal, is no
           // block by itself. Not a page that is a block by what its fallback alone says, which no reader sees.
           const refused = refusedBy(response.status) && isBlock(read.verdict)
-          const ofTheFrame = { ...framed, shownResponse: framesOwn, framed: true }
+          const ofTheFrame = {
+            ...framed,
+            shownResponse: framesOwn,
+            frame: { frameId: frame.frameId, loaderId: frame.loaderId }
+          }
           return refused && !isBlock(framed.verdict) ? { ...ofTheFrame, verdict: read.verdict } : ofTheFrame
         })
         const judgedNow = yield* keep(judgedRead)
-        if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, framed: false, ...judgedNow }
+        if (judgedNow !== undefined) return { navigation, response, pdf, drawnSizes, frame: undefined, ...judgedNow }
       }
     }
   )
@@ -7348,19 +7352,28 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const ended = raced
       if (ended._tag === "NotGot") return ended.value
-      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts, framed } = ended.value
+      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts, frame } = ended.value
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
         verdict,
         inspected,
-        // Asked of the page as it was read, at the render, while the attempt's page is open. A frame's document, which
-        // the page's snapshot does not walk as the page's, and a PDF, whose page is the viewer's, give nothing.
+        // Asked of the page as it was read, at the render, while the attempt's page is open: of the frame that fills it
+        // where that frame's document was read. A PDF, whose page is the viewer's, gives nothing.
         drawing: {
           _tag: "Browser",
-          drawn: framed || pdf
+          drawn: pdf
             ? Effect.succeed(undefined)
-            : DrawnPage.drawnOn(loaded.page, loaded.snapshot, navigation, maxSnapshotBytes)
+            : frame === undefined
+            ? DrawnPage.drawnOn(loaded.page, loaded.snapshot, navigation, maxSnapshotBytes)
+            : DrawnPage.drawnOnFrame(
+              loaded.page,
+              loaded.snapshot,
+              navigation,
+              frame,
+              loaded.frameTarget,
+              maxSnapshotBytes
+            )
         },
         pdf,
         screenshot,

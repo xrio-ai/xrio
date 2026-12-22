@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Context, Effect, Layer, type Scope, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Layer, type Scope, Semaphore } from "effect"
 import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
 import {
   type CheckedFormats,
@@ -93,46 +93,52 @@ export interface Inspected {
 }
 
 /**
+ * How many times what a page's first render took must be left before the
+ * time for asking the browser ends for the render again to start: that
+ * render searches for the region around the page's heading too, and took 1.6
+ * times the first on a page of the content corpus and 3.1 times it on a page
+ * of 240,000 elements, and a render on the Engine's own thread, with no
+ * worker, cannot be stopped once it starts.
+ */
+const secondRenderTimes = 4
+
+/**
  * Renders a page with `renderWith`, told what the browser drew of it as
  * `drawing` says: with nothing for HTML no browser drew; for one a browser
  * drew, as `unknown` first, and again with what the browser drew only where
  * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
- * says, the first render given where it cannot, or where `drawing.endsBy`
- * comes before the ask and the render again are done, which then stop. Each
- * ask is logged, and each page whose region is then not given, as the
- * browser could not say what it drew, what it said was not of the page's
- * HTML, or the time for them ran out, so that how often each happens can be
- * read.
+ * says. The first render is given where the browser cannot say, where no
+ * more than `secondRenderTimes` what the first render took is left of
+ * `drawing.msLeft` once it has, and where that time runs out first, which
+ * stops the ask and a render in a worker. Each ask is logged, and each page
+ * whose region is then not given, with why, so that how often each happens
+ * can be read.
  */
 const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
 ) {
   if (drawing._tag === "NoBrowser") return yield* renderWith(undefined)
+  const startedAt = yield* Clock.currentTimeMillis
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
+  const notGiven = (why: string) =>
+    Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))
   const again = Effect.gen(function*() {
     const drawn = yield* drawing.drawn
-    if (drawn === undefined) {
-      yield* Effect.logInfo(
-        "The browser could not say what it drew, so the region around the page's heading is not given"
-      )
-      return first
+    if (drawn === undefined) return yield* notGiven("The browser could not say what it drew")
+    if ((yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
+      return yield* notGiven("Too little time is left to render the page again with what the browser drew")
     }
     const second = yield* renderWith(drawn)
-    if (second.wantsDrawn === true) {
-      yield* Effect.logInfo(
-        "What the browser drew is not of the page's HTML as parsed, so the region around the page's heading is not given"
-      )
-    }
-    return second
+    if (second.wantsDrawn !== true) return second
+    return yield* notGiven("What the browser drew is not of the page's HTML as parsed")
   })
-  const outOfTime = drawing.endsBy.pipe(
-    Effect.andThen(Effect.logInfo(
-      "The time for asking the browser what it drew ran out, so the region around the page's heading is not given"
-    )),
-    Effect.as(first)
+  const msLeft = yield* drawing.msLeft
+  const outOfTime = Effect.sleep(Duration.millis(msLeft)).pipe(
+    Effect.andThen(notGiven("The time for asking the browser what it drew ran out"))
   )
   return yield* Effect.raceFirst(again, outOfTime)
 })

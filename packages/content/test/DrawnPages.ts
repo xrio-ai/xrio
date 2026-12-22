@@ -25,7 +25,7 @@ export const drawnAs = (
     })),
     undrawnText: selected(selectors.undrawnText).map((element) => ({
       at: order.indexOf(element),
-      texts: ownTextOf(element).map((text) => (text.textContent ?? "").trim())
+      runs: ownTextOf(element).map((text) => ({ text: (text.textContent ?? "").trim(), drawn: false }))
     }))
   }
 }

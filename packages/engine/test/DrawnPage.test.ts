@@ -123,8 +123,8 @@ describe("drawnPageOf", () => {
         { at: 11, text: 0 },
         { at: 13, text: 0 }
       ],
-      // The element hidden around the one shown, with its own text, which is not drawn.
-      undrawnText: [{ at: 6, texts: ["Last seats"] }]
+      // The element hidden around the one shown, with its own text, which is not drawn, as its only run.
+      undrawnText: [{ at: 6, runs: [{ text: "Last seats", drawn: false }] }]
     })
   })
 
@@ -155,7 +155,10 @@ describe("drawnPageOf", () => {
       elements: names.length,
       names: Content.namesHashOf(names),
       undrawn: [{ at: 3, text: Content.textsHashOf(["Members only"]) }, { at: 4, text: 0 }],
-      undrawnText: [{ at: 2, texts: ["Presale access only"] }]
+      undrawnText: [{
+        at: 2,
+        runs: [{ text: "Tickets at the door", drawn: true }, { text: "Presale access only", drawn: false }]
+      }]
     })
   })
 

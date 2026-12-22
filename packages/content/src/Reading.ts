@@ -507,8 +507,7 @@ const searchedWithoutPlaces = (
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page, drawn === "unknown" ? undefined : drawn) && !isTooLittle(main, page) &&
-    !holdsMoreElementsThan(page, mostElements)
+    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }

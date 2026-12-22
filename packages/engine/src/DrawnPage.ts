@@ -13,8 +13,9 @@ const elementNode = 1
 const textNode = 3
 
 /**
- * What the browser drew of the page in a layout snapshot's first document,
- * the page's own, as `Content.DrawnPage` gives it, its elements walked as
+ * What the browser drew of the page in `document`, one of a layout
+ * snapshot's documents, its first, the page's own, unless named, as
+ * `Content.DrawnPage` gives it, its elements walked as
  * the snapshot walks them: the page as the browser shows it, each shadow
  * root's content in its host, each slot filled with what it is given, and no
  * template's content. A pseudo-element, and the text it shows, are not the
@@ -26,10 +27,12 @@ const textNode = 3
  * on it or an element around it, which makes none, and what `visibility:
  * hidden` hides, are not. Each run of text is read trimmed, as Content reads
  * its own, and an element's text is hashed however it is split into runs
- * (`Content.textsHashOf`). Undefined for a snapshot with no document.
+ * (`Content.textsHashOf`). Undefined for no document.
  */
-export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult): Content.DrawnPage | undefined => {
-  const document = snapshot.documents[0]
+export const drawnPageOf = (
+  snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult,
+  document: Protocol.DOMSnapshot.DocumentSnapshot | undefined = snapshot.documents[0]
+): Content.DrawnPage | undefined => {
   if (document === undefined) return undefined
   const { layout, nodes } = document
   const { strings } = snapshot
@@ -65,8 +68,9 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
     const parent = parents[node] ?? -1
     if (parent >= 0 && drawsSomething[node] && !pseudo.has(node)) drawsSomething[parent] = true
   }
-  // The runs of text right inside each walked element that it did not draw, and the hash of all of its own runs.
-  const undrawnRuns = new Map<number, Array<string>>()
+  // The runs of text right inside each walked element, in order, and whether it drew each; and the hash of them.
+  const ownRuns = new Map<number, Array<{ text: string; drawn: boolean }>>()
+  const holdsUndrawnRun = new Set<number>()
   const textHash = Array.from({ length: count }, (): number => 0)
   for (let node = 0; node < count; node++) {
     if (types[node] !== textNode) continue
@@ -75,7 +79,10 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
     // A `<noscript>`'s content, which the browser holds as text and Content's parse can hold as elements, is neither's.
     if (run === "" || element < 0 || nameOf(parents[node] ?? -1) === "NOSCRIPT") continue
     textHash[element] = ((textHash[element] ?? 0) + Content.textsHashOf([run])) >>> 0
-    if (!drawn[node]) undrawnRuns.set(element, [...undrawnRuns.get(element) ?? [], run])
+    const runs = ownRuns.get(element) ?? []
+    runs.push({ text: run, drawn: drawn[node] === true })
+    ownRuns.set(element, runs)
+    if (!drawn[node]) holdsUndrawnRun.add(element)
   }
   // The hash of the runs of text inside each walked element, its own and those of the elements it holds.
   for (let node = count - 1; node > 0; node--) {
@@ -84,17 +91,17 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
   }
   const walkedNames: Array<string> = []
   const undrawn: Array<{ at: number; text: number }> = []
-  const undrawnText: Array<{ at: number; texts: Array<string> }> = []
+  const undrawnText: Array<{ at: number; runs: Array<{ text: string; drawn: boolean }> }> = []
   for (let node = 0; node < count; node++) {
     if (!walked(node)) continue
     const at = walkedNames.length
     walkedNames.push(nameOf(node))
     const around = holder[node] ?? -1
     const aroundUndrawn = around >= 0 && !drawsSomething[around]
-    const runs = undrawnRuns.get(node)
+    const runs = ownRuns.get(node)
     if (!drawsSomething[node]) {
       if (!aroundUndrawn) undrawn.push({ at, text: textHash[node] ?? 0 })
-    } else if (runs !== undefined) undrawnText.push({ at, texts: runs })
+    } else if (runs !== undefined && holdsUndrawnRun.has(node)) undrawnText.push({ at, runs })
   }
   return {
     elements: walkedNames.length,
@@ -135,3 +142,68 @@ export const drawnOn = Effect.fn("DrawnPage.drawnOn")(function*(
     Effect.orElseSucceed(() => undefined)
   )
 })
+
+/**
+ * Asks the browser what it drew of the document of the page's frame that
+ * fills it (`Page.readFillingFrame`), as `drawnPageOf` reads it, `frame`
+ * naming that frame and the loader of the document whose HTML was read:
+ * through the page's own snapshot, which holds the documents of the frames
+ * in its renderer process, for a frame there, as one of the page's own site
+ * usually is; through the frame's own target, which `frameTarget` gives by
+ * the frame's id, for one in a process of its own, as one of another site
+ * is. Only while the page still shows the document `read` names, and the
+ * frame the document `frame` names, before and after the snapshot; undefined
+ * as `drawnOn` gives it otherwise, and for a frame neither holds.
+ */
+export const drawnOnFrame = Effect.fn("DrawnPage.drawnOnFrame")(function*(
+  page: Page.Page,
+  current: Page.CurrentDocument,
+  read: { readonly loaderId: Protocol.Network.LoaderId | undefined; readonly revision: number },
+  frame: { readonly frameId: Protocol.Page.FrameId; readonly loaderId: Protocol.Network.LoaderId },
+  frameTarget: (frameId: string) => Effect.Effect<Connection.Channel | undefined>,
+  maxBytes: Connection.MessageBytes
+) {
+  const pageSame = Effect.map(current(), (now) => now.loaderId === read.loaderId && now.revision === read.revision)
+  // The channel that holds the frame's document now, and whether it is the page's, when that document is the one read.
+  const holding = Effect.gen(function*() {
+    const inPage = frameIn((yield* page.send("Page.getFrameTree")).frameTree, frame.frameId)
+    if (inPage !== undefined) {
+      return inPage.loaderId === frame.loaderId
+        ? { channel: page, ownTarget: false }
+        : undefined
+    }
+    const target = yield* frameTarget(frame.frameId)
+    if (target === undefined) return undefined
+    const loaderId = (yield* target.send("Page.getFrameTree")).frameTree.frame.loaderId
+    return loaderId === frame.loaderId ? { channel: target, ownTarget: true } : undefined
+  })
+  const taken = Effect.gen(function*() {
+    if (!(yield* pageSame)) return undefined
+    const held = yield* holding
+    if (held === undefined) return undefined
+    const snapshot = yield* held.channel.send("DOMSnapshot.captureSnapshot", snapshotParameters, { maxBytes })
+    const document = held.ownTarget
+      ? snapshot.documents[0]
+      : snapshot.documents.find((each) => snapshot.strings[each.frameId] === frame.frameId)
+    const drawn = document === undefined ? undefined : drawnPageOf(snapshot, document)
+    return (yield* pageSame) && (yield* holding)?.channel === held.channel ? drawn : undefined
+  })
+  return yield* taken.pipe(
+    Effect.timeoutOption(Duration.millis(drawnWithinMs)),
+    Effect.map((given) => given._tag === "Some" ? given.value : undefined),
+    Effect.orElseSucceed(() => undefined)
+  )
+})
+
+/** The frame `frameId` in `tree`, a frame tree, or none. */
+const frameIn = (
+  tree: Protocol.Page.FrameTree,
+  frameId: Protocol.Page.FrameId
+): Protocol.Page.Frame | undefined => {
+  const pending = [tree]
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (each.frame.id === frameId) return each.frame
+    pending.push(...each.childFrames ?? [])
+  }
+  return undefined
+}
