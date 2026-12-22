@@ -31,17 +31,17 @@ try {
   # Windows' own curl, over HTTPS alone, refusing any redirect away from it.
   # A try that fails as curl counts a failure transient (a connection not
   # made in 30 s, a transfer under 1 KiB/s for 60 s, a name not resolved, or
-  # an HTTP status of 408, 429, 500, 502, 503 or 504) is made again, three
-  # times at most, after a pause of 10 s, or a longer one when the server's
-  # Retry-After asks for it; curl decides on no new try once 10 minutes
-  # have passed since the first began. Any other failure, as a connection
-  # cut mid-transfer, ends the download at once. The step's limit of 15
-  # minutes is the hard stop of all the tries. Before each new try curl
-  # empties the file of what the failed one wrote, and a download that fails
-  # is removed below, so the file checked is what one whole try brought. A
-  # step its limit ends leaves the part it had, which nothing after it
-  # reads: the sign-in runs only after this step succeeded, and sign-out.ps1
-  # leaves a file at the download path alone.
+  # an HTTP status curl counts as transient, as 408, 429, 500, 502, 503 or
+  # 504) is made again, three times at most, after a pause of 10 s, or a
+  # longer one when the server's Retry-After asks for it; curl decides on no
+  # new try once 10 minutes have passed since the first began. Any other
+  # failure, as a connection cut mid-transfer, ends the download at once.
+  # The step's limit of 15 minutes is the hard stop of all the tries. Before
+  # each new try curl empties the file of what the failed one wrote, and a
+  # download that fails is removed below, so the file checked is what one
+  # whole try brought. A step its limit ends leaves the part it had, which
+  # nothing after it reads: the sign-in runs only after this step
+  # succeeded, and sign-out.ps1 leaves a file at the download path alone.
   # curl's lines, its notes of a try made again among them, which it writes
   # to its error stream, are printed as it writes them, so that the log
   # holds them even when the step's limit ends curl, and, written so, they
