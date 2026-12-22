@@ -1446,7 +1446,9 @@ const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark]
  * inside an element, the region's own and the heading included, that it did
  * not draw (`DrawnParts`), whatever text they show, but for what Readability
  * kept: `parts`, every element of the page whose copy is in the pick, and
- * the text right inside each, stay as the pick gives them, so that a block
+ * the text right inside each, and the heading whole where `headingIsPicks`
+ * says it is the title the pick is given under, stay as the pick gives
+ * them, so that a block
  * of the pick stands in the region as it is in the pick, while what
  * Readability left out of a part, as a notice a class hides inside a
  * section it kept, goes as anywhere else in the region. Of an element it
@@ -1461,14 +1463,18 @@ const regionCopyOf = (
   region: Element,
   heading: Element,
   parts: ReadonlyArray<Element>,
+  headingIsPicks: boolean,
   copy: (element: Element) => Node,
   pickText: string,
   drawn: DrawnParts | undefined
 ): Element | undefined => {
   const undrawnTexts: Array<ReadonlyArray<Run>> = []
+  // The heading, where it is the pick's title, stands whole as a part of the pick, every element in it.
+  const picks = headingIsPicks ? [heading, ...heading.querySelectorAll("*"), ...parts] : parts
   const marked: Array<readonly [Element, string, string]> = [
     [heading, regionKeptMark, ""],
-    ...parts.flatMap((element) => [[element, regionKeptMark, ""], [element, pickPartMark, ""]] as const),
+    ...parts.map((element) => [element, regionKeptMark, ""] as const),
+    ...picks.map((element) => [element, pickPartMark, ""] as const),
     ...[...drawn?.undrawn ?? []].filter((element) => region.contains(element)).map((element) =>
       [element, undrawnMark, ""] as const
     ),
@@ -1822,13 +1828,14 @@ export const headingRegionOf = (
     : regionBesideShortPick(innermostHolderOf([pick, heading]), mains.length === 0 ? undefined : inMain)
   if (region === undefined || inFrame(region)) return undefined
   // A heading Readability took out of the pick as its title is the pick's own text, given with it as it is, hidden
-  // parts and all, so the region gives it whole too, every element in it a part of the pick, and not twice.
+  // parts and all, so the region gives it whole too, as a part of the pick, and not twice.
   const headingIsPicks = takenOutHeading !== undefined &&
     collapseWhiteSpace(heading.textContent ?? "") === takenOutHeading
   const copied = regionCopyOf(
     region,
     heading,
-    headingIsPicks ? [heading, ...heading.querySelectorAll("*"), ...placed] : placed,
+    placed,
+    headingIsPicks,
     copy,
     shownTextOf(main.element),
     drawn
