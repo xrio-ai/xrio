@@ -3267,11 +3267,11 @@ describe("Content.render, a main content that leaves out what stands under the p
 
   it.effect("keeps a word one word across inline markup inside it", () =>
     Effect.gen(function*() {
-      // The first letter of each longer word of the article's paragraphs in a span of its own, outside their tags.
+      // The first letter of each word of four letters or more in the article's paragraphs in a span of its own.
       const spanned = Pages.article.replace(/<p>[\s\S]*?<\/p>/g, (paragraph) =>
         paragraph.replace(
           /(^|>)([^<]+)/g,
-          (_, before: string, text: string) => before + text.replace(/\b([A-Za-z])([a-z]{5,})/g, "<span>$1</span>$2")
+          (_, before: string, text: string) => before + text.replace(/\b([A-Za-z])([a-z]{3,})/g, "<span>$1</span>$2")
         ))
       assert.include(spanned, "<span>s</span>ailors")
       const plain = yield* inspectThenRender(Pages.article, ["markdown", "text"])
