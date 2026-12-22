@@ -112,6 +112,19 @@ describe("listedJoins", () => {
   })
 })
 
+/**
+ * A process as PowerShell writes it: IDs as Windows gives them, a start time
+ * in milliseconds of a file time up to the year 3000, or 0, and a command line
+ * Windows may withhold.
+ */
+const ListedRow = Schema.Struct({
+  ProcessId: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4_294_967_295 })),
+  ParentProcessId: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4_294_967_295 })),
+  Name: Schema.String,
+  CommandLine: Schema.NullOr(Schema.String),
+  Started: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 44_585_000_000_000 }))
+})
+
 describe("listedWindowsProcesses", () => {
   it.effect("reads each process, with an empty command line where Windows withholds it", () =>
     Effect.gen(function*() {
@@ -136,6 +149,24 @@ describe("listedWindowsProcesses", () => {
         }
       ])
     }))
+
+  it.effect.prop(
+    "reads each process's fields as Windows lists them, its start time among them",
+    [Schema.Array(ListedRow).check(Schema.isMaxLength(20))],
+    ([rows]) =>
+      Effect.gen(function*() {
+        assert.deepStrictEqual(
+          yield* listedWindowsProcesses(JSON.stringify(rows)),
+          rows.map((row) => ({
+            pid: row.ProcessId,
+            parent: row.ParentProcessId,
+            name: row.Name,
+            commandLine: row.CommandLine ?? "",
+            started: row.Started
+          }))
+        )
+      })
+  )
 
   it.effect("fails on a list it cannot read, rather than give none", () =>
     Effect.gen(function*() {

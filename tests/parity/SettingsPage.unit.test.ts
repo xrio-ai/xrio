@@ -5,13 +5,19 @@ import { type Answer, makeFakeBrowser, type SentCommand } from "@xrio-ai/driver/
 import { Effect } from "effect"
 import { callSettings } from "./SettingsPage.ts"
 
+/** What a readiness read answers once the settings API is there. */
+const ready = { result: { type: "boolean", value: true } }
+
 /**
  * A browser that opens the settings page as target T1, answers the readiness
- * read with `reads` in turn, then `true`, and the call with "called".
+ * reads with `reads` in turn, then `true`, and the call with "called" only
+ * once a read has answered `true`, refusing it before then. It counts the
+ * readiness reads.
  */
 const settingsBrowser = (reads: ReadonlyArray<Answer>) => {
   const left = [...reads]
-  return makeFakeBrowser((command: SentCommand): Answer | undefined => {
+  const state = { readinessReads: 0, ready: false }
+  const browser = makeFakeBrowser((command: SentCommand): Answer | undefined => {
     switch (command.method) {
       case "Target.createTarget":
         return { result: { targetId: "T1" } }
@@ -23,16 +29,21 @@ const settingsBrowser = (reads: ReadonlyArray<Answer>) => {
         // The call waits for its promise; the readiness read does not.
         const params = command.params
         if (typeof params === "object" && params !== null && "awaitPromise" in params) {
-          return { result: { result: { type: "string", value: "called" } } }
+          return state.ready
+            ? { result: { result: { type: "string", value: "called" } } }
+            : { error: { code: -32000, message: "the settings API is not there yet" } }
         }
-        return left.shift() ?? { result: { result: { type: "boolean", value: true } } }
+        state.readinessReads++
+        const answer = left.shift() ?? { result: ready }
+        if ("result" in answer && JSON.stringify(answer.result) === JSON.stringify(ready)) state.ready = true
+        return answer
       }
       default:
         return undefined
     }
   })
+  return Effect.map(browser, (made) => ({ ...made, state }))
 }
-
 const destroyed: Answer = { error: { code: -32000, message: "Execution context was destroyed." } }
 
 describe("callSettings", () => {
@@ -44,6 +55,11 @@ describe("callSettings", () => {
       const connection = yield* Connection.make(browser.transport)
       const value = yield* Effect.scoped(callSettings(connection, "chrome://settings/", "send", "call()"))
       assert.strictEqual(value, "called")
+      assert.strictEqual(
+        browser.state.readinessReads,
+        3,
+        "the destroyed read, the read before the API, and the one that finds it"
+      )
     }))
 
   it.live("fails on any other error of the read", () =>
