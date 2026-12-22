@@ -26,7 +26,8 @@ import {
   References,
   Result,
   Schema,
-  Scope
+  Scope,
+  Tracer
 } from "effect"
 import { MaxOpsBeforeYield } from "effect/Scheduler"
 import { TestClock } from "effect/testing"
@@ -1904,10 +1905,72 @@ describe("documentBounds", () => {
       const start = yield* Monotonic.now
       // 10 s left: the first document's wait ends at 2.5 s, or 5 s while its data comes.
       const bounds = documentBounds(start, Monotonic.after(start, 10_000), () => 1, 0, true)
-      // The wait ends on a document the page went on to at 2 s: its own bounds, from then, for its read too.
+      // The wait ends on a document the page went on to at 2 s: its own bounds, from then, for its read too, which
+      // goes on to the deadline until a read of it is taken.
       yield* bounds.waitEnded("navigation", 1, Monotonic.after(start, 2_000))
+      const unread = yield* bounds.renewed
+      yield* bounds.committedRead(Effect.succeed(okRead("L2", 1, false)))
       const settle = yield* bounds.renewed
-      assert.deepStrictEqual([settle.settleBy - start, settle.readBy - start], [4_000, 7_000])
+      assert.deepStrictEqual(
+        [unread.settleBy - start, unread.readBy - start, settle.settleBy - start, settle.readBy - start],
+        [4_000, 10_000, 4_000, 7_000]
+      )
+    }))
+
+  it.effect("looks at the bounds after every read, so that a document a read finds settled is recorded", () => {
+    const records: Array<unknown> = []
+    const logger = Logger.make((options) => {
+      const { settleMs } = options.fiber.getRef(References.CurrentLogAnnotations)
+      if (settleMs !== undefined) records.push(settleMs)
+    })
+    return Effect.gen(function*() {
+      const start = yield* Monotonic.now
+      let revision = 0
+      const bounds = documentBounds(start, Monotonic.after(start, 10_000), () => revision, 0, true)
+      yield* TestClock.adjust("1 second")
+      // The page commits another at 1 s, and the next read, made before any other look, finds it settled.
+      revision = 1
+      const read = yield* bounds.committedRead(Effect.succeed(okRead("L2", 1, true)))
+      assert.deepStrictEqual([read.navigation.loaderId, records], ["L2", [2_250]])
+    }).pipe(Effect.provide(Logger.layer([logger])))
+  })
+
+  it.effect("traces the reads made again for the document the page is on", () =>
+    Effect.gen(function*() {
+      const names: Array<string> = []
+      const tracer = Tracer.make({
+        span(options) {
+          names.push(options.name)
+          return Tracer.nativeTracer.span(options)
+        }
+      })
+      const start = yield* Monotonic.now
+      const bounds = documentBounds(start, Monotonic.after(start, 10_000), () => 0, 0, true)
+      yield* bounds.committedRead(Effect.succeed(okRead("L1", 0, true))).pipe(
+        Effect.provideService(Tracer.Tracer, tracer)
+      )
+      assert.include(names, "Fetcher.committedRead")
+    }))
+
+  it.effect("fails once the deadline has passed with no read of the document the page went on to", () =>
+    Effect.gen(function*() {
+      const start = yield* Monotonic.now
+      let revision = 0
+      const bounds = documentBounds(start, Monotonic.after(start, 10_000), () => revision, 0, true)
+      const left = {
+        ...okRead("L1", 0, true),
+        navigation: { ...okRead("L1", 0, true).navigation, url: "https://a.test/" }
+      }
+      // Before the deadline, and at it on the document the page is on, the read is taken as it is.
+      revision = 1
+      assert.strictEqual(yield* bounds.taken(left), left)
+      revision = 0
+      yield* TestClock.adjust("10 seconds")
+      assert.strictEqual(yield* bounds.taken(left), left)
+      // At it, gone on from it: no read of the page.
+      revision = 1
+      const failed = yield* Effect.flip(bounds.taken(left))
+      assert.deepStrictEqual([failed._tag, failed.url], ["NotRead", "https://a.test/"])
     }))
 
   it.effect("records the bounds of a document a wait ended on as it records every other document's", () => {
@@ -1986,6 +2049,33 @@ describe("judgedAfterWait", () => {
       assert.strictEqual(Option.getOrUndefined(read)?.navigation.loaderId, "L3")
       assert.strictEqual((yield* Monotonic.now) - start, 7_400)
     }))
+
+  it.effect("reads the document a wait ended on past its read's bound, to the deadline, while no read of it is taken", () => {
+    const readOn: Array<unknown> = []
+    const logger = Logger.make((options) => {
+      const { readMs, settleMs } = options.fiber.getRef(References.CurrentLogAnnotations)
+      if (readMs !== undefined && settleMs === undefined) readOn.push(readMs)
+    })
+    return Effect.gen(function*() {
+      const start = yield* Monotonic.now
+      // 10 s left: the wait ends at 2 s on a document the page went on to, whose read would end by 7 s.
+      const bounds = documentBounds(start, Monotonic.after(start, 10_000), () => 1, 0, true)
+      yield* TestClock.adjust("2 seconds")
+      yield* bounds.waitEnded("navigation", 1, yield* Monotonic.now)
+      // The browser holds its read until 8 s.
+      const destination = okRead("L2", 1, true)
+      const reading = yield* Effect.forkChild(judgedAfterWait(
+        answeredAt(start + 8_000, destination),
+        () => Effect.succeed(destination.navigation),
+        bounds,
+        () => Effect.void
+      ))
+      yield* TestClock.adjust("6 seconds")
+      const read = yield* Fiber.join(reading)
+      // Read, and its read going past its bound recorded once, with the 3 s left then.
+      assert.deepStrictEqual([Option.getOrUndefined(read)?.navigation.loaderId, readOn], ["L2", [3_000]])
+    }).pipe(Effect.provide(Logger.layer([logger])))
+  })
 
   it.effect("reads again a document the page left while the read's content was inspected", () =>
     Effect.gen(function*() {

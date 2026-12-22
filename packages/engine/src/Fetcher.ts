@@ -2042,6 +2042,17 @@ class NotReady extends Schema.TaggedError<NotReady>()("NotReady", {
 }) {}
 
 /**
+ * The page at `url` went on to another document during the wait on its
+ * network, and no read of the document it is on ended by the time the
+ * request gives its page: a Fetch that ends with it reports `Timeout`, with
+ * no other attempt, since that time has run out, and never the document the
+ * page left.
+ */
+export class NotRead extends Schema.TaggedError<NotRead>()("NotRead", {
+  url: Schema.String
+}) {}
+
+/**
  * An attempt that could not begin because no time was left for its page once
  * its Session was ready. Nothing was sent for it, so a Fetch ends with the
  * attempt before it, or, when it was the first, with `Timeout`. An attempt
@@ -4064,13 +4075,29 @@ export const documentBounds = (
       readMs: Math.round(settle.readBy - at)
     })
   }
+  // The revision of the document of the last read taken (`committedRead`), and whether the read of the document the
+  // page is on has gone on past its read bound, as no read of it was taken by then.
+  let taken = boundFor
+  let readOn = false
   // The bounds of the reads and time to settle of the document the page is on now, set again should it have
-  // committed another.
+  // committed another. While no read of it has been taken, its reads go on to the page's deadline: there is no read
+  // of the page to fall back on, as a read of the document it left is not taken. Its read going past its own bound so
+  // is recorded in the Engine's log, once for each document.
   const renewed = Effect.gen(function*() {
     const now = yield* Monotonic.now
     const revision = committed()
-    if (revision !== boundFor) yield* renewFrom(now, revision)
-    return settle
+    if (revision !== boundFor) {
+      readOn = false
+      yield* renewFrom(now, revision)
+    }
+    if (taken === boundFor) return settle
+    if (now >= settle.readBy && !readOn) {
+      readOn = true
+      yield* logRecord("No read of the document the page is on has ended by its bound, so the attempt reads it on", {
+        readMs: Math.round(deadline - now)
+      })
+    }
+    return { settleBy: settle.settleBy, readBy: deadline }
   })
   return {
     /** The bounds of the wait on the network of the document the page is on. */
@@ -4079,7 +4106,8 @@ export const documentBounds = (
     },
     /**
      * The bounds of the reads and time to settle of the document the page is
-     * on now, set again should it have committed another.
+     * on now, set again should it have committed another; while no read of it
+     * has been taken, its reads end by the page's deadline.
      */
     renewed,
     /**
@@ -4087,20 +4115,40 @@ export const documentBounds = (
      * committed as the read ends, as `committed` tells: a document the page
      * left while the browser answered the read, or while its content was
      * inspected, is never taken, and the one the page is on is read in its
-     * place, by bounds of its own, as often as the page goes on. Whoever runs
-     * it bounds it (`boundedBy`), so that a page that never stops replacing
-     * itself is ended by the Fetch's time limit.
+     * place, by bounds of its own, as often as the page goes on. The bounds
+     * are looked at after every read (`renewed`), so that each document a
+     * read finds is given its own and recorded. Whoever runs it bounds it
+     * (`boundedBy`), so that a page that never stops replacing itself is
+     * ended by the Fetch's time limit.
      */
-    committedRead: <D extends { readonly navigation: { readonly revision: number } }, E, R>(
-      judge: Effect.Effect<D, E, R>
-    ): Effect.Effect<D, E, R> =>
-      Effect.gen(function*() {
-        while (true) {
-          const read = yield* judge
-          if (read.navigation.revision === committed()) return read
-          yield* renewed
+    committedRead: Effect.fn("Fetcher.committedRead")(function*<
+      D extends { readonly navigation: { readonly revision: number } },
+      E,
+      R
+    >(judge: Effect.Effect<D, E, R>) {
+      while (true) {
+        const read = yield* judge
+        yield* renewed
+        if (read.navigation.revision === boundFor) {
+          taken = boundFor
+          return read
         }
-      }),
+      }
+    }),
+    /**
+     * `read` as the attempt takes it once its reads have ended: once the
+     * page's deadline has passed, a document the page has left is never
+     * taken, and the attempt fails with `NotRead`, as no read of the one it
+     * is on ended by then.
+     */
+    taken: Effect.fn("Fetcher.takenRead")(function*<
+      D extends { readonly navigation: { readonly revision: number; readonly url: string } }
+    >(read: D) {
+      if (read.navigation.revision !== committed() && (yield* Monotonic.now) >= deadline) {
+        return yield* new NotRead({ url: read.navigation.url })
+      }
+      return read
+    }),
     /**
      * Takes the end of a wait on the document's network, by `ended` at
      * `waitEnded`, on the document of revision `revision` as the wait last
@@ -6995,7 +7043,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const judgedAgain = Effect.suspend(() => judged(request, opened, keep))
         let current = read
         if (settles) {
-          current = yield* settledUnlessBlock(bounds.committedRead(judgedAgain), opened.snapshot, read, bounds.renewed)
+          current = yield* bounds.taken(
+            yield* settledUnlessBlock(bounds.committedRead(judgedAgain), opened.snapshot, read, bounds.renewed)
+          )
           yield* seen(current)
         }
         // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
@@ -7027,8 +7077,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             endedBy
           })
           const again = yield* judgedAfterWait(judgedAgain, opened.snapshot, bounds, seen)
-          if (Option.isNone(again)) return current
-          current = again.value
+          if (Option.isNone(again)) return yield* bounds.taken(current)
+          current = yield* bounds.taken(again.value)
           // Its own wait on its network, by bounds set again once it has settled.
           if (current.navigation.loaderId !== shown.loaderId && waitsOnNetwork(current)) {
             bounds.waitAgain(yield* Monotonic.now)
@@ -8092,6 +8142,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
           Effect.fail(
             new Timeout({
               message: `${UrlNaming.named(url)}: ${error.action} did not end within the page's time`,
+              timeoutMs
+            })
+          ),
+        NotRead: (error) =>
+          Effect.fail(
+            new Timeout({
+              message: `${
+                UrlNaming.named(error.url)
+              } went on to another document, and no read of it ended within the page's time`,
               timeoutMs
             })
           ),
