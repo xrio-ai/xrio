@@ -171,12 +171,18 @@ export const removeNoscript = (document: Document): ReadonlyArray<TakenOut> =>
 
 /**
  * Puts what each `<noscript>` holds in its place, as a browser that runs no
- * script shows it, except where `kept` says to leave one as it is. Unwrapped,
- * the content stays content for any reader of the HTML, even one that parses
- * `<noscript>` as text, as a browser running scripts does.
+ * script shows it, except where `kept` says to leave one as it is, and gives
+ * the nodes it put there. Unwrapped, the content stays content for any
+ * reader of the HTML, even one that parses `<noscript>` as text, as a
+ * browser running scripts does.
  */
-export const unwrapNoscript = (document: Document, kept?: (noscript: Element) => boolean): void => {
+export const unwrapNoscript = (document: Document, kept?: (noscript: Element) => boolean): Array<Node> => {
+  const unwrapped: Array<Node> = []
   for (const element of document.querySelectorAll("noscript")) {
-    if (kept?.(element) !== true) replaceWithAll(element, childrenOf(element))
+    if (kept?.(element) === true) continue
+    const children = childrenOf(element)
+    unwrapped.push(...children)
+    replaceWithAll(element, children)
   }
+  return unwrapped
 }

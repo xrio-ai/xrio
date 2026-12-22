@@ -721,8 +721,19 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // Where scripts ran, what the page loses here and below is kept, so that
   // a second copy can be made as the first was (`copyWith`).
   const lost: Array<TakenOut> = []
+  // Where the page is read as no script ran though its scripts ran where its HTML was taken, as `auto` reads a
+  // browser's DOM, what its `<noscript>`s held is unwrapped for its Formats, but a reader was shown none of it, as of
+  // a `<canvas>`'s fallback: the check for what the Formats warn of reads it as unseen.
+  const shownScriptsRan = options.scriptsRan ?? scriptsRan
+  const unshownFallbacks = new Set<Node>()
   yield* Effect.try({
-    try: () => scriptsRan ? lost.push(...removeNoscript(document)) : unwrapNoscript(document),
+    try: () => {
+      if (scriptsRan) lost.push(...removeNoscript(document))
+      else {
+        const unwrapped = unwrapNoscript(document)
+        if (shownScriptsRan) { for (const node of unwrapped) unshownFallbacks.add(node) }
+      }
+    },
     catch: unreadable
   })
   // Written whole only for `html`; otherwise only its length is needed, and
@@ -788,7 +799,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? yield* Effect.timed(leavesOutHeadingContent(
       { format: warnedOf, made: given },
       document,
-      { base, scriptsRan, shownScriptsRan: options.scriptsRan ?? scriptsRan, lost, mostElements }
+      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements }
     ))
     : undefined
   const result = page(parsedHere, outcome, checked?.[1] === true ? ["headingContentLeftOut"] : [])
@@ -920,6 +931,12 @@ interface LeftOutReading {
   readonly scriptsRan: boolean
   /** Whether its scripts ran where its HTML was taken, for what its reader was shown (`RenderOptions.scriptsRan`). */
   readonly shownScriptsRan: boolean
+  /**
+   * What the page's `<noscript>`s held, unwrapped where it is read as no
+   * script ran though its scripts ran where its HTML was taken: its reader
+   * was shown none of it.
+   */
+  readonly unshownFallbacks: ReadonlySet<Node>
   /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
   readonly lost: ReadonlyArray<TakenOut>
   /** The most elements a page may hold to be searched a second time (`mostElementsForPlaces`). */
@@ -933,7 +950,8 @@ interface LeftOutReading {
  * shows under its own heading (`Warning`'s `headingContentLeftOut`). What
  * a reader sees is read by one rule for the whole check, the gate, the
  * heading and the part under it (`unseenByReaderIn`), given what a browser
- * never draws as `reading.shownScriptsRan` says (`unshownWhere`). Read only
+ * never draws as `reading.shownScriptsRan` says (`unshownWhere`), and what
+ * `reading.unshownFallbacks` holds. Read only
  * where its words hold under half of the words the page shows outside its
  * frame (`mayLeaveOut`), and on a page of no more than
  * `reading.mostElements` elements, since the part under the heading is
@@ -951,7 +969,11 @@ const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(fun
 ) {
   const gated = Effect.try({
     try: () => {
-      const unseenByReader = unseenByReaderIn(page, unshownWhere(reading.shownScriptsRan))
+      const neverDrawn = unshownWhere(reading.shownScriptsRan)
+      const unseenByReader = unseenByReaderIn(
+        page,
+        (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
+      )
       const words = given.format === "markdown" ? comparableWordsOf(given.made) : comparableWordsIn(given.made)
       return mayLeaveOut(words, bodyOf(page), unseenByReader) && !holdsMoreElementsThan(page, reading.mostElements)
         ? { words, unseenByReader }

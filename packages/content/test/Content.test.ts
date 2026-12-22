@@ -3254,6 +3254,28 @@ describe("Content.render, a main content that leaves out what stands under the p
       )
     }))
 
+  it.effect("warns of nothing for a noscript's fallback where the page's scripts ran, a browser's DOM read as http Mode reads a document among them", () =>
+    Effect.gen(function*() {
+      // The product's reviews only in a `<noscript>`, which a browser that runs the page's scripts does not show.
+      const fallback = `<noscript><p>${pickupPoints.join(". ")}.</p></noscript>`
+      const page = Pages.productBesideItsReviews.replace(
+        /<div class="box"><h2>Reviews<\/h2>[\s\S]*?<\/ul><\/div>/,
+        fallback
+      )
+      assert.notInclude(page, "henhouse")
+      assert.deepStrictEqual((yield* inspectThenRender(page, ["markdown"], { mode: "headless" })).warnings, [])
+      // As `auto` reads a browser's DOM on a schedule, here and in a worker: as `http` Mode reads it, its scripts run.
+      for (const layer of [Content.layer, Content.layerWorkers({ size: 1, smallPage: 0 })]) {
+        const dom = yield* inspectThenRender(page, ["markdown"], { mode: "http", scriptsRan: true }, layer)
+        assert.deepStrictEqual(dom.warnings, [])
+      }
+      // Where no script ran, a reader is shown the fallback, which the main content leaves out.
+      assert.deepStrictEqual(
+        (yield* inspectThenRender(page, ["markdown"], { mode: "http" })).warnings,
+        ["headingContentLeftOut"]
+      )
+    }))
+
   it.effect("warns of nothing for the options a collapsed select keeps until it is opened, but counts a list box's", () =>
     Effect.gen(function*() {
       const options = pickupPoints.map((point) => `<option>${point}</option>`).join("")
