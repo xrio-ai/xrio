@@ -39,7 +39,7 @@ const readBothWays = (html: string, mode: ResolvedMode) =>
     const inspected = yield* Effect.scoped(Effect.gen(function*() {
       const page = yield* content.inspect(source, { mode })
       const { rendered, warnings } = yield* page.render(
-        { formats: allFormats, fullPage: false, warnings: true },
+        { formats: allFormats, fullPage: false, warningsFor: allFormats },
         noBrowser
       )
       return { signals: page.signals, rendered, warnings }

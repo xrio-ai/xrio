@@ -38,6 +38,10 @@ const framed = (content: string) =>
   }</nav><form><input name="q" placeholder="Search"></form></header>${content}<footer><a href="/help">Help</a>` +
   `<a href="/terms">Terms</a><p>© 2026 Shop. All rights reserved.</p></footer></body>`
 
+/** A search for a town, picked in `select`'s options, inside the shop's frame (`framed`). */
+const townSearch = (select: string) =>
+  framed(`<main><form><select name="to">${select}</select><button>Search</button></form></main>`)
+
 /**
  * An app's shell whose header holds a menu longer than the 200 characters a page may show beside its frame, and
  * `inHeader` after it.
@@ -1508,6 +1512,20 @@ describe("Content.inspect", () => {
       )
       for (const mode of ["headless", "http"] as const) {
         assert.isTrue((yield* inspect(page, mode)).frameOnly, mode)
+      }
+    }))
+
+  it.effect("reads the options a collapsed <select> keeps until it is opened as never drawn, but the one it shows", () =>
+    Effect.gen(function*() {
+      const places = Array.from({ length: 24 }, (_, index) => `<option>Harbor town ${index}</option>`).join("")
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(townSearch(`<option selected>Choose a town</option>${places}`), mode)).frameOnly)
+        // The one it shows is the last chosen, or the first a reader may choose: here, a long one.
+        const shown = `<option disabled>Choose</option><option>${"a".repeat(201)}</option>`
+        assert.isFalse((yield* inspect(townSearch(`${shown}${places}`), mode)).frameOnly, mode)
+        // A list box shows its options in place.
+        const listBox = framed(`<main><select multiple>${places}</select></main>`)
+        assert.isFalse((yield* inspect(listBox, mode)).frameOnly, mode)
       }
     }))
 

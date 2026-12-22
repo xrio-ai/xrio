@@ -3075,7 +3075,7 @@ export const dataOf = Effect.fn("Fetcher.dataOf")(function*(
   const { rendered, warnings } = page.rendered ?? (yield* page.inspected.render({
     formats: request.formats,
     fullPage: request.fullPage || page.pdf,
-    warnings: page.verdict === "ok"
+    ...(page.verdict === "ok" ? { warningsFor: request.formats } : {})
   }, drawing))
   // `rawHtml` is Content's: in `http` Mode what the server sent, even text
   // the page shows in a `<pre>`; for a PDF, the HTML made of its text.
@@ -6175,11 +6175,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", [], { scriptsRan }))
       if (Option.isNone(judgedRead)) return "abandoned" as const
       const { inspected, verdict } = judgedRead.value
-      // With what its Formats warn of, which a read returned early carries.
+      // With what the Formats the request asks for warn of, which a read returned early carries; those only the score
+      // reads warn of nothing.
       const renderedRead = yield* inTurn(inspected.render({
         formats: Arr.union(request.formats, scoredFormats),
         fullPage: request.fullPage,
-        warnings: verdict === "ok"
+        ...(verdict === "ok" ? { warningsFor: request.formats } : {})
       }, readAsServed))
       if (Option.isNone(renderedRead)) return "abandoned" as const
       const { rendered, warnings } = renderedRead.value

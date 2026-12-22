@@ -8,6 +8,7 @@ import {
   descendantsOf,
   isAPageTitle,
   isElement,
+  isHtmlElement,
   isHtmlIn,
   isHtmlInTree,
   isText,
@@ -344,8 +345,9 @@ export const PageSignals = Schema.Struct({
    * as not drawn: a fallback's content and what a drawing or a formula holds
    * and does not draw; and, where the page's scripts ran, `<noscript>` and a
    * `<canvas>`'s fallback, which a browser that runs them never shows, but
-   * not in `http` Mode, whose reader is shown both; and a `<datalist>`'s
-   * options. Read from the HTML alone, so text a stylesheet hides counts,
+   * not in `http` Mode, whose reader is shown both; a `<datalist>`'s
+   * options; and the options a collapsed `<select>` keeps until it is
+   * opened. Read from the HTML alone, so text a stylesheet hides counts,
    * and an image, a canvas or a frame's own document adds no text of this
    * page's; a short page whose own text is within the bounds, as a short
    * notice is, shows only its frame here too.
@@ -431,12 +433,57 @@ const isUnshownWhereScriptsRan = (node: Node): boolean =>
   isUnshown(node)
 
 /**
+ * The `<select>` an `<option>` is a choice of, right inside it or inside one
+ * of its `<optgroup>`s; none for any other node.
+ */
+const selectOf = (node: Node): Element | undefined => {
+  if (!isElement(node) || node.localName !== "option") return undefined
+  const holder = node.parentElement
+  const select = holder?.localName === "optgroup" ? holder.parentElement : holder
+  return select !== null && select !== undefined && select.localName === "select" && isHtmlElement(select)
+    ? select
+    : undefined
+}
+
+/**
+ * Whether a `<select>` is collapsed: one that offers a single choice in a
+ * box, with neither `multiple` nor a `size` over 1, which draws only the
+ * option chosen in place and the others only once it is opened.
+ */
+const isCollapsed = (select: Element): boolean =>
+  !select.hasAttribute("multiple") && !(Number(select.getAttribute("size")) > 1)
+
+/**
+ * The option a collapsed `<select>` shows, as a browser chooses it from the
+ * HTML: the last that has `selected`, or else the first that is not
+ * `disabled`; none where every option is disabled.
+ */
+const chosenOptionOf = (select: Element): Element | undefined => {
+  const options = [...select.querySelectorAll("option")].filter((option) => selectOf(option) === select)
+  return options.findLast((option) => option.hasAttribute("selected")) ??
+    options.find((option) => !option.hasAttribute("disabled"))
+}
+
+/**
  * Whether a reader never sees `node`, with all under it, in a page whose
  * scripts ran or not, as `scriptsRan` says: `isUnshownWhereScriptsRan` or
- * `isUnshown`, as `PageSignals.frameOnly` reads it.
+ * `isUnshown`, as `PageSignals.frameOnly` reads it; or an option of a
+ * collapsed `<select>` (`isCollapsed`) but the one it shows
+ * (`chosenOptionOf`), as a list of a country's regions behind a placeholder.
+ * Each check that reads a page takes its own: the option each select shows
+ * is read once, for the page as the check reads it.
  */
-export const unshownWhere = (scriptsRan: boolean): (node: Node) => boolean =>
-  scriptsRan ? isUnshownWhereScriptsRan : isUnshown
+export const unshownWhere = (scriptsRan: boolean): (node: Node) => boolean => {
+  const chosen = new Map<Element, Element | undefined>()
+  const isUnchosenOption = (node: Node): boolean => {
+    const select = selectOf(node)
+    if (select === undefined || !isCollapsed(select)) return false
+    if (!chosen.has(select)) chosen.set(select, chosenOptionOf(select))
+    return chosen.get(select) !== node
+  }
+  const neverDrawn = scriptsRan ? isUnshownWhereScriptsRan : isUnshown
+  return (node) => neverDrawn(node) || isUnchosenOption(node)
+}
 
 /**
  * Whether `node` is a fallback's content: what an HTML frame, page of frames,

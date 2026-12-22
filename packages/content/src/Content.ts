@@ -62,9 +62,10 @@ export interface InspectOptions {
   readonly mode: ResolvedMode
   /**
    * Whether the page's scripts ran where its HTML was taken, so that what a
-   * browser that runs them never shows is not counted as shown: true for a
-   * browser's DOM, though it is read as `http` Mode reads a document; by
-   * default, true in every Mode but `http`.
+   * browser that runs them never shows is not counted as shown, by its
+   * signals and by what its render warns of (`RenderOptions.scriptsRan`):
+   * true for a browser's DOM, though it is read as `http` Mode reads a
+   * document; by default, true in every Mode but `http`.
    */
   readonly scriptsRan?: boolean
 }
@@ -88,16 +89,16 @@ export interface Inspected {
    * `drawing` says the browser drew it: a page a browser drew is rendered
    * without the region first, and rendered again with it, once the browser
    * is asked what it drew, only where the region may be given. With what
-   * the Formats warn of where `options` asks (`Formatted`).
+   * the Formats `options.warningsFor` names warn of (`Formatted`).
    */
   readonly render: (options: FormatOptions, drawing: Drawing) => Effect.Effect<Formatted, ReadFailure>
 }
 
 /**
- * A page in the requested Formats, and what they warn of, when asked
- * (`FormatOptions`'s `warnings`): `headingContentLeftOut`, where Markdown or
- * text of the main content leave out most of what the page shows under its
- * own heading. None when not asked.
+ * A page in the requested Formats, and what those the caller is given warn
+ * of (`FormatOptions.warningsFor`): `headingContentLeftOut`, where Markdown
+ * or text of the main content leave out most of what the page shows under
+ * its own heading. None when not asked.
  */
 export interface Formatted {
   readonly rendered: Rendered
@@ -339,12 +340,13 @@ const refuseUnparsable = (source: Source): Effect.Effect<void, FormatsTooLong> =
 
 /**
  * An inspected page as the calling process holds it: its signals, and the
- * render of the parse its inspection kept, each run inside `around`; the
- * first render takes the parse.
+ * render of the parse its inspection kept, as `mode` reads it and told
+ * whether its scripts ran (`RenderOptions.scriptsRan`), each run inside
+ * `around`; the first render takes the parse.
  */
 const heldInThisProcess = (
   source: Source,
-  mode: ResolvedMode,
+  { mode, scriptsRan }: { readonly mode: ResolvedMode; readonly scriptsRan: boolean },
   { signals, parsed }: { readonly signals: PageSignals; readonly parsed: Document | undefined },
   around: <A, E, R>(render: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (render) => render
 ) => {
@@ -355,7 +357,7 @@ const heldInThisProcess = (
       around(Effect.suspend(() => {
         const document = held
         held = undefined
-        return renderPage(source, { ...formats, mode, ...(drawn === undefined ? {} : { drawn }) }, document)
+        return renderPage(source, { ...formats, mode, scriptsRan, ...(drawn === undefined ? {} : { drawn }) }, document)
       }))
   }
 }
@@ -383,7 +385,7 @@ const inTheCallingProcess = {
   inspect: (source: Source, { mode, scriptsRan = mode !== "http" }: InspectOptions) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
       Effect.map((inspected): Inspected => {
-        const held = heldInThisProcess(source, mode, inspected)
+        const held = heldInThisProcess(source, { mode, scriptsRan }, inspected)
         return {
           signals: held.signals,
           render: (formats, drawing) => formattedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
@@ -539,7 +541,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
             source.html.length,
             Effect.map(
               inspectPage(source, mode, scriptsRan),
-              (inspected) => heldInThisProcess(source, mode, inspected, inTurns)
+              (inspected) => heldInThisProcess(source, { mode, scriptsRan }, inspected, inTurns)
             ),
             workers.inspect(source, mode, scriptsRan)
           )

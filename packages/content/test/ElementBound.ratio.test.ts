@@ -72,7 +72,10 @@ describe("Content.render, the warning of a main content that leaves out what sta
             const page = yield* content.inspect({ html: productWith(mostElementsForPlaces - 100), url: pageUrl }, {
               mode: "headless"
             })
-            return yield* page.render({ formats: ["markdown"], fullPage: false, warnings: true }, { _tag: "NoBrowser" })
+            return yield* page.render(
+              { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+              { _tag: "NoBrowser" }
+            )
           }))
         }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 1536, smallPage: 0 })))
         assert.deepStrictEqual(under.warnings, ["headingContentLeftOut"])
@@ -83,7 +86,7 @@ describe("Content.render, the warning of a main content that leaves out what sta
             Effect.map(
               renderPage({ html: productWith(mostElementsForPlaces + 100), url: pageUrl }, {
                 ...options,
-                warnings: true
+                warningsFor: ["markdown"]
               }),
               (rendered) => ({ copies: spy.mock.calls.length, over: rendered })
             ),

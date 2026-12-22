@@ -479,7 +479,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "warns of a complete read whose main content leaves out most of what stands under the page's heading",
+      "warns of a complete read whose main content leaves out most of what stands under the page's heading, of the Formats asked for alone",
       () =>
         Effect.gen(function*() {
           const { engine, origin } = yield* engineBeside(true)
@@ -489,6 +489,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["http", "ok"])
           assert.include(result.data.markdown ?? "", "hand-blown glass")
           assert.deepStrictEqual(result.meta.warnings, ["headingContentLeftOut"])
+          // Asked for no Markdown or text, the read is still scored on its Markdown, which the result does not give.
+          const unasked = yield* fetchLogged(origin, "/storm-lantern", { formats: ["html", "links"] }).pipe(
+            Effect.provide(engine)
+          )
+          assert.isDefined(unasked.returned)
+          assert.isUndefined(unasked.result.data.markdown)
+          assert.include(unasked.result.data.html ?? "", "henhouse")
+          assert.isUndefined(unasked.result.meta.warnings)
         }),
       60_000 * timeScale
     )
