@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
-import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
+import { absolutizeUrls, notContentNames, unwrapNoscript } from "./Cleaning.ts"
 import {
   type BesideTexts,
   copiesOf,
@@ -489,10 +489,70 @@ const isFooterElement = (element: Element): boolean =>
  * page that keeps its returns policy there does, holds the page's content.
  */
 const framePartsOf = (elements: ReadonlyArray<Element>): ReadonlyArray<Element> =>
-  elements.filter((element) =>
-    isFrame(element) && !isFooterElement(element) && !hasAncestor(element, isFrame) && !holdsContent(element) &&
-    !hasAncestor(element, isSection)
-  )
+  elements.filter((element) => isFramePart(element) && !isFooterElement(element))
+
+/**
+ * Whether an element is a part of the page's frame (`isFrame`), its footer
+ * among them: one inside no other, holding no `<h1>`, article or main region
+ * (`holdsContent`), and inside no section (`isSection`).
+ */
+const isFramePart = (element: Element): boolean =>
+  isFrame(element) && !hasAncestor(element, isFrame) && !holdsContent(element) && !hasAncestor(element, isSection)
+
+/**
+ * The most characters a page may show outside its frame's parts
+ * (`isFramePart`) and still show only its frame (`showsOnlyItsFrame`).
+ */
+export const mostTextBesideFrame = 200
+
+/**
+ * The most characters a page may show in all and still show only its frame
+ * (`showsOnlyItsFrame`).
+ */
+export const mostTextOfFrameOnly = 1_500
+
+/**
+ * Whether the page whose body is `body` shows little but its frame, as an
+ * app that has drawn its header and menus and not yet its content does, or
+ * an empty search, an error or a sign-in page: at most
+ * `mostTextBesideFrame` characters of the text a reader sees (`isHidden`),
+ * outside scripts, styles and templates (`notContentNames`), and outside the frame's parts (`isFramePart`), and at most
+ * `mostTextOfFrameOnly` in all, each text node's white space collapsed. The
+ * walk ends once the page has shown more than either, so a long page costs
+ * no more than a short one.
+ */
+export const showsOnlyItsFrame = (body: Element): boolean => {
+  // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
+  const parts = new Map<Element, boolean>()
+  const inFramePart = (text: Text): boolean => {
+    let outermost: Element | undefined
+    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+      if (isFrame(element)) outermost = element
+    }
+    if (outermost === undefined) return false
+    const known = parts.get(outermost)
+    if (known !== undefined) return known
+    const part = isFramePart(outermost)
+    parts.set(outermost, part)
+    return part
+  }
+  let shown = 0
+  let beside = 0
+  const pending = childrenOf(body).toReversed()
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isHidden(node) || (isElement(node) && notContentNames.has(node.localName))) continue
+    if (isText(node)) {
+      const length = collapseWhiteSpace(node.data).length
+      if (length === 0) continue
+      shown += length
+      if (!inFramePart(node)) beside += length
+      if (shown > mostTextOfFrameOnly || beside > mostTextBesideFrame) return false
+    } else {
+      pending.push(...childrenOf(node).toReversed())
+    }
+  }
+  return true
+}
 
 /**
  * Whether an inline style hides an element, read as the style finally gives

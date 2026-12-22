@@ -76,6 +76,23 @@ const MetaSession = Schema.Struct({
   exitCountry: Schema.optionalKey(described(CountryCode, "The country of the Session's Exit IP, when it is known"))
 })
 
+/**
+ * Something the Engine noticed about a page it judged `ok` that the Verdict
+ * does not say, so that a caller can weigh the result:
+ *
+ * - `frameOnly`: the page showed little but its frame, its header, menus,
+ *   side panels and footer: at most 200 characters of text outside them,
+ *   and at most 1,500 in all. An app that had not yet drawn its content
+ *   when it was read shows so, as do an empty search, an error and a sign-in
+ *   page; so does a page whose content a frame or a drawing holds, or a
+ *   short page whose own text is no longer than that. A caller that expected
+ *   more can fetch it again with a wait for what it expects (`waitFor`).
+ *
+ * A newer Engine may give a warning this list does not name yet.
+ */
+export const Warning = Schema.Literals(["frameOnly"])
+export type Warning = typeof Warning.Type
+
 /** How a result was obtained. */
 export const Meta = Schema.Struct({
   requestId: RequestId,
@@ -124,7 +141,18 @@ export const Meta = Schema.Struct({
    */
   attempts: described(Schema.Int, "How many attempts the result took, the first included"),
   timingsMs: described(timings, "How long the request took, until its result was made"),
-  cost: described(Cost, "What the request cost to obtain")
+  cost: described(Cost, "What the request cost to obtain"),
+  /**
+   * What the Engine noticed about the page that its `ok` does not say, each
+   * once (`Warning`); none when it noticed nothing, as for any other
+   * Verdict. A cached result keeps those of the load it came from.
+   */
+  warnings: Schema.optionalKey(
+    described(
+      Schema.Array(Warning),
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it"
+    )
+  )
 })
 export type Meta = typeof Meta.Type
 

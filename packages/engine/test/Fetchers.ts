@@ -279,6 +279,15 @@ export const site = makeTextSite({
     403,
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 3000)</script>")
   ),
+  // An app's page that has drawn its header, menus and footer, and no content, as when its data never came.
+  "/app-shell": html(
+    200,
+    page(
+      `<header><a href="/">Rivers</a>${siteMenu}</header><main id="app"></main>` +
+        `<footer><a href="/help">Help</a><a href="/terms">Terms</a><p>© 2026 Rivers.</p></footer>`,
+      "<title>Rivers of Europe</title>"
+    )
+  ),
   // A page whose script builds its content, sent as a shell that shows a word.
   "/shell": html(
     200,

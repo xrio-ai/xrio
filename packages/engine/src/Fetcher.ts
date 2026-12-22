@@ -67,7 +67,8 @@ import {
   Timeout,
   toErrorBody,
   type Verdict as VerdictName,
-  Verdict as Verdicts
+  Verdict as Verdicts,
+  type Warning
 } from "xrio-contract"
 import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
@@ -3014,6 +3015,19 @@ const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page
   }
   return data
 })
+
+/**
+ * What a Fetch's result warns of its page, `meta.warnings` (`Warning`): that
+ * a page judged `ok` shows little but its frame (`PageSignals.frameOnly`),
+ * read from the parse its Formats are rendered from. Only an HTML page has a
+ * frame, so a PDF, a document the browser showed that is no page, and one
+ * shown as its text, warn of none.
+ */
+export const warningsOf = (page: Fetched): ReadonlyArray<Warning> =>
+  page.verdict === "ok" && !page.pdf && page.notHtml === undefined && page.shownAsText === undefined &&
+    page.inspected.signals.frameOnly
+    ? ["frameOnly"]
+    : []
 
 /**
  * What `make` gives, when it is made by `deadline`: none when no time is left
@@ -7541,6 +7555,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return yield* refused
         }
         const data = yield* dataOf(request, page)
+        const warnings = warningsOf(page)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)
         const meta: Meta = {
@@ -7553,7 +7568,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           cached: false,
           attempts,
           timingsMs: { total: yield* elapsed },
-          cost: used
+          cost: used,
+          ...(warnings.length === 0 ? {} : { warnings })
         }
         const result: FetchResponse = { data, meta }
         return result

@@ -75,6 +75,7 @@ const sitesOwnPage: Content.PageSignals = {
   statesItIsForbidden: false,
   namesAnError: false,
   onlyAFrame: false,
+  frameOnly: false,
   asksToContinue: false
 }
 
@@ -181,6 +182,7 @@ const AnySignals = Schema.Struct({
   statesItIsForbidden: Schema.Boolean,
   namesAnError: Schema.Boolean,
   onlyAFrame: Schema.Boolean,
+  frameOnly: Schema.Boolean,
   asksToContinue: Schema.Boolean
 })
 

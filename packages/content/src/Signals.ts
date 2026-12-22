@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import { notContentNames } from "./Cleaning.ts"
-import { isFrame, isHiddenByStyle, shownTextLengthOf, shownTextsUnder } from "./MainContent.ts"
+import { isFrame, isHiddenByStyle, shownTextLengthOf, shownTextsUnder, showsOnlyItsFrame } from "./MainContent.ts"
 import {
   childrenOf,
   collapseWhiteSpace,
@@ -334,6 +334,17 @@ export const PageSignals = Schema.Struct({
    * does, counts, and an element hidden so counts too.
    */
   onlyAFrame: Schema.Boolean,
+  /**
+   * Whether the page shows little but its frame, its header, menus, side
+   * panels and footer, as an app that has drawn them and not yet its content
+   * does, or an empty search, an error or a sign-in page: at most 200
+   * characters of the text a reader sees outside the frame, and at most 1,500
+   * in all (`showsOnlyItsFrame`). Read from the HTML alone, as Markdown and
+   * text read what a reader sees, so a page whose content a frame or a
+   * drawing holds shows only its frame here; and a short page whose own text
+   * is no longer than that, as a short notice is, does too.
+   */
+  frameOnly: Schema.Boolean,
   /**
    * Whether the page's main content, as Markdown and text find it, is a
    * short notice that asks its visitor to click, tap or press a button to
@@ -1598,6 +1609,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
+    frameOnly: showsOnlyItsFrame(body),
     // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
     // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
     // and text read, since the search reads the whole page again. The page's own text is read so only when it names

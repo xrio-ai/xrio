@@ -22,6 +22,21 @@ const titleNamesSignIn = (title: string) =>
 const casedAs = (letterCase: "upper" | "lower" | "as written", text: string) =>
   letterCase === "upper" ? text.toUpperCase() : letterCase === "lower" ? text.toLowerCase() : text
 
+/** A paragraph of a page's own text, longer than a page that shows only its frame shows beside it. */
+const paragraph = "Rivers carry water from the hills to the sea, and towns grew up where people could cross them. " +
+  "Old stone bridges still stand at many of those crossings, and some carry traffic every day. " +
+  "Ferries still cross where the rivers grew too wide to bridge."
+
+/**
+ * A page whose header, menus and footer, its frame, are drawn around `content`: a site's name, a menu of
+ * eight links and a search, and a footer with its links and notice.
+ */
+const framed = (content: string) =>
+  `<body><header><a href="/">Shop</a><nav>${
+    Array.from({ length: 8 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+  }</nav><form><input name="q" placeholder="Search"></form></header>${content}<footer><a href="/help">Help</a>` +
+  `<a href="/terms">Terms</a><p>© 2026 Shop. All rights reserved.</p></footer></body>`
+
 /** A page that refreshes with the given `content`. */
 const refreshingPage = (content: string) =>
   `<head><meta http-equiv="Refresh" content="${content}"></head><body>Wait.</body>`
@@ -50,6 +65,8 @@ describe("Content.inspect", () => {
         statesItIsForbidden: false,
         namesAnError: false,
         onlyAFrame: false,
+        // A page this short shows no more than a frame would.
+        frameOnly: true,
         asksToContinue: false
       })
     }))
@@ -1399,6 +1416,44 @@ describe("Content.inspect", () => {
         ]
       ) {
         assert.isFalse((yield* inspect(page)).onlyAFrame, page)
+      }
+    }))
+
+  it.effect("notices a page that shows little but its frame: an app not yet drawn, an empty search, a sign-in", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          framed(`<div id="app"></div>`),
+          framed(`<main><p>Loading</p></main>`),
+          framed(`<main><h1>Search</h1><p>No results for "kettle".</p></main>`),
+          framed(`<main><form><input name="user"><input type="password"><button>Sign in</button></form></main>`),
+          // At the bounds: 200 characters beside the frame, 1,500 in all.
+          framed(`<main><p>${"a".repeat(200)}</p></main>`),
+          `<body><header>${"b".repeat(1_300)}</header><p>${"a".repeat(200)}</p></body>`,
+          // What a reader is not shown counts for neither bound.
+          framed(`<main><div hidden><p>${paragraph}</p></div><p style="display: none">${paragraph}</p></main>`),
+          framed(`<main></main><script>const text = ${JSON.stringify(paragraph)}</script><style>p {}</style>`),
+          `<body></body>`
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).frameOnly, page)
+      }
+    }))
+
+  it.effect("reads a page that shows more than 200 characters beside its frame, or 1,500 in all, as more than its frame", () =>
+    Effect.gen(function*() {
+      for (
+        const page of [
+          framed(`<main><p>${"a".repeat(201)}</p></main>`),
+          `<body><header>${"b".repeat(1_301)}</header><p>${"a".repeat(200)}</p></body>`,
+          framed(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`),
+          // A header that holds the page's main heading holds its content, and is no part of its frame.
+          `<body><header><h1>Rivers of Europe</h1><p>${paragraph}</p></header></body>`,
+          // A menu inside a section is the section's own, and no part of the page's frame.
+          `<body><section><nav>${paragraph}</nav></section></body>`
+        ]
+      ) {
+        assert.isFalse((yield* inspect(page)).frameOnly, page)
       }
     }))
 })

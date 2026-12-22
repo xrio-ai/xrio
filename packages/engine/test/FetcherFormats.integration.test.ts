@@ -49,6 +49,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(fetcherLayer((origin) => Effect.succeed(`${origin}/trace`)), { excludeTestServices: true })(
     "and a working echo endpoint",
     (it) => {
+      it.effect("warns of a page that shows little but its frame, in its Verdict's place nothing, and of a page with its content nothing", () =>
+        Effect.gen(function*() {
+          const shell = yield* fetchPath("/app-shell")
+          assert.strictEqual(shell.meta.verdict, "ok")
+          assert.deepStrictEqual(shell.meta.warnings, ["frameOnly"])
+          const article = yield* fetchPath("/article")
+          assert.strictEqual(article.meta.verdict, "ok")
+          assert.notProperty(article.meta, "warnings")
+        }))
+
       it.effect("fetches a page's main content, and says how it was obtained", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite
