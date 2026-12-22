@@ -10,8 +10,10 @@ name: Windows signing test
 # this runner alone, against the vendor's real time stamp server. A job of
 # its own packs a Windows archive again from files signtool signed so, with
 # the function of browser/tools/pack.py that the release's list job runs
-# through pack.py --signed, and checks which signer it takes. It holds no secret and names no environment, so a
-# fork's pull request may run it.
+# through pack.py --signed, and checks which signer it takes, then checks
+# such archives as the release's job windows-verify checks the draft's, with
+# verify-archive.ps1, under the listener watch. It holds no secret and names
+# no environment, so a fork's pull request may run it.
 on:
   pull_request:
     paths:
@@ -60,7 +62,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-sign-files.ps1
       - name: Test the client's install refusals, and the sign-out after them
-        timeout-minutes: 5
+        # Its four refusals each download the vendor's installer, which took
+        # 65 to 123 seconds a download on these runners on 2026-12-22, so
+        # that the four ran 3 min 57 s in one run and over 5 min in another.
+        timeout-minutes: 12
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-install-client.ps1
       # Before the client is installed: while no account is signed in, the
@@ -103,7 +108,9 @@ jobs:
   # The signed archive packed from stand-ins signed here by two certificates
   # made for this run, with no signing client: the release's own record must
   # refuse the files each signed, and each certificate's record take the
-  # files that certificate signed alone.
+  # files that certificate signed alone. Then verify-archive.ps1, the check
+  # of the release's job windows-verify, given such an archive and others
+  # made from it, each of which it must pass or refuse as its test says.
   signed-archive:
     name: The signed Windows archive, packed from files signed here
     runs-on: windows-2025
@@ -117,8 +124,13 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             browser/tools/pack.py
+            infra/ci-runner/watch-listeners.ps1
             infra/release/windows
           sparse-checkout-cone-mode: false
+      - name: Start the listener watch
+        timeout-minutes: 3
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -146,3 +158,22 @@ jobs:
         run: |
           python -I infra/release/windows/test-signed-archive.py "$env:RUNNER_TEMP\unsigned" "$env:RUNNER_TEMP\signed" "$env:RUNNER_TEMP\other" "$env:RUNNER_TEMP\certificate.txt" "$env:RUNNER_TEMP\other.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Make the archives to check as the release checks the draft's
+        timeout-minutes: 10
+        if: ${{ !cancelled() }}
+        run: |
+          python -I infra/release/windows/make-verify-archives.py "$env:RUNNER_TEMP\unsigned" "$env:RUNNER_TEMP\signed" "$env:RUNNER_TEMP\other" "$env:RUNNER_TEMP\certificate.txt" "$env:RUNNER_TEMP\archives"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the check of the archive as downloaded
+        timeout-minutes: 15
+        if: ${{ !cancelled() }}
+        run: |
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$env:RUNNER_TEMP\listeners"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          infra/release/windows/test-verify-archive.ps1 -Archives "$env:RUNNER_TEMP\archives" -Record "$env:RUNNER_TEMP\certificate.txt" -Other "$env:RUNNER_TEMP\other.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stop the listener watch
+        if: always()
+        timeout-minutes: 3
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
