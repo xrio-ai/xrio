@@ -342,12 +342,13 @@ export const PageSignals = Schema.Struct({
    * in all, as Unicode code points (`showsOnlyItsFrame`). It reads the parse
    * the page's Formats are made from, and leaves out what `characters` reads
    * as not drawn: a fallback's content and what a drawing or a formula holds
-   * and does not draw; and `<noscript>`, where the page's scripts ran, which
-   * a browser that runs them never shows, but not in `http` Mode, whose
-   * Formats keep it. Read from the HTML alone, so text a stylesheet hides
-   * counts, and a page whose content is an image, a canvas or a frame's own
-   * document, which hold no text of the page's, shows only its frame here; and a short page whose own text is no longer than that,
-   * as a short notice is, does too.
+   * and does not draw; and, where the page's scripts ran, `<noscript>` and a
+   * `<canvas>`'s fallback, which a browser that runs them never shows, but
+   * not in `http` Mode, whose reader is shown both. Read from the HTML alone,
+   * so text a stylesheet hides counts, and a page whose content is an image,
+   * a canvas or a frame's own document, which hold no text of this one's,
+   * shows only its frame here; so does a short page whose own text is no
+   * longer than that, as a short notice is.
    */
   frameOnly: Schema.Boolean,
   /**

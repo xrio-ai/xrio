@@ -84,10 +84,14 @@ const MetaSession = Schema.Struct({
  *   side panels and footer: at most 200 characters of text outside them,
  *   and at most 1,500 in all. An app that had not yet drawn its content
  *   when it was read shows so, as do an empty search, an error and a sign-in
- *   page; so does a page whose content is an image, a canvas or a frame's
- *   own document, which hold no text of the page's, or a short page whose
- *   own text is no longer than that. A caller that expected
- *   more can fetch it again with a wait for what it expects (`waitFor`).
+ *   page; so does a page whose content is an image or a canvas, which hold
+ *   no text of the page's (a canvas's fallback counts only where no script
+ *   ran), or a short page whose own text is no longer than that. A page whose
+ *   content is in a frame is judged by the document read: by the frame's own
+ *   where a browser reads a frame that fills the page in the page's place,
+ *   and otherwise by the page's, which holds none of the frame's text, so it
+ *   is flagged. A caller that expected more can fetch it again with a wait
+ *   for what it expects (`waitFor`).
  *
  * A newer Engine may give a warning this list does not name yet.
  */
