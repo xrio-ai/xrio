@@ -2803,7 +2803,9 @@ def der_element(data, at):
     if length & 0x80:
         count = length & 0x7F
         given = data[at + 2 : at + 2 + count]
-        if not 1 <= count <= 4 or len(given) < count or given[0] == 0 or (count == 1 and given[0] < 0x80):
+        if 1 <= count <= 4 and len(given) < count:
+            raise PackError("its signature holds an element cut short")
+        if not 1 <= count <= 4 or given[0] == 0 or (count == 1 and given[0] < 0x80):
             raise PackError("its signature holds a length DER does not write")
         length, head = int.from_bytes(given, "big"), 2 + count
     end = at + head + length
@@ -3005,8 +3007,11 @@ def check_authenticode(table, digest, thumbprints):
     _, issuer_and_serial, digest_algorithm, signed, signature_algorithm, signature, *unsigned = fields
     certificate, modulus, exponent = signer_certificate(certificates, issuer_and_serial)
     signer_thumbprints = Thumbprints(hashlib.sha1(certificate).hexdigest(), hashlib.sha256(certificate).hexdigest())
-    if signer_thumbprints != thumbprints:
+    if signer_thumbprints.sha1 != thumbprints.sha1:
         raise PackError(f"it is signed by the certificate {signer_thumbprints.sha1}, not {thumbprints.sha1}")
+    if signer_thumbprints.sha256 != thumbprints.sha256:
+        raise PackError(f"its signer's certificate {signer_thumbprints.sha1} has the SHA-256 thumbprint "
+                        f"{signer_thumbprints.sha256}, not {thumbprints.sha256}")
     require_algorithm(digest_algorithm, (SHA256_ALGORITHM,), "signer's digest algorithm")
     require_algorithm(signature_algorithm, (RSA_ENCRYPTION, SHA256_WITH_RSA), "signature algorithm")
     attributes = attributes_of(signed, "signed attributes")

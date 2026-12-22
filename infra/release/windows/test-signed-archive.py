@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Tests browser/tools/pack.py --signed for a Windows archive on files that
-signtool signed, on the kind of runner the release's signing job uses.
+"""Tests the function of browser/tools/pack.py that pack.py --signed runs
+for a Windows archive, pack_signed_windows(), on files that signtool signed,
+on the kind of runner the release's signing job uses.
 
 Usage: test-signed-archive.py <unsigned> <signed> <other> <record> <other record>
 

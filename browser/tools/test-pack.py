@@ -3812,8 +3812,16 @@ class AuthenticodeTest(unittest.TestCase):
         self.assertEqual(pack.object_identifier("1.3.6.1.4.1.311.2.1.4").hex(), "2b0601040182370201" "04")
 
     def test_refuses_lengths_der_does_not_write(self):
-        for data in (b"\x30\x80\x00\x00", b"\x30\x81\x05abcde", b"\x30\x82\x00\x05abcde", b"\x30\x05abc", b"\x1f\x01\x00"):
-            with self.subTest(data=data), self.assertRaises(pack.PackError):
+        for data, refusal in (
+            (b"\x30\x80\x00\x00", "a length DER does not write"),
+            (b"\x30\x81\x05abcde", "a length DER does not write"),
+            (b"\x30\x82\x00\x05abcde", "a length DER does not write"),
+            (b"\x30\x05abc", "an element cut short"),
+            (b"\x30\x82\x01", "an element cut short"),
+            (b"\x30\x81", "an element cut short"),
+            (b"\x1f\x01\x00", "a tag number past 30, which this reader does not take"),
+        ):
+            with self.subTest(data=data), self.assertRaisesRegex(pack.PackError, re.escape(refusal)):
                 pack.der_element(data, 0)
 
     def test_reads_a_certificate_record_as_certificate_txt_gives_one(self):
@@ -4041,6 +4049,13 @@ class WindowsSignedTest(SignedWindows, unittest.TestCase):
         other = hashlib.sha1(OTHER.der).hexdigest()
         self.refused(f"chrome.exe: it is signed by the certificate {other}, not {hashlib.sha1(SIGNER.der).hexdigest()}",
                      self.with_file("chrome.exe", authenticode_signed(self.built["chrome.exe"], OTHER)))
+
+    def test_names_the_thumbprint_that_differs_when_only_the_sha256_does(self):
+        record = self.root / "typo.txt"
+        record.write_text(self.record.read_text().replace(f"sha256={hashlib.sha256(SIGNER.der).hexdigest().upper()}",
+                                                          f"sha256={'0' * 64}"))
+        self.refused(f"chrome.exe: its signer's certificate {hashlib.sha1(SIGNER.der).hexdigest()} has the SHA-256 "
+                     f"thumbprint {hashlib.sha256(SIGNER.der).hexdigest()}, not {'0' * 64}", record=record)
 
     def test_refuses_a_file_signed_by_another_key_with_the_certificate_in_its_signature(self):
         forged = authenticode_signed(self.built["chrome.exe"], key=OTHER.key)
