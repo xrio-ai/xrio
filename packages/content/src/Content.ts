@@ -97,18 +97,33 @@ export interface Inspected {
  * `drawing` says: with nothing for HTML no browser drew; for one a browser
  * drew, as `unknown` first, and again with what the browser drew only where
  * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
- * says, the first render given where it cannot.
+ * says, the first render given where it cannot. Each page whose region is
+ * then not given, as the browser could not say what it drew or what it said
+ * was not of the page's HTML, is logged, so that how often it happens can be
+ * read.
  */
-const renderedAsDrawn = (
+const renderedAsDrawn = Effect.fnUntraced(function*(
   renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
-): Effect.Effect<RenderedPage, ReadFailure> =>
-  drawing._tag === "NoBrowser"
-    ? renderWith(undefined)
-    : Effect.flatMap(renderWith("unknown"), (first) =>
-      first.wantsDrawn === true
-        ? Effect.flatMap(drawing.drawn, (page) => page === undefined ? Effect.succeed(first) : renderWith(page))
-        : Effect.succeed(first))
+) {
+  if (drawing._tag === "NoBrowser") return yield* renderWith(undefined)
+  const first = yield* renderWith("unknown")
+  if (first.wantsDrawn !== true) return first
+  const drawn = yield* drawing.drawn
+  if (drawn === undefined) {
+    yield* Effect.logInfo(
+      "The browser could not say what it drew, so the region around the page's heading is not given"
+    )
+    return first
+  }
+  const second = yield* renderWith(drawn)
+  if (second.wantsDrawn === true) {
+    yield* Effect.logInfo(
+      "What the browser drew is not of the page's HTML as parsed, so the region around the page's heading is not given"
+    )
+  }
+  return second
+})
 
 /**
  * Turns a page's HTML into Formats: Markdown and text of its main content or
