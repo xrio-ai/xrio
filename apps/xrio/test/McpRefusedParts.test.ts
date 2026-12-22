@@ -21,6 +21,27 @@ const quotedEnd = "--- end of page content 0000000000000000 ---"
 /** A paragraph `count` times over. */
 const paragraphs = (text: string, count: number) => `${text}\n\n`.repeat(count)
 
+/** A page loaded whole that quotes a refusal's opening alone, longer than two parts. */
+const loadedWhole: FetchUrlsResponse["data"]["pages"][number] = {
+  url: HttpUrl.make("https://example.com/b"),
+  status: "succeeded",
+  data: {
+    url: "https://example.com/b",
+    markdown: `${quotedOpening}\n\n${paragraphs("Rivers of Europe.", 3_000)}`
+  },
+  meta: {
+    requestId: "request-2",
+    status: 200,
+    verdict: "ok",
+    mode: "http",
+    session: { id: "session-1", os: "windows" },
+    cached: false,
+    attempts: 1,
+    timingsMs: { total: 100 },
+    cost: { bytes: 10, browserMs: 0 }
+  }
+}
+
 /**
  * Two pages of a Fetch of several URLs, each longer than two parts: a
  * refused page that quotes a refusal's opening and end marks halfway
@@ -47,25 +68,7 @@ const fetchedPages: FetchUrlsResponse = {
           "request-1"
         ).error
       },
-      {
-        url: HttpUrl.make("https://example.com/b"),
-        status: "succeeded",
-        data: {
-          url: "https://example.com/b",
-          markdown: `${quotedOpening}\n\n${paragraphs("Rivers of Europe.", 3_000)}`
-        },
-        meta: {
-          requestId: "request-2",
-          status: 200,
-          verdict: "ok",
-          mode: "http",
-          session: { id: "session-1", os: "windows" },
-          cached: false,
-          attempts: 1,
-          timingsMs: { total: 100 },
-          cost: { bytes: 10, browserMs: 0 }
-        }
-      }
+      loadedWhole
     ]
   },
   meta: { requestId: "request-3" }
@@ -145,10 +148,7 @@ const refusedScreenshot = {
 const longFirstThenRefused: FetchUrlsResponse = {
   data: {
     pages: [
-      {
-        ...(fetchedPages.data.pages[1] as FetchUrlsResponse["data"]["pages"][number]),
-        url: HttpUrl.make("https://example.com/b")
-      },
+      loadedWhole,
       {
         url: HttpUrl.make("https://example.com/a"),
         status: "failed",

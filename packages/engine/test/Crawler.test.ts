@@ -174,6 +174,7 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
             })
           }
           if ("dies" in answer) return yield* Effect.die(new Error(answer.dies))
+          if ("hangs" in answer) return yield* Effect.never
           if ("cachedAt" in answer) {
             const result = answered(answer.cachedAt, answer.links, request)
             return { ...result, meta: { ...result.meta, cached: true, ageMs: 1_000 } }
