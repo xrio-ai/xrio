@@ -9,9 +9,13 @@
 #
 # It asks GitHub for the repository with the job's token, GITHUB_TOKEN, when
 # the step gives it one. Every refusal, an answer that cannot be read among
-# them, prints why as the run's error and exits 1, so that the job ends
-# before it takes the files or anything is given the sign-in. It never needs
-# the account's secrets.
+# them, prints why as the run's error and exits 1, so that the step fails
+# and the job's later steps run only to show the desktop's texts and sign
+# out. The job runs it twice: at its first step after the checkout, before
+# it takes the files, and again right before the sign-in, after the files
+# are taken and the client installed, so that nothing is given the sign-in
+# after a refusal. Each run reads the visibility at that moment and no
+# other. It never needs the account's secrets.
 #
 # Usage: check-public.ps1 [-EventVisibility <visibility>] [-Api <url>] [-Repository <owner/name>]
 param(

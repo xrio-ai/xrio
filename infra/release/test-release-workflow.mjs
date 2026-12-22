@@ -145,8 +145,9 @@
 //    workflow names one; in Windows PowerShell with no profile and never
 //    waiting for input; uses no action but checkout, of
 //    infra/release/windows/ alone, and the two that move artifacts; and
-//    runs, in this order and nothing else: rule 20's check-public.ps1, the check of the files' manifest,
-//    install-client.ps1, sign-in.ps1, sign-files.ps1, show-windows.ps1 on a
+//    runs, in this order and nothing else: rule 20's check-public.ps1, the
+//    check of the files' manifest, install-client.ps1, check-public.ps1
+//    again, sign-in.ps1, sign-files.ps1, show-windows.ps1 on a
 //    failure alone, sign-out.ps1 whatever happened before it, and the step
 //    that gives the signed files on; each step, the actions' among them,
 //    has a time limit, so that one that waits on a window fails on its own
