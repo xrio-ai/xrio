@@ -6,6 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { Connection } from "@xrio-ai/driver"
 import { Context, Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import * as Cache from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
@@ -75,18 +76,21 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `/catalog`, the article with a picture the site holds for `heldMs`, served
  * with a catalog of about 4 MB that its script takes out of the page as it
  * loads, so that only its served document is that long;
- * `/catalog-fetching`, `/catalog` whose script fetches `/released-data`
- * `fetchesAfterMs` after the navigation started, about as long after its
- * body's end, before the catalog is parsed, which the site answers once
- * `releaseData` is run; `/canvas-shell` and `/noscript-shell`, an app's
- * header and menu with a paragraph of fallback, a `<canvas>`'s or a
- * `<noscript>`'s, which a browser that runs the page's scripts does not
- * show, whose script adds one short line, with the picture `/short` has;
- * and the IP echo endpoint. `pictureEnded` says whether the held
- * picture's response has ended.
+ * `/catalog-fetching`, `/catalog` whose served document's end the site
+ * holds until the page has parsed its catalog and asked for `/parsed.png`
+ * as it does, with a picture the site holds until `signal` is run, a request
+ * the gate does not count, whose failure has the page fetch
+ * `/released-data`, which the site answers once `releaseData` is run;
+ * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
+ * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
+ * that runs the page's scripts does not show, whose script adds one short
+ * line, with the picture `/short` has; and the IP echo endpoint.
+ * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  const parsed = Promise.withResolvers<void>()
+  const signalled = Promise.withResolvers<void>()
   const dataReleased = Promise.withResolvers<void>()
   const catalog = Array.from(
     { length: 40_000 },
@@ -197,14 +201,20 @@ const completeSite = Effect.gen(function*() {
         )
       )
     } else if (pathname === "/catalog-fetching") {
-      answer(
-        page(
-          `<script>setTimeout(() => fetch("/released-data"), ${fetchesAfterMs} - performance.now())</script>${article}`
-            + `<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
-            + `<img src="/held.png" alt="">`,
-          "<title>Rivers of Europe</title>"
-        )
+      const whole = page(
+        `<img src="/signal.png" alt="" onerror="fetch('/released-data')">${article}<ul id="catalog">${catalog}</ul>`
+          + `<script>document.getElementById("catalog").remove(); new Image().src = "/parsed.png"</script>`
+          + `<img src="/held.png" alt="">`,
+        "<title>Rivers of Europe</title>"
       )
+      const end = whole.indexOf(`<img src="/held.png"`)
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(whole.slice(0, end))
+      void parsed.promise.then(() => response.end(whole.slice(end)))
+    } else if (pathname === "/parsed.png") {
+      parsed.resolve()
+      response.writeHead(404).end()
+    } else if (pathname === "/signal.png") {
+      void signalled.promise.then(() => response.writeHead(404).end())
     } else if (pathname === "/released-data") {
       void dataReleased.promise.then(() => response.writeHead(200, { "content-type": "application/json" }).end("{}"))
     } else if (pathname === "/held-data") {
@@ -225,7 +235,12 @@ const completeSite = Effect.gen(function*() {
     } else response.writeHead(404).end()
   })
   const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
-  return { origin, pictureEnded: () => pictureEnded, releaseData: () => dataReleased.resolve() }
+  return {
+    origin,
+    pictureEnded: () => pictureEnded,
+    signal: () => signalled.resolve(),
+    releaseData: () => dataReleased.resolve()
+  }
 })
 
 /** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
@@ -616,48 +631,117 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "returns no DOM's read when a fetch the page started before the read was pending as it ended, though it has ended since",
+      "returns no DOM's read when a fetch the page made during the read was pending in it, though it ended before the read did",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
-          // has it 600 ms after the browser's report of that end: the DOM's read at 1,000 ms ends about 1,600 ms after
-          // it, as the page's requests are timed, after the page's fetch at about 1,300 ms, which the gate at 1,000 ms
-          // leaves out. The fetch is answered 100 ms after that read's layout snapshot, the fourth, is asked for, as
-          // the Engine still reads the page's long served document, before it decides on the DOM's read.
-          const browser = yield* browserReadingThrough(directory, [
-            "my $delayed = 0;",
-            "my $snapshots = 0;",
-            "while (my $message = <STDIN>) {",
-            String
-              .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
-            String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
-            "    $delayed = 1;",
-            "    select(undef, undef, undef, 0.6);",
-            "  }",
-            String
-              .raw`  if ($message =~ /"method":"DOMSnapshot\.captureSnapshot"/ && ++$snapshots == 4) { mark("$ARGV[0].read"); }`,
-            "  print $message;",
-            "}"
-          ], marker)
-          const { engine, origin, releaseData } = yield* engineBeside(true, {
+          // The page's served document ends once the page has parsed it, so that the browser, however long it takes to
+          // parse, reports the end as it comes, on the clock the page's requests are timed by. It cannot stream the
+          // document, so the Engine reads its body once its load has ended, and has it 2,000 ms after the browser's
+          // report of that end: the gate at a DOM read's moment sees the page's requests as they stood 2,000 ms before
+          // the read ended, which leaves the fetch below that long from its start to the read's end. That is a margin,
+          // not an order: the Engine has the body, and so sets how far the gate looks back, before the read begins,
+          // while the fetch comes only during the read. The fetch takes the 100 ms the site holds it and what the
+          // machine adds, about 155 ms from its start to the read's end on a release build, slowed or not; the case
+          // fails once that nears 2,000 ms. The read at 1,000 ms, the fourth the schedule takes, is marked as it
+          // starts. The stand-in holds the browser's answer to its layout snapshot, the read's last step, so that the
+          // browser's own work on the read is done; then the site answers the picture it held, and the page, as the
+          // picture fails, fetches its data, which the site answers 100 ms after the browser has told the Engine of the
+          // fetch. The answer is passed on once the browser's report of the fetch's end has been, and the Engine reads
+          // the two in that order. So the fetch starts during the read, after the moment its gate sees, however long
+          // the browser takes over the read, is pending in it, and has ended, as the Engine sees it, before the read
+          // ends, and so before the read is decided.
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "my $delayed = 0;",
+              "my $asked = 0;",
+              "while (my $message = <STDIN>) {",
+              String
+                .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+              String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
+              "    $delayed = 1;",
+              "    select(undef, undef, undef, 2);",
+              "  }",
+              String
+                .raw`  if (!$asked && -e "$ARGV[0].moment" && $message =~ /"method":"DOMSnapshot\.captureSnapshot"/) {`,
+              "    $asked = 1;",
+              String.raw`    my ($id) = $message =~ /"id":(\d+)/;`,
+              "    open(my $file, '>', \"$ARGV[0].snapshot.new\");",
+              "    print $file $id;",
+              "    close($file);",
+              "    rename(\"$ARGV[0].snapshot.new\", \"$ARGV[0].snapshot\");",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The browser's answer to the read's layout snapshot, by its command's id, held until the browser's report
+            // of the end of the page's fetch has been passed on; the report of the fetch marked once passed on.
+            [
+              "my ($id, $held, $fetch, $answered);",
+              "while (my $message = <STDIN>) {",
+              "  if (!defined $id && -e \"$ARGV[0].snapshot\") {",
+              "    open(my $file, '<', \"$ARGV[0].snapshot\");",
+              "    $id = <$file>;",
+              "    close($file);",
+              "  }",
+              String.raw`  if (defined $id && !defined $held && $message =~ /^\{"id":\Q$id\E,"result":/) {`,
+              "    $held = $message;",
+              "    mark(\"$ARGV[0].read\");",
+              "    next;",
+              "  }",
+              "  print $message;",
+              String
+                .raw`  if (defined $held && !defined $fetch && $message =~ /"method":"Network\.requestWillBeSent"/ && $message =~ /\/released-data"/) {`,
+              String.raw`    ($fetch) = $message =~ /"requestId":"([^"]+)"/;`,
+              "    mark(\"$ARGV[0].fetched\");",
+              "  }",
+              String
+                .raw`  if (defined $fetch && !$answered && $message =~ /"method":"Network\.loadingFinished"/ && $message =~ /"requestId":"\Q$fetch\E"/) {`,
+              "    $answered = 1;",
+              "    print $held;",
+              "    mark(\"$ARGV[0].answered\");",
+              "  }",
+              "}"
+            ]
+          )
+          // Each read the schedule takes starts a span, the moments in order: the fourth's start is marked at once,
+          // before the read asks the browser for anything, since other reads of the page ask for its document too.
+          let reads = 0
+          const tracer = Tracer.make({
+            span(options) {
+              if (options.name === "CompleteReadSchedule.readAt" && ++reads === 4) writeFileSync(`${marker}.moment`, "")
+              return Tracer.nativeTracer.span(options)
+            }
+          })
+          const { engine, origin, signal, releaseData } = yield* engineBeside(true, {
             browser,
             score: scoreReturningAt("1000")
           })
-          const release = Effect.gen(function*() {
-            while (!(yield* fileSystem.exists(`${marker}.read`))) yield* Effect.sleep("5 millis")
+          const marked = (name: string) =>
+            Effect.gen(function*() {
+              while (!(yield* fileSystem.exists(`${marker}.${name}`))) yield* Effect.sleep("5 millis")
+            })
+          yield* Effect.forkScoped(Effect.gen(function*() {
+            yield* marked("read")
+            signal()
+            yield* marked("fetched")
             yield* Effect.sleep("100 millis")
             releaseData()
-          })
-          yield* Effect.forkScoped(release)
+          }))
           const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
-            Effect.provide(engine)
+            Effect.provide(engine),
+            Effect.provideService(Tracer.Tracer, tracer)
           )
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
           assert.isUndefined(returned)
+          // The read's answer was passed on after the fetch's end, as the order above needs.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.answered`))
         }),
       90_000 * timeScale
     )
