@@ -115,9 +115,9 @@ export const drawnPageOf = (
   }
 }
 
-// How long the browser may take to give what it drew: a page of 240,000
-// elements, near the most a page the region rule reads may hold, took 1.6
-// seconds in Chromium 159.
+// How long the browser may take to give what it drew, at most: the snapshot
+// of a page of 240,000 elements took 1.6 seconds in Chromium 159, and a page
+// it is asked of holds no more than 15,000 (`Content`'s bound on that).
 const drawnWithinMs = 5_000
 
 /**
