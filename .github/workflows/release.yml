@@ -903,17 +903,24 @@ jobs:
   # and discards after the job, with no secret, no environment and a token
   # that reads the repository alone. A token that cannot write the
   # repository cannot read a draft release, and a job that can write it
-  # installs nothing, so this job takes the archive from the artifact
-  # release-files that draft uploaded it from, and the signed list from
-  # release-list-signed that upload-list uploaded, and holds the archive to
-  # the line of SHA256SUMS that draft gave as its output sums, the
-  # SHA256SUMS it uploaded to the draft. check-draft.sh checks the draft's
-  # own archive against the draft's SHA256SUMS, requires that file to be
-  # uploaded by this run's token, the archive attested by this run, and this
-  # job passed by its name, so that the bytes checked here are those a person
-  # downloads. In this order, each step running only once every step before
-  # it passed, so that no code installed after them can make a refused
-  # archive pass:
+  # installs nothing. So this job takes the archive from the artifact
+  # release-files, which list made and draft uploaded the draft's files
+  # from, and the signed list from the artifact release-list-signed, which
+  # sign made and whose list upload-list uploaded to the draft. It holds the
+  # archive to its line of the SHA256SUMS that draft gave as its output
+  # sums: the file draft uploaded to the draft, and the one attest attests.
+  # check-draft.sh then checks the draft's own archive against the draft's
+  # own SHA256SUMS; requires every file of the draft to have been uploaded
+  # by github-actions[bot] between the run's start and its last update;
+  # requires each archive's attestation by this workflow, for the tag, at the
+  # run's commit; and requires this job to have passed, by its name. So the
+  # bytes checked here are those a person downloads, by the SHA-256s the
+  # draft gives them. This job is the first of two checks of the signed
+  # archive: the second, a step of the release's guide before a person
+  # publishes the draft, sends the archive downloaded from the draft through
+  # the Windows browser checks. In this order, each step running only once
+  # every step before it passed, so that no code installed after them can
+  # make a refused archive pass:
   # 1. verify-archive.ps1, with Windows' own tools, Microsoft's signtool and
   #    the scripts of infra/release/windows/ alone: the archive's SHA-256
   #    against its line; its PE files, found by their header, exactly those
