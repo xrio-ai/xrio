@@ -310,8 +310,10 @@ const fetchingDuringRead = (earlierS: number) =>
     // not an order: the Engine has the body, and so sets how far the gate looks back, before the read begins,
     // while the fetch comes only during the read. The fetch takes the 100 ms the site holds it and what the
     // machine adds, about 155 ms from its start to the read's end on a release build, slowed or not; the case
-    // fails once that nears 2,000 ms. The read at 1,000 ms, the fourth the schedule takes, is marked as it
-    // starts. The stand-in holds the browser's answer to its layout snapshot, the read's last step, so that the
+    // fails once that nears 2,000 ms. With `earlierS`, the body end's timestamp, among the events before the
+    // read, is that much earlier too, and the gate at the read's moment looks back that much further on the
+    // requests' clock, 5,000 ms with 3 s, which only widens the margin. The read at 1,000 ms, the fourth the
+    // schedule takes, is marked as it starts. The stand-in holds the browser's answer to its layout snapshot, the read's last step, so that the
     // browser's own work on the read is done; then the site answers the picture it held, and the page, as the
     // picture fails, fetches its data, which the site answers 100 ms after the browser has told the Engine of the
     // fetch. The answer is passed on once the browser's report of the fetch's end has been, and the Engine reads
@@ -740,7 +742,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "sets the browser's clock against its own by the events received as the read ends, not as the reads began",
+      "withholds a DOM's read by a quicker event received during it, though the events before it came late",
       () =>
         Effect.gen(function*() {
           // Every event before the read seems 3 s late, the fetch's events during it on time: the clocks set as the
