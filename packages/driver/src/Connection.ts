@@ -788,8 +788,12 @@ export const make = Effect.fn("Connection.make")(function*(
   // A transport that refuses a write as closed takes none after it, though the browser's messages may still come, as
   // when its command pipe closed before its event pipe: the connection closes with that reason in the same step, so
   // that `hasEnded` holds at once and no later command waits for an answer to one never written.
+  // Traced on a refusal only, so that a write the transport takes starts no span of its own.
+  const closeOnRefusedWrite = Effect.fn("Connection.closeOnRefusedWrite")(function*(closing: CdpConnectionClosed) {
+    yield* shutDown(closing.reason)
+  })
   const write = (message: string, deadline?: number) =>
-    transport.send(message, deadline).pipe(Effect.tapError((closing) => shutDown(closing.reason)))
+    transport.send(message, deadline).pipe(Effect.tapError(closeOnRefusedWrite))
 
   // Sends a command on the browser's channel or a target's. `waiting` makes
   // its entry and its deferred, which fails only as that channel's commands can.

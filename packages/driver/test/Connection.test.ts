@@ -22,6 +22,7 @@ import * as Connection from "../src/Connection.ts"
 import { CdpConnectionClosed, CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import * as Frames from "../src/Frames.ts"
 import { checkedFrom, decodeMessages, type LimitOf } from "../src/Framing.ts"
+import { exportedSpans } from "./ExportedSpans.ts"
 import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
@@ -644,6 +645,24 @@ describe("Connection", () => {
       }
       // The later command was refused by the connection, not handed to the transport.
       assert.strictEqual(refused, 1)
+    }))
+
+  it.effect("traces the close on a write its transport refuses, and nothing more for a write it takes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      let refusing = false
+      const connection = yield* Connection.make({
+        ...browser.transport,
+        send: (message, deadline) =>
+          refusing
+            ? Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
+            : browser.transport.send(message, deadline)
+      })
+      const taken = yield* exportedSpans(connection.send("SystemInfo.getInfo"))
+      assert.notInclude(taken.texts.split("\n"), "Connection.closeOnRefusedWrite")
+      refusing = true
+      const refused = yield* exportedSpans(connection.send("SystemInfo.getInfo"))
+      assert.include(refused.texts.split("\n"), "Connection.closeOnRefusedWrite")
     }))
 
   it.effect("ends event streams when the connection closes", () =>
