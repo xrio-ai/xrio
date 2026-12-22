@@ -1177,11 +1177,14 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         // The second pair again, in a frame of the page's own site, all of whose boxes count: the first notch,
         // which moves nothing the world hears, ends the scroll. The swapped box's notches above can reach this frame,
         // as the page moves under the pointer, and put its first box behind the second, so that notch reaches either;
-        // only this scroll's lines are read.
+        // only this scroll's lines are read. The watch can stop on a frame that has not had the notch yet, so they are
+        // read once the page has drawn two more frames, by the first of which it has the notch's event, as
+        // `twoFrames` says of a scroll's.
         yield* scroll("#hiding-frame", 0, 0)
         const hidingFrameInView = yield* scrolledTo(page)
         const beforeHidingFrame = (yield* logged(page)).length
         yield* scroll("#hiding-frame", 0, 600)
+        yield* twoFrames(world)
         const hidingFrameWheels = (yield* logged(page)).slice(beforeHidingFrame).filter((line) =>
           line.startsWith("wheel framed-")
         )
