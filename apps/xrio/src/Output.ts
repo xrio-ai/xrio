@@ -491,11 +491,12 @@ const unwrittenOnStderr: ReadonlySet<Format> = new Set(["html", "rawHtml"])
  * each of its lines after `refusedLineMark`, so that no line of the site's
  * can pass for one of `xrio`'s, as its end mark or an error. It is cleaned
  * as `xrio`'s own text there is ({@link cleanedOwnText}), as a script's
- * error is: its control and format characters escaped (`printable`), and
- * each URL's query and user info cut; and then each line from a query a
- * relative link holds (`withoutRelativeQuery`): standard error is where
- * `xrio` promises to write no query string, and a page can link with a
- * token in its query. A page in an HTML Format is not written, only a line
+ * error is: its control and format characters escaped, and the line and
+ * paragraph separators with them, so that a line ends only where the next
+ * starts with the mark (`framedLines`), and each URL's query and user info
+ * cut; and then each line from a query a relative link holds
+ * (`withoutRelativeQuery`): standard error is where `xrio` promises to write
+ * no query string, and a page can link with a token in its query. A page in an HTML Format is not written, only a line
  * that says where it is (`refusedHtmlWhere`): its markup can hold a URL in
  * forms no line cleaning reads, as one whose query starts on the next line
  * or behind a character reference, which a browser still reads as one URL.
@@ -509,7 +510,7 @@ export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(funct
     yield* writeLine("stderr", refusedHtmlWhere)
     return
   }
-  const cleaned = (yield* cleanedOwnText(text, printable)).split("\n")
+  const cleaned = (yield* cleanedOwnText(text, framedLines)).split("\n")
   yield* writeLine("stderr", refusedPageStart)
   yield* writeLine("stderr", cleaned.map((line) => `${refusedLineMark}${withoutRelativeQuery(line)}`).join("\n"))
   yield* writeLine("stderr", refusedPageEnd)
@@ -793,6 +794,28 @@ const backslashesDoubledForLine = backslashesDoubledBefore(notOnOneLine)
  * browser's output.
  */
 const printable = (text: string) => escaped(backslashesDoubledForPrintable(text), notPrintable)
+
+/**
+ * What `framedLines` escapes: what `printable` does, and Unicode's line and
+ * paragraph separators, which with the line break, the carriage return, the
+ * vertical tab, the form feed, U+001C to U+001E and U+0085 that `printable`
+ * escapes already are every character a common reader ends a line at, as
+ * Python's `str.splitlines` does.
+ */
+// oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+const notOnAFramedLine = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu
+
+/** `text` with a backslash doubled where `framedLines`' escapes would otherwise read with it. */
+const backslashesDoubledForFramedLines = backslashesDoubledBefore(notOnAFramedLine)
+
+/**
+ * `text` escaped as `printable` escapes it, and with Unicode's line and
+ * paragraph separators escaped too (`notOnAFramedLine`), so that it ends a
+ * line only at a line break, for a refused page whose every line
+ * `writeRefusedContent` starts with `refusedLineMark`: no reader then takes
+ * a line of the site's for one with no mark.
+ */
+const framedLines = (text: string) => escaped(backslashesDoubledForFramedLines(text), notOnAFramedLine)
 
 /**
  * One line of a message of `xrio`'s as it reaches the terminal, escaped once,

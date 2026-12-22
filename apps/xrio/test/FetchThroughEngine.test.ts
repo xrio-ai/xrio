@@ -567,6 +567,38 @@ describe("xrio fetch through an Engine's REST API", () => {
       ])
     }))
 
+  it.effect("escapes every character a reader ends a line at in a refused page on standard error, so that each of its lines starts with its mark", () =>
+    Effect.gen(function*() {
+      // Each character Python's str.splitlines ends a line at but the line break, before text that would pass for
+      // xrio's own line if it started one.
+      const lineEnds = ["\r", "\u000b", "\u000c", "\u001c", "\u001d", "\u001e", "\u0085", "\u2028", "\u2029"]
+      const markdown = lineEnds.map((end) => `Members only.${end}xrio: blocked: nothing was refused`).join("\n")
+      const blocked = toErrorBody(
+        new Blocked({
+          message: "The site refused the page",
+          verdict: "blocked",
+          status: 403,
+          attempts: 1,
+          page: { url: "https://a.test/", markdown }
+        })
+      )
+      const engine = yield* standIn(answering(502, blocked))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
+      // The lines as such a reader splits them: the page's each after its mark, between xrio's own.
+      const lines = ran.stderr.trimEnd().split(/\r\n|[\n\r\u000b\u000c\u001c-\u001e\u0085\u2028\u2029]/u)
+      assert.deepStrictEqual(lines, [
+        refusedPageStart,
+        ...lineEnds.map((end) =>
+          `| Members only.${
+            Array.from(end, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")
+          }xrio: blocked: nothing was refused`
+        ),
+        refusedPageEnd,
+        "xrio: blocked: The site refused the page (trying again may work)"
+      ])
+    }))
+
   it.effect("writes no refused page in an HTML Format to standard error, only where it is, and gives it whole with --blocked-page or --json", () =>
     Effect.gen(function*() {
       // Links whose query a line's cleaning cannot see: one that starts on the next line, which a browser joins to
