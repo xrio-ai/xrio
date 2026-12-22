@@ -492,6 +492,16 @@ const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
   })
 }
 
+/**
+ * The lead of each later part of `text` held for its cursor, by its start
+ * (`Markdown.refusedLeadAt`). It is made here, in a scope that sees only the
+ * text and `token`, since in V8 a function keeps alive every variable of
+ * its scope that any function made beside it reads: made beside the one that
+ * gives the first part with its Screenshots, it would keep them for as long
+ * as the text is held.
+ */
+const refusedLeadsOf = (text: string, token: string) => (start: number) => Markdown.refusedLeadAt(text, start, token)
+
 /** Adds the tools to the server, the crawl tool signing with `webhookSecret`, as `layer` says. */
 const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, webhookSecret }: McpToolsOptions) {
   const server = yield* McpServer.McpServer
@@ -507,15 +517,14 @@ const registered = Effect.fn("McpTools.registered")(function*({ fetchMaxAgeMs, w
   /**
    * A result's first part, the rest held for its cursor, as `options` says,
    * its marks holding `token`. What is held for its later parts' leads is
-   * the text and the token alone, not the Screenshots the first part gave.
+   * the text and the token alone (`refusedLeadsOf`), not the Screenshots the
+   * first part gave.
    */
-  const firstOf = (tool: ToolName, rendered: Markdown.Rendered, token: string, options: HeldOptions = {}) => {
-    const { images, text } = rendered
-    return Effect.map(
-      held.first(tool, text, { ...options, leadAt: (start) => Markdown.refusedLeadAt(text, start, token) }),
-      (part): Answer => ({ part, images })
+  const firstOf = (tool: ToolName, rendered: Markdown.Rendered, token: string, options: HeldOptions = {}) =>
+    Effect.map(
+      held.first(tool, rendered.text, { ...options, leadAt: refusedLeadsOf(rendered.text, token) }),
+      (part): Answer => ({ part, images: rendered.images })
     )
-  }
 
   /**
    * A part of the job `job`'s pages, of either kind, after the one `cursor`
