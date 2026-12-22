@@ -49,11 +49,12 @@ name: Release
 # windows-signing, which gives it the signing account's sign-in and
 # one-time-code link only on a tag of its rule and once its reviewer has
 # approved the run. GitHub holds an environment's required reviewers, on
-# the organization's plan, only in a public repository: while the
-# repository is not public, windows fails at its first step after the
-# checkout, saying why, before it takes the files or anything is given the
-# sign-in, so that nothing is signed without the approval and no release
-# that holds a Windows archive is completed. No pull request starts this
+# the organization's plan, only in a public repository: unless the
+# repository is public, both in the run's event and as GitHub's API gives it
+# when the job starts, windows fails at its first step after the checkout,
+# check-public.ps1, saying why, before it takes the files or anything is
+# given the sign-in, so that nothing is signed without the approval and no
+# release that holds a Windows archive is completed. No pull request starts this
 # workflow. Two walls keep
 # the signing to release tags. This workflow's own tag patterns above alone
 # decide which tags start it, and so check a version's form. The
@@ -342,19 +343,21 @@ jobs:
   # windows-signing, which holds the signing account's sign-in and its
   # one-time-code link and gives them to a job only on a tag its rule takes,
   # once its reviewer has approved the run, which GitHub asks only while the
-  # repository is public: while it is not, the job's first step after the
-  # checkout fails, before any other runs. The job names them in one step,
+  # repository is public: unless it is, in the run's event and as GitHub
+  # gives it now, the job's first step after the checkout, check-public.ps1,
+  # fails, before any other runs. The job names them in one step,
   # the sign-in's, and sign-in.ps1 removes both from its environment before
   # it starts any program. It takes the files from the run's artifact,
   # checks their manifest against the SHA-256 files gave, and runs nothing of
   # the repository's but the scripts of infra/release/windows/:
-  # install-client.ps1, which installs the signing vendor's client once its
-  # pinned SHA-256 and signature check; sign-in.ps1; sign-files.ps1, which
-  # signs exactly the listed files, each as it was handed over, time stamps
-  # them and checks each signature; show-windows.ps1, on a failure alone; and
-  # sign-out.ps1, which ends the client's session whatever happened before
-  # it. The job's token reads the repository, to check out those scripts,
-  # and writes nothing.
+  # check-public.ps1; install-client.ps1, which installs the signing
+  # vendor's client once its pinned SHA-256 and signature check;
+  # sign-in.ps1; sign-files.ps1, which signs exactly the listed files, each
+  # as it was handed over, time stamps them and checks each signature;
+  # show-windows.ps1, on a failure alone; and sign-out.ps1, which ends the
+  # client's session whatever happened before it. The job's token reads the
+  # repository, to check out those scripts and, in check-public.ps1's step
+  # alone, to read its visibility, and writes nothing.
   windows:
     name: the Windows files, signed
     needs: files
@@ -383,13 +386,15 @@ jobs:
           sparse-checkout: infra/release/windows
           sparse-checkout-cone-mode: false
       # After the checkout, so that the sign-out and the desktop's texts,
-      # which run after a failure, find their scripts.
-      - name: Refuse to sign while the repository is not public
+      # which run after a failure, find their scripts. Given the token to ask
+      # GitHub for the repository's visibility now, since "Re-run all jobs"
+      # runs again with the event as it was.
+      - name: Refuse to sign unless the repository is public
         timeout-minutes: 1
-        if: github.event.repository.visibility != 'public'
-        run: |
-          Write-Output "::error::The repository is not public, and GitHub holds the environment windows-signing's required reviewer only in a public repository on this organization's plan, so this run would sign without the approval: nothing is signed, and the release cannot be completed while the repository is not public."
-          exit 1
+        env:
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: infra/release/windows/check-public.ps1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 3
         with:

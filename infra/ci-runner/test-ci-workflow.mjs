@@ -110,6 +110,7 @@ const runElsewhere = new Map([
   ["infra/release/test-read-browser-archive.py", "infra/release/test-release-files.sh"],
   ["infra/release/test-sign-mac-app.sh", "on a Mac, with a Chromium checkout"],
   ["infra/release/test-source-part-names.py", "infra/release/test-release-files.sh"],
+  ["infra/release/windows/test-check-public.ps1", "windows-signing-test.yml"],
   ["infra/release/windows/test-install-client.ps1", "windows-signing-test.yml"],
   ["infra/release/windows/test-install-retry.ps1", "windows-signing-test.yml"],
   ["infra/release/windows/test-one-time-code.ps1", "windows-signing-test.yml"],
