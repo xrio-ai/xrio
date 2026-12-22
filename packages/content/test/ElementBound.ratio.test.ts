@@ -61,7 +61,11 @@ describe("Content.render, a page near the bound on elements of the second search
         // A page a browser drew is rendered without the region first, and again, told what the browser drew, with
         // the second search, in the same worker: the first render's parse is let go before the second's.
         const html = eventWith(mostElementsForPlaces - 100)
-        const drawing: Content.Drawing = { _tag: "Browser", drawn: Effect.sync(() => drawnAs(html, {})) }
+        const drawing: Content.Drawing = {
+          _tag: "Browser",
+          drawn: Effect.sync(() => drawnAs(html, {})),
+          endsBy: Effect.never
+        }
         const region = yield* Effect.gen(function*() {
           const content = yield* Content.Content
           const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })

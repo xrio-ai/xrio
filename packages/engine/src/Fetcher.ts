@@ -2730,9 +2730,10 @@ interface Fetched {
   readonly inspected: Content.Inspected
   /**
    * Whether a browser drew the page as inspected, and how to ask it what it
-   * drew, for the render (`Content.Inspected`'s `render`).
+   * drew, for the render (`Content.Inspected`'s `render`), which sets when
+   * that ask must end (`dataOf`).
    */
-  readonly drawing: Content.Drawing
+  readonly drawing: PageDrawing
   /** The page as rendered, when the request asked for it. */
   readonly screenshot?: ScreenshotData | undefined
   /** What the request's scripts returned, in the order they ran, when it has any. */
@@ -3007,7 +3008,28 @@ const scoredFormats: ReadonlyArray<Format> = ["markdown", "metadata", "text"]
  * no browser drew it, since none of its scripts ran, though a browser may
  * have held it, and that Mode gives no region around the page's own heading.
  */
-const readAsServed: Content.Drawing = { _tag: "NoBrowser" }
+const readAsServed: PageDrawing = { _tag: "NoBrowser" }
+
+/**
+ * Whether a browser drew a page, and how to ask it what it drew, as
+ * `Content.Drawing` says, but for when that ask must end, which `dataOf`
+ * sets when the page is rendered.
+ */
+type PageDrawing =
+  | { readonly _tag: "NoBrowser" }
+  | { readonly _tag: "Browser"; readonly drawn: Effect.Effect<Content.DrawnPage | undefined> }
+
+/**
+ * When asking the browser what it drew of a page, and rendering the page
+ * again with its answer, must end (`Content.Drawing`), past which the
+ * page's first render, without the region around its heading, is given:
+ * half way through what reading and rendering keep, as a refused page's
+ * Formats must be made by then (`refusedPageDeadline`), so that the rest is
+ * left for the Sessions to close and a page whose render was done in time is
+ * never lost to the ask.
+ */
+const drawnRegionDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
+  refusedPageDeadline(request, startedAt)
 
 /** The `Network` events the score's inputs are counted from (`CompleteReadInputs.RequestLog`). */
 const requestEvents = [
@@ -3020,12 +3042,18 @@ const requestEvents = [
 /**
  * A judged page's content in the request's Formats, as a result's `data` and
  * a refused page in `Blocked` hold it: rendered from the parse its Verdict was
- * read from, so a Fetch renders only the page it ends with.
+ * read from, so a Fetch renders only the page it ends with. Asking the
+ * browser what it drew, for the region around the page's heading, ends by
+ * `drawnBy` (`Content.Drawing`).
  */
-const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched) {
+const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched, drawnBy: Monotonic.Moment) {
+  const drawing: Content.Drawing = page.drawing._tag === "NoBrowser" ? page.drawing : {
+    ...page.drawing,
+    endsBy: Effect.flatMap(Monotonic.now, (now) => Effect.sleep(Duration.millis(Math.max(0, drawnBy - now))))
+  }
   // A PDF has no menus or other parts around its content to leave out.
   const rendered = page.rendered ??
-    (yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf }, page.drawing))
+    (yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf }, drawing))
   // `rawHtml` is Content's: in `http` Mode what the server sent, even text
   // the page shows in a `<pre>`; for a PDF, the HTML made of its text.
   const data: FetchData = {
@@ -3116,7 +3144,10 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
         Effect.annotateLogs({ reason }),
         Effect.as(none)
       )
-    return yield* madeBy(renderBy, dataOf(request, page)).pipe(
+    // The ask of the browser for what it drew ends before the Formats must be made, so that the render without it is
+    // given in time.
+    const drawnBy = Monotonic.at(renderBy - request.timeoutMs * renderShare / 4)
+    return yield* madeBy(renderBy, dataOf(request, page, drawnBy)).pipe(
       // Interrupted when the request's time runs out, or when the Fetch is
       // cancelled: the log names neither, since the work cannot tell them apart.
       Effect.onInterrupt(() =>
@@ -7599,7 +7630,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           yield* settle(refused)
           return yield* refused
         }
-        const data = yield* dataOf(request, page)
+        const data = yield* dataOf(request, page, drawnRegionDeadline(request, loadStartedAt))
         const warnings = warningsOf(page)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)

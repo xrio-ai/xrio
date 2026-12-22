@@ -36,7 +36,7 @@ export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLe
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
-export { type Drawing, DrawnPage, namesHashOf } from "./Drawn.ts"
+export { type Drawing, DrawnPage, namesHashOf, textHashOf, textsHashOf } from "./Drawn.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -97,12 +97,14 @@ export interface Inspected {
  * `drawing` says: with nothing for HTML no browser drew; for one a browser
  * drew, as `unknown` first, and again with what the browser drew only where
  * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
- * says, the first render given where it cannot. Each ask is logged, and
- * each page whose region is then not given, as the browser could not say
- * what it drew or what it said was not of the page's HTML, so that how often
- * each happens can be read.
+ * says, the first render given where it cannot, or where `drawing.endsBy`
+ * comes before the ask and the render again are done, which then stop. Each
+ * ask is logged, and each page whose region is then not given, as the
+ * browser could not say what it drew, what it said was not of the page's
+ * HTML, or the time for them ran out, so that how often each happens can be
+ * read.
  */
-const renderedAsDrawn = Effect.fnUntraced(function*(
+const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
 ) {
@@ -110,20 +112,29 @@ const renderedAsDrawn = Effect.fnUntraced(function*(
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
-  const drawn = yield* drawing.drawn
-  if (drawn === undefined) {
-    yield* Effect.logInfo(
-      "The browser could not say what it drew, so the region around the page's heading is not given"
-    )
-    return first
-  }
-  const second = yield* renderWith(drawn)
-  if (second.wantsDrawn === true) {
-    yield* Effect.logInfo(
-      "What the browser drew is not of the page's HTML as parsed, so the region around the page's heading is not given"
-    )
-  }
-  return second
+  const again = Effect.gen(function*() {
+    const drawn = yield* drawing.drawn
+    if (drawn === undefined) {
+      yield* Effect.logInfo(
+        "The browser could not say what it drew, so the region around the page's heading is not given"
+      )
+      return first
+    }
+    const second = yield* renderWith(drawn)
+    if (second.wantsDrawn === true) {
+      yield* Effect.logInfo(
+        "What the browser drew is not of the page's HTML as parsed, so the region around the page's heading is not given"
+      )
+    }
+    return second
+  })
+  const outOfTime = drawing.endsBy.pipe(
+    Effect.andThen(Effect.logInfo(
+      "The time for asking the browser what it drew ran out, so the region around the page's heading is not given"
+    )),
+    Effect.as(first)
+  )
+  return yield* Effect.raceFirst(again, outOfTime)
 })
 
 /**
