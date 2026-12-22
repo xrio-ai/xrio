@@ -3913,11 +3913,11 @@ interface SettlingRead {
  * for a document the page commits while the browser holds a read of it, is
  * the one that ends it; none when it has not ended by then.
  */
-export const boundedBy = <A, E, R>(
+export const boundedBy = Effect.fn("Fetcher.boundedBy")(function*<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   end: Effect.Effect<Monotonic.Moment>
-): Effect.Effect<Option.Option<A>, E, R> =>
-  Effect.raceFirst(
+) {
+  return yield* Effect.raceFirst(
     Effect.map(effect, Option.some),
     Effect.gen(function*() {
       while (true) {
@@ -3928,6 +3928,7 @@ export const boundedBy = <A, E, R>(
       }
     })
   )
+})
 
 /**
  * `read` as the attempt goes on with it: a document that is no block, read
