@@ -329,6 +329,9 @@ export const skippedPageProblem = (page: {
  * the Crawl does not take by a navigation the page started itself, by a
  * script or a refresh, which the browser has loaded by the time the Crawl
  * judges it. Its content is not kept, and no page is added from its links.
+ * A page that went there by itself and was refused there is no skipped page:
+ * it ends `failed` with `Blocked`, as a refusal at the page's own URL does,
+ * and its error keeps no page from that URL (`blockedPage`).
  *
  * `redirectedTo` gives where the page led, without its fragment: present for
  * every reason but `tooLong`, whose URL is not given, and `disallowed`,

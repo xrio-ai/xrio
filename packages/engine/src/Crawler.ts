@@ -288,6 +288,20 @@ const blockedAsAsked = (request: CrawlRequest, error: Blocked): Effect.Effect<Bl
       (fields) => fields.page === undefined ? fields : { ...fields, page: withoutLinks(fields.page) }
     )
 
+/**
+ * `error` without the page the site refused, which is at a URL the Crawl's
+ * rules do not take, as one its page went to by itself, by script, outside
+ * its scope: its message says the page was left out, and why, so that the
+ * block is not read as one of a page that could not be read; every other
+ * field as `error` has it (`remade`).
+ */
+const withoutRefusedPageOutside = (error: Blocked): Effect.Effect<Blocked> =>
+  remadeBlocked(error, ({ page: _page, ...fields }) => ({
+    ...fields,
+    message: `${fields.message}. The page the site refused is not kept with this error: the page went by itself ` +
+      "to a URL the Crawl does not take"
+  }))
+
 /** The two calls of the Fetcher a Crawl's pages make: to load a page, and to read a robots.txt. */
 export type CrawlFetcher = Pick<Fetcher["Service"], "fetchUnlessHeld" | "fetchFile">
 
@@ -468,6 +482,19 @@ export const makeHandler = (
           return judgment === "Load" ? undefined : skipped(reasons[judgment], keyed(final), judgment, meta)
         })
 
+      // Whether the rules take `url` as this page, as `judgeMoved` judges where the page went by itself: one whose
+      // robots.txt cannot be read is not taken.
+      const takes = (url: string) =>
+        Effect.gen(function*() {
+          const final = keyOrWhyNot(url)
+          if (final === pageKey) return true
+          if (final === "TooLong" || final === "NotHttp") return false
+          const judgment = yield* discovery.judge(final, depth).pipe(
+            Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed("Unreachable" as const))
+          )
+          return judgment === "Load"
+        })
+
       // Before its origin's robots.txt is read, whose read the Guard would refuse too, as a file that cannot be read.
       yield* checkTarget(page.url, guard).pipe(Effect.catch((error) => fail(error)))
       // Judged again before its request goes out: robots.txt may have been read again since the page was found.
@@ -506,11 +533,12 @@ export const makeHandler = (
         if (error._tag === "NavigationFailed" && error.reason === unsafeRedirect) {
           return skipped("outOfScope", undefined, undefined, error.meta)
         }
-        if (error._tag === "Blocked" && error.page !== undefined) {
-          // A block where the page went by itself is the page's only where the rules take it.
-          const moved = yield* judgeMoved(error.page.url, error.meta)
-          if (moved !== undefined) return moved
-          return yield* fail(yield* blockedAsAsked(request, error))
+        if (error._tag === "Blocked") {
+          // A block ends its page `blocked` wherever the page went by itself, as one whose error carries no refused
+          // page to say where that was always has; the refused page is kept only where the rules take the URL it is
+          // at, so that the Crawl keeps nothing from outside them.
+          const taken = error.page === undefined || (yield* takes(error.page.url))
+          return yield* fail(yield* blockedAsAsked(request, taken ? error : yield* withoutRefusedPageOutside(error)))
         }
         return yield* fail(error)
       }
