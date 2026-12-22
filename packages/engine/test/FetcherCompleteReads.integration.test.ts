@@ -255,10 +255,10 @@ const decisionLine = "The page's main document was read at its body's end"
 
 /**
  * A `fetchLogged` line listener that runs `release` once the complete read
- * has decided: given the site's `releasePicture`, it holds a page's load, and
- * with it the browser's own read, until then, so that the browser's read
- * cannot end first and leave the decision abandoned, however slow the
- * machine.
+ * has decided: given the site's `releasePicture`, it holds the page's load
+ * event until then, so that the end of a fixed hold on the page's picture no
+ * longer lets the browser's read end first and leave the decision abandoned
+ * on a slow machine. The page's own deadline still bounds the browser's read.
  */
 const releasedOnDecision = (release: () => void) => (message: string) => {
   if (message === decisionLine) release()
@@ -771,7 +771,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               return span
             }
           })
-          // The page's load waits for the decision, which on a 4 MB page under load can come after a fixed hold.
+          // The page's load event waits for the decision, which on a 4 MB page under load can come after a fixed hold.
           const { read, result } = yield* fetchLogged(origin, "/catalog", {}, releasedOnDecision(releasePicture)).pipe(
             Effect.provide(engine),
             Effect.provideService(Tracer.Tracer, tracer)
