@@ -181,7 +181,8 @@ export const unwrapNoscript = (document: Document, kept?: (noscript: Element) =>
   for (const element of document.querySelectorAll("noscript")) {
     if (kept?.(element) === true) continue
     const children = childrenOf(element)
-    unwrapped.push(...children)
+    // One at a time: spread into one call, a long list of children overflows the stack.
+    for (const child of children) unwrapped.push(child)
     replaceWithAll(element, children)
   }
   return unwrapped
