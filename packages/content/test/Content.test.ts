@@ -2028,19 +2028,29 @@ describe("Content.render, the region of the page's own heading", () => {
 
   it.effect("leaves out only the runs of text right inside an element that the browser did not draw", () =>
     Effect.gen(function*() {
-      // As a shadow root's host whose slot a class hides beside text the shadow root shows.
-      const html = eventWithHeldNotice.replace(
-        `<li class="held-notice">Sold out</li>`,
-        `<li class="door">Tickets at the door<br>Presale access only</li>`
-      )
-      const told = drawnAs(html, { undrawnText: ".door" })
-      const drawn = {
-        ...told,
-        undrawnText: told.undrawnText.map((each) => ({ ...each, texts: ["Presale access only"] }))
+      // As a shadow root's host whose slot a class hides beside text the shadow root shows: in runs of their own, and
+      // in one, as Content's parse joins them once it has put the shadow root in place.
+      for (const door of ["Tickets at the door<br>Presale access only", "Tickets at the door Presale access only"]) {
+        const html = eventWithHeldNotice.replace(
+          `<li class="held-notice">Sold out</li>`,
+          `<li class="door">${door}</li>`
+        )
+        const told = drawnAs(html, { undrawnText: ".door" })
+        const drawn = {
+          ...told,
+          undrawnText: told.undrawnText.map(({ at }) => ({ at, texts: ["Presale access only"] }))
+        }
+        const rendered = yield* render(html, ["text"], { drawn })
+        assert.include(rendered.text ?? "", "Tickets at the door", door)
+        assert.notInclude(rendered.text ?? "", "Presale access only", door)
+        // Not where the run does not stand between white space, as part of a word.
+        const within = { ...told, undrawnText: told.undrawnText.map(({ at }) => ({ at, texts: ["access on"] })) }
+        assert.deepStrictEqual(
+          yield* render(html, ["text"], { drawn: within }),
+          yield* render(html, ["text"], { drawn: "unknown" }),
+          door
+        )
       }
-      const rendered = yield* render(html, ["text"], { drawn })
-      assert.include(rendered.text ?? "", "Tickets at the door")
-      assert.notInclude(rendered.text ?? "", "Presale access only")
     }))
 
   it.effect("takes the page's heading the browser drew, where the page holds a copy it hides, and leaves out what is beside that copy", () =>

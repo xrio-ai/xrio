@@ -56,11 +56,15 @@ ${beside}</header></div>
 /**
  * What a page's parse and the browser's walk of it must agree on: shadow
  * roots, open and closed, declared and attached by a script, with a slot
- * filled, one left to its fallback and a child no slot takes; a template; a
- * pseudo-element; an SVG with a title; a `<noscript>`; and a frame.
+ * filled, one left to its fallback and a child no slot takes; a host whose
+ * shadow root shows a run of text beside a slot its class hides; a notice
+ * hidden by a class around a host of its own; a template; a pseudo-element;
+ * an SVG with a title; a `<noscript>`; and a frame.
  */
 const builtParts = `
 <card-note><template shadowrootmode="open"><style>p { margin: 0 }</style><p><slot name="lead">Fallback lead</slot></p><slot></slot></template><span>Pier tickets at the door</span><i slot="none">Never shown</i></card-note>
+<ticket-box><template shadowrootmode="open"><style>.presale { display: none }</style>Tickets at the door <slot class="presale">Presale access only</slot></template></ticket-box>
+<div class="held-notice"><gift-note><template shadowrootmode="open"><b>Gift cards sold out</b><slot></slot></template><span>Ask at the bar</span></gift-note></div>
 <closed-note></closed-note>
 <script>document.querySelector("closed-note").attachShadow({ mode: "closed" }).innerHTML = "<b>Coat check by the stairs</b><slot></slot>"</script>
 <template><p>Kept apart</p></template>
@@ -103,6 +107,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser, and the r
             }
             // Not what its stylesheet hides, by `display: none` or `visibility: hidden`.
             for (const unexpected of ["Sold out", "Last seats tonight"]) assert.notInclude(markdown, unexpected, path)
+          }
+          // Of the shadow roots' hosts, the run of text shown beside the slot hidden, and nothing of the one hidden.
+          const built = yield* markdownOf(origin, "/event-built").pipe(Effect.provide(engine))
+          assert.include(built, "Tickets at the door")
+          for (const unexpected of ["Presale access only", "Gift cards sold out", "Ask at the bar"]) {
+            assert.notInclude(built, unexpected)
           }
         }),
       60_000 * timeScale

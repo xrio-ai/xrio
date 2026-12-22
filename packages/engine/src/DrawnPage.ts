@@ -71,7 +71,7 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
     const run = (strings[values[node] ?? -1] ?? "").trim()
     const element = holder[node] ?? -1
     if (run === "" || element < 0) continue
-    textHash[element] = ((textHash[element] ?? 0) + Content.textHashOf(run)) >>> 0
+    textHash[element] = ((textHash[element] ?? 0) + Content.textsHashOf([run])) >>> 0
     if (!drawn[node]) undrawnRuns.set(element, [...undrawnRuns.get(element) ?? [], run])
   }
   // The hash of the runs of text inside each walked element, its own and those of the elements it holds.

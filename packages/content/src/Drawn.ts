@@ -11,8 +11,8 @@ import { childrenOf, isElement, isHtmlElement, isText } from "./Parsing.ts"
  * (`walkedTextsOf`, `textsHashOf`); and the elements it drew something inside
  * of but not all of their own text, as an element hidden by `visibility:
  * hidden` around one shown, or a shadow root's host whose slot a class hides
- * beside text it shows, each with the text right inside it it did not draw,
- * every run trimmed. Each is given only where the element around it is not
+ * beside text it shows, each with the runs of text right inside it it did
+ * not draw, each trimmed (`undrawnRunsIn`). Each is given only where the element around it is not
  * given as drawn nothing already. `elements` and `names` hold the two walks,
  * the browser's of the page it drew and Content's of the HTML it was given,
  * together: how many elements the browser walked, and their names as
@@ -79,25 +79,33 @@ export const namesHashOf = (names: Iterable<string>): number => {
   return hash
 }
 
-/** A hash of one run of text as a page shows it, trimmed, in its own case (`textsHashOf`). */
-export const textHashOf = (text: string): number => {
-  let hash = fnvOffset
-  const trimmed = text.trim()
-  for (let at = 0; at < trimmed.length; at++) hash = Math.imul(hash ^ trimmed.charCodeAt(at), fnvPrime) >>> 0
-  return hash
-}
-
 /**
- * A hash of runs of text in any order, the sum of each one's `textHashOf`:
- * a browser's walk and Content's of the same element meet its runs in
+ * A hash of runs of text however they are ordered, split into runs or
+ * spaced: the sum of a hash of each of their characters that is not white
+ * space. A browser's walk and Content's of the same element meet its text in
  * orders that can differ, as where a shadow root's text stands beside what
- * its host's slots hold.
+ * its host's slots hold, and in runs split otherwise, as Content's parse,
+ * once it has put shadow roots in place, joins two runs that stand side by
+ * side. Additive, so that the hash of an element's text is the sum of its
+ * runs'.
  */
 export const textsHashOf = (texts: Iterable<string>): number => {
   let sum = 0
-  for (const text of texts) sum = (sum + textHashOf(text)) >>> 0
+  for (const text of texts) {
+    for (const character of text) {
+      if (whiteSpace.test(character)) continue
+      // MurmurHash3's finalizer of the code point, so that characters spread over the hash before they are summed.
+      let hash = character.codePointAt(0) ?? 0
+      hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b)
+      hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
+      sum = (sum + ((hash ^ (hash >>> 16)) >>> 0)) >>> 0
+    }
+  }
   return sum
 }
+
+/** White space, as `String.prototype.trim` takes it off a run of text. */
+const whiteSpace = /\s/u
 
 /**
  * A page's elements, or an element's and those inside it, in the order a
@@ -176,22 +184,63 @@ export const drawnPartsOf = (document: Document, drawn: DrawnPage): DrawnParts |
   const undrawnText = new Map<Element, ReadonlyArray<string>>()
   for (const { at, texts } of drawn.undrawnText) {
     const element = order[at]
-    if (element === undefined || !holdsEach(ownTextsOf(element), texts)) return undefined
+    if (element === undefined || undrawnRunsIn(element, texts) === undefined) return undefined
     undrawnText.set(element, texts)
   }
   return { undrawn, undrawnText }
 }
 
-/** Whether `runs` hold each of `wanted`, as many times as it stands there. */
-const holdsEach = (runs: ReadonlyArray<string>, wanted: ReadonlyArray<string>): boolean => {
-  const left = new Map<string, number>()
-  for (const run of runs) left.set(run, (left.get(run) ?? 0) + 1)
-  for (const run of wanted) {
-    const count = left.get(run) ?? 0
-    if (count === 0) return false
-    left.set(run, count - 1)
+/** A part of a run of text that a browser did not draw, `length` characters from `at` (`undrawnRunsIn`). */
+export interface UndrawnRun {
+  readonly text: Text
+  readonly at: number
+  readonly length: number
+}
+
+/**
+ * Where each of `runs`, runs of text right inside `element` that a browser
+ * did not draw, as `DrawnPage.undrawnText` names them, stands in the text
+ * right inside it: in a run of its own, or, as where Content's parse has
+ * joined it with a run beside it, inside one, between white space or the
+ * run's ends; undefined where one of them does not stand there, as where the
+ * page changed between the browser's read of its HTML and its read of what
+ * it drew. No two of them are found in the same place.
+ */
+export const undrawnRunsIn = (element: Element, runs: ReadonlyArray<string>): Array<UndrawnRun> | undefined => {
+  const texts = ownTextOf(element)
+  // Each run's text, the places already found blanked out, so that no two are found in one.
+  const left = texts.map((text) => text.data)
+  const found: Array<UndrawnRun> = []
+  for (const run of runs) {
+    const place = placeOf(left, run)
+    if (place === undefined) return undefined
+    const text = texts[place.index]
+    const data = left[place.index]
+    if (text === undefined || data === undefined) return undefined
+    left[place.index] = data.slice(0, place.at) + " ".repeat(run.length) + data.slice(place.at + run.length)
+    found.push({ text, at: place.at, length: run.length })
   }
-  return true
+  return found
+}
+
+/** Where `run` stands in one of `data`, a run of its own first, then between white space or a run's ends. */
+const placeOf = (
+  data: ReadonlyArray<string>,
+  run: string
+): { readonly index: number; readonly at: number } | undefined => {
+  const whole = data.findIndex((each) => each.trim() === run)
+  if (whole !== -1) return { index: whole, at: data[whole]?.indexOf(run) ?? -1 }
+  for (let index = 0; index < data.length; index++) {
+    const each = data[index] ?? ""
+    for (let at = each.indexOf(run); at !== -1; at = each.indexOf(run, at + 1)) {
+      const before = each[at - 1]
+      const after = each[at + run.length]
+      if ((before === undefined || whiteSpace.test(before)) && (after === undefined || whiteSpace.test(after))) {
+        return { index, at }
+      }
+    }
+  }
+  return undefined
 }
 
 /** Whether a browser drew nothing of `element`, as `parts` say: of it, or of an element around it. */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { type DrawnParts, isUndrawnIn, ownTextOf } from "./Drawn.ts"
+import { type DrawnParts, isUndrawnIn, undrawnRunsIn } from "./Drawn.ts"
 import {
   type BesideTexts,
   copiesOf,
@@ -1484,10 +1484,9 @@ const regionCopyOf = (
   const holdsKeptByMark = (element: Element): boolean =>
     element.hasAttribute(regionKeptMark) || element.querySelector(`[${regionKeptMark}]`) !== null
   // What shows only text the pick shows, as text Readability moved into an element of its own, which carries no mark.
-  const showsPickText = (node: Node): boolean => {
-    const shown = isElement(node) ? shownTextOf(node) : collapseWhiteSpace(node.textContent ?? "")
-    return shown !== "" && pickText.includes(shown)
-  }
+  const pickShows = (shown: string): boolean => shown !== "" && pickText.includes(shown)
+  const showsPickText = (node: Node): boolean =>
+    pickShows(isElement(node) ? shownTextOf(node) : collapseWhiteSpace(node.textContent ?? ""))
   const holdsKept = (node: Node): boolean => (isElement(node) && holdsKeptByMark(node)) || showsPickText(node)
   for (const part of copied.querySelectorAll("*")) {
     if (!copied.contains(part)) continue
@@ -1502,17 +1501,14 @@ const regionCopyOf = (
     if ((isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) part.remove()
   }
   for (const part of [copied, ...copied.querySelectorAll(`[${undrawnTextMark}]`)]) {
-    const texts = undrawnTexts[Number(part.getAttribute(undrawnTextMark) ?? Number.NaN)]
-    if (texts === undefined || isInsideKept(part)) continue
-    const left = new Map<string, number>()
-    for (const text of texts) left.set(text, (left.get(text) ?? 0) + 1)
-    for (const text of ownTextOf(part)) {
-      const run = (text.textContent ?? "").trim()
-      const count = left.get(run) ?? 0
-      if (count === 0) continue
-      left.set(run, count - 1)
-      if (!showsPickText(text)) text.remove()
-    }
+    const runs = undrawnTexts[Number(part.getAttribute(undrawnTextMark) ?? Number.NaN)]
+    if (runs === undefined || isInsideKept(part)) continue
+    // Each text's runs cut from its end first, so that where the others stand does not move.
+    const found = (undrawnRunsIn(part, runs) ?? [])
+      .filter(({ text, at, length }) => !pickShows(collapseWhiteSpace(text.data.slice(at, at + length))))
+      .sort((one, other) => other.at - one.at)
+    for (const { text, at, length } of found) text.data = text.data.slice(0, at) + text.data.slice(at + length)
+    for (const { text } of found) if (text.parentNode !== null && text.data.trim() === "") text.remove()
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)

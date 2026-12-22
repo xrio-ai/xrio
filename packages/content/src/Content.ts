@@ -36,7 +36,7 @@ export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLe
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
-export { type Drawing, DrawnPage, namesHashOf, textHashOf, textsHashOf } from "./Drawn.ts"
+export { type Drawing, DrawnPage, namesHashOf, textsHashOf } from "./Drawn.ts"
 export {
   FormatsTooLong,
   type PageRefused,
