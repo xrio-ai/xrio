@@ -238,6 +238,23 @@ const reloadMs = 4_000
  */
 const reloadPictureMs = 3_000
 
+/**
+ * How long after it begins `/chain-middle`, which a check page goes on to as
+ * `/checks-then-reloads`'s does, goes on to `/chain-end`: before its own
+ * load, which a picture never answered holds, and late in the 5 seconds it
+ * is given to settle from its first read, so that `/chain-end` has less of
+ * them left than it takes to load.
+ */
+const chainLeavesMs = 3_500
+
+/**
+ * How long the site takes to answer the picture that holds `/chain-end`'s
+ * load: past what was left of `/chain-middle`'s time to settle, and within 5
+ * seconds of the moment that time ended, with time to spare for its load and
+ * its network's going quiet.
+ */
+const chainPictureMs = 2_500
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -348,6 +365,12 @@ const frameLater = (then: string) =>
  * address again `reloadMs` after its load; then `/shell-app`'s frame, its
  * load held by a picture answered `reloadPictureMs` later, which then asks
  * for `/app`'s data and draws its main content from it.
+ * `/checks-then-chains` is that check page, but for its going on to
+ * `/chain-middle` in place of its own address; `/chain-middle` is the app's
+ * frame, whose load a picture the site never answers holds, and which goes
+ * on to `/chain-end` `chainLeavesMs` after it begins; `/chain-end` is the
+ * app's frame, its load held by a picture answered `chainPictureMs` later,
+ * which then asks for `/app`'s data and draws its main content from it.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -458,6 +481,28 @@ const makeAppSite = Effect.gen(function*() {
         } })</script>`,
         "<title>Loading</title>"
       )
+    } else if (pathname === "/checks-then-chains") {
+      answer(
+        `${siteMenu}<h1>Harbours of the North</h1><p>${
+          paragraph.repeat(8)
+        }</p><script>fetch("/never"); addEventListener("load", () => setTimeout(() => location.replace("/chain-middle"), ${reloadMs}))</script>`,
+        "<title>Harbours of the North</title>",
+        498
+      )
+    } else if (pathname === "/chain-middle") {
+      answer(
+        `${sideBox}<main id="main"></main><img src="/never" alt=""><script>setTimeout(() => location.replace("/chain-end"), ${chainLeavesMs})</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/chain-end") {
+      answer(
+        `${sideBox}<main id="main"></main><img src="/chain-picture" alt=""><script>addEventListener("load", () => { ${
+          appScript("/data")
+        } })</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/chain-picture") {
+      setTimeout(() => response.writeHead(404).end(), chainPictureMs)
     } else if (pathname === "/reload-picture") {
       setTimeout(() => response.writeHead(404).end(), reloadPictureMs)
     } else if (pathname === "/slow-picture") {
@@ -1220,6 +1265,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The check page's wait ends as it loads its address again; the app that answers then loads only after
             // the end that wait had, and asks for its data once it has.
             const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/checks-then-reloads`, {
+              timeoutMs: 30_000 * timeScale
+            })
+            const waits = JSON.stringify(idleWaits)
+            assert.deepStrictEqual([meta.verdict, meta.attempts, meta.status], ["ok", 1, 200], waits)
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", waits)
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ endedBy }) => endedBy), ["navigation", "idle"], waits)
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "gives a page a document the idle wait went on to goes on to while it loads a wait of its own too",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            // The check page's wait ends as it goes on to the app's first page, which goes on to the next before it
+            // has loaded, late in its own time to settle; that page loads only after the end that time had.
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/checks-then-chains`, {
               timeoutMs: 30_000 * timeScale
             })
             const waits = JSON.stringify(idleWaits)
