@@ -1457,14 +1457,34 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("reads a header with a closed dialog of its own heading as part of the frame", () =>
+  it.effect("reads a header whose heading a reader is not shown as part of the frame: a closed dialog's, a <noscript>'s where scripts ran", () =>
     Effect.gen(function*() {
-      const closedDialog = `<body><header><a href="/">Shop</a><nav>${
-        // A menu longer than the 200 characters a page may show beside its frame.
-        Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join(
-          ""
-        )}</nav><dialog><h1>Country and language</h1></dialog></header><div id="app"></div></body>`
-      assert.isTrue((yield* inspect(closedDialog)).frameOnly)
+      // A menu longer than the 200 characters a page may show beside its frame.
+      const header = (heading: string) =>
+        `<body><header><a href="/">Shop</a><nav>${
+          Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+        }</nav>${heading}</header><div id="app"></div></body>`
+      assert.isTrue((yield* inspect(header(`<dialog><h1>Country and language</h1></dialog>`))).frameOnly)
+      const noscript = header(`<noscript><h1>Turn on JavaScript to see the store.</h1></noscript>`)
+      assert.isTrue((yield* inspect(noscript, "headless")).frameOnly)
+      // In `http` Mode no script ran, so a reader is shown the heading, and the header holds the page's content.
+      assert.isFalse((yield* inspect(noscript, "http")).frameOnly)
+    }))
+
+  it.effect("reads a body hidden whole, as an app's until it starts, as showing nothing", () =>
+    Effect.gen(function*() {
+      const page = framed(`<main><p>${paragraph}</p></main>`)
+      assert.isFalse((yield* inspect(page)).frameOnly)
+      for (const body of [`<body style="display: none">`, `<body hidden>`]) {
+        assert.isTrue((yield* inspect(page.replace("<body>", body))).frameOnly, body)
+      }
+    }))
+
+  it.effect("reads a <canvas>'s fallback as unseen where scripts ran, and as shown where they did not", () =>
+    Effect.gen(function*() {
+      const page = framed(`<main><canvas width="800" height="600"><p>${paragraph}</p></canvas></main>`)
+      assert.isTrue((yield* inspect(page, "headless")).frameOnly)
+      assert.isFalse((yield* inspect(page, "http")).frameOnly)
     }))
 
   it.effect("reads what a modal dialog's page marks hidden behind it as shown", () =>

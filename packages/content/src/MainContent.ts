@@ -502,16 +502,16 @@ const isFramePart = (element: Element, holds: (element: Element) => boolean = ho
 
 /**
  * Whether `element` holds the page's content as `holdsContent` reads it, in
- * a part a reader sees: an `<h1>`, article or main region that nothing
- * around it up to `element` hides (`isHidden`, given `behindModal`), so that
- * a closed dialog in a header, with a heading of its own, leaves the header
- * part of the frame.
+ * a part a reader sees: an `<h1>`, article or main region that `unseen`
+ * names, with nothing around it up to `element` that it names either, so
+ * that a heading a reader is not shown, as a closed dialog's or a
+ * `<noscript>`'s, leaves a header part of the frame.
  */
-const holdsShownContent = (element: Element, behindModal: ReadonlySet<Element>): boolean =>
+const holdsShownContent = (element: Element, unseen: (node: Node) => boolean): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => {
     if (!(part.localName === "h1" || isArticle(part) || isMainRegion(part))) return false
     for (let around: Element | null = part; around !== null; around = around.parentElement) {
-      if (isHidden(around, behindModal)) return false
+      if (unseen(around)) return false
       if (around === element) return true
     }
     return true
@@ -535,22 +535,25 @@ const mostTextOfFrameOnly = 1_500
  * an empty search, an error or a sign-in page: at most
  * `mostTextBesideFrame` characters of the text a reader sees outside the
  * frame's parts (`isFramePart`), and at most `mostTextOfFrameOnly` in all,
- * as Unicode code points, each text node's white space collapsed. A reader
- * sees no node `isHidden` hides, but what the page marks hidden behind a
- * modal dialog (`behindModalOf`), as the main content reads it, nor one
- * `unseen` names, with all under it, as the caller's reading of what a
- * browser never draws. A part of the frame holds the page's content only
- * where a reader sees it (`holdsShownContent`).
+ * as Unicode code points, each text node's white space collapsed. What a
+ * reader sees is read one way for both, the text and the content a part of
+ * the frame holds (`holdsShownContent`): no node `isHidden` hides, but what
+ * the page marks hidden behind a modal dialog (`behindModalOf`), as the
+ * main content reads it, nor one `unseen` names, with all under it, as the
+ * caller's reading of what a browser never draws. The body itself is read
+ * first, so a body hidden whole, as an app's until it starts, shows nothing.
  *
- * The walk keeps a stack of its own and ends once the page has shown more
- * than either bound, so it reads the text up to the node that passes one,
- * with what is hidden or unseen before it; whether an element of the frame
- * holds the page's content (`holdsContent`) is read once for each
- * outermost one that text stands in, over all it holds.
+ * The walk first reads whether a modal dialog is open over the page, which
+ * looks at every element once. It then keeps a stack of its own and ends
+ * once the page has shown more than either bound, so it reads the text up
+ * to the node that passes one, with what is hidden or unseen before it;
+ * whether an element of the frame holds the page's content is read once for
+ * each outermost one that text stands in, over all it holds.
  */
 export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
   const behindModal = behindModalOf(body.ownerDocument)
-  const holds = (element: Element) => holdsShownContent(element, behindModal)
+  const unseenByReader = (node: Node): boolean => isHidden(node, behindModal) || unseen(node)
+  const holds = (element: Element) => holdsShownContent(element, unseenByReader)
   // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
   const parts = new Map<Element, boolean>()
   const inFramePart = (text: Text): boolean => {
@@ -567,9 +570,9 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   }
   let shown = 0
   let beside = 0
-  const pending = childrenOf(body).toReversed()
+  const pending: Array<Node> = [body]
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isHidden(node, behindModal) || unseen(node)) continue
+    if (unseenByReader(node)) continue
     if (isText(node)) {
       let length = 0
       for (const _ of collapseWhiteSpace(node.data)) length += 1

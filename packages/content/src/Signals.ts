@@ -417,9 +417,14 @@ const isUnshown = (node: Node): boolean =>
       (notDrawnNames.has(node.localName) && (node.localName === "title" || !isHtmlInTree(node))))) ||
   inAFallback(node)
 
-/** As `isUnshown`, in a page whose scripts ran, where a browser shows no `<noscript>` either. */
+/**
+ * As `isUnshown`, in a page whose scripts ran, where a browser shows no
+ * `<noscript>` either, nor what a `<canvas>` holds, its fallback for a
+ * browser that runs no script, whatever the canvas has drawn.
+ */
 const isUnshownWhereScriptsRan = (node: Node): boolean =>
-  (isElement(node) && node.localName === "noscript") || isUnshown(node)
+  (isElement(node) && (node.localName === "noscript" || (node.localName === "canvas" && isHtmlInTree(node)))) ||
+  isUnshown(node)
 
 /**
  * Whether `node` is a fallback's content: what an HTML frame, page of frames,
