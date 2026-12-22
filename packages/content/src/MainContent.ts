@@ -548,7 +548,8 @@ export const showsOnlyItsFrame = (body: Element): boolean => {
       if (!inFramePart(node)) beside += length
       if (shown > mostTextOfFrameOnly || beside > mostTextBesideFrame) return false
     } else {
-      pending.push(...childrenOf(node).toReversed())
+      // One at a time: spread into one call, a long list of children overflows the stack.
+      for (const child of childrenOf(node).toReversed()) pending.push(child)
     }
   }
   return true
