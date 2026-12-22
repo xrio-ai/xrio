@@ -3012,24 +3012,34 @@ const readAsServed: PageDrawing = { _tag: "NoBrowser" }
 
 /**
  * Whether a browser drew a page, and how to ask it what it drew, as
- * `Content.Drawing` says, but for when that ask must end, which `dataOf`
- * sets when the page is rendered.
+ * `Content.Drawing` says, the ask ending by the moment `dataOf` gives it
+ * when the page is rendered (`DrawnPage.drawnOn`).
  */
 type PageDrawing =
   | { readonly _tag: "NoBrowser" }
-  | { readonly _tag: "Browser"; readonly drawn: Effect.Effect<Content.DrawnPage | undefined> }
+  | {
+    readonly _tag: "Browser"
+    readonly drawn: (endsBy: Monotonic.Moment) => Effect.Effect<Content.DrawnPage | undefined>
+  }
 
 /**
  * When asking the browser what it drew of a page, and rendering the page
  * again with its answer, must end (`Content.Drawing`), past which the
  * page's first render, without the region around its heading, is given:
- * half way through what reading and rendering keep, as a refused page's
- * Formats must be made by then (`refusedPageDeadline`), so that the rest is
- * left for the Sessions to close and a page whose render was done in time is
- * never lost to the ask.
+ * half way through what reading and rendering keep before the Fetch's end,
+ * the end of its `timeoutMs` or `endsBy`, whichever comes first, as a
+ * refused page's Formats must be made by then (`refusedPageDeadline`), so
+ * that the rest is left for the Sessions to close and a page whose render
+ * was done in time is never lost to the ask.
  */
-const drawnRegionDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
-  refusedPageDeadline(request, startedAt)
+export const drawnRegionDeadline = (
+  request: FetchRequest,
+  startedAt: Monotonic.Moment,
+  endsBy: Monotonic.Moment | undefined
+): Monotonic.Moment => {
+  const own = refusedPageDeadline(request, startedAt)
+  return endsBy === undefined ? own : Monotonic.at(Math.min(own, endsBy - request.timeoutMs * renderShare / 2))
+}
 
 /** The `Network` events the score's inputs are counted from (`CompleteReadInputs.RequestLog`). */
 const requestEvents = [
@@ -3046,9 +3056,14 @@ const requestEvents = [
  * browser what it drew, for the region around the page's heading, ends by
  * `drawnBy` (`Content.Drawing`).
  */
-const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page: Fetched, drawnBy: Monotonic.Moment) {
+export const dataOf = Effect.fn("Fetcher.dataOf")(function*(
+  request: FetchRequest,
+  page: Fetched,
+  drawnBy: Monotonic.Moment
+) {
   const drawing: Content.Drawing = page.drawing._tag === "NoBrowser" ? page.drawing : {
-    ...page.drawing,
+    _tag: "Browser",
+    drawn: page.drawing.drawn(drawnBy),
     msLeft: Effect.map(Monotonic.now, (now) => Math.max(0, drawnBy - now))
   }
   // A PDF has no menus or other parts around its content to leave out.
@@ -3136,7 +3151,7 @@ export const unreadRefusal = (error: Content.ReadFailure) =>
  * its place.
  */
 export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
-  function*(request: FetchRequest, page: Fetched, renderBy: Monotonic.Moment) {
+  function*(request: FetchRequest, page: Fetched, renderBy: Monotonic.Moment, endsBy?: Monotonic.Moment) {
     const none: { readonly page?: FetchData } = {}
     if (page.noPage) return none
     const leftOut = (reason: string) =>
@@ -3144,9 +3159,11 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
         Effect.annotateLogs({ reason }),
         Effect.as(none)
       )
-    // The ask of the browser for what it drew ends before the Formats must be made, so that the render without it is
-    // given in time.
-    const drawnBy = Monotonic.at(renderBy - request.timeoutMs * renderShare / 4)
+    // The ask of the browser for what it drew ends before the Formats must be made, and before the Fetch's `endsBy`
+    // leaves as little, so that the render without it is given in time.
+    const drawnBy = Monotonic.at(
+      Math.min(renderBy, endsBy ?? Number.POSITIVE_INFINITY) - request.timeoutMs * renderShare / 4
+    )
     return yield* madeBy(renderBy, dataOf(request, page, drawnBy)).pipe(
       // Interrupted when the request's time runs out, or when the Fetch is
       // cancelled: the log names neither, since the work cannot tell them apart.
@@ -4532,6 +4549,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     rates = {}
   }: FetcherOptions = {}
 ) {
+  // The most of a snapshot read for what the browser drew: its own bound, or the complete read's, if less.
+  const drawnBytes = Connection.MessageBytes.make(Math.min(maxSnapshotBytes, DrawnPage.maxDrawnBytes))
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
   )
@@ -7362,18 +7381,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // where that frame's document was read. A PDF, whose page is the viewer's, gives nothing.
         drawing: {
           _tag: "Browser",
-          drawn: pdf
-            ? Effect.succeed(undefined)
-            : frame === undefined
-            ? DrawnPage.drawnOn(loaded.page, loaded.snapshot, navigation, maxSnapshotBytes)
-            : DrawnPage.drawnOnFrame(
-              loaded.page,
-              loaded.snapshot,
-              navigation,
-              frame,
-              loaded.frameTarget,
-              maxSnapshotBytes
-            )
+          drawn: (drawnBy) =>
+            pdf
+              ? Effect.succeed(undefined)
+              : frame === undefined
+              ? DrawnPage.drawnOn(loaded.page, loaded.snapshot, navigation, drawnBytes, drawnBy)
+              : DrawnPage.drawnOnFrame(
+                loaded.page,
+                loaded.snapshot,
+                navigation,
+                frame,
+                loaded.frameTarget,
+                drawnBytes,
+                drawnBy
+              )
         },
         pdf,
         screenshot,
@@ -7638,12 +7659,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
           if (!request.blockedPage) return yield* blocked
           const refused = new Blocked({
             ...refusal,
-            ...(yield* refusedPageOf(request, page, refusedPageDeadline(request, loadStartedAt)))
+            ...(yield* refusedPageOf(request, page, refusedPageDeadline(request, loadStartedAt), endsBy))
           })
           yield* settle(refused)
           return yield* refused
         }
-        const data = yield* dataOf(request, page, drawnRegionDeadline(request, loadStartedAt))
+        const data = yield* dataOf(request, page, drawnRegionDeadline(request, loadStartedAt, endsBy))
         const warnings = warningsOf(page)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)

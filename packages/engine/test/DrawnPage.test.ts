@@ -2,7 +2,9 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import type { Protocol } from "@xrio-ai/driver"
-import { drawnPageOf } from "../src/DrawnPage.ts"
+import { Duration, Effect } from "effect"
+import { askedBy, drawnPageOf } from "../src/DrawnPage.ts"
+import * as Monotonic from "../src/Monotonic.ts"
 
 /** A node of a snapshot as written by hand: its parent's index, its type and name, and how it is drawn. */
 interface Written {
@@ -165,4 +167,35 @@ describe("drawnPageOf", () => {
   it("gives nothing for a snapshot with no document", () => {
     assert.isUndefined(drawnPageOf({ strings: [], documents: [] }))
   })
+})
+
+describe("askedBy", () => {
+  // What the browser says it drew, here of a page with nothing in it.
+  const nothing: Content.DrawnPage = { elements: 0, names: Content.namesHashOf([]), undrawn: [], undrawnText: [] }
+  const read = () => Effect.succeed(nothing)
+
+  it.live("asks for no snapshot when too little time is left for it to come and be read", () =>
+    Effect.gen(function*() {
+      let asked = 0
+      const ask = Effect.sync(() => ++asked)
+      // The snapshot must come a second before the end, to be read by then, and half a second more is needed to ask.
+      assert.isUndefined(yield* askedBy(Monotonic.after(yield* Monotonic.now, 1_400), ask, read))
+      assert.strictEqual(asked, 0)
+      assert.deepStrictEqual(yield* askedBy(Monotonic.after(yield* Monotonic.now, 1_600), ask, read), nothing)
+      assert.strictEqual(asked, 1)
+    }))
+
+  it.live("stops waiting for a snapshot when it can no longer be read by the end, and reads none after", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const startedAt = yield* Monotonic.now
+      const endsBy = Monotonic.after(startedAt, 2_000)
+      // The snapshot would come 1.8 seconds in, when reading it, which nothing stops, could run past the end.
+      const late = Effect.as(Effect.sleep(Duration.millis(1_800)), 1)
+      const given = yield* askedBy(endsBy, late, () => Effect.sync(() => ++reads).pipe(Effect.as(nothing)))
+      assert.isUndefined(given)
+      assert.strictEqual(reads, 0)
+      // Given up a second before the end, the time reading a snapshot is given.
+      assert.isBelow((yield* Monotonic.now) - startedAt, 1_500)
+    }))
 })

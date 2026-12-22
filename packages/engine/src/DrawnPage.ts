@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Content } from "@xrio-ai/content"
-import type { Connection, Page, Protocol } from "@xrio-ai/driver"
+import { Connection, type Protocol } from "@xrio-ai/driver"
 import { Duration, Effect } from "effect"
+import * as Monotonic from "./Monotonic.ts"
 
 /** The parameters of the layout snapshot `drawnPageOf` reads: the one computed style it needs. */
 const snapshotParameters = {
@@ -120,29 +121,81 @@ export const drawnPageOf = (
 const drawnWithinMs = 5_000
 
 /**
+ * The most of a snapshot read for what the browser drew, in bytes. Reading
+ * it, the message's JSON and `drawnPageOf`, runs on the Engine's thread and
+ * nothing stops it once it starts, so its size bounds its time: a snapshot
+ * of 16 MiB, most of it a script's text, took up to 0.5 seconds. The corpus
+ * pages' snapshots were 0.7 MB at the median and 2.4 MB at p90.
+ */
+export const maxDrawnBytes = Connection.MessageBytes.make(16 * 1024 * 1024)
+
+/**
+ * How long reading a snapshot of `maxDrawnBytes` is given, in milliseconds,
+ * twice the most it took: the snapshot must come this long before the ask
+ * must end, so that reading it ends by then too.
+ */
+const readingMs = 1_000
+
+/**
+ * The least time, in milliseconds, there must be for the snapshot to come
+ * before the browser is asked, beside `readingMs`: a snapshot of a corpus
+ * page took 288 ms at most, and an ask with less time than this is not made.
+ */
+const leastAskMs = 500
+
+/** The document a page shows now, as `Page.CurrentDocument` gives it: the loader of it, and how often it changed. */
+type DocumentNow = () => Effect.Effect<
+  { readonly loaderId: Protocol.Network.LoaderId | undefined; readonly revision: number },
+  unknown
+>
+
+/**
+ * Asks for a snapshot with `ask` and reads it with `read`, ending by
+ * `endsBy`: the snapshot must come `readingMs` before it, and is not asked
+ * for unless `leastAskMs` more is left, so that reading it, which nothing
+ * stops, ends by `endsBy` too; undefined where the time does not allow, the
+ * snapshot does not come by then or within `drawnWithinMs`, or the browser
+ * cannot give it.
+ */
+export const askedBy = <A>(
+  endsBy: Monotonic.Moment,
+  ask: Effect.Effect<A | undefined, unknown>,
+  read: (asked: A) => Effect.Effect<Content.DrawnPage | undefined, unknown>
+): Effect.Effect<Content.DrawnPage | undefined> =>
+  Effect.gen(function*() {
+    const msLeft = endsBy - readingMs - (yield* Monotonic.now)
+    if (msLeft < leastAskMs) return undefined
+    const asked = yield* ask.pipe(Effect.timeoutOption(Duration.millis(Math.min(msLeft, drawnWithinMs))))
+    return asked._tag === "Some" && asked.value !== undefined ? yield* read(asked.value) : undefined
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+/**
  * Asks the browser what it drew of the page `page` shows, as `drawnPageOf`
  * reads it, when it still shows the document `read` names, the one whose
  * HTML was read, before and after the snapshot; undefined when it has gone
- * on to another, when the snapshot is longer than `maxBytes` or takes longer
- * than `drawnWithinMs`, or when the browser cannot give it.
+ * on to another, when the snapshot is longer than `maxBytes`, when it does
+ * not come and is not read by `endsBy` (`askedBy`), or when the browser
+ * cannot give it.
  */
 export const drawnOn = Effect.fn("DrawnPage.drawnOn")(function*(
-  page: Page.Page,
-  current: Page.CurrentDocument,
+  page: Pick<Connection.Channel, "send">,
+  current: DocumentNow,
   read: { readonly loaderId: Protocol.Network.LoaderId | undefined; readonly revision: number },
-  maxBytes: Connection.MessageBytes
+  maxBytes: Connection.MessageBytes,
+  endsBy: Monotonic.Moment
 ) {
   const same = Effect.map(current(), (now) => now.loaderId === read.loaderId && now.revision === read.revision)
-  const taken = Effect.gen(function*() {
-    if (!(yield* same)) return undefined
-    const snapshot = yield* page.send("DOMSnapshot.captureSnapshot", snapshotParameters, { maxBytes })
-    const drawn = drawnPageOf(snapshot)
-    return (yield* same) ? drawn : undefined
-  })
-  return yield* taken.pipe(
-    Effect.timeoutOption(Duration.millis(drawnWithinMs)),
-    Effect.map((given) => given._tag === "Some" ? given.value : undefined),
-    Effect.orElseSucceed(() => undefined)
+  return yield* askedBy(
+    endsBy,
+    Effect.gen(function*() {
+      if (!(yield* same)) return undefined
+      return yield* page.send("DOMSnapshot.captureSnapshot", snapshotParameters, { maxBytes })
+    }),
+    (snapshot) =>
+      Effect.gen(function*() {
+        const drawn = drawnPageOf(snapshot)
+        return (yield* same) ? drawn : undefined
+      })
   )
 })
 
@@ -159,12 +212,13 @@ export const drawnOn = Effect.fn("DrawnPage.drawnOn")(function*(
  * as `drawnOn` gives it otherwise, and for a frame neither holds.
  */
 export const drawnOnFrame = Effect.fn("DrawnPage.drawnOnFrame")(function*(
-  page: Page.Page,
-  current: Page.CurrentDocument,
+  page: Pick<Connection.Channel, "send">,
+  current: DocumentNow,
   read: { readonly loaderId: Protocol.Network.LoaderId | undefined; readonly revision: number },
   frame: { readonly frameId: Protocol.Page.FrameId; readonly loaderId: Protocol.Network.LoaderId },
   frameTarget: (frameId: string) => Effect.Effect<Connection.Channel | undefined>,
-  maxBytes: Connection.MessageBytes
+  maxBytes: Connection.MessageBytes,
+  endsBy: Monotonic.Moment
 ) {
   const pageSame = Effect.map(current(), (now) => now.loaderId === read.loaderId && now.revision === read.revision)
   // The channel that holds the frame's document now, and whether it is the page's, when that document is the one read.
@@ -180,21 +234,23 @@ export const drawnOnFrame = Effect.fn("DrawnPage.drawnOnFrame")(function*(
     const loaderId = (yield* target.send("Page.getFrameTree")).frameTree.frame.loaderId
     return loaderId === frame.loaderId ? { channel: target, ownTarget: true } : undefined
   })
-  const taken = Effect.gen(function*() {
-    if (!(yield* pageSame)) return undefined
-    const held = yield* holding
-    if (held === undefined) return undefined
-    const snapshot = yield* held.channel.send("DOMSnapshot.captureSnapshot", snapshotParameters, { maxBytes })
-    const document = held.ownTarget
-      ? snapshot.documents[0]
-      : snapshot.documents.find((each) => snapshot.strings[each.frameId] === frame.frameId)
-    const drawn = document === undefined ? undefined : drawnPageOf(snapshot, document)
-    return (yield* pageSame) && (yield* holding)?.channel === held.channel ? drawn : undefined
-  })
-  return yield* taken.pipe(
-    Effect.timeoutOption(Duration.millis(drawnWithinMs)),
-    Effect.map((given) => given._tag === "Some" ? given.value : undefined),
-    Effect.orElseSucceed(() => undefined)
+  return yield* askedBy(
+    endsBy,
+    Effect.gen(function*() {
+      if (!(yield* pageSame)) return undefined
+      const held = yield* holding
+      if (held === undefined) return undefined
+      const snapshot = yield* held.channel.send("DOMSnapshot.captureSnapshot", snapshotParameters, { maxBytes })
+      return { held, snapshot }
+    }),
+    ({ held, snapshot }) =>
+      Effect.gen(function*() {
+        const document = held.ownTarget
+          ? snapshot.documents[0]
+          : snapshot.documents.find((each) => snapshot.strings[each.frameId] === frame.frameId)
+        const drawn = document === undefined ? undefined : drawnPageOf(snapshot, document)
+        return (yield* pageSame) && (yield* holding)?.channel === held.channel ? drawn : undefined
+      })
   )
 })
 

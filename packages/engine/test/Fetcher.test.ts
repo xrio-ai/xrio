@@ -63,10 +63,12 @@ import {
   closeInOrder,
   closeKeptAttempt,
   closeOnce,
+  dataOf,
   decidedUnlessAbandoned,
   type DiagnosisFailure,
   diagnosticError,
   diagnosticRetryVerdictOf,
+  drawnRegionDeadline,
   endAttempt,
   failedOnItsExit,
   failedOrRefused,
@@ -120,6 +122,7 @@ import * as Politeness from "../src/Politeness.ts"
 import { Site } from "../src/Site.ts"
 import * as Storage from "../src/Storage.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
+import { eventPage } from "./EventPages.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
 import { newStateDirectory } from "./Paths.ts"
 import { openPlaybooks, unlearned } from "./Playbooks.ts"
@@ -3210,6 +3213,46 @@ describe("unreadRefusal", () => {
         "it could not be read into its Formats"
       )
     }))
+})
+
+describe("dataOf", () => {
+  const url = "https://a.test/event"
+  const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)(url), formats: ["markdown"], timeoutMs: 3_000 })
+
+  it("asks the browser what it drew until half of what reading and rendering keep is left of the Fetch's earlier end", () => {
+    const startedAt = Monotonic.at(10_000)
+    // 3 seconds keep 300 ms for reading and rendering, of which the ask ends with half left.
+    assert.strictEqual(drawnRegionDeadline(request, startedAt, undefined), 12_850)
+    assert.strictEqual(drawnRegionDeadline(request, startedAt, Monotonic.at(11_000)), 10_850)
+    assert.strictEqual(drawnRegionDeadline(request, startedAt, Monotonic.at(20_000)), 12_850)
+  })
+
+  it.live("gives the page without the region, not Timeout, where the browser does not answer before a caller's earlier end", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const inspected = yield* content.inspect({ html: eventPage(), url }, { mode: "headless" })
+      // A browser that drew the page but never says what it drew.
+      const page = {
+        url,
+        status: 200,
+        verdict: "ok" as const,
+        inspected,
+        drawing: { _tag: "Browser" as const, drawn: () => Effect.never },
+        pdf: false
+      }
+      const startedAt = yield* Monotonic.now
+      // The caller's end, as a Search gives a Fetch, a second in, well before the request's 3 seconds.
+      const endsBy = Monotonic.after(startedAt, 1_000)
+      const data = yield* withinTimeLimit(
+        request.timeoutMs,
+        yield* Effect.scope,
+        () => dataOf(request, page, drawnRegionDeadline(request, startedAt, endsBy)),
+        endsBy
+      )
+      // The pick, as before the region around the page's heading.
+      assert.include(data.markdown ?? "", "Seat Map")
+      assert.notInclude(data.markdown ?? "", "12 Pier Street, Fernvale")
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
 })
 
 describe("refusedPageOf", () => {

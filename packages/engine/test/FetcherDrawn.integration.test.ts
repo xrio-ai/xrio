@@ -6,52 +6,13 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Connection } from "@xrio-ai/driver"
 import { Effect, Layer } from "effect"
 import * as Fetcher from "../src/Fetcher.ts"
+import { eventPage } from "./EventPages.ts"
 import { engineLayer, executablePath, fetcherOver, html, request } from "./Fetchers.ts"
 import { makeTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // The Fetcher's tests with a browser of what the region around a page's own
 // heading leaves out: what the browser does not draw, as it says when asked.
-
-const listOf = (texts: ReadonlyArray<string>) => `<ul>${texts.map((text) => `<li>${text}</li>`).join("")}</ul>`
-
-/**
- * An event's page whose header, with its date and place in short items,
- * stands beside a short notice and seat map, which Readability takes alone,
- * so that the region around its heading is given. The header also holds a
- * notice its stylesheet hides by a class, and a line hidden by `visibility`
- * around one shown; `head` and `beside` add to its head and its header.
- */
-const eventPage = ({ head = "", beside = "" }: { readonly head?: string; readonly beside?: string } = {}) =>
-  `<!DOCTYPE html><html><head><title>Harbor Lights Quartet | Fernvale Tickets</title>
-<style>.held-notice { display: none } .faded { visibility: hidden } .faded b { visibility: visible }</style>${head}</head><body>
-<div id="app">
-<div class="event-top"><header><h1>Harbor Lights Quartet</h1>
-${
-    listOf([
-      "with The Tidewater Trio",
-      "Sat, Mar 14, 8:00 PM",
-      "Fernvale Concert Hall",
-      "12 Pier Street, Fernvale",
-      "Doors open at 7:00 PM",
-      "All ages welcome",
-      "Tickets from $35 to $90",
-      "Seated, no standing",
-      "Runs about two hours",
-      "Bar opens at 6:30 PM",
-      "No re-entry",
-      "Step-free access"
-    ])
-  }
-${listOf(["Harbor suite in full", "Encore with the trio", "Signed records at the bar"])}
-<ul><li class="held-notice">Sold out</li><li class="faded">Last seats tonight <b>Box office opens at noon</b></li></ul>
-${beside}</header></div>
-<nav class="menu"><a href="/">Home</a> <a href="/concerts">Concerts</a> <a href="/help">Help</a></nav>
-<div class="event-wrapper"><div class="event">
-<div class="status"><span>This event has started, so ticket sales online have ended for it.</span> <button>Find similar events</button></div>
-<section class="seats"><h2>Seat Map</h2><p>The seat map for this event is not shown online, and every seat in the hall, from the floor to the balcony, is sold at the box office from noon on the day.</p></section>
-</div></div>
-</div></body></html>`
 
 /**
  * What a page's parse and the browser's walk of it must agree on: shadow
