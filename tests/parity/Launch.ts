@@ -692,20 +692,26 @@ export const closeBrowser = Effect.fn("Launch.closeBrowser")(function*(browser: 
 /**
  * Starts the browser as `launch` does, on a user data directory of its own
  * that holds only `Default/Preferences`, the regular profile's preferences as
- * Chromium keeps them, written from `preferences`; nothing else of the
- * driver's own preparation. The directory goes with the scope, unless the
- * browser's close kept it, whether or not the launch succeeded.
- * `extraSwitches` and `executablePath` are passed on as `launch` takes them.
+ * Chromium keeps them, written from `preferences`, and, when `localState` is
+ * given, `Local State`, the browser's own preferences, written from it;
+ * nothing else of the driver's own preparation. The directory goes with the
+ * scope, unless the browser's close kept it, whether or not the launch
+ * succeeded. `extraSwitches` and `executablePath` are passed on as `launch`
+ * takes them.
  */
 export const launchWithPreferences = Effect.fn("Launch.launchWithPreferences")(function*(
   preferences: unknown,
   extraSwitches: ReadonlyArray<string> = [],
-  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"]
+  executablePath: string | undefined = process.env["XRIO_BROWSER_PATH"],
+  localState?: unknown
 ) {
   const fileSystem = yield* FileSystem.FileSystem
   const directory = yield* temporaryProfile("xrio-parity-preferences-")
   yield* fileSystem.makeDirectory(`${directory}/Default`)
   yield* fileSystem.writeFileString(`${directory}/Default/Preferences`, JSON.stringify(preferences))
+  if (localState !== undefined) {
+    yield* fileSystem.writeFileString(`${directory}/Local State`, JSON.stringify(localState))
+  }
   return yield* launch(extraSwitches, directory, {}, Browser.requestSettings, executablePath)
 })
 

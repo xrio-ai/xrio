@@ -9,6 +9,7 @@ import { openSessionPage } from "../SessionPage.ts"
 import { browserEventBound, chromiumTime, closeBrowser, launch, launchWithPreferences } from "./Launch.ts"
 import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
+import { callSettings } from "./SettingsPage.ts"
 
 const fixture = Effect.fn("SessionPermissions.fixture")(function*() {
   const server = createServer((_request, response) => {
@@ -170,16 +171,6 @@ interface Guard {
   readonly blocked: string
 }
 
-/**
- * How a blocked file picker settles. On macOS from Chromium 159, Chrome's own
- * file pickers, Chrome for Testing's among them, refuse a blocked one with the
- * `AbortError` a blank profile's headless picker also gives, where Chrome for
- * Testing 156 gave `NotAllowedError`, as Chrome on Linux still does; so there
- * the file pickers' outcomes cannot tell a block, and only the other guards'
- * can.
- */
-const blockedPicker = process.platform === "darwin" ? "AbortError" : "NotAllowedError"
-
 const guards = {
   "hid": {
     call: "navigator.hid.requestDevice({ filters: [] }).then(devices => 'devices ' + devices.length)",
@@ -203,19 +194,19 @@ const guards = {
     call: "showOpenFilePicker().then(() => 'file')",
     rules: ["file_system_read_guard"],
     blank: "AbortError",
-    blocked: blockedPicker
+    blocked: "NotAllowedError"
   },
   "save-file": {
     call: "showSaveFilePicker().then(() => 'file')",
     rules: ["file_system_write_guard"],
     blank: "AbortError",
-    blocked: blockedPicker
+    blocked: "NotAllowedError"
   },
   "edit-directory": {
     call: "showDirectoryPicker({ mode: 'readwrite' }).then(() => 'directory')",
     rules: ["file_system_read_guard", "file_system_write_guard"],
     blank: "AbortError",
-    blocked: blockedPicker
+    blocked: "NotAllowedError"
   },
   "fedcm": {
     call: "navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + '/fedcm.json', " +
@@ -232,6 +223,19 @@ const queryEntries: ReadonlyArray<readonly [string, Query]> = Object.entries(que
 const guardEntries: ReadonlyArray<readonly [string, Guard]> = Object.entries(guards)
 const permissions = [...queryEntries, ...guardEntries].map(([, permission]) => permission)
 const rules = [...new Set(permissions.flatMap((permission) => permission.rules))]
+/**
+ * File System Access's guards' rules. From Chromium 159, Chrome on Windows and
+ * macOS resets either one at load when it was written into `Preferences` by
+ * hand, without its MAC (upstream commit 884c25aa42e17), so these tests set
+ * them as a person or an administrator does: a site's write guard through the
+ * settings page, and global blocks through policy. Neither the settings page
+ * nor page info sets a site's read guard, which has no name there, so the
+ * configured global blocks are the read guard's case, each guard's policy in a
+ * browser of its own.
+ */
+const fileSystemRules = ["file_system_read_guard", "file_system_write_guard"]
+/** The rules a test writes into `Preferences`, which Chrome loads as written on every system. */
+const preferenceRules = rules.filter((rule) => !fileSystemRules.includes(rule))
 const embargoes = [...new Set(permissions.flatMap((permission) => permission.embargo ?? []))]
 const blockable = queryEntries.filter(([, query]) => query.rules.length > 0).map(([name]) => name)
 const embargoable = queryEntries.filter(([, query]) => query.embargo !== undefined).map(([name]) => name)
@@ -376,13 +380,82 @@ const useGuards = Effect.fn("SessionPermissions.useGuards")(
 )
 
 /**
- * Starts a browser whose regular profile holds `preferences`, and returns what
- * a regular page and a Session's page read there, and what their guards do.
+ * A `Local State` that gives the browser `policies`, by name, as an
+ * administrator's mandatory machine policies, for its next start only: the
+ * policy test page's own way, which Chromium reads before any profile loads
+ * and then clears. Chromium honours it only in debug builds and in builds of
+ * the canary, dev and default channels; an unbranded build such as Xrio
+ * Browser reports the default channel.
+ */
+const testPolicies = (policies: Readonly<Record<string, unknown>>) => ({
+  local_test_policies_for_next_startup: JSON.stringify(
+    // Chromium's numbers: level 1 is mandatory, scope 1 the machine, source 5
+    // the platform's policy store.
+    Object.entries(policies).map(([name, value]) => ({ level: 1, scope: 1, source: 5, name, value }))
+  )
+})
+
+/**
+ * Blocks File System Access's write guard for `origin` in the regular profile,
+ * as a person does on the site's page of the browser's settings, through the
+ * same handler, and returns the setting that page then reads for it.
+ */
+const blockWriteGuard = Effect.fn("SessionPermissions.blockWriteGuard")(
+  function*(connection: Connection.Connection, origin: string) {
+    const site = JSON.stringify(origin)
+    return yield* callSettings(
+      connection,
+      `chrome://settings/content/siteDetails?site=${encodeURIComponent(origin)}`,
+      "send",
+      `(async () => {
+        // The browser answers a request by calling cr.webUIResponse with the
+        // request's id, and handles the page's requests in the order sent, so
+        // the answer to the read comes after the change.
+        while (window.cr?.webUIResponse === undefined) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const respond = cr.webUIResponse;
+        const read = new Promise(resolve => {
+          cr.webUIResponse = (id, success, response) =>
+            id === "xrio-read" ? resolve(response) : respond(id, success, response);
+        });
+        chrome.send("setOriginPermissions", [${site}, "file-system-write", "block"]);
+        chrome.send("getOriginPermissions", ["xrio-read", ${site}, ["file-system-write"]]);
+        const [exception] = await read;
+        cr.webUIResponse = respond;
+        return exception.setting;
+      })()`
+    )
+  }
+)
+
+/** How a test sets the browser's profile before any page of the fixture's opens. */
+interface Profile {
+  /** The regular profile's `Preferences`, for the fixture's origin. */
+  readonly preferences: (origin: string) => unknown
+  /** The browser's own preferences, `Local State`. */
+  readonly localState?: unknown
+  /** Blocks the fixture's write guard in the regular profile through the settings page. */
+  readonly writeGuardBlocked?: true
+}
+
+/**
+ * Starts a browser with `profile`, and returns what a regular page and a
+ * Session's page read there, and what their guards do.
  */
 const readBrowser = Effect.fn("SessionPermissions.readBrowser")(
-  function*(preferences: (origin: string) => unknown) {
+  function*(profile: Profile) {
     const served = yield* permissionFixture()
-    const connection = yield* launchWithPreferences(preferences(new URL(served.url).origin))
+    const origin = new URL(served.url).origin
+    const connection = yield* launchWithPreferences(
+      profile.preferences(origin),
+      [],
+      process.env["XRIO_BROWSER_PATH"],
+      profile.localState
+    )
+    if (profile.writeGuardBlocked) {
+      assert.strictEqual(yield* blockWriteGuard(connection, origin), "block", "the settings page reads the block")
+    }
     const regularPage = yield* openRegularPage(connection, served.url)
     const regular = {
       states: yield* readQueries(regularPage),
@@ -399,9 +472,18 @@ const readBrowser = Effect.fn("SessionPermissions.readBrowser")(
   Effect.scoped
 )
 
-/** A blank profile's readings beside those of one holding `preferences`. */
-const readBlankAndSeeded = (preferences: (origin: string) => unknown) =>
-  Effect.all([readBrowser(() => ({})), readBrowser(preferences)], { concurrency: "unbounded" })
+/** A blank profile's readings beside those of `profile`. */
+const readBlankAndSeeded = (profile: Profile) =>
+  Effect.all([readBrowser({ preferences: () => ({}) }), readBrowser(profile)], { concurrency: "unbounded" })
+
+/** A browser whose regular profile blocks every rule but File System Access's for every site, started with `policies` as an administrator's. */
+const globallyBlocked = (policies: Readonly<Record<string, unknown>>) =>
+  readBrowser({
+    preferences: () => ({
+      profile: { default_content_setting_values: Object.fromEntries(preferenceRules.map((rule) => [rule, 2])) }
+    }),
+    localState: testPolicies(policies)
+  })
 
 const pick = (states: Record<string, string>, names: ReadonlyArray<string>) =>
   Object.fromEntries(names.map((name) => [name, states[name]]))
@@ -466,33 +548,43 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
 
   it.effect("a regular profile's per-site permission blocks, guards included, stay out of Sessions", () =>
     Effect.gen(function*() {
-      const [blank, blocked] = yield* readBlankAndSeeded((origin) => ({
-        profile: { content_settings: { exceptions: siteRules(origin, rules, 2) } }
-      }))
+      const [blank, blocked] = yield* readBlankAndSeeded({
+        preferences: (origin) => ({
+          profile: { content_settings: { exceptions: siteRules(origin, preferenceRules, 2) } }
+        }),
+        writeGuardBlocked: true
+      })
       // The regular profile reads every block, where a blank one reads none.
       for (const reading of [blank.regular, blank.session]) {
         assert.notInclude(Object.values(pick(reading.states, blockable)), "denied")
         assert.deepEqual(reading.guards, guardOutcomes((guard) => guard.blank))
       }
       assert.deepEqual(pick(blocked.regular.states, blockable), denied(blockable))
-      assert.deepEqual(blocked.regular.guards, guardOutcomes((guard) => guard.blocked))
+      // Opening a file reads the read guard alone, which no person can block
+      // for one site.
+      assert.deepEqual(blocked.regular.guards, {
+        ...guardOutcomes((guard) => guard.blocked),
+        "open-file": guards["open-file"].blank
+      })
       assert.deepEqual(blocked.session, blank.session)
     }))
 
   it.effect("a regular profile's permission embargoes stay out of Sessions", () =>
     Effect.gen(function*() {
       const embargo = { dismiss_count: 3, dismissal_embargo_days: chromiumTime() }
-      const [blank, embargoed] = yield* readBlankAndSeeded((origin) => ({
-        profile: {
-          content_settings: {
-            exceptions: siteRules(
-              origin,
-              ["permission_autoblocking_data"],
-              Object.fromEntries(embargoes.map((name) => [name, embargo]))
-            )
+      const [blank, embargoed] = yield* readBlankAndSeeded({
+        preferences: (origin) => ({
+          profile: {
+            content_settings: {
+              exceptions: siteRules(
+                origin,
+                ["permission_autoblocking_data"],
+                Object.fromEntries(embargoes.map((name) => [name, embargo]))
+              )
+            }
           }
-        }
-      }))
+        })
+      })
       for (const reading of [blank.regular, blank.session]) {
         assert.notInclude(Object.values(pick(reading.states, embargoable)), "denied")
         assert.strictEqual(reading.guards["fedcm"], guards.fedcm.blank)
@@ -504,11 +596,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session permissions", 
 
   it.effect("configured global permission blocks still apply to Sessions", () =>
     Effect.gen(function*() {
-      const blocked = yield* readBrowser(() => ({
-        profile: { default_content_setting_values: Object.fromEntries(rules.map((rule) => [rule, 2])) }
-      }))
-      assert.deepEqual(pick(blocked.session.states, blockable), denied(blockable))
-      assert.deepEqual(blocked.session.guards, guardOutcomes((guard) => guard.blocked))
+      // Chromium refuses every file picker, the save picker included, while
+      // the read guard is blocked, so each File System Access policy has a
+      // browser of its own: with both in one, the write guard's block could
+      // stop reaching Sessions and every picker would still be refused.
+      const [readBlocked, writeBlocked] = yield* Effect.all([
+        globallyBlocked({ DefaultFileSystemReadGuardSetting: 2 }),
+        globallyBlocked({ DefaultFileSystemWriteGuardSetting: 2 })
+      ], { concurrency: "unbounded" })
+      for (const blocked of [readBlocked, writeBlocked]) {
+        assert.deepEqual(pick(blocked.session.states, blockable), denied(blockable))
+      }
+      assert.deepEqual(readBlocked.session.guards, guardOutcomes((guard) => guard.blocked))
+      // Opening a file reads the read guard alone. Its outcome then is the
+      // blank profile's `AbortError`: the page's chooser was asked for and
+      // the headless browser cancelled it, so no file was picked and no
+      // dialog is left open.
+      assert.deepEqual(writeBlocked.session.guards, {
+        ...guardOutcomes((guard) => guard.blocked),
+        "open-file": guards["open-file"].blank
+      })
     }))
 
   it.effect("a Session keeps its own notification denial without giving it to other pages", () =>
