@@ -25,7 +25,8 @@ import {
   type SearchData,
   type SearchResponse,
   type SearchResult,
-  timeoutMsLimits
+  timeoutMsLimits,
+  type Warning
 } from "xrio-contract"
 import { maxPartLength } from "./McpParts.ts"
 import { cleanedText, needsNoEscape, onOneLine, printableLine } from "./Output.ts"
@@ -303,10 +304,21 @@ const remembered = (ageMs: number | undefined) =>
   `from the cache, read ${ageMs === undefined ? "earlier" : `${durationInWords(ageMs)} ago`} and not loaded `
   + `again; for a fresh read, fetch it with "maxAgeMs": 0`
 
+/**
+ * What a header says of a warning in a result's `meta` (`Warning`): what it
+ * means, and what an agent that expected more can do.
+ */
+const warningsInWords: Record<Warning, string> = {
+  frameOnly: "frameOnly: the page showed little but its header, menus, side panels and footer, as an app not yet "
+    + "drawn, an empty search, an error or a sign-in page does; if you expected more, fetch it again with a "
+    + "\"waitFor\" for what you expect"
+}
+
 /** What a result's `meta` says of the page, for its header. */
 const resultItems = (asked: string, data: FetchData, meta: Meta): Array<string> => [
   item("HTTP status", String(meta.status)),
   item("Verdict", meta.verdict),
+  ...(meta.warnings ?? []).map((warning) => item("Warning", warningsInWords[warning])),
   ...runItems(meta),
   item("Obtained", meta.cached ? remembered(meta.ageMs) : "loaded, not from the cache"),
   ...(data.url === asked ? [] : [urlItem("Read at", data.url)]),

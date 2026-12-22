@@ -361,6 +361,7 @@ With `--json`, a fetched page is:
 - `data.url` is the page read, after redirects; `data` holds one field for each Format asked for: `markdown`, `text`, `html`, `rawHtml`, `links` (an array of absolute URLs), `metadata` (an object), `scripts` when asked for, and `screenshot` when asked for and the response showed a page: check that it is there before using the file `--screenshot` names.
 - `meta.status` is the site's HTTP status. A site's own error page, such as a 404, is a fetched page: check `meta.status`.
 - `meta.verdict` is what Xrio made of the page: `ok`, or another value, such as `empty` for a page with no text, when the page may not be the one you wanted. A page the site refused is never a result: it is a `blocked` error.
+- `meta.warnings`, when there is one, is what Xrio noticed about a page it read as `ok` that the Verdict does not say. `frameOnly`: the page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty search, an error or a sign-in page does; if you expected more, fetch it again with `--wait-for-selector` or `--wait-for-text` for what you expect.
 
 A failure is:
 
