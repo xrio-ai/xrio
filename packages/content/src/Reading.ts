@@ -44,7 +44,7 @@ import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf, unshownWhere } from "./Signals.ts"
 import { textOf } from "./Text.ts"
-import { comparableWordsIn, comparableWordsOf } from "./Words.ts"
+import { comparableWordsIn, readerWordsOf } from "./Words.ts"
 
 /**
  * A page's HTML, and the URL it was finally loaded from, which its relative
@@ -974,7 +974,7 @@ const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(fun
         page,
         (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
       )
-      const words = given.format === "markdown" ? comparableWordsOf(given.made) : comparableWordsIn(given.made)
+      const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
       return mayLeaveOut(words, bodyOf(page), unseenByReader) && !holdsMoreElementsThan(page, reading.mostElements)
         ? { words, unseenByReader }
         : undefined

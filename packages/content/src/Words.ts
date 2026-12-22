@@ -28,3 +28,17 @@ export const comparableWordsIn = (text: string): Array<string> => {
  * `auto` may return a read early counts runs of them.
  */
 export const comparableWordsOf = (markdown: string): Array<string> => comparableWordsIn(linksAsText(markdown))
+
+// Asterisks of emphasis between two letters, marks or digits, as Markdown writes a part of a word bold or italic, as
+// `**Lan**terns`. One a page's text holds is escaped there, and stays a space.
+const emphasisInWord = /(?<=[\p{L}\p{M}\p{N}])\*{1,3}(?=[\p{L}\p{M}\p{N}])/gu
+
+/**
+ * The words of Markdown as a reader reads the page it is made of: as
+ * `comparableWordsOf` reads them, but emphasis inside a word does not split
+ * it, as it does not on the page. `comparableWordsOf` stays as it is, since the
+ * score that decides whether `auto` may return a read early was fitted to its
+ * runs.
+ */
+export const readerWordsOf = (markdown: string): Array<string> =>
+  comparableWordsOf(markdown.replace(emphasisInWord, ""))

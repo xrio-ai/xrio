@@ -3330,6 +3330,19 @@ describe("Content.render, a main content that leaves out what stands under the p
       }
     }))
 
+  it.effect("keeps a word one word across emphasis inside it, which Markdown marks within the word", () =>
+    Effect.gen(function*() {
+      // The first letter of each word of two letters or more in the article's paragraphs in bold.
+      const bold = Pages.article.replace(/<p>[\s\S]*?<\/p>/g, (paragraph) =>
+        paragraph.replace(
+          /(^|>)([^<]+)/g,
+          (_, before: string, text: string) => before + text.replace(/\b([A-Za-z])([a-z]+)/g, "<b>$1</b>$2")
+        ))
+      const { rendered, warnings } = yield* inspectThenRender(bold, ["markdown"])
+      assert.include(rendered.markdown ?? "", "**s**ailors")
+      assert.deepStrictEqual(warnings, [])
+    }))
+
   it.effect("reads the warning of the Formats the caller is given, not of those it asks for besides", () =>
     Effect.gen(function*() {
       // As `auto` renders a read it scores before it returns it: Markdown and metadata for the score, beside the
