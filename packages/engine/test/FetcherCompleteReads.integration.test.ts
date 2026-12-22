@@ -69,7 +69,7 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * there; `/listed`, `/short` with a list of 3,000 bridges, whose layout
  * snapshot is longer than 64 KiB; `/fetching-later`, `/short` whose script
  * fetches the data `/fetching` does `fetchesAfterMs` after it runs;
- * `/catalog`, the article with a picture the site holds for `heldMs`, served
+ * `/catalog`, the article with the picture `releasePicture` answers, served
  * with a catalog of about 4 MB that its script takes out of the page as it
  * loads, so that only its served document is that long;
  * `/catalog-fetching`, `/catalog` whose served document's end the site
@@ -200,7 +200,7 @@ const completeSite = Effect.gen(function*() {
       answer(
         page(
           `${article}<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
-            + `<img src="/held.png" alt="">`,
+            + `<img src="/released.png" alt="">`,
           "<title>Rivers of Europe</title>"
         )
       )
@@ -250,6 +250,20 @@ const completeSite = Effect.gen(function*() {
   }
 })
 
+/** The Engine's log line once a complete read of the page's main document is decided, whatever it decided. */
+const decisionLine = "The page's main document was read at its body's end"
+
+/**
+ * A `fetchLogged` line listener that runs `release` once the complete read
+ * has decided: given the site's `releasePicture`, it holds the page's load
+ * event until then, so that the end of a fixed hold on the page's picture no
+ * longer lets the browser's read end first and leave the decision abandoned
+ * on a slow machine. The page's own deadline still bounds the browser's read.
+ */
+const releasedOnDecision = (release: () => void) => (message: string) => {
+  if (message === decisionLine) release()
+}
+
 /**
  * A Fetch of `path` on `origin` with the request's other `fields`, and the
  * annotations of the log lines it wrote; each line's message is also given to
@@ -277,7 +291,7 @@ const fetchLogged = (
     const annotationsOf = (message: string) => lines.find((line) => line.message === message)?.annotations
     return {
       result,
-      read: annotationsOf("The page's main document was read at its body's end"),
+      read: annotationsOf(decisionLine),
       returned: annotationsOf("The attempt returns the complete read of the page's main document"),
       notStreamed: annotationsOf("The page's main document could not be streamed, so the browser reads the page")
     }
@@ -427,12 +441,12 @@ const fetchingDuringRead = (earlierS: number) =>
       yield* Effect.sleep("100 millis")
       releaseData()
     }))
-    // The page's picture, and so its load and the browser's read, is held until the complete read has decided, so
-    // that the browser's read cannot end first and leave the decision abandoned, however slow the machine.
-    const decided = (message: string) => {
-      if (message === "The page's main document was read at its body's end") releasePicture()
-    }
-    const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching", {}, decided).pipe(
+    const { read, result, returned } = yield* fetchLogged(
+      origin,
+      "/catalog-fetching",
+      {},
+      releasedOnDecision(releasePicture)
+    ).pipe(
       Effect.provide(engine),
       Effect.provideService(Tracer.Tracer, tracer)
     )
@@ -747,7 +761,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       "reads the score's inputs of a large page's text off the Engine's thread, in a Content worker",
       () =>
         Effect.gen(function*() {
-          const { engine, origin } = yield* engineBeside(true, { score: scoreReturningAt() })
+          const { engine, origin, releasePicture } = yield* engineBeside(true, { score: scoreReturningAt() })
           // Every span the Fetch starts, Content's reads among them, each of which records where it ran.
           const spans: Array<Tracer.Span> = []
           const tracer = Tracer.make({
@@ -757,7 +771,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               return span
             }
           })
-          const { read, result } = yield* fetchLogged(origin, "/catalog").pipe(
+          // The page's load event waits for the decision, which on a 4 MB page under load can come after a fixed hold.
+          const { read, result } = yield* fetchLogged(origin, "/catalog", {}, releasedOnDecision(releasePicture)).pipe(
             Effect.provide(engine),
             Effect.provideService(Tracer.Tracer, tracer)
           )
