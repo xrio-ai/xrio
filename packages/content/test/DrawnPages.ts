@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
-import { drawnOrderOf, type DrawnPage, namesHashOf } from "../src/Drawn.ts"
+import { drawnOrderOf, type DrawnPage, namesHashOf, ownTextOf, textsHashOf, walkedTextsOf } from "../src/Drawn.ts"
 import { parseDocument } from "../src/Parsing.ts"
 
 /**
@@ -14,12 +14,18 @@ export const drawnAs = (
 ): DrawnPage => {
   const document = Result.getOrThrow(parseDocument(html, { scripting: true }))
   const order = drawnOrderOf(document)
-  const at = (selector: string | undefined) =>
-    selector === undefined ? [] : [...document.querySelectorAll(selector)].map((element) => order.indexOf(element))
+  const selected = (selector: string | undefined) =>
+    selector === undefined ? [] : [...document.querySelectorAll(selector)]
   return {
     elements: order.length,
     names: namesHashOf(order.map((element) => element.localName)),
-    undrawn: at(selectors.undrawn),
-    undrawnText: at(selectors.undrawnText)
+    undrawn: selected(selectors.undrawn).map((element) => ({
+      at: order.indexOf(element),
+      text: textsHashOf(walkedTextsOf(element))
+    })),
+    undrawnText: selected(selectors.undrawnText).map((element) => ({
+      at: order.indexOf(element),
+      texts: ownTextOf(element).map((text) => (text.textContent ?? "").trim())
+    }))
   }
 }

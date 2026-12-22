@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { type DrawnParts, ownTextOf } from "./Drawn.ts"
+import { type DrawnParts, isUndrawnIn, ownTextOf } from "./Drawn.ts"
 import {
   type BesideTexts,
   copiesOf,
@@ -1415,9 +1415,11 @@ const innermostHolderOf = (elements: ReadonlyArray<Element>): Element | undefine
 const regionKeptMark = "data-xrio-region-kept"
 
 // Mark, in the copy of the heading's region, what the browser drew nothing
-// of, and the elements whose own text it did not draw (`DrawnParts`).
+// of, and the elements whose own text it did not all draw (`DrawnParts`),
+// this one by the place of the runs it did not draw in a list of them.
 const undrawnMark = "data-xrio-undrawn"
 const undrawnTextMark = "data-xrio-undrawn-text"
+const regionMarks = [regionKeptMark, undrawnMark, undrawnTextMark]
 
 /**
  * A copy of `region`, a part of the page around its own heading, made by
@@ -1433,10 +1435,19 @@ const undrawnTextMark = "data-xrio-undrawn-text"
  * that is or holds one of `kept`, the heading and the pick's parts, or shows
  * only text that `pickText`, the pick's, holds, is taken out, whatever it
  * is, so that what the pick gives stays in its place in the region where
- * it can. Where `drawn` gives what the browser drew of the page, the copy is
- * also without what it drew nothing of, and without the text right inside
- * an element whose text it did not draw (`DrawnParts`), with the same
- * exceptions.
+ * it can.
+ *
+ * Where `drawn` gives what the browser drew of the page, the copy is also
+ * without what it drew nothing of, and without the runs of text right
+ * inside an element, the region's own included, that it did not draw
+ * (`DrawnParts`). Of an element it drew nothing of that holds the heading or
+ * a part of the pick, only those stay, with what holds them, and the runs
+ * of text the pick shows, as text Readability moved into an element of its
+ * own: an element by its text alone is not the pick's there, as a menu's
+ * item hidden in the page's header that says what a heading of the pick
+ * says. What is inside the heading or a part of the pick stays whole. The
+ * marks this needs are the copy's own: an element of the page that carries
+ * one of their names gives the copy none of it.
  */
 const regionCopyOf = (
   region: Element,
@@ -1445,50 +1456,105 @@ const regionCopyOf = (
   pickText: string,
   drawn: DrawnParts | undefined
 ): Element | undefined => {
-  const marked: Array<readonly [Element, string]> = [
-    ...kept.map((element) => [element, regionKeptMark] as const),
+  const undrawnTexts: Array<ReadonlyArray<string>> = []
+  const marked: Array<readonly [Element, string, string]> = [
+    ...kept.map((element) => [element, regionKeptMark, ""] as const),
     ...[...drawn?.undrawn ?? []].filter((element) => region.contains(element)).map((element) =>
-      [element, undrawnMark] as const
+      [element, undrawnMark, ""] as const
     ),
-    ...[...drawn?.undrawnText ?? []].filter((element) => region.contains(element)).map((element) =>
-      [element, undrawnTextMark] as const
+    ...[...drawn?.undrawnText ?? []].filter(([element]) => region.contains(element)).map(([element, texts]) =>
+      [element, undrawnTextMark, String(undrawnTexts.push(texts) - 1)] as const
     )
   ]
-  for (const [element, mark] of marked) element.setAttribute(mark, "")
+  // The page's own attributes of the marks' names, set aside while the region is copied.
+  const pagesOwn = [region, ...region.querySelectorAll("*")].flatMap((element) =>
+    regionMarks.flatMap((mark) => {
+      const value = element.getAttribute(mark)
+      return value === null ? [] : [[element, mark, value] as const]
+    })
+  )
+  for (const [element, mark] of pagesOwn) element.removeAttribute(mark)
+  for (const [element, mark, value] of marked) element.setAttribute(mark, value)
   const copied = copy(region)
   for (const [element, mark] of marked) element.removeAttribute(mark)
+  for (const [element, mark, value] of pagesOwn) element.setAttribute(mark, value)
   if (!isElement(copied)) return undefined
   recoverNoscriptImages(copied)
-  // What holds the heading or a part of the pick, by its marks, or shows only text the pick shows, as text
-  // Readability moved into an element of its own, which carries no mark.
-  const holdsKept = (node: Node): boolean => {
-    if (isElement(node) && (node.hasAttribute(regionKeptMark) || node.querySelector(`[${regionKeptMark}]`) !== null)) {
-      return true
-    }
+  // What is or holds the heading or a part of the pick, by its marks.
+  const holdsKeptByMark = (element: Element): boolean =>
+    element.hasAttribute(regionKeptMark) || element.querySelector(`[${regionKeptMark}]`) !== null
+  // What shows only text the pick shows, as text Readability moved into an element of its own, which carries no mark.
+  const showsPickText = (node: Node): boolean => {
     const shown = isElement(node) ? shownTextOf(node) : collapseWhiteSpace(node.textContent ?? "")
     return shown !== "" && pickText.includes(shown)
   }
+  const holdsKept = (node: Node): boolean => (isElement(node) && holdsKeptByMark(node)) || showsPickText(node)
   for (const part of copied.querySelectorAll("*")) {
     if (!copied.contains(part)) continue
+    if (part.hasAttribute(undrawnMark)) {
+      if (isInsideKept(part)) continue
+      if (!holdsKeptByMark(part)) part.remove()
+      else if (!part.hasAttribute(regionKeptMark)) keepOnlyKept(part, holdsKeptByMark, showsPickText)
+      continue
+    }
     const frame = isPageFrame(part) && (!isSidePanel(part) || isBoxOfLinks(part))
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
-    const undrawn = part.hasAttribute(undrawnMark)
-    if ((undrawn || isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) {
-      part.remove()
-    }
+    if ((isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) part.remove()
   }
-  for (const part of copied.querySelectorAll(`[${undrawnTextMark}]`)) {
-    for (const text of ownTextOf(part)) if (!holdsKept(text)) text.remove()
+  for (const part of [copied, ...copied.querySelectorAll(`[${undrawnTextMark}]`)]) {
+    const texts = undrawnTexts[Number(part.getAttribute(undrawnTextMark) ?? Number.NaN)]
+    if (texts === undefined || isInsideKept(part)) continue
+    const left = new Map<string, number>()
+    for (const text of texts) left.set(text, (left.get(text) ?? 0) + 1)
+    for (const text of ownTextOf(part)) {
+      const run = (text.textContent ?? "").trim()
+      const count = left.get(run) ?? 0
+      if (count === 0) continue
+      left.set(run, count - 1)
+      if (!showsPickText(text)) text.remove()
+    }
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)
   }
-  for (const mark of [regionKeptMark, undrawnMark, undrawnTextMark]) {
+  for (const mark of regionMarks) {
     for (const element of copied.querySelectorAll(`[${mark}]`)) element.removeAttribute(mark)
     copied.removeAttribute(mark)
   }
   loadLazyImages(copied)
   return copied
+}
+
+/** Whether `element` is, or is inside, the heading or a part of the pick, by its mark in the region's copy. */
+const isInsideKept = (element: Element): boolean => {
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    if (at.hasAttribute(regionKeptMark)) return true
+  }
+  return false
+}
+
+/**
+ * Takes out of `element`, which a browser drew nothing of and which holds
+ * the heading or a part of the pick, all but what is or holds them, by
+ * their marks (`holdsKeptByMark`), and the runs of text the pick shows
+ * (`showsPickText`); what holds them only is taken through the same way.
+ */
+const keepOnlyKept = (
+  element: Element,
+  holdsKeptByMark: (element: Element) => boolean,
+  showsPickText: (node: Node) => boolean
+): void => {
+  const pending: Array<Element> = [element]
+  for (let holder = pending.pop(); holder !== undefined; holder = pending.pop()) {
+    for (const child of [...holder.childNodes]) {
+      if (isElement(child)) {
+        if (!holdsKeptByMark(child)) child.remove()
+        else if (!child.hasAttribute(regionKeptMark)) pending.push(child)
+      } else if (isText(child) && !showsPickText(child)) {
+        child.remove()
+      }
+    }
+  }
 }
 
 // The role of a side panel beside the page's content.
@@ -1597,13 +1663,16 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
  * page's. A heading that says only the part of the title after its last
  * separator, as a site's name often is, is never it; a masthead whose name's
  * words also stand in the part before it, enough of it as `saysOfOwnName`
- * measures, wherever they stand there, can be.
+ * measures, wherever they stand there, can be. Where `drawn` gives what a
+ * browser drew of the page, a heading it drew nothing of is not seen, as
+ * the copy for narrow screens that a stylesheet hides on a wide one.
  */
-const pageHeadingOf = (page: Document, title: string): Element | undefined => {
+const pageHeadingOf = (page: Document, title: string, drawn: DrawnParts | undefined): Element | undefined => {
   let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
   let tied = false
   for (const heading of page.querySelectorAll("h1")) {
     if (!isShownElement(heading) || hasAncestor(heading, isDialog)) continue
+    if (drawn !== undefined && isUndrawnIn(drawn, heading)) continue
     const text = shownTextOf(heading)
     if (!namesThePage(title, text)) continue
     const says = saysOfOwnName(title, text)
@@ -1647,7 +1716,8 @@ type HeadingCase =
 
 /**
  * What `headingRegionOf` reads of `main` before the places of its parts
- * (`HeadingCase`), the page's own heading as `pageHeadingOf` finds it.
+ * (`HeadingCase`), the page's own heading as `pageHeadingOf` finds it,
+ * among those a browser drew where `drawn` says what it drew.
  * Undefined for a pick no region of its heading can replace: on a page with
  * no such heading (`pageHeadingOf`), or whose pick holds an `<h1>` or
  * `<h2>` that names the page (`holdsHeadingOf`), the page's own heading
@@ -1657,10 +1727,10 @@ type HeadingCase =
  * its introduction beside the main region however it is wrapped, or its
  * region is the page's body, or shows less than twice the pick's text.
  */
-const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
+const headingCaseOf = (main: MainContent, page: Document, drawn: DrawnParts | undefined): HeadingCase | undefined => {
   const title = main.title
   if (title === undefined || holdsHeadingOf(main.element, title)) return undefined
-  const heading = pageHeadingOf(page, title)
+  const heading = pageHeadingOf(page, title, drawn)
   if (heading === undefined) return undefined
   // Only these can be main regions (`isMainRegion`).
   const mains = mainRegionsOf([...page.querySelectorAll("main, [role]")])
@@ -1685,11 +1755,12 @@ const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefin
 /**
  * Whether `headingRegionOf` may give `main`, a pick of `page`, the region of
  * the page's own heading, read without the places of the pick's parts, which
- * cost memory to mark on every element of a copy of the page. A pick it says
- * no of has no such region.
+ * cost memory to mark on every element of a copy of the page, and among the
+ * headings a browser drew where `drawn` says what it drew. A pick it says no
+ * of has no such region.
  */
-export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean =>
-  headingCaseOf(main, page) !== undefined
+export const mayTakeHeadingRegion = (main: MainContent, page: Document, drawn: DrawnParts | undefined): boolean =>
+  headingCaseOf(main, page, drawn) !== undefined
 
 /**
  * The part of `page` around the page's own heading (`pageHeadingOf`) that
@@ -1742,7 +1813,7 @@ export const headingRegionOf = (
   takenOutHeading: string | undefined,
   drawn: DrawnParts | undefined
 ): Element | undefined => {
-  const found = places.length === 0 ? undefined : headingCaseOf(main, page)
+  const found = places.length === 0 ? undefined : headingCaseOf(main, page, drawn)
   if (found === undefined) return undefined
   const { heading, mains, pickLength } = found
   const placed = [...main.element.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>

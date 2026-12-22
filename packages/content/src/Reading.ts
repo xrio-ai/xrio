@@ -467,7 +467,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
         scriptsRan,
         copyAgain !== undefined,
         mostElements,
-        drawn === "unknown"
+        drawn
       )
       if (searched !== undefined) return searched
       // Left to this search only where `copyAgain` is given and what the browser drew is not unknown.
@@ -503,13 +503,14 @@ const searchedWithoutPlaces = (
   scriptsRan: boolean,
   withPlaces: boolean,
   mostElements: number,
-  drawnUnknown: boolean
+  drawn: DrawnParts | "unknown" | undefined
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+    mayTakeHeadingRegion(main, page, drawn === "unknown" ? undefined : drawn) && !isTooLittle(main, page) &&
+    !holdsMoreElementsThan(page, mostElements)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
-  return drawnUnknown ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
+  return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
 
 /**

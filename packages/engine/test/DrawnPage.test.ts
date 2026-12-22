@@ -114,10 +114,45 @@ describe("drawnPageOf", () => {
     assert.deepStrictEqual(drawnPageOf(snapshot), {
       elements: names.length,
       names: Content.namesHashOf(names),
-      // The head, not the title inside it; the notice; the paragraph; the shadow root's style; the SVG's title.
-      undrawn: [1, 5, 8, 11, 13],
-      // The element hidden around the one shown, whose own text is not drawn.
-      undrawnText: [6]
+      // The head, not the title inside it; the notice; the paragraph; the shadow root's style; the SVG's title. Each
+      // with the hash of the text inside it.
+      undrawn: [
+        { at: 1, text: Content.textsHashOf(["Tides"]) },
+        { at: 5, text: Content.textsHashOf(["Sold out"]) },
+        { at: 8, text: Content.textsHashOf(["Members only"]) },
+        { at: 11, text: 0 },
+        { at: 13, text: 0 }
+      ],
+      // The element hidden around the one shown, with its own text, which is not drawn.
+      undrawnText: [{ at: 6, texts: ["Last seats"] }]
+    })
+  })
+
+  it("gives each run of text right inside an element that the browser did not draw, beside those it drew, as a slot's", () => {
+    const snapshot = snapshotOf([
+      /* 0 */ { parent: -1, type: 9, name: "#document" },
+      /* 1 */ { parent: 0, type: 1, name: "HTML", layout: "visible" },
+      /* 2 */ { parent: 1, type: 1, name: "BODY", layout: "visible" },
+      // A host whose shadow root shows a run of text, beside a slot a class hides, which shows its fallback text.
+      /* 3 */ { parent: 2, type: 1, name: "TICKET-BOX", layout: "visible" },
+      /* 4 */ { parent: 3, type: 3, name: "#text", value: " Tickets at the door ", layout: "visible" },
+      /* 5 */ { parent: 3, type: 1, name: "SLOT", inShadow: true },
+      /* 6 */ { parent: 5, type: 3, name: "#text", value: "Presale access only" },
+      // A pseudo-element's text, drawn, which is no text of the page's.
+      /* 7 */ { parent: 3, type: 1, name: "::after", layout: "visible", pseudo: true },
+      /* 8 */ { parent: 7, type: 3, name: "#text", value: "New", layout: "visible" },
+      // A paragraph hidden with nothing inside it shown but a pseudo-element's text.
+      /* 9 */ { parent: 2, type: 1, name: "P", layout: "hidden" },
+      /* 10 */ { parent: 9, type: 3, name: "#text", value: "Members only", layout: "hidden" },
+      /* 11 */ { parent: 9, type: 1, name: "::before", layout: "visible", pseudo: true },
+      /* 12 */ { parent: 11, type: 3, name: "#text", value: "Note", layout: "visible" }
+    ])
+    const names = ["HTML", "BODY", "TICKET-BOX", "P"]
+    assert.deepStrictEqual(drawnPageOf(snapshot), {
+      elements: names.length,
+      names: Content.namesHashOf(names),
+      undrawn: [{ at: 3, text: Content.textsHashOf(["Members only"]) }],
+      undrawnText: [{ at: 2, texts: ["Presale access only"] }]
     })
   })
 

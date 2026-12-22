@@ -17,12 +17,14 @@ const textNode = 3
  * the page's own, as `Content.DrawnPage` gives it, its elements walked as
  * the snapshot walks them: the page as the browser shows it, each shadow
  * root's content in its host, each slot filled with what it is given, and no
- * template's content. A pseudo-element is not the page's own, and the slots,
- * `<base>`s and `<title>`s of a shadow root are not walked, as Content puts
- * shadow roots in place without them. A node is drawn when it has a layout
+ * template's content. A pseudo-element, and the text it shows, are not the
+ * page's own, and the slots, `<base>`s and `<title>`s of a shadow root are
+ * not walked, as Content puts shadow roots in place without them, so a run
+ * of text a slot holds is its host's. A node is drawn when it has a layout
  * object whose `visibility` is `visible`, so that what `display: none` hides
  * on it or an element around it, which makes none, and what `visibility:
- * hidden` hides, are not. Undefined for a snapshot with no document.
+ * hidden` hides, are not. Each run of text is read trimmed, as Content reads
+ * its own. Undefined for a snapshot with no document.
  */
 export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult): Content.DrawnPage | undefined => {
   const document = snapshot.documents[0]
@@ -48,11 +50,12 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
   const walked = (node: number) =>
     types[node] === elementNode && !pseudo.has(node) &&
     !(inShadow.has(node) && ["SLOT", "BASE", "TITLE"].includes(nameOf(node)))
-  // Each node's nearest walked element around it, -1 for none: parents come before their children.
+  // Each node's nearest walked element around it, -1 for none: parents come before their children. Nothing inside a
+  // pseudo-element has one, as none of it is the page's.
   const holder = Array.from({ length: count }, (): number => -1)
   for (let node = 0; node < count; node++) {
     const parent = parents[node] ?? -1
-    holder[node] = parent < 0 ? -1 : walked(parent) ? parent : holder[parent] ?? -1
+    holder[node] = parent < 0 || pseudo.has(parent) ? -1 : walked(parent) ? parent : holder[parent] ?? -1
   }
   // Whether anything of each node, or inside it, is drawn, children first, as they come after their parents.
   const drawsSomething = drawn.map((own, node) => own && !pseudo.has(node))
@@ -60,29 +63,35 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
     const parent = parents[node] ?? -1
     if (parent >= 0 && drawsSomething[node] && !pseudo.has(node)) drawsSomething[parent] = true
   }
-  // Whether each walked element holds text that shows something, and whether any of it is drawn.
-  const holdsText = Array.from({ length: count }, (): boolean => false)
-  const drawsText = Array.from({ length: count }, (): boolean => false)
+  // The runs of text right inside each walked element that it did not draw, and the hash of all of its own runs.
+  const undrawnRuns = new Map<number, Array<string>>()
+  const textHash = Array.from({ length: count }, (): number => 0)
   for (let node = 0; node < count; node++) {
-    if (types[node] !== textNode || (strings[values[node] ?? -1] ?? "").trim() === "") continue
+    if (types[node] !== textNode) continue
+    const run = (strings[values[node] ?? -1] ?? "").trim()
     const element = holder[node] ?? -1
-    if (element < 0) continue
-    holdsText[element] = true
-    if (drawn[node]) drawsText[element] = true
+    if (run === "" || element < 0) continue
+    textHash[element] = ((textHash[element] ?? 0) + Content.textHashOf(run)) >>> 0
+    if (!drawn[node]) undrawnRuns.set(element, [...undrawnRuns.get(element) ?? [], run])
   }
-  const position = Array.from({ length: count }, (): number => -1)
+  // The hash of the runs of text inside each walked element, its own and those of the elements it holds.
+  for (let node = count - 1; node > 0; node--) {
+    const around = holder[node] ?? -1
+    if (around >= 0 && walked(node)) textHash[around] = ((textHash[around] ?? 0) + (textHash[node] ?? 0)) >>> 0
+  }
   const walkedNames: Array<string> = []
-  const undrawn: Array<number> = []
-  const undrawnText: Array<number> = []
+  const undrawn: Array<{ at: number; text: number }> = []
+  const undrawnText: Array<{ at: number; texts: Array<string> }> = []
   for (let node = 0; node < count; node++) {
     if (!walked(node)) continue
-    position[node] = walkedNames.length
+    const at = walkedNames.length
     walkedNames.push(nameOf(node))
     const around = holder[node] ?? -1
     const aroundUndrawn = around >= 0 && !drawsSomething[around]
+    const runs = undrawnRuns.get(node)
     if (!drawsSomething[node]) {
-      if (!aroundUndrawn) undrawn.push(position[node] ?? -1)
-    } else if (holdsText[node] && !drawsText[node]) undrawnText.push(position[node] ?? -1)
+      if (!aroundUndrawn) undrawn.push({ at, text: textHash[node] ?? 0 })
+    } else if (runs !== undefined) undrawnText.push({ at, texts: runs })
   }
   return {
     elements: walkedNames.length,
