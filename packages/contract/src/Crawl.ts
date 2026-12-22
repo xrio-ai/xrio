@@ -87,6 +87,9 @@ const CrawlLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxC
  * A Crawl keeps its pages and their results until it expires, within the
  * same bounds a Batch keeps them in: at most the bytes the Engine's settings
  * give a job, and at most `maxBatchPageResultBytes` for one page's result.
+ * Its refused pages count toward those bytes as a Batch's do, so a Crawl
+ * near its bound adds fewer of the pages it finds than with
+ * `blockedPage: false`, which leaves them out.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeCrawlRequest`, which refuses it.

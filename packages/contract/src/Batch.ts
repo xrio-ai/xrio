@@ -49,12 +49,17 @@ export const maxBatchPageRequestBytes = 16 * 2 ** 20
  * pages' requests alone take more is refused with `InvalidRequest`. The
  * bound counts the pages' requests and the results and errors their Fetches
  * gave, not the short errors written in their place, nor those Xrio writes
- * when it gives up on a page. One page's result larger than the most one
- * may take ends its page with `InvalidRequest` too, and a Batch with a page
- * whose request takes more than `maxBatchPageRequestBytes` as kept is
- * refused with `InvalidRequest`, as is one with a page whose host's
- * registrable domain takes more than a DNS name's 253 bytes, since no such
- * host can be fetched.
+ * when it gives up on a page. A page the site refused counts as any page's
+ * error does, with the refused page its error carries unless the Batch sets
+ * `blockedPage: false`, which leaves it out: so a Batch near its bound keeps
+ * fewer results with refused pages than without them. A block whose refused
+ * page would take the Batch past its bound is kept without that page, its
+ * message saying so, and the Batch goes on. One page's result larger than
+ * the most one may take ends its page with `InvalidRequest` too, and a
+ * Batch with a page whose request takes more than `maxBatchPageRequestBytes`
+ * as kept is refused with `InvalidRequest`, as is one with a page whose
+ * host's registrable domain takes more than a DNS name's 253 bytes, since no
+ * such host can be fetched.
  *
  * A Batch whose options every page would refuse, as `httpInAuto` with a Mode
  * other than `auto`, or a wait condition or actions in `http` Mode, is
