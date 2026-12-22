@@ -196,11 +196,14 @@ export interface JobKind<Item, Result, Failure> {
   /** @internal The error an item ends with when its outcome is not kept for its size. */
   readonly overBoundError: ((detail: OverBound<Result, Failure>) => Failure) | undefined
   /**
-   * @internal A smaller outcome that still says how an item ended, tried in
-   * place of its own when that takes more than its job has room for, or than
-   * one item's may, before the item's error takes its place.
+   * @internal Smaller outcomes that still say how an item ended, each smaller
+   * than the one before it, tried in that order in place of its own when that
+   * takes more than its job has room for, or than one item's may, before the
+   * item's error takes its place; none for an outcome it has none for.
    */
-  readonly lighter: ((outcome: ItemOutcome<Result, Failure>) => ItemOutcome<Result, Failure> | undefined) | undefined
+  readonly lighter:
+    | ((outcome: ItemOutcome<Result, Failure>) => ReadonlyArray<ItemOutcome<Result, Failure>>)
+    | undefined
   /** @internal The most bytes one item's outcome may take as it is kept. */
   readonly maxOutcomeBytes: number | undefined
   /** @internal The most bytes one item's input, with its key, may take as it is kept. */
@@ -337,7 +340,7 @@ export const makeKind = <Item, ItemEncoded, Result, ResultEncoded, Failure, Fail
     readonly maxOutcomeBytes?: number
     readonly maxInputBytes?: number
     readonly overBoundError?: (detail: OverBound<Result, Failure>) => Failure
-    readonly lighter?: (outcome: ItemOutcome<Result, Failure>) => ItemOutcome<Result, Failure> | undefined
+    readonly lighter?: (outcome: ItemOutcome<Result, Failure>) => ReadonlyArray<ItemOutcome<Result, Failure>>
     readonly keyOf?: (item: Item) => string
     readonly labelOf?: (result: Result) => string | undefined
   } = {}
@@ -770,11 +773,12 @@ interface EndedItem {
   /** Its kind's label for its result, kept on its `ItemEnded` event, if it has one. */
   readonly label?: string
   /**
-   * The smaller outcome its kind gives for this one (`JobKind.lighter`),
-   * kept in its place when this one takes more than its job has room for,
-   * or than one item's may, and itself counted toward its job's bound.
+   * The smaller outcomes its kind gives for this one (`JobKind.lighter`), in
+   * its order: the first that fits is kept in its place when this one takes
+   * more than its job has room for, or than one item's may, and is itself
+   * counted toward its job's bound.
    */
-  readonly lighter?: EndedItem
+  readonly lighter?: ReadonlyArray<EndedItem>
 }
 
 /**
@@ -790,14 +794,14 @@ interface Adds {
 // How an item's end is recorded beside its outcome: `check`, the handler's
 // outcome of `check.bytes` checked against its job's bound, counted toward
 // it if `count`, and, when the job has no room for it, its kind's smaller
-// one (`smaller`, `EndedItem.lighter`) checked in its place, in the same
-// transaction; `adds`, what its handler added; and `addsRefused`, whether
+// ones (`smaller`, `EndedItem.lighter`) checked in its place, in order, in
+// the same transaction; `adds`, what its handler added; and `addsRefused`, whether
 // the database refused those adds for good, so that each is dropped.
 interface Ending {
   readonly check?: {
     readonly bytes: number
     readonly count: boolean
-    readonly smaller?: { readonly kept: EndedItem; readonly bytes: number } | undefined
+    readonly smaller?: ReadonlyArray<{ readonly kept: EndedItem; readonly bytes: number }> | undefined
   } | undefined
   readonly adds?: Adds | undefined
   readonly addsRefused?: boolean | undefined
@@ -1051,16 +1055,18 @@ export const handle = <Item, Result, Failure, R>(
   // where Effect's own encoding to a string would say only that it does not
   // encode; the queue decides what such an item ends with. Any other outcome
   // that does not encode ends its item abandoned.
-  // The kind's smaller outcome for `outcome`, as it is kept, if it gives one that encodes.
-  const lighterOf = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) => {
-    const smaller = lighter?.(outcome)
-    return smaller === undefined
-      ? Effect.succeed({})
-      : encodeOutcome(smaller).pipe(
-        Effect.map((encoded) => ({ lighter: { status, outcome: encoded, refused: refusedOf(smaller) } })),
-        Effect.catch(() => Effect.succeed({}))
+  // The kind's smaller outcomes for `outcome`, in its order, as they are kept, each that encodes.
+  const lighterOf = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
+    Effect.forEach(lighter?.(outcome) ?? [], (smaller) =>
+      encodeOutcome(smaller).pipe(
+        Effect.map((encoded): ReadonlyArray<EndedItem> => [{ status, outcome: encoded, refused: refusedOf(smaller) }]),
+        Effect.catch(() => Effect.succeed([]))
+      )).pipe(
+        Effect.map((encoded) => {
+          const smaller = encoded.flat()
+          return smaller.length === 0 ? {} : { lighter: smaller }
+        })
       )
-  }
   const ended = (status: "succeeded" | "failed", outcome: ItemOutcome<Result, Failure>) =>
     encodeJsonValue(outcome).pipe(
       Effect.flatMap((value) =>
@@ -1993,7 +1999,8 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 AND status IN ('queued', 'running')`
             if (held.length === 0) return "lost" as const
           }
-          // The outcome written: the one given, or, when its job has no room for it, its kind's smaller one.
+          // The outcome written: the one given, or, when its job has no room for it, the first of its kind's smaller
+          // ones it has room for.
           let written = kept
           if (check !== undefined) {
             const bound = boundOf(sql`max_stored_bytes`)
@@ -2003,11 +2010,13 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
                 ? sql`UPDATE jobs SET stored_bytes = stored_bytes + ${bytes} WHERE id = ${job} AND ${within} RETURNING id`
                 : sql`SELECT id FROM jobs WHERE id = ${job} AND ${within}`
             }
-            const fits = (yield* fitsWith(check.bytes)).length > 0
-            const smallerFits = !fits && check.smaller !== undefined &&
-              (yield* fitsWith(check.smaller.bytes)).length > 0
-            if (smallerFits && check.smaller !== undefined) written = check.smaller.kept
-            if (!fits && !smallerFits) {
+            let fitting: EndedItem | undefined = (yield* fitsWith(check.bytes)).length > 0 ? kept : undefined
+            for (const smaller of check.smaller ?? []) {
+              if (fitting !== undefined) break
+              if ((yield* fitsWith(smaller.bytes)).length > 0) fitting = smaller.kept
+            }
+            if (fitting !== undefined) written = fitting
+            else {
               yield* sql`UPDATE jobs SET bounded = 1, max_stored_bytes = ${bound} WHERE id = ${job}`
               return "over" as const
             }
@@ -3363,19 +3372,18 @@ export const layer = <R = never>(options: JobQueueOptions<R>): Layer.Layer<JobQu
         // kind that bounds no item's outcome, that one is abandoned.
         const { refused, tooLong } = ended
         const bytes = tooLong === undefined ? Buffer.byteLength(ended.outcome) : maxStringLength + 1
-        // The kind's smaller outcome, when it gives one: kept in place of one too large for one item, when it fits
-        // one, and in place of one its job has no room for, when the job has room for it; counted either way.
-        const smallerOf = ended.lighter === undefined
-          ? undefined
-          : { kept: ended.lighter, bytes: Buffer.byteLength(ended.lighter.outcome) }
-        const smaller = smallerOf !== undefined && (maxOutcomeBytes === undefined || smallerOf.bytes <= maxOutcomeBytes)
-          ? smallerOf
-          : undefined
+        // The kind's smaller outcomes, those that fit one item, in its order: the first its job has room for is
+        // kept in place of one too large for one item, or in place of one its job has no room for; counted either
+        // way.
+        const smaller = (ended.lighter ?? [])
+          .map((kept) => ({ kept, bytes: Buffer.byteLength(kept.outcome) }))
+          .filter((one) => maxOutcomeBytes === undefined || one.bytes <= maxOutcomeBytes)
+        const [firstSmaller, ...smallerAfter] = smaller
         const tooLarge = maxOutcomeBytes !== undefined && (tooLong !== undefined || bytes > maxOutcomeBytes)
         const first = refused === undefined
           ? end(ended)
-          : (tooLarge || tooLong !== undefined) && smaller !== undefined
-          ? end(smaller.kept, { bytes: smaller.bytes, count: true })
+          : (tooLarge || tooLong !== undefined) && firstSmaller !== undefined
+          ? end(firstSmaller.kept, { bytes: firstSmaller.bytes, count: true, smaller: smallerAfter })
           : tooLarge
           ? refused({ bound: "item", maxOutcomeBytes, bytes: tooLong === undefined ? bytes : undefined }).pipe(
             Effect.flatMap((tooLargeOutcome) => end(tooLargeOutcome, { bytes, count: false }))

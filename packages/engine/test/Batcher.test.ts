@@ -624,6 +624,54 @@ describe("A Batch's bound on what it keeps", () => {
       )
     }))
 
+  it.live("keeps a refused page's block as it is without the page when the Batch has room for that alone, not for the words that say the page was left out", () =>
+    Effect.gen(function*() {
+      const [refusedUrl = ""] = urls(1)
+      // A short refused page, whose block with it, or with the words that say it was left out, takes a little more
+      // than without it.
+      const block = { message: "The site refused the page", verdict: "blocked", status: 403, attempts: 1 } as const
+      const refused = new Blocked({ ...block, page: { url: refusedUrl, markdown: "Forbidden" } })
+      // A Batch of the refused page alone, under the Engine's bound `maxStoredBytes`, as `blockedPage` asks.
+      const batchOf = (maxStoredBytes: number | undefined, blockedPage: boolean) =>
+        Effect.gen(function*() {
+          const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))
+          const batcher = yield* Batcher.layer.pipe(
+            Layer.provide(JobQueue.layer({
+              handlers: [
+                JobQueue.handle(Batcher.kind, (request) =>
+                  Effect.fail({
+                    requestId: "refused",
+                    error: request.blockedPage ? refused : new Blocked(block)
+                  }))
+              ],
+              concurrency: 1,
+              ...(maxStoredBytes === undefined ? {} : { maxStoredBytes })
+            })),
+            Layer.provide(Layer.succeed(Storage.Storage, storage)),
+            Layer.build,
+            Effect.map(Context.get(Batcher.Batcher))
+          )
+          const batch = yield* batcher.submit(
+            Schema.decodeUnknownSync(BatchRequest)({ urls: [refusedUrl], mode: "http", blockedPage })
+          )
+          yield* Stream.runDrain(batcher.events(batch)).pipe(Effect.timeout("10 seconds"))
+          const [kept] = yield* storage.sql<{ readonly stored: number }>`SELECT stored_bytes AS stored FROM jobs`
+          const { pages } = yield* batcher.pages(batch)
+          return { pages, stored: kept?.stored ?? 0 }
+        })
+      // What the Batch keeps without the refused page; `true` takes a byte less than `false` in its request.
+      const without = yield* batchOf(undefined, false)
+      const [alone] = without.pages
+      assert.strictEqual(alone?.status === "failed" ? alone.error.type : alone?.status, "blocked")
+      const { pages } = yield* batchOf(without.stored + 10, true)
+      const [first] = pages
+      assert.strictEqual(first?.status === "failed" ? first.error.type : first?.status, "blocked")
+      const details = first?.status === "failed" ? first.error.details : undefined
+      assert.deepInclude(details, { verdict: "blocked", status: 403, attempts: 1 })
+      assert.notProperty(details, "page")
+      assert.strictEqual(first?.status === "failed" ? first.error.message : undefined, "The site refused the page")
+    }))
+
   it.live("tells a page that had started before its Batch reached its bound that it may have been fetched", () =>
     Effect.gen(function*() {
       const storage = yield* Storage.layerMemory.pipe(Layer.build, Effect.map(Context.get(Storage.Storage)))

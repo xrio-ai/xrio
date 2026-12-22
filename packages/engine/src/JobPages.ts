@@ -143,27 +143,30 @@ const failure = (message: string, ran: Pick<Ran, "requestId" | "meta">): PageFai
  * for its job's or one page's room (`JobQueue.JobKind.lighter`), a job of
  * the kind `noun` names. So a job keeps saying that the site refused the
  * page, as it did before a refused page was kept by default, rather than
- * ending it with `InvalidRequest` and its pages not yet fetched with it; its
- * message says the page was left out for its size, so that the block is not
- * read as one of a page that could not be read. Nothing for any other
- * outcome.
+ * ending it with `InvalidRequest` and its pages not yet fetched with it. The
+ * first says the page was left out for its size, so that the block is not
+ * read as one of a page that could not be read; the second, tried when the
+ * job has no room for those words, is the block as it would be without the
+ * refused page, so that a refused page never costs its page's block. Nothing
+ * for any other outcome.
  */
 export const withoutRefusedPage = (noun: JobNoun) =>
 <Result, Failure extends PageFailure>(
   outcome: JobQueue.ItemOutcome<Result, Failure>
-): JobQueue.ItemOutcome<Result, Failure> | undefined => {
-  if (outcome._tag !== "Failed" || outcome.error.error._tag !== "Blocked") return undefined
+): ReadonlyArray<JobQueue.ItemOutcome<Result, Failure>> => {
+  if (outcome._tag !== "Failed" || outcome.error.error._tag !== "Blocked") return []
   const { attempts, message, meta, page, status, verdict } = outcome.error.error
-  if (page === undefined) return undefined
-  const error = new Blocked({
-    message: `${message}. The page the site refused is not kept with this error: it took more than the ${noun} ` +
-      "had room for",
-    verdict,
-    status,
-    attempts,
-    ...(meta === undefined ? {} : { meta })
-  })
-  return { ...outcome, error: { ...outcome.error, error } }
+  if (page === undefined) return []
+  const blocked = (text: string) => {
+    const error = new Blocked({ message: text, verdict, status, attempts, ...(meta === undefined ? {} : { meta }) })
+    return { ...outcome, error: { ...outcome.error, error } }
+  }
+  return [
+    blocked(
+      `${message}. The page the site refused is not kept with this error: it took more than the ${noun} had room for`
+    ),
+    blocked(message)
+  ]
 }
 
 /**
