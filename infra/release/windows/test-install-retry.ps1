@@ -4,12 +4,14 @@
 # fails the tries its plan names, on a runner where the client is not
 # installed:
 #   - every try fails: three whose connection is never made, then one whose
-#     transfer stops after its first 4 MiB. The step must exit with a status
-#     other than 0, saying that the download failed with curl's status 28
-#     and curl's own reason, after four tries, the last one's part of the
-#     installer removed, so that nothing was left to check;
-#   - the first try's transfer stops after its first 4 MiB and the second
-#     passes. The step must exit 0, after two tries, with the installer it
+#     transfer stops once the proxy has passed 4 MiB of the vendor's TLS,
+#     its handshake included, which brings the try part of the installer.
+#     The step must exit with a status other than 0, saying that the
+#     download failed with curl's status 28 and curl's own reason, after
+#     four tries, and leave the download's folder empty, so that nothing was
+#     left to check;
+#   - the first try's transfer stops in the same way and the second passes.
+#     The step must exit 0, after two tries, with the installer it
 #     checked, the pinned one, installed, and print the client's folder.
 #     The client is then installed for the steps after this test.
 # Each case runs install-client.ps1 as the release's step "Install the
@@ -102,7 +104,7 @@ elseif (-not (Test-Holds $ran.Output "the download of $($pinned.url) failed with
 elseif (-not (Test-Holds $ran.Output 'curl: (28)')) { "it exited $($ran.Status), without curl's reason" }
 elseif (-not (Test-Holds $ran.Output 'in 10 seconds. 3 retries left')) { "it exited $($ran.Status), without curl's note of a try made again" }
 elseif ((Get-Tries $ran) -cne 'hold,hold,hold,stall') { "it made the tries $(Get-Tries $ran), not hold,hold,hold,stall" }
-elseif (-not ($ran.Log -ccontains "4 stalled after $(4MB) bytes")) { "its last try did not stop after 4 MiB" }
+elseif (-not ($ran.Log -ccontains "4 stalled after $(4MB) bytes")) { "its last try did not stop after 4 MiB of TLS" }
 elseif ($left.Count -gt 0) { "it left $(@($left | ForEach-Object { $_.Name }) -join ', ') in $download" }
 Report 'a download whose every try fails ends the step with a status other than 0 and the reason, after four tries, and leaves nothing to check' $problem
 if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Recurse -Force }
@@ -113,7 +115,7 @@ $installer = Join-Path $download 'SimplySignDesktop.msi'
 $last = @($ran.Output.Split("`n") | Where-Object { $_.Trim() })[-1].Trim()
 $problem = if ($ran.Status -ne 0) { "it exited $($ran.Status)" }
 elseif ((Get-Tries $ran) -cne 'stall,pass') { "it made the tries $(Get-Tries $ran), not stall,pass" }
-elseif (-not ($ran.Log -ccontains "1 stalled after $(4MB) bytes")) { 'its first try did not stop after 4 MiB' }
+elseif (-not ($ran.Log -ccontains "1 stalled after $(4MB) bytes")) { 'its first try did not stop after 4 MiB of TLS' }
 elseif (-not (Test-Holds $ran.Output "The installer of SimplySign Desktop $($pinned.version) has the pinned SHA-256")) { 'it did not say it checked the installer' }
 elseif (-not [System.IO.File]::Exists($installer) -or (Get-Sha256 $installer) -cne $pinned.sha256) { 'the installer it left is not the pinned one' }
 elseif (-not (Test-ProductInstalled $pinned.product)) { "Windows Installer does not record the product $($pinned.product) as installed" }

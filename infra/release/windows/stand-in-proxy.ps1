@@ -6,7 +6,8 @@
 #   hold   reads the CONNECT and never answers it, as a connection that is
 #          never made
 #   stall  opens the tunnel to the vendor and passes the first 4 MiB the
-#          vendor sends, then nothing more, as a transfer that stops
+#          vendor sends, of TLS with its handshake, then nothing more, as a
+#          transfer that stops
 #   pass   opens the tunnel and passes everything, both ways
 # A connection past the plan, or a CONNECT to any other address, is answered
 # 403 and closed. The tunnel carries curl's TLS as it is, so curl checks the
