@@ -4109,13 +4109,15 @@ export const documentBounds = (
      * any other's are; the one waited on is read by `readByAfter` and settles
      * by that bound. Gives what ended the wait (`afterIdleWait`).
      */
-    waitEnded: Effect.fn("Fetcher.waitEnded")(function*(ended: IdleWaitEnd, revision: number, waitEnded: Monotonic.Moment) {
-      const after = afterIdleWait(ended, waitEnded, wait.bounds, wait.capBy)
-      floor = { idleBy: after.settleBy, dataBy: after.settleBy }
-      if (ended === "navigation") yield* renewFrom(waitEnded, revision)
-      else settle = { settleBy: after.settleBy, readBy: readByAfter(waitEnded) }
-      return after.endedBy
-    }),
+    waitEnded: Effect.fn("Fetcher.waitEnded")(
+      function*(ended: IdleWaitEnd, revision: number, waitEnded: Monotonic.Moment) {
+        const after = afterIdleWait(ended, waitEnded, wait.bounds, wait.capBy)
+        floor = { idleBy: after.settleBy, dataBy: after.settleBy }
+        if (ended === "navigation") yield* renewFrom(waitEnded, revision)
+        else settle = { settleBy: after.settleBy, readBy: readByAfter(waitEnded) }
+        return after.endedBy
+      }
+    ),
     /** Sets the bounds of a wait on the network of a document that has settled, from `at`, never ending before the last ones. */
     waitAgain: (at: Monotonic.Moment) => {
       wait = idleBoundsFrom(at, deadline, wait.bounds)

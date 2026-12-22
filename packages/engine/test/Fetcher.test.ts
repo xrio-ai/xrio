@@ -2031,7 +2031,7 @@ describe("judgedAfterWait", () => {
       const second = okRead("L2", 1, false)
       const loading = okRead("L3", 2, false)
       const third = okRead("L3", 2, true)
-      const shown = Effect.map(
+      const onThePage = Effect.map(
         Monotonic.now,
         (now) => (revision === 1 ? second : now - start < 5_000 ? loading : third)
       )
@@ -2042,7 +2042,7 @@ describe("judgedAfterWait", () => {
       })
       const reading = yield* Effect.forkChild(judgedAfterWait(
         judge,
-        () => Effect.map(shown, (read) => read.navigation),
+        () => Effect.map(onThePage, (read) => read.navigation),
         bounds,
         () => Effect.void
       ))
