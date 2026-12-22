@@ -3220,6 +3220,19 @@ describe("Content.render, a main content that leaves out what stands under the p
       assert.strictEqual(yield* secondSearches(page), 0)
     }))
 
+  it.effect("reads an aside of article cards as the page's frame where the warning reads it", () =>
+    Effect.gen(function*() {
+      // A rail of related cards, each an `<article>`, beside the description: frame, however much it holds.
+      const cards = Pages.productWithDetailsIn("aside").replaceAll("<li>", "<li><article>").replaceAll(
+        "</li>",
+        "</article></li>"
+      )
+      assert.include(cards, "<li><article>Bought two")
+      for (const mode of ["http", "headless"] as const) {
+        assert.deepStrictEqual((yield* inspectThenRender(cards, ["markdown"], { mode })).warnings, [], mode)
+      }
+    }))
+
   it.effect("warns of nothing for a datalist's options, which a browser never draws in place, in http and headless Mode", () =>
     Effect.gen(function*() {
       const options = pickupPoints.map((point) => `<option>${point}</option>`).join("")

@@ -507,14 +507,19 @@ const isFramePart = (element: Element, holds: (element: Element) => boolean = ho
 
 /**
  * Whether `element` holds the page's content as `holdsContent` reads it, in
- * a part a reader sees: an `<h1>`, article or main region that `unseen`
- * does not name, nor anything around it up to `element`, so that a heading
+ * a part a reader sees: an `<h1>`, article or main region, or what
+ * `isContent` names where given, that `unseen` does not name, nor anything
+ * around it up to `element`, so that a heading
  * a reader is not shown, as a closed dialog's or a `<noscript>`'s, leaves a
  * header part of the frame.
  */
-const holdsShownContent = (element: Element, unseen: (node: Node) => boolean): boolean =>
+const holdsShownContent = (
+  element: Element,
+  unseen: (node: Node) => boolean,
+  isContent: (part: Element) => boolean = (part) => part.localName === "h1" || isArticle(part) || isMainRegion(part)
+): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => {
-    if (!(part.localName === "h1" || isArticle(part) || isMainRegion(part))) return false
+    if (!isContent(part)) return false
     for (let around: Element | null = part; around !== null; around = around.parentElement) {
       if (unseen(around)) return false
       if (around === element) return true
@@ -618,7 +623,9 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
  * page's own frame holds (`isPageFrame`), a header, menu, side panel or
  * footer wherever it stands, unless it holds the page's content a reader
  * sees (`holdsShownContent`), as a header that holds the page's heading
- * does. Text runs on across inline markup and is set apart where an element
+ * does; a side panel (`isSidePanel`) only where it holds the page's `<h1>`,
+ * so that a rail of related stories, each an `<article>`, stays frame.
+ * Text runs on across inline markup and is set apart where an element
  * sets words apart (`setsWordsApart`), as a reader reads it, its white space
  * collapsed, so that a word split by markup, as `<b>l</b>antern`, stays one.
  * Measured on 3,982 pages a browser read, reading the frame's parts as
@@ -630,7 +637,10 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
 const textOutsideFrame = (root: Element, unseenByReader: (node: Node) => boolean): string => {
   if (!isSeenBy(root, unseenByReader)) return ""
   const isFrameOfPage = (node: Node): boolean =>
-    isElement(node) && isPageFrame(node) && !holdsShownContent(node, unseenByReader)
+    isElement(node) && isPageFrame(node) &&
+    !(isSidePanel(node)
+      ? holdsShownContent(node, unseenByReader, (part) => part.localName === "h1")
+      : holdsShownContent(node, unseenByReader))
   const pieces: Array<string> = []
   // Nodes still to read, and the space owed where an element that sets words apart ends.
   const pending: Array<Node | " "> = childrenOf(root).toReversed()
