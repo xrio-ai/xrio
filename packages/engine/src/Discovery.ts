@@ -65,6 +65,14 @@ export interface Discovery {
    * a crawler load nothing of its origin: the caller asks again later.
    */
   readonly judge: (url: HttpUrl, depth: number) => Effect.Effect<Judgment, RobotsTxtUnreachable>
+  /**
+   * Whether the discovery would load `url`, as `judge` says, by its
+   * origin's robots.txt only as it is kept already (`RobotsTxts.allowsAsKept`):
+   * `false` when it is not kept, and no read of it begins. For a page the
+   * discovery reads of, never loads, such as a page its site refused at
+   * where one of its own went by itself, so that no answer waits on a file.
+   */
+  readonly takesAsKept: (url: HttpUrl, depth: number) => Effect.Effect<boolean>
 }
 
 /**
@@ -333,6 +341,10 @@ export const make = (rules: Rules, robotsTxts: RobotsTxts): Discovery => {
     judge: Effect.fn("Discovery.judge")(function*(url: HttpUrl, depth: number) {
       const judgment = rules.judge(url, depth)
       return judgment === "Load" ? yield* allows(url) : judgment
+    }),
+    takesAsKept: Effect.fn("Discovery.takesAsKept")(function*(url: HttpUrl, depth: number) {
+      if (rules.judge(url, depth) !== "Load") return false
+      return !rules.obeysRobotsTxt || (yield* robotsTxts.allowsAsKept(url)) === true
     })
   }
 }

@@ -291,15 +291,16 @@ const blockedAsAsked = (request: CrawlRequest, error: Blocked): Effect.Effect<Bl
 /**
  * `error` without the page the site refused, which is at a URL the Crawl's
  * rules do not take, as one its page went to by itself, by script, outside
- * its scope: its message says the page was left out, and why, so that the
- * block is not read as one of a page that could not be read; every other
- * field as `error` has it (`remade`).
+ * its scope, or at a host whose robots.txt the Crawl has not read, which it
+ * does not read for a page it only keeps: its message says the page was left
+ * out, and why, so that the block is not read as one of a page that could
+ * not be read; every other field as `error` has it (`remade`).
  */
 const withoutRefusedPageOutside = (error: Blocked): Effect.Effect<Blocked> =>
   remadeBlocked(error, ({ page: _page, ...fields }) => ({
     ...fields,
     message: `${fields.message}. The page the site refused is not kept with this error: the page went by itself ` +
-      "to a URL the Crawl does not take"
+      "to a URL the Crawl does not take, or whose robots.txt it has not read"
   }))
 
 /** The two calls of the Fetcher a Crawl's pages make: to load a page, and to read a robots.txt. */
@@ -482,17 +483,15 @@ export const makeHandler = (
           return judgment === "Load" ? undefined : skipped(reasons[judgment], keyed(final), judgment, meta)
         })
 
-      // Whether the rules take `url` as this page, as `judgeMoved` judges where the page went by itself: one whose
-      // robots.txt cannot be read is not taken.
+      // Whether the rules take `url` as this page, as `judgeMoved` judges where the page went by itself, by its
+      // origin's robots.txt only as it is kept already: a refused page is kept with its block, never loaded, so no
+      // read of a file begins for it, and the block is recorded at once.
       const takes = (url: string) =>
         Effect.gen(function*() {
           const final = keyOrWhyNot(url)
           if (final === pageKey) return true
           if (final === "TooLong" || final === "NotHttp") return false
-          const judgment = yield* discovery.judge(final, depth).pipe(
-            Effect.catchTag("RobotsTxtUnreachable", () => Effect.succeed("Unreachable" as const))
-          )
-          return judgment === "Load"
+          return yield* discovery.takesAsKept(final, depth)
         })
 
       // Before its origin's robots.txt is read, whose read the Guard would refuse too, as a file that cannot be read.

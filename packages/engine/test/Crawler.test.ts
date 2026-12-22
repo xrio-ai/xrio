@@ -79,6 +79,8 @@ type Answer =
   | { readonly cachedAt: string; readonly links: ReadonlyArray<string>; readonly live: Answer }
   /** A Fetch that dies, as with a defect, which the queue gives up on. */
   | { readonly dies: string }
+  /** A file whose read is never answered. */
+  | { readonly hangs: true }
 
 /** A page's Fetch, as the Fetcher answers one, at `url`, its links `links`. */
 const answered = (
@@ -187,13 +189,16 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
         }
       }),
     fetchFile: <E = never>(url: HttpUrl, options: FileOptions): Effect.Effect<FetchedFile, FileNotRead | E> =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         filesAsked.push(url)
         const answer = site[url]
+        if (answer !== undefined && "hangs" in answer) return Effect.never
         options.countCost?.({ bytes: 100, browserMs: 1 })
-        return answer !== undefined && "status" in answer
-          ? { url, status: answer.status, body: new TextEncoder().encode(answer.body), whole: true }
-          : { url, status: 404, body: new Uint8Array(0), whole: true }
+        return Effect.succeed(
+          answer !== undefined && "status" in answer
+            ? { url, status: answer.status, body: new TextEncoder().encode(answer.body), whole: true }
+            : { url, status: 404, body: new Uint8Array(0), whole: true }
+        )
       })
   }
   return { fetcher, pagesAsked, filesAsked, fetches }
@@ -706,7 +711,7 @@ describe("Crawler", () => {
           blockedPage === false
             ? "The page is a challenge"
             : "The page is a challenge. The page the site refused is not kept with this error: the page went by " +
-              "itself to a URL the Crawl does not take"
+              "itself to a URL the Crawl does not take, or whose robots.txt it has not read"
         )
         assert.strictEqual(wall?.message, "The page is a challenge")
         assert.deepStrictEqual(
@@ -714,6 +719,43 @@ describe("Crawler", () => {
           blockedPage === false ? undefined : { url: at("/wall"), markdown: `# ${at("/wall")}` }
         )
       }
+    }).pipe(Effect.scoped))
+
+  it.live("records a block where the page went by itself to another host of the Crawl at once, reading no robots.txt for the page the site refused, and keeps that page only where the host's robots.txt is read already", () =>
+    Effect.gen(function*() {
+      const { fetcher, filesAsked } = standIn({
+        [at("/")]: { links: [at("/script"), at("/next")] },
+        [at("/script")]: { goes: "https://members.example.com/wall" },
+        ["https://members.example.com/robots.txt"]: { hangs: true },
+        ["https://members.example.com/wall"]: { blocks: [] },
+        [at("/next")]: { goes: "https://docs.example.com/wall" },
+        ["https://docs.example.com/robots.txt"]: robots("User-agent: *\nAllow: /\n"),
+        ["https://docs.example.com/wall"]: { blocks: [] }
+      })
+      const crawler = yield* crawlerWith(fetcher)
+      // The robots.txt of the second host, read once by a page of its own, as a Crawl reads it for a page it loads.
+      yield* crawled(crawler, crawlOf({ url: HttpUrl.make("https://docs.example.com/"), limit: 1 }))
+      // Within the test's own time, which a read of the file that is never answered would pass.
+      const { pages } = yield* crawled(crawler, crawlOf()).pipe(Effect.timeout("3 seconds"))
+      assert.deepStrictEqual(brief(pages), [
+        [at("/"), 0, "succeeded"],
+        [at("/script"), 1, "failed"],
+        [at("/next"), 1, "failed"]
+      ])
+      const [, script, next] = pages.map((page) => page.status === "failed" ? page.error : undefined)
+      assert.strictEqual(script?.type, "blocked")
+      assert.notProperty(script?.details, "page")
+      assert.strictEqual(
+        script?.message,
+        "The page is a challenge. The page the site refused is not kept with this error: the page went by itself " +
+          "to a URL the Crawl does not take, or whose robots.txt it has not read"
+      )
+      assert.notInclude(filesAsked, "https://members.example.com/robots.txt")
+      // The host whose robots.txt is read already, and allows the page, keeps it.
+      assert.deepStrictEqual(next?.details?.["page"], {
+        url: "https://docs.example.com/wall",
+        markdown: "# https://docs.example.com/wall"
+      })
     }).pipe(Effect.scoped))
 
   it.effect("takes no result from the cache at another URL than its page's, and fetches the page again live", () =>

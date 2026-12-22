@@ -331,7 +331,10 @@ export const skippedPageProblem = (page: {
  * judges it. Its content is not kept, and no page is added from its links.
  * A page that went there by itself and was refused there is no skipped page:
  * it ends `failed` with `Blocked`, as a refusal at the page's own URL does,
- * and its error keeps no page from that URL (`blockedPage`).
+ * and its error keeps no page from that URL (`blockedPage`). Nor does it keep
+ * one from another host the Crawl takes whose robots.txt the Crawl has not
+ * read yet, which it does not read for a page it only keeps, so that the
+ * block is recorded at once.
  *
  * `redirectedTo` gives where the page led, without its fragment: present for
  * every reason but `tooLong`, whose URL is not given, and `disallowed`,
