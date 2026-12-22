@@ -130,7 +130,7 @@ export const errorRuleByDefault: ReadonlyArray<RetryAction> = ["new-exit", "esca
  * limits, and only until the request's first input action, a click,
  * typing, a scroll or a script, has begun, since another attempt would send
  * its input again. With
- * `maxAttempts` at 1 it does not. A refused page a request asks for
+ * `maxAttempts` at 1 it does not. A refused page the error carries
  * (`blockedPage`), whose drawing the browser fails once the attempt has
  * judged it, stays that refusal, with no Screenshot: the rule for its block
  * acts on it, as on any other.

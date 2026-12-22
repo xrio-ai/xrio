@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Schema } from "effect"
 import {
+  Blocked,
   errorInfo,
   type FailureMeta,
   failureMetaOf,
@@ -134,6 +135,39 @@ const failure = (message: string, ran: Pick<Ran, "requestId" | "meta">): PageFai
   ...(ran.requestId === undefined ? {} : { requestId: ran.requestId }),
   error: new InvalidRequest({ message, ...(ran.meta === undefined ? {} : { meta: ran.meta }) })
 })
+
+/**
+ * A page's outcome without the page its site refused, for one whose Fetch
+ * ended `Blocked` with it (`FetchRequest.blockedPage`, on by default): the
+ * block, kept as it is but for that page, in place of an outcome too large
+ * for its job's or one page's room (`JobQueue.JobKind.lighter`), a job of
+ * the kind `noun` names. So a job keeps saying that the site refused the
+ * page, as it did before a refused page was kept by default, rather than
+ * ending it with `InvalidRequest` and its pages not yet fetched with it. The
+ * first says the page was left out for its size, so that the block is not
+ * read as one of a page that could not be read; the second, tried when the
+ * job has no room for those words, is the block as it would be without the
+ * refused page, so that a refused page never costs its page's block. Nothing
+ * for any other outcome.
+ */
+export const withoutRefusedPage = (noun: JobNoun) =>
+<Result, Failure extends PageFailure>(
+  outcome: JobQueue.ItemOutcome<Result, Failure>
+): ReadonlyArray<JobQueue.ItemOutcome<Result, Failure>> => {
+  if (outcome._tag !== "Failed" || outcome.error.error._tag !== "Blocked") return []
+  const { attempts, message, meta, page, status, verdict } = outcome.error.error
+  if (page === undefined) return []
+  const blocked = (text: string) => {
+    const error = new Blocked({ message: text, verdict, status, attempts, ...(meta === undefined ? {} : { meta }) })
+    return { ...outcome, error: { ...outcome.error, error } }
+  }
+  return [
+    blocked(
+      `${message}. The page the site refused is not kept with this error: it took more than the ${noun} had room for`
+    ),
+    blocked(message)
+  ]
+}
 
 /**
  * The error of a page whose result is not kept for its size, for a kind of

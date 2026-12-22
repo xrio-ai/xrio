@@ -414,14 +414,14 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.isFalse(received.some(({ line }) => line.startsWith("GET /screenshot-tall-held ")))
         }))
 
-      it.effect("carries a refused page's Screenshot in Blocked's page only when the request asks for the page", () =>
+      it.effect("carries a refused page's Screenshot in Blocked's page by default, and none with blockedPage false", () =>
         Effect.gen(function*() {
           // One attempt, so that each Fetch is one request of the page.
           const fields = { retryRules: { blocked: [] }, timeoutMs: 10_000 * timeScale, screenshot: {} }
-          const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
+          const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: false }))
           assert.strictEqual(unasked._tag, "Blocked")
           assert.notProperty(unasked, "page")
-          const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: true }))
+          const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
           assert.strictEqual(asked._tag, "Blocked")
           const blocked = asked._tag === "Blocked" ? asked : undefined
           const captured = shapeOf(blocked?.page?.screenshot)
@@ -430,15 +430,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.deepStrictEqual([blocked?.status, blocked?.attempts], [403, 1])
         }))
 
-      it.effect("carries a refused page in Blocked, in the request's Formats, only when the request asks, in both Modes", () =>
+      it.effect("carries a refused page in Blocked, in the request's Formats, by default, and none with blockedPage false, in both Modes", () =>
         Effect.gen(function*() {
           for (const mode of ["http", "headless"] as const) {
             // One attempt, so that each Fetch is one request of the page.
             const fields = { mode, formats: ["markdown", "rawHtml", "links"], retryRules: { blocked: [] } }
-            const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
+            const unasked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: false }))
             assert.strictEqual(unasked._tag, "Blocked", mode)
             assert.notProperty(unasked, "page", mode)
-            const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", { ...fields, blockedPage: true }))
+            const asked = yield* Effect.flip(fetchPath("/screenshot-refusal", fields))
             const blocked = asked._tag === "Blocked" ? asked : undefined
             assert.deepStrictEqual([blocked?.verdict, blocked?.status, blocked?.attempts], ["blocked", 403, 1], mode)
             const refusedPage = blocked?.page

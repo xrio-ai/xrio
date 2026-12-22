@@ -443,6 +443,79 @@ export const writeContent = Effect.fn("Output.writeContent")(function*(data: Con
   yield* writeLine("stdout", plain(data, format))
 })
 
+/** What starts each line of a refused page written to standard error (`writeRefusedContent`). */
+const refusedLineMark = "| "
+
+/** The line before a refused page written to standard error (`writeRefusedContent`). */
+export const refusedPageStart =
+  `xrio: the site refused the page; what it answered in its place follows, each line after "${refusedLineMark}", until the line "xrio: end of what the site answered". It is not the page's content`
+
+/** The line after a refused page written to standard error (`writeRefusedContent`). */
+export const refusedPageEnd = "xrio: end of what the site answered"
+
+/**
+ * A query that a line holds where no scheme comes before it, as a relative
+ * link's in a page's HTML, `href="/sign-in?token=..."`: a `?` after a
+ * character that is no space, with another such character after it.
+ */
+const relativeQuery = /(?<=\S)\?(?=\S)/u
+
+/**
+ * `line`, cut from the first query it holds where no scheme comes before it
+ * (`relativeQuery`) to its end, with the mark that says so, as
+ * {@link cleanedText} cuts a line from a URL's query: for a refused page's
+ * HTML, whose relative and protocol-relative links that text does not read
+ * as URLs. A question mark in prose is followed by a space, and stays.
+ */
+const withoutRelativeQuery = (line: string) => {
+  const at = line.search(relativeQuery)
+  return at === -1 ? line : marked(line.slice(0, at))
+}
+
+/**
+ * The line `xrio` writes to standard error in place of a refused page whose
+ * Format is HTML (`writeRefusedContent`): where the page can be read.
+ */
+export const refusedHtmlWhere =
+  "xrio: the site refused the page; what it answered in its place is HTML, which is not written here: "
+  + "it is in the error with --json, and on standard output with --blocked-page"
+
+/** The Formats whose text `writeRefusedContent` does not write: HTML, whose markup no line cleaning can read whole. */
+const unwrittenOnStderr: ReadonlySet<Format> = new Set(["html", "rawHtml"])
+
+/**
+ * Writes a page the site refused in its one Format to standard error,
+ * between lines that say it is what the site answered in place of the page
+ * asked for (`refusedPageStart`, `refusedPageEnd`), so that neither a reader
+ * nor a program that reads standard output takes it for the page's content,
+ * each of its lines after `refusedLineMark`, so that no line of the site's
+ * can pass for one of `xrio`'s, as its end mark or an error. It is cleaned
+ * as `xrio`'s own text there is ({@link cleanedOwnText}), as a script's
+ * error is: its control and format characters escaped, and the line and
+ * paragraph separators with them, so that a line ends only where the next
+ * starts with the mark (`framedLines`), and each URL's query and user info
+ * cut; and then each line from a query a relative link holds
+ * (`withoutRelativeQuery`): standard error is where `xrio` promises to write
+ * no query string, and a page can link with a token in its query. A page in an HTML Format is not written, only a line
+ * that says where it is (`refusedHtmlWhere`): its markup can hold a URL in
+ * forms no line cleaning reads, as one whose query starts on the next line
+ * or behind a character reference, which a browser still reads as one URL.
+ * A page with no content in its Format, as a refusal without a body, writes
+ * nothing.
+ */
+export const writeRefusedContent = Effect.fn("Output.writeRefusedContent")(function*(data: Content, format: Format) {
+  const text = plain(data, format)
+  if (text === "") return
+  if (unwrittenOnStderr.has(format)) {
+    yield* writeLine("stderr", refusedHtmlWhere)
+    return
+  }
+  const cleaned = (yield* cleanedOwnText(text, framedLines)).split("\n")
+  yield* writeLine("stderr", refusedPageStart)
+  yield* writeLine("stderr", cleaned.map((line) => `${refusedLineMark}${withoutRelativeQuery(line)}`).join("\n"))
+  yield* writeLine("stderr", refusedPageEnd)
+})
+
 /**
  * Writes a fetched page to standard output: the envelope as JSON, or the
  * content of its one Format as it is (`writeContent`). The envelope is read
@@ -721,6 +794,28 @@ const backslashesDoubledForLine = backslashesDoubledBefore(notOnOneLine)
  * browser's output.
  */
 const printable = (text: string) => escaped(backslashesDoubledForPrintable(text), notPrintable)
+
+/**
+ * What `framedLines` escapes: what `printable` does, and Unicode's line and
+ * paragraph separators, which with the line break, the carriage return, the
+ * vertical tab, the form feed, U+001C to U+001E and U+0085 that `printable`
+ * escapes already are every character a common reader ends a line at, as
+ * Python's `str.splitlines` does.
+ */
+// oxlint-disable-next-line no-control-regex -- the control characters are what it finds.
+const notOnAFramedLine = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu
+
+/** `text` with a backslash doubled where `framedLines`' escapes would otherwise read with it. */
+const backslashesDoubledForFramedLines = backslashesDoubledBefore(notOnAFramedLine)
+
+/**
+ * `text` escaped as `printable` escapes it, and with Unicode's line and
+ * paragraph separators escaped too (`notOnAFramedLine`), so that it ends a
+ * line only at a line break, for a refused page whose every line
+ * `writeRefusedContent` starts with `refusedLineMark`: no reader then takes
+ * a line of the site's for one with no mark.
+ */
+const framedLines = (text: string) => escaped(backslashesDoubledForFramedLines(text), notOnAFramedLine)
 
 /**
  * One line of a message of `xrio`'s as it reaches the terminal, escaped once,

@@ -132,6 +132,7 @@ export const kind = JobQueue.makeKind(
     maxOutcomeBytes: maxBatchPageResultBytes,
     maxInputBytes: maxBatchPageRequestBytes,
     overBoundError,
+    lighter: JobPages.withoutRefusedPage("Crawl"),
     labelOf: (result) => result._tag === "Skipped" ? skippedLabel : undefined
   }
 )
@@ -287,6 +288,21 @@ const blockedAsAsked = (request: CrawlRequest, error: Blocked): Effect.Effect<Bl
       (fields) => fields.page === undefined ? fields : { ...fields, page: withoutLinks(fields.page) }
     )
 
+/**
+ * `error` without the page the site refused, which is at a URL the Crawl's
+ * rules do not take, as one its page went to by itself, by script, outside
+ * its scope, or at a host whose robots.txt the Crawl has not read, which it
+ * does not read for a page it only keeps: its message says the page was left
+ * out, and why, so that the block is not read as one of a page that could
+ * not be read; every other field as `error` has it (`remade`).
+ */
+const withoutRefusedPageOutside = (error: Blocked): Effect.Effect<Blocked> =>
+  remadeBlocked(error, ({ page: _page, ...fields }) => ({
+    ...fields,
+    message: `${fields.message}. The page the site refused is not kept with this error: the page went by itself ` +
+      "to a URL the Crawl does not take, or whose robots.txt it has not read"
+  }))
+
 /** The two calls of the Fetcher a Crawl's pages make: to load a page, and to read a robots.txt. */
 export type CrawlFetcher = Pick<Fetcher["Service"], "fetchUnlessHeld" | "fetchFile">
 
@@ -331,10 +347,12 @@ export interface HandlerOptions {
  * of it was judged: the page is fetched again live, so that each redirect
  * is judged. A page the browser went to by itself, as by script, is judged
  * at its final URL by the rules at its depth, and skipped where they do not
- * take it, as is one that ended blocked there, whose page is not given:
- * `tooLong` past the longest URL taken, measured first, and `outOfScope` at
- * a URL that is no http or https URL without credentials, which the Crawl
- * never takes, with no `redirectedTo`.
+ * take it: `tooLong` past the longest URL taken, measured first, and
+ * `outOfScope` at a URL that is no http or https URL without credentials,
+ * which the Crawl never takes, with no `redirectedTo`. One that ended blocked
+ * there is no skipped page: it fails with its block wherever it went, and
+ * keeps the page the site refused only where the rules take its URL, by its
+ * origin's robots.txt as read already (`withoutRefusedPageOutside`).
  *
  * A page kept is read for its links, whether or not its request asked for
  * them, and each link the rules take at the next depth, by robots.txt too, is
@@ -467,6 +485,17 @@ export const makeHandler = (
           return judgment === "Load" ? undefined : skipped(reasons[judgment], keyed(final), judgment, meta)
         })
 
+      // Whether the rules take `url` as this page, as `judgeMoved` judges where the page went by itself, by its
+      // origin's robots.txt only as it is kept already: a refused page is kept with its block, never loaded, so no
+      // read of a file begins for it, and the block is recorded at once.
+      const takes = (url: string) =>
+        Effect.gen(function*() {
+          const final = keyOrWhyNot(url)
+          if (final === pageKey) return true
+          if (final === "TooLong" || final === "NotHttp") return false
+          return yield* discovery.takesAsKept(final, depth)
+        })
+
       // Before its origin's robots.txt is read, whose read the Guard would refuse too, as a file that cannot be read.
       yield* checkTarget(page.url, guard).pipe(Effect.catch((error) => fail(error)))
       // Judged again before its request goes out: robots.txt may have been read again since the page was found.
@@ -505,11 +534,12 @@ export const makeHandler = (
         if (error._tag === "NavigationFailed" && error.reason === unsafeRedirect) {
           return skipped("outOfScope", undefined, undefined, error.meta)
         }
-        if (error._tag === "Blocked" && error.page !== undefined) {
-          // A block where the page went by itself is the page's only where the rules take it.
-          const moved = yield* judgeMoved(error.page.url, error.meta)
-          if (moved !== undefined) return moved
-          return yield* fail(yield* blockedAsAsked(request, error))
+        if (error._tag === "Blocked") {
+          // A block ends its page `blocked` wherever the page went by itself, as one whose error carries no refused
+          // page to say where that was always has; the refused page is kept only where the rules take the URL it is
+          // at, so that the Crawl keeps nothing from outside them.
+          const taken = error.page === undefined || (yield* takes(error.page.url))
+          return yield* fail(yield* blockedAsAsked(request, taken ? error : yield* withoutRefusedPageOutside(error)))
         }
         return yield* fail(error)
       }

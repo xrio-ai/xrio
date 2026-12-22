@@ -521,7 +521,15 @@ export const make = Effect.fn("Mapper.make")(function*(fetcher: MapFetcher, guar
       let landed: Landed | undefined
       const fetched = yield* fetcher.fetch(
         // At least the least time a Fetch takes, which the Map's own time cuts short.
-        new FetchRequest({ url, formats: ["links"], maxAgeMs: 0, timeoutMs: yield* timeLeftMs(minPageTimeMs) }),
+        // Without the refused page: a Map takes no option for it, and its error says only that its start page was
+        // refused, as it did before a Fetch carried the page by default.
+        new FetchRequest({
+          url,
+          formats: ["links"],
+          maxAgeMs: 0,
+          timeoutMs: yield* timeLeftMs(minPageTimeMs),
+          blockedPage: false
+        }),
         {
           requestId: mapRun.requestId,
           // The start page's Fetch names its origin alone and is not traced, as a Search's results page's is.

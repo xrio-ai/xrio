@@ -436,7 +436,7 @@ class PageOptions(TypedDict, total=False):
     retry_rules: RetryRules
     """What to do when an attempt's Verdict is not ``ok``; each rule left out is the Engine's default."""
     blocked_page: bool
-    """Whether a page the site refused comes with its error, in the request's Formats; not by default."""
+    """Whether a page the site refused comes with its error, in its Formats, never in ``data``; it does by default."""
 
 
 @with_config(_REQUEST_CONFIG)

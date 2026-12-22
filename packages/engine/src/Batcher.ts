@@ -42,7 +42,8 @@ export const kind = JobQueue.makeKind(
     siteOf: (request) => Site.of(request.url),
     maxOutcomeBytes: maxBatchPageResultBytes,
     maxInputBytes: maxBatchPageRequestBytes,
-    overBoundError: JobPages.overBoundError("Batch", JobPages.ranAsFetched)
+    overBoundError: JobPages.overBoundError("Batch", JobPages.ranAsFetched),
+    lighter: JobPages.withoutRefusedPage("Batch")
   }
 )
 

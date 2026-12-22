@@ -12,6 +12,7 @@ import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import { createServer } from "node:http"
 import { ErrorBody, FetchData, FetchResponse, FetchUrlsResponse } from "xrio-contract"
 import { exitCodes } from "../src/ExitCode.ts"
+import { refusedPageEnd, refusedPageStart } from "../src/Output.ts"
 import { xrio } from "./Xrio.ts"
 
 // The browser to test, usually a build of Xrio Browser,
@@ -258,7 +259,7 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       assert.isAtLeast(whole?.[1] ?? 0, 3_000)
     }).pipe(Effect.provide(NodeServices.layer)))
 
-  it.effect("writes a refused page and its Screenshot only with --blocked-page, then exits as blocked", () =>
+  it.effect("writes a refused page and its Screenshot to standard output and the file only with --blocked-page, by default to standard error between its marks, then exits as blocked", () =>
     Effect.gen(function*() {
       const { origin } = yield* site
       const fileSystem = yield* FileSystem.FileSystem
@@ -266,9 +267,18 @@ describe.skipIf(executablePath === undefined || locationDatabase === undefined)(
       // A block is waited for until its time is up, so the Fetch has less than the default, but enough for a
       // Session under load.
       const refused = ["fetch", `${origin}/refused`, "--timeout", "6", "--screenshot", file, ...settings(origin)]
+      // By default, standard output and the file stay as for any other failure, and the page is on standard error,
+      // between the lines that say it is what the site answered in place of the page, before the block's line.
       const unasked = yield* xrio(refused)
       assert.strictEqual(unasked.code, exitCodes.blocked)
       assert.strictEqual(unasked.stdout, "")
+      assert.isFalse(yield* fileSystem.exists(file))
+      assert.isTrue(unasked.stderr.startsWith(`${refusedPageStart}\n| # Access denied`), unasked.stderr)
+      assert.match(unasked.stderr, new RegExp(`\n${refusedPageEnd}\nxrio: blocked: [^\n]*\n$`))
+      // With --no-blocked-page, the block alone.
+      const negated = yield* xrio([...refused, "--no-blocked-page"])
+      assert.deepStrictEqual([negated.code, negated.stdout], [exitCodes.blocked, ""])
+      assert.match(negated.stderr, /^xrio: blocked: [^\n]*\n$/)
       assert.isFalse(yield* fileSystem.exists(file))
       const asked = yield* xrio([...refused, "--blocked-page"])
       assert.strictEqual(asked.code, exitCodes.blocked)

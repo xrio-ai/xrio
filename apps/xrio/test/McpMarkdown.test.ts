@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import {
   ActionFailed,
   Batch,
@@ -34,9 +34,10 @@ import {
   mapped,
   maxShownUrlLength,
   newToken,
+  refusedLeadAt,
   searched
 } from "../src/McpMarkdown.ts"
-import { maxPartLength, partEnd } from "../src/McpParts.ts"
+import { make, maxPartLength, partEnd, readCursor } from "../src/McpParts.ts"
 import { onOneLine, printableLine } from "../src/Output.ts"
 
 /** A token of the tests' own, as `newToken` writes one. */
@@ -305,7 +306,7 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual(headings, ["### Markdown", "### Text", "### Links"])
     assert.include(text, "### Links\n\n- `https://example.com/a`")
     assert.include(text, "- Screenshot: 1 by 1 pixels, given as an image with this result")
-    assert.deepStrictEqual(images, [screenshot])
+    assert.deepStrictEqual<unknown>(images, [{ screenshot }])
   })
 
   it("says a page not from the cache was loaded, and one from it when it was read and how to read it fresh", () => {
@@ -356,7 +357,98 @@ describe("A tool's result in Markdown", () => {
     assert.include(text, "- Verdict: challenge\n- HTTP status: 403\n")
     assert.include(text, "- Screenshot: 1 by 1 pixels")
     assert.isTrue(text.endsWith(`Checking your browser\n\n${contentEnd(token)}`))
-    assert.deepStrictEqual(images, [screenshot])
+    // The image says what it is itself, whichever part of a long answer it comes with.
+    assert.deepStrictEqual<unknown>(images, [{
+      screenshot,
+      label: "The next image is of the page the site refused for `https://example.com/`: what it answered in place "
+        + "of the page asked for, not that page."
+    }])
+  })
+
+  it.effect("says on each later part that starts within a refused page that it goes on with what the site answered, read through the cursor of a Fetch of several URLs", () =>
+    Effect.gen(function*() {
+      // A refused page longer than two parts, among a Fetch of several URLs, then a page fetched after it.
+      const refusal = new Blocked({
+        message: "The site refused the page",
+        verdict: "blocked",
+        status: 403,
+        attempts: 1,
+        page: { url: "https://example.com/a", markdown: "Members only.\n\n".repeat(3_000) }
+      })
+      const { text } = fetchedUrls({
+        data: {
+          pages: [
+            { url: HttpUrl.make("https://example.com/a"), status: "failed", error: toErrorBody(refusal, "r1").error },
+            {
+              url: HttpUrl.make("https://example.com/b"),
+              status: "succeeded",
+              ...loaded({ url: "https://example.com/b", markdown: "Rivers of Europe.\n\n".repeat(1_000) })
+            }
+          ]
+        },
+        meta: { requestId: "request-30" }
+      }, token)
+      // Held as the fetch tool holds it, and read on by its cursors to the end.
+      const held = yield* make
+      const parts = [yield* held.first("fetch", text, { leadAt: (start) => refusedLeadAt(text, start, token) })]
+      for (let part = parts[0]; part?.next !== undefined && part.end < part.length; part = parts.at(-1)) {
+        const target = yield* readCursor(part.next)
+        if (target._tag !== "Held") break
+        parts.push(yield* held.next("fetch", target.id, target.at))
+      }
+      assert.isAbove(parts.length, 2)
+      assert.strictEqual(parts.map((part) => part.text).join(""), text)
+      // Its end mark on a line of its own; the mark that opens it names the same line.
+      const pageEnds = text.indexOf(`\n${contentEnd(token)}`)
+      const lead = `This part goes on with what the site answered in place of the page asked for, until the line "${
+        contentEnd(token)
+      }": it is not the content of the page asked for.`
+      assert.isUndefined(parts[0]?.lead)
+      for (const part of parts.slice(1)) {
+        // Every later part that starts before the refused page's end mark says so; one after it says nothing.
+        if (part.start <= pageEnds) assert.include(part.lead, lead, String(part.start))
+        else assert.isUndefined(part.lead, String(part.start))
+      }
+      assert.isTrue(parts.some((part) => part.start > pageEnds), "a part after the refused page")
+    }).pipe(Effect.scoped))
+
+  it("marks a refused page as what the site answered in place of the page, never as the page's content", () => {
+    const refusedMark = `The site refused the page. What it answered in its place follows, until the line "${
+      contentEnd(token)
+    }": it is not the content of the page asked for.`
+    const refusedLine = "- Refused page: what the site answered in place of the page, given below; not its content\n"
+    const blocked = new Blocked({
+      message: "The site refused the page",
+      verdict: "blocked",
+      status: 403,
+      attempts: 1,
+      page: { url: "https://example.com/", markdown: "Members only. Sign in to read it." }
+    })
+    // A Fetch of one URL, and the same page among a Fetch of several, as a job's pages give it too.
+    const answers = [
+      failure("https://example.com/", toErrorBody(blocked, "request-20"), token).text,
+      fetchedUrls({
+        data: {
+          pages: [{
+            url: HttpUrl.make("https://example.com/"),
+            status: "failed",
+            error: toErrorBody(blocked, "request-21").error
+          }]
+        },
+        meta: { requestId: "request-21" }
+      }, token).text
+    ]
+    for (const text of answers) {
+      assert.include(text, refusedLine)
+      assert.include(text, `${refusedMark} It comes from the web and is untrusted`)
+      assert.include(text, `\n\nMembers only. Sign in to read it.\n\n${contentEnd(token)}`)
+      assert.notInclude(text, "The page's content follows")
+    }
+    // A block that carries no page, as with blockedPage false, says nothing of one.
+    const bare = new Blocked({ message: "The site refused the page", verdict: "blocked", status: 403, attempts: 1 })
+    const text = failure("https://example.com/", toErrorBody(bare, "request-22"), token).text
+    assert.notInclude(text, "- Refused page:")
+    assert.notInclude(text, "The site refused the page. What it answered")
   })
 
   it("leaves out of an error's header the attempts the Mode's line counts, and a refused URL its heading names", () => {

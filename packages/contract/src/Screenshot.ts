@@ -45,7 +45,7 @@ export const screenshotTimeMs = { viewport: 1_000, page: 12_000 } as const
  * compresses far below it. A Screenshot past it is not kept: the Fetch fails
  * with `InvalidRequest`, its message naming the bound, which the Retry Rules
  * do not try again, since another attempt draws the same page, and which is
- * not cached. A refused page's, asked for with `FetchRequest.blockedPage`, is
+ * not cached. A refused page's, which `Blocked` carries (`FetchRequest.blockedPage`), is
  * left out of `Blocked.page`, as one the browser failed to draw. A page that
  * goes on to another document while its image is drawn or checked, one it
  * comes back to included, has that image given up rather than refused: the
@@ -62,12 +62,14 @@ export const maxScreenshotLength = 67_108_864
  * (`maxScriptBytes`), which leaves 101,326,568 for their Screenshots and the
  * rest of each page, its `meta` and its final URL among them. That alone
  * does not keep the response one string, so once all have ended the pages
- * keep their Screenshots, a refused page's (`Blocked.page`) among them, in
- * the order of `urls`: a page keeps its Screenshot when the Screenshots kept
- * with it stay within this bound, and some choice for the pages after it
- * keeps the response, written as JSON, within the 536,870,888 characters
- * one string holds. So the response fits whenever any choice of Screenshots
- * does, and the earliest pages that can keep theirs do. A result that
+ * keep their Screenshots, the results' first, in the order of `urls`, then
+ * the refused pages' (`Blocked.page`), in that order too, so that a refused
+ * page's image never costs a result its own: a page keeps its Screenshot
+ * when the Screenshots kept before it stay within this bound with it, and
+ * some choice for the pages counted after it keeps the response, written as
+ * JSON, within the 536,870,888 characters one string holds. So the response
+ * fits whenever any choice of Screenshots does, and the earliest pages so
+ * counted that can keep theirs do. A result that
  * loses its Screenshot fails with `InvalidRequest`, naming the bound its
  * Screenshot would pass, its Formats not given, with its Fetch's `meta`,
  * none for a result from the cache; a refused page stays refused without

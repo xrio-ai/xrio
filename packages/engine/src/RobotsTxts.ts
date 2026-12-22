@@ -28,6 +28,14 @@ export interface RobotsTxts {
    */
   readonly allows: (url: HttpUrl) => Effect.Effect<boolean, RobotsTxtUnreachable>
   /**
+   * Whether the robots.txt of `url`'s origin lets the discovery load `url`,
+   * as `allows` says, only when the file is kept already: none when it is
+   * not, or was read as one that cannot be read, and no read of it begins.
+   * For a URL a Crawl only reads of, never loads, so that no answer waits on
+   * the file.
+   */
+  readonly allowsAsKept: (url: HttpUrl) => Effect.Effect<boolean | undefined>
+  /**
    * The sitemaps the robots.txt of `url`'s origin names, in its `Sitemap`
    * lines (`RobotsTxt.sitemaps`), read as `allows` reads the file, and
    * failing as it does.
@@ -376,10 +384,15 @@ export const make = Effect.fn("RobotsTxts.make")(function*(
     return RobotsTxt.allows(yield* robotsOf(url), new URL(url))
   })
 
+  const allowsAsKept = Effect.fn("RobotsTxts.allowsAsKept")(function*(url: HttpUrl) {
+    const reading = yield* Effect.sync(() => kept.get(new URL(url).origin, Monotonic.nowOf(clock)))
+    return reading?._tag === "Read" ? RobotsTxt.allows(reading.robots, new URL(url)) : undefined
+  })
+
   const sitemaps = Effect.fn("RobotsTxts.sitemaps")(function*(url: HttpUrl) {
     return (yield* robotsOf(url)).sitemaps
   })
 
-  const robotsTxts: RobotsTxts = { allows, sitemaps, cost: () => cost }
+  const robotsTxts: RobotsTxts = { allows, allowsAsKept, sitemaps, cost: () => cost }
   return robotsTxts
 })

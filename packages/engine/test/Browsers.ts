@@ -121,6 +121,11 @@ export const recordingLaunches = (executablePath: string) =>
  *   viewport, which a whole-page Screenshot's second capture is and which
  *   fires a `resize` event at the page; the first, of the viewport, which
  *   the driver measures the page with, is answered.
+ * - `dropsFirstWholePageAnswer`: as `dropsWholePageAnswers`, for the first
+ *   capture beyond the viewport alone: a page that goes on at its `resize`
+ *   event is then never drawn as the document it left, however soon the
+ *   browser could have drawn it, and the document that replaced it is drawn
+ *   as any other.
  * - `crashes`: each capture beyond the viewport is passed to the browser, its
  *   answer dropped, and the page's renderer is then crashed with
  *   `Page.crash`, whose answer is dropped too. Give the browser
@@ -143,6 +148,7 @@ export type KeptCaptures =
   | "fails"
   | "dropsAnswers"
   | "dropsWholePageAnswers"
+  | "dropsFirstWholePageAnswer"
   | "crashes"
   | "failsChecks"
   | "withholdsChecks"
@@ -207,6 +213,8 @@ const dropped = new Set()
 // Ids of the relay's own commands, apart from the driver's, which count up.
 let ownIds = 2 ** 30
 let captured = false
+// Whether a capture beyond the viewport was passed on yet, for \`dropsFirstWholePageAnswer\`.
+let wholePageSeen = false
 // How late \`slowsOpening\` passes a Session's making on: past any request's time in its test.
 const openLateMs = ${10_000 * timeScale}
 // Whether the browser has paused a response of 403, for \`slowsOpening\`.
@@ -231,7 +239,10 @@ messages(createReadStream(null, { fd: 3 }), (raw) => {
       dropped.add(crash.id)
       return toBrowser.write(JSON.stringify(crash) + "\\0")
     }
-    if ((keeps !== "dropsWholePageAnswers" && keeps !== "crashes") || wholePage) dropped.add(message.id)
+    if (keeps === "dropsFirstWholePageAnswer") {
+      if (wholePage && !wholePageSeen) dropped.add(message.id)
+      wholePageSeen ||= wholePage
+    } else if ((keeps !== "dropsWholePageAnswers" && keeps !== "crashes") || wholePage) dropped.add(message.id)
   }
   if (command === "Page.getFrameTree" && captured) {
     if (keeps === "failsChecks") return failed(message)
