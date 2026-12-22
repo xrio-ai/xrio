@@ -1242,7 +1242,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
 
       it.effect(
-        "settles a page an app goes on to once its late data has come by the end the wait on that data had",
+        "reads the page an app goes on to once its late data has come once that page has loaded and drawn its content",
         () =>
           Effect.gen(function*() {
             const origin = yield* makeAppSite
