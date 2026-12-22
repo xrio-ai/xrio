@@ -635,11 +635,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           // has it 600 ms after the browser's report of that end: the gate at a DOM read's moment sees the page's
           // requests as they stood 600 ms before the read ended. The read at 1,000 ms, the fourth the schedule takes,
           // is marked as it starts; once it has the DOM's HTML, the stand-in holds its layout snapshot, the site
-          // answers the picture it held, and the page, as the picture fails, fetches its data; once the browser has
-          // told the Engine of the fetch, the snapshot is passed on. So the fetch starts within the read, after the
-          // moment its gate sees, however long the browser took to parse the page before it, and is pending as the read
-          // ends. The site answers it once the snapshot's answer has been passed on, as the Engine still reads the
-          // page's long served document, before it decides on the DOM's read.
+          // answers the picture it held, and the page, as the picture fails, fetches its data. The snapshot is passed
+          // on 300 ms after the browser has told the Engine of the fetch, half the time the gate looks back, so that
+          // the two clocks, the requests' and the reads', may differ by a little either way. So the fetch starts within
+          // the read, after the moment its gate sees, however long the browser took to parse the page before it, and is
+          // pending as the read ends. The site answers it once the snapshot's answer has been passed on, as the Engine
+          // still reads the page's long served document, before it decides on the DOM's read.
           const browser = yield* browserReadingThrough(
             directory,
             [
@@ -661,6 +662,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               "    close($file);",
               "    mark(\"$ARGV[0].read\");",
               "    for (1 .. 2000) { last if -e \"$ARGV[0].fetched\"; select(undef, undef, undef, 0.005); }",
+              "    select(undef, undef, undef, 0.3);",
               "  }",
               "  print $message;",
               "}"
