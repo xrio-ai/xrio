@@ -83,7 +83,12 @@ name: Release
 # infra/release/windows/certificate.txt, so that the draft's Windows
 # archive, SHA256SUMS, the list and the attestation are those of the
 # signed files, and no draft holds a Windows archive whose files are
-# unsigned or signed by another certificate.
+# unsigned or signed by another certificate. Once the draft and its signed
+# list are made, the job windows-verify checks that archive on a Windows
+# runner GitHub hosts, with no secret and a token that reads alone: against
+# the draft's SHA256SUMS, its files' signatures by signtool verify /pa, and
+# then, once those have passed, installed as xrio browser install installs
+# it and started in a Session.
 #
 # No job that can write the repository, or holds a secret, installs
 # dependencies, restores a cache or runs on our own runners, which keep what
@@ -894,11 +899,112 @@ jobs:
           bash infra/release/upload-signed-list.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" "$DRAFT" "$SHA256" \
             "$RUNNER_TEMP/signed/release-list.json"
 
+  # The draft's Windows archive checked on Windows, on a runner GitHub hosts
+  # and discards after the job, with no secret, no environment and a token
+  # that reads the repository alone. A token that cannot write the
+  # repository cannot read a draft release, and a job that can write it
+  # installs nothing, so this job takes the archive from the artifact
+  # release-files that draft uploaded it from, and the signed list from
+  # release-list-signed that upload-list uploaded, and holds the archive to
+  # the line of SHA256SUMS that draft gave as its output sums, the
+  # SHA256SUMS it uploaded to the draft. check-draft.sh checks the draft's
+  # own archive against the draft's SHA256SUMS, requires that file to be
+  # uploaded by this run's token, the archive attested by this run, and this
+  # job passed by its name, so that the bytes checked here are those a person
+  # downloads. In this order, each step running only once every step before
+  # it passed, so that no code installed after them can make a refused
+  # archive pass:
+  # 1. verify-archive.ps1, with Windows' own tools, Microsoft's signtool and
+  #    the scripts of infra/release/windows/ alone: the archive's SHA-256
+  #    against its line; its PE files, found by their header, exactly those
+  #    signed-files.txt lists; and each signed by the certificate
+  #    certificate.txt names, by signtool verify /pa, with a time stamp;
+  # 2. Node, pinned by its SHA-256, pnpm, by npm's integrity, and the
+  #    workspace by its lockfile, with no package's install scripts run;
+  # 3. install-draft.ts, which installs the archive as xrio browser install
+  #    installs the build a release pins, from the signed list, and starts a
+  #    Session from it, with an empty location database. It runs only while
+  #    the repository is public: before then, sign signs the list with a
+  #    throwaway key that this checkout does not trust, so a rehearsal says
+  #    it left the install out.
+  # The listener watch runs from before the first step to after the last.
+  # A stated limit: remove-artifacts waits for this job, so release-files
+  # stays downloadable for its minutes too.
+  windows-verify:
+    name: the Windows archive, verified on Windows
+    needs: [files, draft, sign]
+    if: ${{ !cancelled() && needs.files.outputs.windows != '' && needs.draft.result == 'success' && needs.sign.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    permissions:
+      # To check out the tagged commit while the repository is private.
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The runner's git converts line endings on checkout, and the install
+      # reads files of the repository as they are committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the listener watch
+        timeout-minutes: 3
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/handed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-list-signed
+          path: ${{ runner.temp }}/signed
+      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures
+        timeout-minutes: 15
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+        env:
+          SUMS: ${{ needs.draft.outputs.sums }}
+          WINDOWS: ${{ needs.files.outputs.windows }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WINDOWS -cnotmatch '^xrio-browser-[A-Za-z0-9.-]+-win32-[a-z0-9]+\.tar\.xz$') { throw "files gave no Windows archive's name: $env:WINDOWS" }
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\SHA256SUMS", $env:SUMS)
+          infra/release/windows/verify-archive.ps1 -Archive "$env:RUNNER_TEMP\handed\release\$env:WINDOWS" -Sums "$env:RUNNER_TEMP\SHA256SUMS" -Folder "$env:RUNNER_TEMP\unpacked"
+      # Node with node:ffi, as windows.yml's jobs install it.
+      - name: Install Node and pnpm
+        timeout-minutes: 5
+        run: bash infra/ci-runner/install-windows-tools.sh node
+      - name: Install the workspace, running no package's install scripts
+        timeout-minutes: 10
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install the draft's Windows build and start a Session from it
+        if: github.event.repository.visibility == 'public'
+        timeout-minutes: 10
+        env:
+          WINDOWS: ${{ needs.files.outputs.windows }}
+        run: |
+          platform=${WINDOWS%.tar.xz}
+          platform=win32-${platform##*-win32-}
+          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
+          node apps/xrio/scripts/install-draft.ts --platform "$platform" --folder "$RUNNER_TEMP\\draft" \
+            "$RUNNER_TEMP\\signed\\release-list.json" "$RUNNER_TEMP\\handed\\release\\$WINDOWS"
+      - name: Say why the build is not installed, in a rehearsal
+        if: github.event.repository.visibility != 'public'
+        run: echo "::notice::The draft's Windows build was not installed. A rehearsal signs the list with a throwaway key, which install-draft.ts refuses as xrio browser install would."
+      - name: Stop the listener watch
+        if: always()
+        timeout-minutes: 3
+        shell: pwsh
+        run: infra/ci-runner/watch-listeners.ps1 stop "$env:RUNNER_TEMP\listeners"
+
   # The artifacts that hold the release's archives or their files deleted,
   # the macOS archive's two, the Windows files' two and release-files, by
   # remove-artifacts.sh, once the jobs that upload and take them have ended,
-  # whatever they did, so that none stays downloadable before the release is
-  # checked and published. It runs on a runner GitHub hosts, with no secret,
+  # windows-verify's among them, whatever they did, so that none stays
+  # downloadable before the release is checked and published. It runs on a runner GitHub hosts, with no secret,
   # checks out that script alone, and its token can delete the run's
   # artifacts, read the repository, and do nothing else. An artifact still
   # listed a minute after the deletions, which the script deletes again
@@ -906,7 +1012,7 @@ jobs:
   # draft.
   remove-artifacts:
     name: the release's artifacts, deleted
-    needs: [files, macos, windows, list, draft]
+    needs: [files, macos, windows, list, draft, windows-verify]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
