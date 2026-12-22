@@ -95,10 +95,12 @@ if (Test-Path -LiteralPath $download) { throw "$download exists before the clien
 $ran = Invoke-Step 'hold,hold,hold,stall'
 $ran.Output | Write-Output
 $left = @(Get-ChildItem -LiteralPath $download -Force -ErrorAction SilentlyContinue)
+# curl's note of a try made again starts "Will retry in" or "Retrying in",
+# by its version, so only what follows is read.
 $problem = if ($ran.Status -eq 0) { 'it exited 0' }
 elseif (-not (Test-Holds $ran.Output "the download of $($pinned.url) failed with status 28")) { "it exited $($ran.Status) with another reason" }
 elseif (-not (Test-Holds $ran.Output 'curl: (28)')) { "it exited $($ran.Status), without curl's reason" }
-elseif (-not (Test-Holds $ran.Output 'Will retry in 10 seconds')) { "it exited $($ran.Status), without curl's note of a try made again" }
+elseif (-not (Test-Holds $ran.Output 'in 10 seconds. 3 retries left')) { "it exited $($ran.Status), without curl's note of a try made again" }
 elseif ((Get-Tries $ran) -cne 'hold,hold,hold,stall') { "it made the tries $(Get-Tries $ran), not hold,hold,hold,stall" }
 elseif (-not ($ran.Log -ccontains "4 stalled after $(4MB) bytes")) { "its last try did not stop after 4 MiB" }
 elseif ($left.Count -gt 0) { "it left $(@($left | ForEach-Object { $_.Name }) -join ', ') in $download" }
