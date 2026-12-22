@@ -887,8 +887,8 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
  * (`mayLeaveOut`), and on a page of no more than `mostElements` elements
  * (`mostElementsForPlaces`), since the part under the heading is found by a
  * second search (`searchUnderHeading`). Measured on 3,982 pages a browser
- * read, a sixth of them passed that gate, and the search took them 46.5 ms
- * at the median and 165 ms at the 90th percentile, 2.2 s at most. A check
+ * read, a sixth of them passed that gate, and the search took them 42.5 ms
+ * at the median and 143 ms at the 90th percentile, 1.8 s at most. A check
  * that fails, as a search can, finds none.
  */
 const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(function*(
