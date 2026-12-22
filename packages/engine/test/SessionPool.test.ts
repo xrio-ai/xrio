@@ -1697,6 +1697,34 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         assert.lengthOf(linesOf(lines, "The browser connection closed; discarding its Sessions"), 1)
       }).pipe(Effect.scoped, keepingLines(lines))
     })
+
+    it.effect("fails a Session with the closed connection of a browser that answered its launch, not as one that did not start", () =>
+      Effect.gen(function*() {
+        const answer = firstOf(closesPages, echoing("ip=1.1.1.1"))
+        const connections: Array<Connection.Connection> = []
+        let launches = 0
+        // The browser launched after the pool's first answers its launch, then closes its connection as the pool
+        // asks it whether it is Xrio Browser, as a browser that exits soon after its start does.
+        const exiting = yield* makeStandInBrowser((command, browser) =>
+          command.method === "Xrio.createSessionContext"
+            ? Effect.andThen(
+              Effect.suspend(() => connections[1]!.abandon("The browser closed the connection")),
+              Effect.never
+            )
+            : answer(command, browser)
+        )
+        const { pool } = yield* poolOn(answer, undefined, {
+          // Its one Session retires the browser the pool started, so that the next Session launches another.
+          browserLimits: { sessionsPerBrowser: 1 },
+          launchOf: (first) => (options) => recording([], connections)(launches++ === 0 ? first : exiting)(options)
+        })
+        yield* freshClosed(pool)
+        const failed = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
+        assert.deepStrictEqual(
+          [failed._tag, failed._tag === "CdpConnectionClosed" ? failed.reason : "", launches],
+          ["CdpConnectionClosed", "The browser closed the connection", 2]
+        )
+      }).pipe(Effect.scoped))
   }
 )
 
@@ -1819,7 +1847,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const reasons: Array<string> = []
           for (const _ of refusals) {
             const error = yield* Effect.flip(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
-            reasons.push(error._tag === "CdpConnectionClosed" ? error.reason : error._tag)
+            reasons.push(error._tag === "BrowserNotStarted" ? error.reason : error._tag)
           }
           const [noEntries, unreadable, undecodable = ""] = reasons
           assert.deepStrictEqual([noEntries, unreadable], [
@@ -1857,7 +1885,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const other = process.platform === "darwin" ? "windows" : "macos"
           const error = yield* Effect.flip(pool.fresh({ os: other, headed: true, checkMaxWait }).pipe(Effect.scoped))
           assert.strictEqual(
-            error._tag === "CdpConnectionClosed" ? error.reason : error._tag,
+            error._tag === "BrowserNotStarted" ? error.reason : error._tag,
             "Could not start a browser for the Session: the headed browser did not start"
           )
         }).pipe(Effect.scoped)

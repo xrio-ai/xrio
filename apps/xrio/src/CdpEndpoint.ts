@@ -213,6 +213,7 @@ const notStarted = (error: Effect.Error<ReturnType<SessionPool.SessionPool["Serv
     InvalidProxySource: (invalid) => `the Proxy Source: ${invalid.reason}`,
     RelayUnavailable: (unavailable) => `the Relay: ${unavailable.reason}`,
     PersonaUnavailable: (unavailable) => `no Persona for the Session: ${unavailable.reason}`,
+    BrowserNotStarted: (browser) => browser.reason,
     CdpTargetGone: (gone) => `the browser's target went away during ${gone.method}`,
     CdpProtocolError: browserProblem,
     CdpConnectionClosed: browserProblem,

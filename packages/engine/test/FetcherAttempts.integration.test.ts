@@ -914,6 +914,62 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           ])
         })))
 
+      it.effect("tries a diagnosis a third time when its browser exited after its page was asked for and the next before", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-diagnostic-begun-then-not-" })
+          const marker = `${directory}/launch`
+          // Each launch's filter marks which launch it is. The first browser is killed as it is sent the navigation
+          // to the article, once its page was asked for; the second as the diagnosis's document observer first reads
+          // its page's frame tree, before its page is asked for; the third runs on.
+          const wrapper = yield* browserReadingThrough(directory, [
+            "my $launch = -e \"$ARGV[0].1\" ? (-e \"$ARGV[0].2\" ? 3 : 2) : 1;",
+            "mark(\"$ARGV[0].$launch\");",
+            "my $killed = 0;",
+            "while (my $message = <STDIN>) {",
+            String
+              .raw`  if (!$killed && (($launch == 1 && $message =~ /"method":"Page\.navigate".*\/article"/) || ($launch == 2 && $message =~ /"method":"Page\.getFrameTree"/))) {`,
+            "    $killed = 1;",
+            "    kill 'KILL', $ARGV[1] if getppid() == $ARGV[1];",
+            "    next;",
+            "  }",
+            "  print $message;",
+            "}"
+          ], marker)
+          const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+          const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+          const { origin } = yield* LocalSite
+          const { value: result, notBegun, started } = yield* waitsOf(() =>
+            Effect.gen(function*() {
+              const fetcher = yield* Fetcher.Fetcher
+              return yield* fetcher.diagnose(
+                yield* request({ url: `${origin}/article`, timeoutMs: 20_000, retryRules: { maxAttempts: 3 } }),
+                new DiagnosticOptions({ loadTimeoutMs: 5_000, networkIdleTimeoutMs: 1_000, assertionTimeoutMs: 0 })
+              )
+            }).pipe(Effect.provide(
+              Engine.layer({
+                browser: {
+                  executablePath: wrapper,
+                  screen: { width: 1920, height: 1080 },
+                  environment: Browser.environmentFrom(process.env)
+                },
+                locationDatabase: database,
+                stateDirectory,
+                echoEndpoint: `${origin}/trace`,
+                allow: ["127.0.0.1"]
+              }).pipe(Layer.fresh)
+            ))
+          )
+          // The first loss came once its attempt had begun, so the second, before its page, is the first of its kind
+          // in a row: a third browser reads the article.
+          assert.deepStrictEqual([result.status, result.verdict, result.error], [200, "ok", undefined])
+          assert.include(result.html, "old stone bridges")
+          assert.deepStrictEqual(started.map(({ attempt }) => attempt), [1, 3])
+          assert.deepStrictEqual(notBegun.map(({ attempt, reason }) => ({ attempt, reason })), [
+            { attempt: 2, reason: "the browser's connection closed" }
+          ])
+        })))
+
       it.effect("notes a diagnosis whose connection closed on the driver's own defect as no failure of the browser's", () =>
         Effect.scoped(Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
