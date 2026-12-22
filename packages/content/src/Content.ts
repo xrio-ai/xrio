@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Clock, Context, Duration, Effect, Layer, type Scope, Semaphore } from "effect"
-import { maxFormatsLength, type ResolvedMode } from "xrio-contract"
+import { maxFormatsLength, type ResolvedMode, type Warning } from "xrio-contract"
 import {
   type CheckedFormats,
   type Completeness,
@@ -34,7 +34,6 @@ import * as Workers from "./Workers.ts"
 
 export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
-export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
 export { type Drawing, DrawnPage, namesHashOf, renderedAttributesOf, textsHashOf, type WalkedText } from "./Drawn.ts"
 export {
@@ -55,6 +54,7 @@ export { bytesToTell, isDownload, isPdf, mayBePdf, readServed } from "./Served.t
 export type { Served, ServedResponse } from "./Served.ts"
 export { captchaSelector, drawnCaptchaAtLeast, drawnCaptchaSelector, fewLinks, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
+export { comparableWordsOf } from "./Words.ts"
 
 /** How `Content.inspect` reads a page. */
 export interface InspectOptions {
@@ -87,9 +87,21 @@ export interface Inspected {
    * reads it, and, for the region around the page's own heading, as
    * `drawing` says the browser drew it: a page a browser drew is rendered
    * without the region first, and rendered again with it, once the browser
-   * is asked what it drew, only where the region may be given.
+   * is asked what it drew, only where the region may be given. With what
+   * the Formats warn of where `options` asks (`Formatted`).
    */
-  readonly render: (options: FormatOptions, drawing: Drawing) => Effect.Effect<Rendered, ReadFailure>
+  readonly render: (options: FormatOptions, drawing: Drawing) => Effect.Effect<Formatted, ReadFailure>
+}
+
+/**
+ * A page in the requested Formats, and what they warn of, when asked
+ * (`FormatOptions`'s `warnings`): `headingContentLeftOut`, where Markdown or
+ * text of the main content leave out most of what the page shows under its
+ * own heading. None when not asked.
+ */
+export interface Formatted {
+  readonly rendered: Rendered
+  readonly warnings: ReadonlyArray<Warning>
 }
 
 /**
@@ -284,26 +296,35 @@ const pdfReaders = Workers.make({ size: 2, memoryMiB: 2048, startFirst: false })
 
 /**
  * Records on the span of the render whether it parsed the page itself
- * (`content.parsed`), rather than taking its inspection's parse, and how
- * Markdown and text found what to cover, and logs a failure to find the main
- * content, since they then cover the whole page.
+ * (`content.parsed`), rather than taking its inspection's parse, how
+ * Markdown and text found what to cover, and what its Formats warn of
+ * (`content.warnings`), and logs a failure to find the main content, since
+ * they then cover the whole page.
  */
-const recorded = Effect.fnUntraced(function*(page: RenderedPage) {
+const recorded = Effect.fnUntraced(function*(page: RenderedPage): Effect.fn.Return<Formatted> {
   yield* Effect.annotateCurrentSpan("content.parsed", page.parsed)
   const outcome: MainContentOutcome | undefined = page.mainContent
   if (outcome?._tag === "Outcome") yield* Effect.annotateCurrentSpan("content.mainContent", outcome.outcome)
+  if (page.warnings.length > 0) yield* Effect.annotateCurrentSpan("content.warnings", page.warnings.join(" "))
   if (outcome?._tag === "Failed") {
     yield* Effect.annotateCurrentSpan("content.mainContent", "failed")
     yield* Effect.logWarning("Readability failed, so Markdown and text cover the whole page").pipe(
       Effect.annotateLogs({ reason: outcome.reason })
     )
   }
-  return page.rendered
+  return { rendered: page.rendered, warnings: page.warnings }
 })
 
-/** Renders a page as `render` does, and records it on the span `Content.render`. */
-const renderedBy = <E>(render: Effect.Effect<RenderedPage, E>) =>
+/**
+ * Renders a page as `render` does, and records it on the span
+ * `Content.render`, with what its Formats warn of (`Formatted`).
+ */
+const formattedBy = <E>(render: Effect.Effect<RenderedPage, E>) =>
   render.pipe(Effect.flatMap(recorded), Effect.withSpan("Content.render"))
+
+/** Renders a page as `formattedBy` does, the page in its Formats alone. */
+const renderedBy = <E>(render: Effect.Effect<RenderedPage, E>) =>
+  formattedBy(render).pipe(Effect.map(({ rendered }) => rendered))
 
 /**
  * Fails a page whose HTML is longer than `maxFormatsLength` characters, before
@@ -365,7 +386,7 @@ const inTheCallingProcess = {
         const held = heldInThisProcess(source, mode, inspected)
         return {
           signals: held.signals,
-          render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
+          render: (formats, drawing) => formattedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
         }
       }),
       Effect.withSpan("Content.inspect")
@@ -525,7 +546,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,
-            render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => render(formats, drawn), drawing))
+            render: (formats, drawing) => formattedBy(renderedAsDrawn((drawn) => render(formats, drawn), drawing))
           })),
           Effect.withSpan("Content.inspect")
         )

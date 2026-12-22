@@ -15,7 +15,6 @@
  */
 import { Option, Schema } from "effect"
 import { Transferable } from "effect/workers"
-import { comparableWordsOf } from "./Completeness.ts"
 import {
   bytesAsRead,
   caseless,
@@ -29,6 +28,7 @@ import {
   trimStart,
   utf8LengthOf
 } from "./CompleteReadPage.ts"
+import { comparableWordsOf } from "./Words.ts"
 
 /** The score's inputs, by name; one that could not be computed is absent. */
 export type Inputs = Record<string, number>

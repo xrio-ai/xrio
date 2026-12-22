@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
 import { Effect, Option, Result, Schema, Struct } from "effect"
-import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
+import { FetchData, Format, maxFormatsLength, ResolvedMode, Warning } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
 import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
+import { leavesOut, mayLeaveOut } from "./LeftOut.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
@@ -18,7 +19,9 @@ import {
   mayTakeHeadingRegion,
   modalTextLengthOf,
   notContentBecause,
+  ownHeadingRegionOf,
   type Places,
+  regionTextOf,
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf,
@@ -40,6 +43,7 @@ import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
 import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf } from "./Signals.ts"
 import { textOf } from "./Text.ts"
+import { comparableWordsIn, comparableWordsOf } from "./Words.ts"
 
 /**
  * A page's HTML, and the URL it was finally loaded from, which its relative
@@ -64,7 +68,12 @@ export const FormatOptions = Schema.Struct({
   /** The Formats to produce; nothing else is computed. */
   formats: Schema.Array(Format),
   /** Markdown and text of the whole page instead of its main content. */
-  fullPage: Schema.Boolean
+  fullPage: Schema.Boolean,
+  /**
+   * Whether to read what the Formats warn of (`RenderedPage`'s `warnings`),
+   * which can take a second search of the page for its main content.
+   */
+  warnings: Schema.optionalKey(Schema.Boolean)
 })
 export type FormatOptions = typeof FormatOptions.Type
 
@@ -138,7 +147,14 @@ export const RenderedPage = Schema.Struct({
    * its place once what the browser drew is known: it is the render to make
    * again with it.
    */
-  wantsDrawn: Schema.optionalKey(Schema.Literal(true))
+  wantsDrawn: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * What the Formats warn of, when asked for (`FormatOptions`'s
+   * `warnings`): `headingContentLeftOut`, where Markdown or text of the
+   * main content hold under half of the words the page shows under its own
+   * heading (`leavesOutHeadingContent`).
+   */
+  warnings: Schema.Array(Warning)
 })
 export type RenderedPage = typeof RenderedPage.Type
 
@@ -618,8 +634,14 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
 ) {
   const wanted = new Set(options.formats)
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
-  const page = (parsedHere: boolean, mainContent?: MainContentOutcome): RenderedPage =>
-    mainContent === undefined ? { rendered, parsed: parsedHere } : { rendered, parsed: parsedHere, mainContent }
+  const page = (
+    parsedHere: boolean,
+    mainContent?: MainContentOutcome,
+    warnings: ReadonlyArray<Warning> = []
+  ): RenderedPage =>
+    mainContent === undefined
+      ? { rendered, parsed: parsedHere, warnings }
+      : { rendered, parsed: parsedHere, mainContent, warnings }
   const budget = allowance()
   if (wanted.has("rawHtml")) {
     const raw = source.rawHtml ?? source.html
@@ -716,19 +738,80 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
   yield* Effect.try({ try: () => lost.push(...removeTitles(document)), catch: unreadable })
 
-  const found = !wantsMainContent
-    ? wholePage("fullPage")
-    : cleaned === undefined || cleaned.length > largestPageForMainContent
-    ? wholePage("tooLarge")
-    : takeCopy === undefined
-    ? wholePage("tooDeep")
+  const { outcome, wantsDrawn } = yield* coveredFormats(
+    {
+      document,
+      base,
+      scriptsRan,
+      lost,
+      mostElements: tooLargeToAsk ? 0 : mostElements,
+      drawn,
+      wanted: { markdown: wantsMarkdown, text: wantsText },
+      search: !wantsMainContent
+        ? "fullPage"
+        : cleaned === undefined || cleaned.length > largestPageForMainContent
+        ? "tooLarge"
+        : takeCopy ?? "tooDeep"
+    },
+    budget,
+    rendered
+  )
+  // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
+  const given = rendered.markdown === undefined ? comparableWordsIn(rendered.text ?? "") : comparableWordsOf(
+    rendered.markdown
+  )
+  const leftOut = options.warnings === true && outcome._tag === "Outcome" && outcome.outcome === "found" &&
+    (yield* leavesOutHeadingContent(given, document, base, scriptsRan, lost, mostElements))
+  const result = page(parsedHere, outcome, leftOut ? ["headingContentLeftOut"] : [])
+  return wantsDrawn ? { ...result, wantsDrawn: true as const } : result
+})
+
+/** What `coveredFormats` reads a cleaned page with. */
+interface Covering {
+  /** The cleaned page, without its `<noscript>`s and `<title>`s. */
+  readonly document: Document
+  /** The URL the page's relative URLs resolve against. */
+  readonly base: URL
+  /** Whether the page's scripts ran, as its Mode says. */
+  readonly scriptsRan: boolean
+  /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
+  readonly lost: ReadonlyArray<TakenOut>
+  /** The most elements a page may hold to be searched a second time (`findMainContent`). */
+  readonly mostElements: number
+  /** What the browser drew of the page, matched to its parse (`findMainContent`). */
+  readonly drawn: DrawnParts | "unknown" | undefined
+  /** The Formats asked for of the two. */
+  readonly wanted: { readonly markdown: boolean; readonly text: boolean }
+  /**
+   * How to find what they cover: the copy that the search for the main
+   * content takes, or why it is not searched for, so that they give the whole page.
+   */
+  readonly search: (() => Document | undefined) | "fullPage" | "tooLarge" | "tooDeep"
+}
+
+/**
+ * Markdown and text of a cleaned page, as `covering` says, its main content
+ * or the whole page, each counted against `budget` as it is made, and put in
+ * `rendered`, in that order, how its main content was found, and whether the
+ * render wants what the browser drew (`RenderedPage.wantsDrawn`). A function
+ * of its own, so that nothing holds the main content found, or the copy it
+ * was found in, once they are made.
+ */
+const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
+  covering: Covering,
+  budget: ReturnType<typeof allowance>,
+  rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] }
+) {
+  const { document, base, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
+  const found = typeof search === "string"
+    ? wholePage(search)
     : yield* findMainContent(
-      takeCopy,
+      search,
       document,
       base,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
-      tooLargeToAsk ? 0 : mostElements,
+      mostElements,
       drawn
     )
   const { main } = found
@@ -743,7 +826,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     given: { readonly element: Element; readonly heading: string | undefined } | undefined
   ) =>
     Effect.gen(function*() {
-      const markdown = wantsMarkdown
+      const markdown = wanted.markdown
         ? yield* Effect.try({
           try: () => {
             const made = markdownOf(element, heading, scriptsRan)
@@ -758,7 +841,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
         })
         : undefined
       if (markdown !== undefined && markdown.made === undefined) return yield* tooLong("markdown")
-      const text = wantsText
+      const text = wanted.text
         ? yield* Effect.try({
           try: () => ({
             made: textFor(element, heading),
@@ -793,8 +876,69 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }
-  const result = page(parsedHere, found.outcome)
-  return "wantsDrawn" in found ? { ...result, wantsDrawn: true as const } : result
+  return { outcome: found.outcome, wantsDrawn: "wantsDrawn" in found }
+})
+
+/**
+ * Whether a main content whose words are `given` leaves out most of what
+ * `page`, cleaned and without its `<noscript>`s and `<title>`s, shows under
+ * its own heading (`Warning`'s `headingContentLeftOut`). Read only where it
+ * holds under half of the words the page shows outside its frame
+ * (`mayLeaveOut`), and on a page of no more than `mostElements` elements
+ * (`mostElementsForPlaces`), since the part under the heading is found by a
+ * second search (`searchUnderHeading`). Measured on 3,982 pages a browser
+ * read, a sixth of them passed that gate, and the search took them 46.5 ms
+ * at the median and 165 ms at the 90th percentile, 2.2 s at most. A check
+ * that fails, as a search can, finds none.
+ */
+const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(function*(
+  given: ReadonlyArray<string>,
+  page: Document,
+  base: URL,
+  scriptsRan: boolean,
+  lost: ReadonlyArray<TakenOut>,
+  mostElements: number
+) {
+  const gated = Effect.try({
+    try: () => mayLeaveOut(given, bodyOf(page)) && !holdsMoreElementsThan(page, mostElements),
+    catch: unreadable
+  })
+  return yield* Effect.flatMap(
+    gated,
+    (passed) => passed ? searchUnderHeading(given, page, base, scriptsRan, lost) : Effect.succeed(false)
+  ).pipe(Effect.catch(() => Effect.succeed(false)))
+})
+
+/**
+ * Whether a main content whose words are `given` leaves out most of what
+ * `page` shows under its own heading (`leavesOut`): the page is searched for
+ * its main content again, in a copy that `copyWith` makes of it and `lost`,
+ * marked with its elements' places (`markPlaces`), so that the part under
+ * the heading can be found around the pick's parts (`ownHeadingRegionOf`),
+ * and what it shows read (`regionTextOf`). A search that finds no main
+ * content, or one Markdown and text do not take (`notContentBecause`), finds
+ * none.
+ */
+const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
+  given: ReadonlyArray<string>,
+  page: Document,
+  base: URL,
+  scriptsRan: boolean,
+  lost: ReadonlyArray<TakenOut>
+) {
+  return yield* Effect.try({
+    try: () => {
+      const copy = copyWith(page, lost)
+      if (!isDocument(copy)) return false
+      const places = markPlaces(copy, page)
+      if (places.length === 0) return false
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true })
+      if (main === undefined || notContentBecause(main) !== undefined) return false
+      const region = ownHeadingRegionOf(main, page, places)
+      return region !== undefined && leavesOut(given, regionTextOf(region))
+    },
+    catch: unreadable
+  })
 })
 
 /**

@@ -3243,7 +3243,7 @@ describe("dataOf", () => {
       const startedAt = yield* Monotonic.now
       // The caller's end, as a Search gives a Fetch, a second in, well before the request's 3 seconds.
       const endsBy = Monotonic.after(startedAt, 1_000)
-      const data = yield* withinTimeLimit(
+      const { data } = yield* withinTimeLimit(
         request.timeoutMs,
         yield* Effect.scope,
         () => dataOf(request, page, drawnRegionDeadline(request, startedAt, endsBy)),

@@ -1795,3 +1795,85 @@ export const articleUnderSiteName = (page: {
 <p>The weather held until the last mile, when a shower blew in from the sea and sent the riders to the harbor wall for shelter.</p>
 </article></main></body></html>`
 }
+
+/**
+ * A product's page: its heading, then its description, which Readability
+ * picks, in one column, beside its details and its reviews in another, which
+ * it leaves out, under the same heading. The description is long enough that
+ * the region around the heading is not given in its place.
+ */
+export const productBesideItsReviews =
+  `<!DOCTYPE html><html><head><title>Storm Lantern | Fernvale Workshop</title></head><body>
+<header><a href="/">Fernvale Workshop</a><nav><a href="/lamps">Lamps</a> <a href="/tools">Tools</a> <a href="/cart">Cart</a></nav></header>
+<main>
+<div class="product-top"><h1>Storm Lantern</h1><span class="price">$64</span></div>
+<div class="columns">
+<div class="left"><div class="gallery"><img src="/lantern.jpg" alt=""></div>
+<div class="description"><div class="copy">
+<p>The storm lantern is made of brass and hand-blown glass in a small workshop by the harbor. Its wick burns for eleven hours on a single filling of lamp oil, and the chimney stays cool enough to carry by the top ring.</p>
+<p>A hinged door lets you trim the wick without lifting the glass, and the base unscrews for cleaning. Every lantern is tested in a wind tunnel before it leaves the bench, so the flame holds steady on a boat deck or a porch in a gale.</p>
+<p>The brass darkens over the first months to a deep bronze, which many owners prefer; a cloth and a little polish bring back the shine. Spare chimneys, wicks and burners are sold separately and fit every model made since the workshop opened.</p>
+<p>The lantern hangs from a hook or stands on its own three feet, and it ships in a wooden crate lined with straw that can be kept for storage over the summer. We repair any lantern we have made, at any age, for the cost of the parts.</p>
+<p>To light it, fill the tank two thirds full, let the wick soak for ten minutes, raise the chimney with the side lever and touch a match to the wick. Lower the chimney, and turn the wheel until the flame is a clean half moon with no smoke.</p>
+</div></div></div>
+<div class="right">
+<div class="box"><h2>Details</h2><dl>
+<dt>Height</dt><dd>Thirty-one centimeters to the top of the ring</dd>
+<dt>Weight</dt><dd>One kilogram and two hundred grams, empty</dd>
+<dt>Fuel</dt><dd>Paraffin or kerosene, never petrol</dd>
+<dt>Tank</dt><dd>Holds about three hundred milliliters</dd>
+<dt>Finish</dt><dd>Raw brass, unlacquered, which weathers naturally</dd>
+<dt>Origin</dt><dd>Assembled and soldered by hand in Fernvale</dd>
+</dl></div>
+<div class="box"><h2>Reviews</h2><ul>
+<li>Bought two for our cabin up north; they survived a whole winter of sleet outside the door and still light first time.</li>
+<li>Gorgeous object even unlit. My daughter reads by it during power cuts and says the glow feels warmer than any bulb.</li>
+<li>Arrived quickly, packed beautifully in straw. The crate now holds firewood kindling beside our stove.</li>
+<li>Slightly heavier than expected, so check your hook first. Otherwise flawless craftsmanship throughout.</li>
+<li>We sail every weekend and this has replaced every battery lamp aboard; no flicker even rounding the headland.</li>
+<li>Customer service replaced a cracked chimney free after my clumsy cousin knocked it off the railing.</li>
+<li>Smells faintly of kerosene for the first evening, then nothing. Polish it monthly if shiny metal matters.</li>
+<li>Third purchase from this maker. Their brass kettle matches perfectly on our kitchen shelf too.</li>
+<li>Lit it for our garden wedding; forty guests asked where it came from, and two ordered their own that night.</li>
+<li>The wheel that raises the flame turns stiffly at first but loosens after a week of evening use.</li>
+<li>Kept one hanging in the henhouse through January frosts; the hens seemed calmer with steady light.</li>
+<li>Works fine with lamp oil from the hardware store, though the citronella kind clogs the wick sooner.</li>
+<li>Our scout troop carried six across the moor at midnight and none blew out despite gusty rain.</li>
+<li>Patina came in evenly and quickly near the sea air; it now looks a century old in the best way.</li>
+<li>Packaging was plastic free, which mattered to us. Instructions printed on recycled card inside the lid.</li>
+</ul></div>
+</div>
+</div>
+</main>
+<footer><a href="/help">Help</a> <a href="/terms">Terms</a> <p>© 2026 Fernvale Workshop.</p></footer>
+</body></html>`
+
+/**
+ * A list of results with one of them opened over it in a dialog, which holds
+ * the only `<h1>` that names the page: Readability picks the list, beside
+ * the dialog, and the dialog's details are left out.
+ */
+export const itemOpenInDialog =
+  `<!DOCTYPE html><html><head><title>Riverside Cottage | Fernvale Stays</title></head><body>
+<header><a href="/">Fernvale Stays</a><nav><a href="/cottages">Cottages</a> <a href="/help">Help</a></nav></header>
+<main>
+<div class="results">
+<p>Forty-two places to stay match your dates along the valley, from shepherd's huts on the high pasture to converted mills beside the weir. Prices include cleaning and linen, and every host answers messages within a day.</p>
+<p>Most cottages sleep four, a few sleep eight, and dogs are welcome at about half of them. Sort by distance from the station if you are arriving without a car, since buses run only twice a day outside the summer.</p>
+</div>
+<div role="dialog" aria-modal="true" aria-label="Riverside Cottage">
+<h1>Riverside Cottage</h1>
+<ul>
+<li>Thatched roof restored last spring by local craftsmen using reed cut from the marsh nearby.</li>
+<li>Two bedrooms upstairs under sloping beams; mind your head on the landing between them.</li>
+<li>Woodburner in the snug, with logs stacked in the lean-to beside the garden gate.</li>
+<li>Kitchen has an old range cooker, a modern dishwasher, and a larder stocked with breakfast basics.</li>
+<li>Garden runs down to the riverbank, where a rowing boat is moored for guests to borrow.</li>
+<li>Otters are often seen at dusk from the jetty; binoculars hang on a peg inside the porch.</li>
+<li>Nearest pub is a twenty-minute stroll along the towpath, past the lock keeper's house.</li>
+<li>Arrival after four in the afternoon, departure by ten; the key waits in a numbered box.</li>
+</ul>
+</div>
+</main>
+<footer><a href="/terms">Terms</a> <p>© 2026 Fernvale Stays.</p></footer>
+</body></html>`

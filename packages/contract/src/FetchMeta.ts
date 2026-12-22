@@ -93,10 +93,23 @@ const MetaSession = Schema.Struct({
  *   is flagged when the page's own text is within both bounds. A caller that
  *   expected more can fetch it again with a wait for what it expects
  *   (`waitFor`).
+ * - `headingContentLeftOut`: Markdown or text of the page's main content
+ *   hold under half of the words the page shows under its own heading, the
+ *   `<h1>` that names it, in the part of the page that holds both that
+ *   heading and the main content found, or, on a page that names itself only
+ *   in a dialog's `<h1>`, in that dialog: of a page whose content stands in
+ *   several blocks, as a listing, a thread or an article's sections, only
+ *   one may have been taken. A caller that wants the rest can fetch the page
+ *   again with `fullPage`, for Markdown and text of the whole page. About
+ *   three pages flagged in ten are whole, their heading's part holding a
+ *   side rail, a byline or a membership ask as well; a page whose missing
+ *   part stands outside the part around its heading is not flagged, nor one
+ *   with more than 250,000 elements. Only Markdown and text of the main
+ *   content are checked, never those of a whole page.
  *
  * A newer Engine may give a warning this list does not name yet.
  */
-export const Warning = Schema.Literals(["frameOnly"])
+export const Warning = Schema.Literals(["frameOnly", "headingContentLeftOut"])
 export type Warning = typeof Warning.Type
 
 /** How a result was obtained. */
@@ -156,7 +169,7 @@ export const Meta = Schema.Struct({
   warnings: Schema.optionalKey(
     described(
       Schema.Array(Warning),
-      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it"
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it; headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, which a caller that wants the rest can fetch again with fullPage"
     )
   )
 })

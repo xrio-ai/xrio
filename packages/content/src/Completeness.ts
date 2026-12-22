@@ -20,6 +20,7 @@ import {
 } from "./Parsing.ts"
 import { escapeMarkdown, Rendered, type Source } from "./Reading.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
+import { comparable } from "./Words.ts"
 
 /**
  * The least a complete read holds, in characters (code points): its
@@ -100,28 +101,6 @@ const codePointsOf = (text: string): number => {
 // Scripts whose words are not set apart by spaces, so that one run of
 // letters can be a whole sentence.
 const unspacedScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u
-const unspacedLetter = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}])/gu
-
-/**
- * Text as compared, for whether one text holds another, as words apart by
- * one space: lower case, every run of what is not a letter, a mark or a
- * digit a space, so that Markdown's escapes and formatting, and a page's
- * own punctuation, compare alike, and each letter of a script that sets no
- * spaces between words a word of its own.
- */
-const comparable = (text: string): string =>
-  text.toLowerCase().replace(unspacedLetter, " $1 ").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
-
-/**
- * The words of Markdown as the check compares texts: its images and links
- * read as their text, then `comparable`'s words, in order; none for Markdown
- * with no letter, mark or digit. The score that decides whether `auto` may
- * return a read early counts runs of them.
- */
-export const comparableWordsOf = (markdown: string): Array<string> => {
-  const words = comparable(linksAsText(markdown))
-  return words === "" ? [] : words.split(" ")
-}
 
 /** The number of code points in `texts` together. */
 const totalCodePointsOf = (texts: ReadonlyArray<string>): number =>

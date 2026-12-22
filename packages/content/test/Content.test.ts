@@ -46,7 +46,7 @@ const inspectedAs = (html: string, drawing: Content.Drawing) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
     const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
-    return yield* inspected.render({ formats: ["markdown", "text"], fullPage: false }, drawing)
+    return (yield* inspected.render({ formats: ["markdown", "text"], fullPage: false }, drawing)).rendered
   }).pipe(Effect.scoped, Effect.provide(Content.layer))
 
 /** A browser that says it drew `drawn` of the page. */
@@ -2413,7 +2413,11 @@ describe("Content.render, the region of the page's own heading", () => {
         const rendered = yield* Effect.gen(function*() {
           const content = yield* Content.Content
           const inspected = yield* content.inspect({ html, rawHtml, url: pageUrl }, { mode: "headless" })
-          return yield* inspected.render({ formats: ["rawHtml", "markdown"], fullPage: false }, browserGiving(drawn))
+          const { rendered } = yield* inspected.render(
+            { formats: ["rawHtml", "markdown"], fullPage: false },
+            browserGiving(drawn)
+          )
+          return rendered
         }).pipe(Effect.scoped, Effect.provide(Content.layer))
         assert.strictEqual(rendered.markdown, pick)
       }),
@@ -3092,5 +3096,95 @@ describe("Content.render, any input", () => {
         const error = yield* Effect.flip(render(Pages.short, ["markdown"], { url }))
         assert.strictEqual(error._tag, "UnreadableContent", url)
       }
+    }))
+})
+
+/**
+ * A page inspected as read in `mode`, then rendered from that inspection in
+ * `formats`, with what they warn of, asked for unless `warnings` says not.
+ */
+const inspectThenRender = (
+  html: string,
+  formats: ReadonlyArray<Format>,
+  options: { readonly mode?: ResolvedMode; readonly fullPage?: boolean; readonly warnings?: boolean } = {}
+) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    return yield* Effect.scoped(Effect.gen(function*() {
+      const page = yield* content.inspect({ html, url: pageUrl }, { mode: options.mode ?? "headless" })
+      return yield* page.render({
+        formats,
+        fullPage: options.fullPage ?? false,
+        warnings: options.warnings ?? true
+      }, { _tag: "NoBrowser" })
+    }))
+  }).pipe(Effect.provide(Content.layer))
+
+describe("Content.render, a main content that leaves out what stands under the page's own heading", () => {
+  it.effect("warns where the main content holds under half of the words under the page's heading, in every Mode, of Markdown or text", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const { rendered, warnings } = yield* inspectThenRender(Pages.productBesideItsReviews, [format], { mode })
+          const given = rendered[format] ?? ""
+          // The description is given, its details and reviews are not.
+          assert.include(given, "hand-blown glass", `${mode}, ${format}`)
+          assert.notInclude(given, "henhouse", `${mode}, ${format}`)
+          assert.deepStrictEqual(warnings, ["headingContentLeftOut"], `${mode}, ${format}`)
+        }
+      }
+    }))
+
+  it.effect("warns where the page names itself only in a dialog's heading, whose details are left out", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { rendered, warnings } = yield* inspectThenRender(Pages.itemOpenInDialog, ["markdown"], { mode })
+        assert.include(rendered.markdown ?? "", "shepherd's huts", mode)
+        assert.notInclude(rendered.markdown ?? "", "rowing boat", mode)
+        assert.deepStrictEqual(warnings, ["headingContentLeftOut"], mode)
+      }
+    }))
+
+  it.effect("warns of nothing where the main content holds what stands under the heading, where not asked, or of the whole page", () =>
+    Effect.gen(function*() {
+      assert.deepStrictEqual((yield* inspectThenRender(Pages.article, ["markdown", "text"])).warnings, [])
+      const notAsked = yield* inspectThenRender(Pages.productBesideItsReviews, ["markdown"], { warnings: false })
+      assert.deepStrictEqual(notAsked.warnings, [])
+      const wholePage = yield* inspectThenRender(Pages.productBesideItsReviews, ["markdown"], { fullPage: true })
+      assert.include(wholePage.rendered.markdown ?? "", "henhouse")
+      assert.deepStrictEqual(wholePage.warnings, [])
+      // Formats with no Markdown or text have no main content to leave anything out.
+      const links = yield* inspectThenRender(Pages.productBesideItsReviews, ["links", "metadata"])
+      assert.deepStrictEqual(links.warnings, [])
+    }))
+
+  it.effect("searches the page a second time only where the main content holds under half of the words shown outside the frame", () =>
+    Effect.gen(function*() {
+      const searches = (html: string) =>
+        Effect.map(
+          spansOf(inspectThenRender(html, ["markdown"])),
+          ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
+        )
+      assert.strictEqual(yield* searches(Pages.article), 0)
+      assert.strictEqual(yield* searches(Pages.productBesideItsReviews), 1)
+    }))
+
+  it.effect("does not search a page of more elements than its bound a second time, and warns of nothing there", () =>
+    Effect.gen(function*() {
+      const options = { formats: ["markdown"], fullPage: false, mode: "headless", warnings: true } as const
+      const elements = parseHTML(Pages.productBesideItsReviews).document.querySelectorAll("*").length
+      const source = { html: Pages.productBesideItsReviews, url: pageUrl }
+      const over = yield* spansOf(renderPage(source, options, undefined, elements - 20))
+      assert.deepStrictEqual(over.value.warnings, [])
+      assert.isFalse(over.spans.some((span) => span.name === "Content.searchUnderHeading"))
+      const under = yield* renderPage(source, options, undefined, elements)
+      assert.deepStrictEqual(under.warnings, ["headingContentLeftOut"])
+    }))
+
+  it.effect("records the warning on the render's span", () =>
+    Effect.gen(function*() {
+      const { spans } = yield* spansOf(inspectThenRender(Pages.productBesideItsReviews, ["markdown"]))
+      const render = spans.find((span) => span.name === "Content.render")
+      assert.strictEqual(render?.attributes.get("content.warnings"), "headingContentLeftOut")
     }))
 })

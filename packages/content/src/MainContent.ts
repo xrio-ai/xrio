@@ -555,21 +555,7 @@ const mostTextOfFrameOnly = 1_500
 export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
   const behindModal = behindModalOf(body.ownerDocument)
   const unseenByReader = (node: Node): boolean => isHidden(node, behindModal) || unseen(node)
-  const holds = (element: Element) => holdsShownContent(element, unseenByReader)
-  // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
-  const parts = new Map<Element, boolean>()
-  const inFramePart = (text: Text): boolean => {
-    let outermost: Element | undefined
-    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
-      if (isFrame(element)) outermost = element
-    }
-    if (outermost === undefined) return false
-    const known = parts.get(outermost)
-    if (known !== undefined) return known
-    const part = isFramePart(outermost, holds)
-    parts.set(outermost, part)
-    return part
-  }
+  const inFramePart = inFramePartOf(body, unseenByReader)
   let shown = 0
   let beside = 0
   for (let around: Element | null = body; around !== null; around = around.parentElement) {
@@ -592,6 +578,45 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
     }
   }
   return true
+}
+
+/**
+ * Whether a text node under `body` stands in a part of the page's frame
+ * (`isFramePart`), an element of the frame holding the page's content only
+ * where a reader sees it, as `unseen` says (`holdsShownContent`). Whether
+ * each outermost element of the frame that text stands in is one of its
+ * parts is read once for each.
+ */
+const inFramePartOf = (body: Element, unseen: (node: Node) => boolean): (text: Text) => boolean => {
+  const holds = (element: Element) => holdsShownContent(element, unseen)
+  const parts = new Map<Element, boolean>()
+  return (text) => {
+    let outermost: Element | undefined
+    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+      if (isFrame(element)) outermost = element
+    }
+    if (outermost === undefined) return false
+    const known = parts.get(outermost)
+    if (known !== undefined) return known
+    const part = isFramePart(outermost, holds)
+    parts.set(outermost, part)
+    return part
+  }
+}
+
+/**
+ * The text a reader sees under `body` outside the parts of the page's frame
+ * (`isFramePart`), what `showsOnlyItsFrame` counts beside them: each text
+ * node's, its white space collapsed, a space between them, but what
+ * `isHidden` hides.
+ */
+export const textBesideFrameOf = (body: Element): string => {
+  const inFramePart = inFramePartOf(body, isHidden)
+  return shownTextsUnder(body)
+    .filter((text) => !inFramePart(text))
+    .map((text) => collapseWhiteSpace(text.data))
+    .filter((text) => text !== "")
+    .join(" ")
 }
 
 /**
@@ -1983,3 +2008,63 @@ const regionBesideShortPick = (
   holder === undefined || holder.localName === "html" || (inMain !== undefined && !inMain(holder))
     ? undefined
     : holder
+
+/**
+ * The `<h1>` in a dialog a reader sees that names the page (`namesThePage`)
+ * and says the most of its own name in `title` (`saysOfOwnName`), the first
+ * where two say as much; none where there is none. The page's own heading
+ * (`pageHeadingOf`) is never in a dialog, but a page can show its title only
+ * in one, as an item opened over a list.
+ */
+const dialogHeadingOf = (page: Document, title: string): Element | undefined => {
+  let best: { readonly heading: Element; readonly says: number } | undefined
+  for (const heading of page.querySelectorAll("h1")) {
+    if (!isShownElement(heading) || !hasAncestor(heading, isDialog)) continue
+    const text = shownTextOf(heading)
+    if (!namesThePage(title, text)) continue
+    const says = saysOfOwnName(title, text)
+    if (best === undefined || says > best.says) best = { heading, says }
+  }
+  return best?.heading
+}
+
+/**
+ * The part of `page` under its own heading that its main content, `main`,
+ * Readability's pick, is read against for what it leaves out: the innermost
+ * element that holds the page's own heading (`pageHeadingOf`) and the pick's
+ * parts, placed in `page` by `places` (`markPlaces`); or, on a page with no
+ * such heading, whose `<h1>` that names it is in a dialog a reader sees
+ * (`dialogHeadingOf`), that dialog. None for a pick with no title, nor
+ * where the pick's parts have no places, or that element is the page's
+ * root, which holds all it shows.
+ */
+export const ownHeadingRegionOf = (main: MainContent, page: Document, places: Places): Element | undefined => {
+  if (main.title === undefined) return undefined
+  const heading = pageHeadingOf(page, main.title)
+  if (heading === undefined) {
+    const inDialog = dialogHeadingOf(page, main.title)
+    if (inDialog === undefined) return undefined
+    for (let around = inDialog.parentElement; around !== null; around = around.parentElement) {
+      if (isDialog(around)) return around
+    }
+    return undefined
+  }
+  const placed = [...main.element.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>
+    places[Number(element.getAttribute(placeMark))] ?? []
+  )
+  const pick = innermostHolderOf(placed)
+  const region = pick === undefined ? undefined : innermostHolderOf([pick, heading])
+  return region === undefined || region.localName === "html" ? undefined : region
+}
+
+/**
+ * The text a reader sees in `region`, a part of the page, outside the parts
+ * of the page's own frame inside it (`isPageFrame`): each text node's, its
+ * white space collapsed, a space between them, but what `isHidden` hides.
+ */
+export const regionTextOf = (region: Element): string =>
+  descendantsOf(region, (node) => isHidden(node) || (isElement(node) && isPageFrame(node)))
+    .filter(isText)
+    .map((text) => collapseWhiteSpace(text.data))
+    .filter((text) => text !== "")
+    .join(" ")
