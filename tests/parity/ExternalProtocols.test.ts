@@ -99,6 +99,8 @@ interface Attempt {
   readonly headless: boolean
   /** For a regular profile: the scheme its person chose to always open from the page's origin. */
   readonly remembered?: string
+  /** For a regular profile: the patterns of `URLAllowlist`, which the browser launches without asking. */
+  readonly allowlisted?: ReadonlyArray<string>
   /**
    * What shows the try ran: the browser's count of addresses it was asked
    * to hand to the system, by default; or the page's own mark, for a scheme
@@ -119,15 +121,20 @@ const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attemp
   const { path, calls } = yield* standIns(directory)
   const origin = yield* fixture()
   let userDataDir: string | undefined
-  if (options.remembered !== undefined) {
-    // The profile's preferences as Chromium writes them when a person ticks
-    // "Always allow" on the prompt for this origin and scheme.
+  if (options.remembered !== undefined || options.allowlisted !== undefined) {
     userDataDir = `${directory}/user-data`
     yield* fileSystem.makeDirectory(`${userDataDir}/Default`, { recursive: true })
     yield* fileSystem.writeFileString(
       `${userDataDir}/Default/Preferences`,
       JSON.stringify({
-        protocol_handler: { allowed_origin_protocol_pairs: { [origin]: { [options.remembered]: true } } }
+        // As Chromium writes it when a person ticks "Always allow" on the
+        // prompt for this origin and scheme.
+        ...(options.remembered === undefined ? {} : {
+          protocol_handler: { allowed_origin_protocol_pairs: { [origin]: { [options.remembered]: true } } }
+        }),
+        // The preference an administrator's `URLAllowlist` sets, which
+        // Chromium on Linux honors from the profile as from the policy.
+        ...(options.allowlisted === undefined ? {} : { policy: { url_allowlist: options.allowlisted } })
       })
     )
   }
@@ -165,7 +172,7 @@ const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attemp
   }
   // Asking the system starts a program within milliseconds; a second leaves room for a loaded runner.
   yield* Effect.sleep("1 second")
-  return { browser, page, calls: yield* fileSystem.readFileString(calls) }
+  return { browser, page, calls: yield* fileSystem.readFileString(calls), asked: yield* requests(browser) }
 })
 
 /**
@@ -188,11 +195,12 @@ const takesAClick = Effect.fn("ExternalProtocols.takesAClick")(
 )
 
 layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another program", (it) => {
-  // A page's address of any scheme the browser does not load itself would go
-  // to a program of the system: `mailto:` with no prompt, any other after a
-  // prompt that no person is there to answer and that keeps the tab from
-  // taking input while it stands. The browser refuses each before asking the
-  // system anything, whatever started it.
+  // A page's address of a scheme the browser does not load itself, and does
+  // not refuse outright, would go to a program of the system: one allowed by
+  // default, as `mailto:` is, with no prompt; any other after a prompt that
+  // no person is there to answer and that keeps the tab from taking input
+  // while it stands. The browser now starts no program and shows no prompt,
+  // whatever started the request.
   for (const headless of [true, false]) {
     for (const where of ["Session", "regular"] as const) {
       for (const [address, what] of [[mail, "a mail address"], [unknown, "an unknown scheme's address"]] as const) {
@@ -241,6 +249,32 @@ layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another 
     }
   }
 
+  // An address the administrator's `URLAllowlist` names goes straight to the
+  // launch, without the browser's decision, so the browser's count of
+  // requests stays at none, and the page's own mark shows the try ran.
+  for (const how of ["script", "click"] as const) {
+    it.effect.skipIf(!onLinux)(
+      `an address the administrator's allowlist names, from ${
+        how === "script" ? "the page's own script" : "a click"
+      }, reaches no program and leaves the tab taking clicks`,
+      () =>
+        Effect.gen(function*() {
+          const { browser, page, calls, asked } = yield* attempt({
+            address: unknown,
+            how,
+            where: "regular",
+            headless: true,
+            allowlisted: ["example-app:*"],
+            ran: "page"
+          })
+          assert.strictEqual(asked, 0)
+          assert.strictEqual(calls, "")
+          yield* takesAClick(browser, page)
+          yield* closeBrowser(browser)
+        }).pipe(Effect.scoped)
+    )
+  }
+
   // A choice a person made to always open the scheme from the page's origin
   // is refused as well: nobody is there to have made it for this page.
   for (const how of ["script", "click"] as const) {
@@ -263,9 +297,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another 
     )
   }
 
-  // What the page reads of a new window opened for the address stays as in
-  // Chrome: closed after a mail address, as after a launch, and open after
-  // an unknown scheme's, as while its prompt would stand.
+  // A new window opened for the address ends as it did before: closed after
+  // a mail address, as after a launch, and open after an unknown scheme's.
+  // The cases read it a second after the window opened.
   for (const [address, closed] of [[mail, "true"], [unknown, "false"]] as const) {
     it.effect.skipIf(!onLinux)(
       `a new window opened for ${address === mail ? "a mail address" : "an unknown scheme's address"} reads ${

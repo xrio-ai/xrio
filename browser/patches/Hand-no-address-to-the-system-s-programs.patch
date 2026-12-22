@@ -3,25 +3,27 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 00:59:53 +0000
 Subject: Hand no address to the system's programs
 
-A page's address of a scheme the browser does not load itself went to the
-system. On Linux the browser first asked xdg-settings which program
-handles the scheme. Then it started that program at once for a scheme
-allowed by default, as mailto: is, by policy or by a remembered choice,
-and for any other scheme it showed a prompt. In a browser that an agent
-drives, nobody answers that prompt, and while it stands its tab ignores
-input, so any page could stop the tab from taking clicks or keys by
-naming an unknown scheme. A page's script needed no click for its first
-request, and after any trusted click it got every one.
+A page's address of a scheme the browser does not load itself, and did
+not refuse outright, went to the system. On Linux the browser first asked
+xdg-settings which program handles the scheme. Then it started that
+program at once for a scheme allowed by default, as mailto: is, by policy
+or by a remembered choice, and for any other such scheme it showed a
+prompt. In a browser that an agent drives, nobody answers that prompt,
+and while it stands its tab ignores input, so any page could stop the tab
+from taking clicks or keys by naming such a scheme. A page's script
+needed no click for its first request, and after any trusted click it got
+every one.
 
 Start no program and ask the system nothing. LaunchUrlWithoutSecurityCheck,
 the one place that started the program, which an allowlisted address, an
 accepted prompt and an allowed scheme reach, no longer calls
 platform_util::OpenExternal. It still closes a tab opened for the address
-alone, so the page reads that window as Chrome shows it. LaunchUrl keeps
-the block state and the anti-flood guard, sends an allowed scheme there
-without asking the system, and refuses any other with no prompt. The
-three helpers only the system's step used are removed rather than
-returned early from, since the build treats unreachable code as an error.
+alone, so that window still ends closed, as after a launch, though sooner,
+since no question to the system comes first. LaunchUrl keeps the block
+state and the anti-flood guard, sends an allowed scheme there without
+asking the system, and refuses any other with no prompt. The three
+helpers only the system's step used are removed rather than returned
+early from, since the build treats unreachable code as an error.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/ExternalProtocols.test.ts
