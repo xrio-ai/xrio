@@ -81,7 +81,8 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `releaseData` is run; `/canvas-shell` and `/noscript-shell`, an app's
  * header and menu with a paragraph of fallback, a `<canvas>`'s or a
  * `<noscript>`'s, which a browser that runs the page's scripts does not
- * show, whose script adds one short line; and the IP echo endpoint. `pictureEnded` says whether the held
+ * show, whose script adds one short line, with the picture `/short` has;
+ * and the IP echo endpoint. `pictureEnded` says whether the held
  * picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -127,7 +128,8 @@ const completeSite = Effect.gen(function*() {
         page(
           `<header><a href="/">Rivers</a><nav><a href="/maps">Maps</a><a href="/routes">Routes</a></nav></header>`
             + `<main>${fallback}<p id="status"></p></main>`
-            + `<script>document.getElementById("status").textContent = "Dashboard ready"</script>`,
+            + `<script>document.getElementById("status").textContent = "Dashboard ready"</script>`
+            + `<img src="/briefly-held.png" alt="">`,
           "<title>Rivers dashboard</title>"
         )
       )
