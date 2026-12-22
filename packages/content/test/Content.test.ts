@@ -7,7 +7,7 @@ import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "x
 import * as Content from "../src/Content.ts"
 import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { renderPage } from "../src/Reading.ts"
+import { mostElementsForDrawing, renderPage } from "../src/Reading.ts"
 import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -2285,6 +2285,38 @@ describe("Content.render, the region of the page's own heading", () => {
       yield* inspectedAs(eventWithHeldNotice, drawing)
       assert.strictEqual(asked, 1)
     }))
+
+  it.effect(
+    "asks the browser what it drew only of a page of no more elements than the bound on that",
+    () =>
+      Effect.gen(function*() {
+        // The event's page made up to a number of elements with empty ones beside its heading's region.
+        const eventWith = (elements: number) => {
+          const own = parseHTML(eventWithHeldNotice).document.querySelectorAll("*").length
+          return eventWithHeldNotice.replace("</body>", `<div>${"<i></i>".repeat(elements - own - 1)}</div></body>`)
+        }
+        for (
+          const [elements, asks] of [[mostElementsForDrawing - 100, 1], [mostElementsForDrawing + 100, 0]] as const
+        ) {
+          const html = eventWith(elements)
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return drawnAs(html, { undrawn: ".held-notice" })
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const rendered = yield* inspectedAs(html, drawing)
+          assert.strictEqual(asked, asks, String(elements))
+          // The region, without what the browser did not draw, where it was asked; the pick alone where it was not.
+          assert.strictEqual(rendered.text?.includes("12 Pier Street, Fernvale"), asks === 1, String(elements))
+          assert.notInclude(rendered.text, "Sold out", String(elements))
+        }
+      }),
+    60_000
+  )
 
   it.effect("gives the region as the HTML alone shows it where no browser drew the page", () =>
     Effect.gen(function*() {

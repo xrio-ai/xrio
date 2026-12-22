@@ -179,6 +179,18 @@ const deepestPageForMainContent = 128
 export const mostElementsForPlaces = 250_000
 
 /**
+ * The most elements a page a browser drew may hold for the browser to be
+ * asked what it drew of it, for the region around its heading
+ * (`RenderedPage.wantsDrawn`); a page of more gives Readability's pick, as
+ * before that region was given. Asking, and rendering the page again with
+ * the answer, add to a Fetch as the page grows: measured on pages of the
+ * rule's shape, a whole Fetch took 0.6 seconds more at the median at 14,000
+ * elements, about a second more at 20,000, and 9.2 seconds more at 240,000.
+ * The saved pages the region rule widens hold 837 to 5,035 elements.
+ */
+export const mostElementsForDrawing = 15_000
+
+/**
  * Whether `root` holds more than `most` elements, counted without recursion
  * and stopped at the first past it.
  */
@@ -493,7 +505,8 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
  * no more than `mostElements` elements; for such a pick on a page whose
- * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * drawing is `unknown`, the pick with `wantsDrawn`, on a page of no more
+ * than `mostElementsForDrawing` too. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
@@ -506,8 +519,10 @@ const searchedWithoutPlaces = (
   drawn: DrawnParts | "unknown" | undefined
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
+  // A page whose drawing is not known yet is asked about only up to the bound on that.
+  const most = drawn === "unknown" ? Math.min(mostElements, mostElementsForDrawing) : mostElements
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, most)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }

@@ -5,7 +5,6 @@ import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import * as Content from "../src/Content.ts"
 import { mostElementsForPlaces, renderPage } from "../src/Reading.ts"
-import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 
 // The bound on elements of the second search for a page's heading region, at
@@ -50,28 +49,6 @@ describe("Content.render, a page near the bound on elements of the second search
         assert.strictEqual(copies, 1)
         assert.include(pick.rendered.markdown, "Seat Map")
         assert.notInclude(pick.rendered.markdown, "Sat, Mar 14, 8:00 PM")
-      }),
-    300_000
-  )
-
-  it.effect(
-    "reads a page just under it, a browser asked what it drew, within three quarters of a worker's heap",
-    () =>
-      Effect.gen(function*() {
-        // A page a browser drew is rendered without the region first, and again, told what the browser drew, with
-        // the second search, in the same worker: the first render's parse is let go before the second's.
-        const html = eventWith(mostElementsForPlaces - 100)
-        const drawing: Content.Drawing = {
-          _tag: "Browser",
-          drawn: Effect.sync(() => drawnAs(html, {})),
-          msLeft: Effect.succeed(600_000)
-        }
-        const region = yield* Effect.gen(function*() {
-          const content = yield* Content.Content
-          const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
-          return yield* inspected.render({ formats: ["markdown"], fullPage: false }, drawing)
-        }).pipe(Effect.scoped, Effect.provide(Content.layerWorkers({ size: 1, heapMb: 1536, smallPage: 0 })))
-        assert.include(region.markdown, "Sat, Mar 14, 8:00 PM")
       }),
     300_000
   )
