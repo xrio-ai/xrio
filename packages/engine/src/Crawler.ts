@@ -347,10 +347,12 @@ export interface HandlerOptions {
  * of it was judged: the page is fetched again live, so that each redirect
  * is judged. A page the browser went to by itself, as by script, is judged
  * at its final URL by the rules at its depth, and skipped where they do not
- * take it, as is one that ended blocked there, whose page is not given:
- * `tooLong` past the longest URL taken, measured first, and `outOfScope` at
- * a URL that is no http or https URL without credentials, which the Crawl
- * never takes, with no `redirectedTo`.
+ * take it: `tooLong` past the longest URL taken, measured first, and
+ * `outOfScope` at a URL that is no http or https URL without credentials,
+ * which the Crawl never takes, with no `redirectedTo`. One that ended blocked
+ * there is no skipped page: it fails with its block wherever it went, and
+ * keeps the page the site refused only where the rules take its URL, by its
+ * origin's robots.txt as read already (`withoutRefusedPageOutside`).
  *
  * A page kept is read for its links, whether or not its request asked for
  * them, and each link the rules take at the next depth, by robots.txt too, is
