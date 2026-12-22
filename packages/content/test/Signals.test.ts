@@ -37,6 +37,15 @@ const framed = (content: string) =>
   }</nav><form><input name="q" placeholder="Search"></form></header>${content}<footer><a href="/help">Help</a>` +
   `<a href="/terms">Terms</a><p>© 2026 Shop. All rights reserved.</p></footer></body>`
 
+/**
+ * An app's shell whose header holds a menu longer than the 200 characters a page may show beside its frame, and
+ * `inHeader` after it.
+ */
+const shellWithLongMenu = (inHeader: string) =>
+  `<body><header><a href="/">Shop</a><nav>${
+    Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
+  }</nav>${inHeader}</header><div id="app"></div></body>`
+
 /** A page that refreshes with the given `content`. */
 const refreshingPage = (content: string) =>
   `<head><meta http-equiv="Refresh" content="${content}"></head><body>Wait.</body>`
@@ -1459,13 +1468,8 @@ describe("Content.inspect", () => {
 
   it.effect("reads a header whose heading a reader is not shown as part of the frame: a closed dialog's, a <noscript>'s where scripts ran", () =>
     Effect.gen(function*() {
-      // A menu longer than the 200 characters a page may show beside its frame.
-      const header = (heading: string) =>
-        `<body><header><a href="/">Shop</a><nav>${
-          Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
-        }</nav>${heading}</header><div id="app"></div></body>`
-      assert.isTrue((yield* inspect(header(`<dialog><h1>Country and language</h1></dialog>`))).frameOnly)
-      const noscript = header(`<noscript><h1>Turn on JavaScript to see the store.</h1></noscript>`)
+      assert.isTrue((yield* inspect(shellWithLongMenu(`<dialog><h1>Country and language</h1></dialog>`))).frameOnly)
+      const noscript = shellWithLongMenu(`<noscript><h1>Turn on JavaScript to see the store.</h1></noscript>`)
       assert.isTrue((yield* inspect(noscript, "headless")).frameOnly)
       // In `http` Mode no script ran, so a reader is shown the heading, and the header holds the page's content.
       assert.isFalse((yield* inspect(noscript, "http")).frameOnly)
