@@ -456,12 +456,15 @@ const isCollapsed = (select: Element): boolean =>
 /**
  * The option a collapsed `<select>` shows, as a browser chooses it from the
  * HTML: the last that has `selected`, or else the first that is not
- * `disabled`; none where every option is disabled.
+ * disabled, by its own `disabled` or by its `<optgroup>`'s; none where every
+ * option is disabled.
  */
 const chosenOptionOf = (select: Element): Element | undefined => {
   const options = [...select.querySelectorAll("option")].filter((option) => selectOf(option) === select)
-  return options.findLast((option) => option.hasAttribute("selected")) ??
-    options.find((option) => !option.hasAttribute("disabled"))
+  const disabled = (option: Element) =>
+    option.hasAttribute("disabled") ||
+    (option.parentElement?.localName === "optgroup" && option.parentElement.hasAttribute("disabled"))
+  return options.findLast((option) => option.hasAttribute("selected")) ?? options.find((option) => !disabled(option))
 }
 
 /**

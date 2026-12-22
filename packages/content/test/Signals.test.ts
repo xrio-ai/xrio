@@ -1523,6 +1523,9 @@ describe("Content.inspect", () => {
         // The one it shows is the last chosen, or the first a reader may choose: here, a long one.
         const shown = `<option disabled>Choose</option><option>${"a".repeat(201)}</option>`
         assert.isFalse((yield* inspect(townSearch(`${shown}${places}`), mode)).frameOnly, mode)
+        // Not one inside a disabled group, which a reader may not choose either.
+        const inDisabledGroup = `<optgroup label="Closed" disabled><option>${"a".repeat(201)}</option></optgroup>`
+        assert.isTrue((yield* inspect(townSearch(`${inDisabledGroup}${places}`), mode)).frameOnly, mode)
         // A list box shows its options in place.
         const listBox = framed(`<main><select multiple>${places}</select></main>`)
         assert.isFalse((yield* inspect(listBox, mode)).frameOnly, mode)
