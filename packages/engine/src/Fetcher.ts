@@ -5266,7 +5266,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * reports while the page closes does not count. The attempts are then
    * counted to the last that began, as the `meta` of an error counts them.
    * After an attempt the browser failed (`browserFailureOfExit`), a new
-   * Session takes the next, whatever the rules say. `plan` tells `load` how
+   * Session takes the next, whatever the rules say. So it does after an
+   * attempt whose browser closed its connection while the attempt's Session
+   * was being prepared on it, as a browser that exits soon after its launch
+   * does: the Session Pool replaces that browser, and the next attempt's
+   * Session is prepared on the new one. That happens once in a row: when
+   * the attempt before also failed in the browser, the request fails at once
+   * with `Internal`, since the browser could not be kept running. A browser
+   * that could not be started at all fails before any Session begins
+   * preparing on it, and is not tried again. `plan` tells `load` how
    * the rules shape the attempt: when its `wait` ends, how long its page
    * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
@@ -5573,13 +5581,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
             return ready.value
           }
         )
+        // Whether the attempt's Fresh Session began preparing on a running
+        // browser: the pool counts a Session's use from that moment, once its
+        // browser has started, and never on a browser that could not start.
+        let freshBegan = false
         const prepareFresh = Effect.fn("Fetcher.prepareFresh")(function*() {
           const preparation = pool.fresh({
             ...(request.country === undefined ? {} : { country: request.country }),
             ...(request.persona?.os === undefined ? {} : { os: request.persona.os }),
             checkMaxWait: Duration.millis((yield* timeLeft(request, startedAt)) * checkShare),
             headed: mode === "headed",
-            countUsage,
+            countUsage: (usage) =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  freshBegan = true
+                }),
+                countUsage(usage)
+              ),
             humanize: request.humanize
           }).pipe(Scope.provide(sessionScope))
           // One the attempt hands to its lender outlives the Fetch, and its
@@ -5693,6 +5711,59 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return Effect.asVoid(Effect.forkDetach(close(false)))
         })
         const noSession = kept === undefined && preparedSession === undefined
+        // The browser closed its connection once the attempt's Fresh Session
+        // had begun preparing on it, as a browser that exits soon after its
+        // launch does: the browser's failure, not the Session's, which the
+        // pool answers by launching another browser for the next Session. A
+        // connection closed on the driver's own defect is no such failure.
+        const lostInPreparation = freshBegan && startFailure instanceof CdpConnectionClosed
+          ? browserFailureIn(startFailure)
+          : undefined
+        if (lostInPreparation !== undefined) {
+          // Right after an attempt the browser failed too, the browser could
+          // not be kept running, and the request ends at once rather than
+          // launch browser after browser until its attempts run out.
+          const again = retried.at(-1)?.ended._tag === "BrowserFailure"
+          const retries = !again && situation(false).attemptsLeft > 0 && (yield* Monotonic.now) < deadline
+          if (again || retries) {
+            const tookMs = Math.round(yield* attemptTook)
+            if (retries) {
+              yield* Effect.logWarning(
+                "The browser failed while the attempt's Session was prepared, so the Fetch tries again in a new Session"
+              ).pipe(
+                Effect.annotateLogs({
+                  attempt: attempts,
+                  mode,
+                  reason: lostInPreparation,
+                  action: "new-session",
+                  tookMs
+                })
+              )
+            }
+            yield* logNotBegun({
+              attempt: attempts,
+              mode,
+              reason: lostInPreparation,
+              ...(retries ? { action: "new-session" } : {}),
+              tookMs
+            })
+            if (noSession) yield* handOff
+            else yield* close(false)
+            if (again) {
+              return yield* new Internal({
+                message: `The browser could not be kept running: ${lostInPreparation} while the page's Session was `
+                  + "prepared, right after the attempt before had failed in the browser"
+              })
+            }
+            retried.push({
+              ended: { _tag: "BrowserFailure", reason: lostInPreparation },
+              arrivedFromResults: false,
+              action: "new-session",
+              tookMs
+            })
+            continue
+          }
+        }
         if (whyNotBegun !== undefined && before !== undefined) {
           if (whyNotBegun._tag === "NoSession") {
             yield* Effect.logWarning(

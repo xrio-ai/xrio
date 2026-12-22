@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, layer } from "@effect/vitest"
 import { Browser } from "@xrio-ai/driver"
-import { Clock, Deferred, Duration, Effect, Exit, FileSystem, Layer, Result, Schema } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { DiagnosticOptions, DiagnosticResult } from "../src/Diagnostic.ts"
@@ -164,6 +164,86 @@ const diagnosedThroughABrowserExit = (maxAttempts: number) =>
       }).pipe(Layer.fresh)
     ))
     return result
+  })
+
+/**
+ * A Fetch of an article, with `maxAttempts`, in an Engine of its own whose
+ * browser exits as its Session's check of its Exit IP asks the IP echo
+ * endpoint: after the browser started, while the Session is prepared, and
+ * before the attempt's page is asked for. The endpoint kills the browser
+ * that asks, the process its wrapper recorded, in the step it receives the
+ * request, which it never answers: the first browser's alone, or with
+ * `everyLaunch` each one's. With how the Fetch ended and how long it took,
+ * how many checks asked and how many browsers were killed, and the lines
+ * `waitsOf` reads.
+ */
+const fetchedThroughAnExitWhilePrepared = (maxAttempts: number, everyLaunch: boolean) =>
+  Effect.gen(function*() {
+    const fileSystem = yield* FileSystem.FileSystem
+    const directory = yield* folderForWrapper(executablePath ?? "", { prefix: "xrio-prepared-exit-" })
+    const wrapper = `${directory}/browser`
+    const processFile = `${directory}/process`
+    yield* fileSystem.writeFileString(
+      wrapper,
+      ["#!/bin/sh", recordsItself(processFile), `exec ${quote(executablePath ?? "")} "$@"`].join("\n") + "\n"
+    )
+    yield* fileSystem.chmod(wrapper, 0o700)
+    let checks = 0
+    let killed = 0
+    const server = createServer((incoming, response) => {
+      if (incoming.url === "/trace") {
+        checks++
+        if (checks > 1 && !everyLaunch) {
+          response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
+          return
+        }
+        // Only while it is this process's child and has the start its wrapper wrote (`signalDescendant`).
+        const [id = "", started = ""] = readFileSync(processFile, "utf8").trim().split(" ")
+        const asked = { ancestor: process.pid, started: started === "" ? undefined : started }
+        if (signalDescendant(Number(id), asked, "SIGKILL")) killed++
+        return
+      }
+      if (incoming.url === "/article") {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(page(`<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`))
+        return
+      }
+      response.writeHead(404).end()
+    })
+    const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+    const database = yield* temporaryFile(maxMindDb([["93.184.216.0/24", { country: { iso_code: "DE" } }]]))
+    const stateDirectory = yield* fileSystem.makeTempDirectoryScoped()
+    const logged = yield* waitsOf(() =>
+      Effect.gen(function*() {
+        const fetcher = yield* Fetcher.Fetcher
+        const fetching = fetcher.fetch(
+          yield* request({
+            url: `${origin}/article`,
+            mode: "headless",
+            formats: ["text"],
+            timeoutMs: 20_000 * timeScale,
+            retryRules: { maxAttempts }
+          })
+        )
+        const took = yield* Stopwatch.start
+        const exit = yield* Effect.exit(fetching)
+        return { exit, tookMs: yield* took }
+      }).pipe(Effect.provide(
+        Engine.layer({
+          browser: {
+            executablePath: wrapper,
+            screen: { width: 1920, height: 1080 },
+            environment: Browser.environmentFrom(process.env)
+          },
+          locationDatabase: database,
+          stateDirectory,
+          echoEndpoint: `${origin}/trace`,
+          allow: ["127.0.0.1"],
+          playbooks: { probeShare: 0 }
+        }).pipe(Layer.fresh)
+      ))
+    )
+    return { ...logged, checks, killed }
   })
 
 const diagnostic = Effect.fn("test.diagnostic")(
@@ -711,6 +791,55 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           // the attempt's race with the browser's failure, which a browser that held the wait would need.
           assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
           assert.strictEqual(later, 2)
+        })))
+
+      it.effect("tries a Fetch whose browser exits while its Session is prepared again, in the browser that replaces it", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const { value: { exit }, attempts, notBegun, started, checks, killed } =
+            yield* fetchedThroughAnExitWhilePrepared(
+              2,
+              false
+            )
+          const fetched = Exit.isSuccess(exit) ? exit.value : undefined
+          assert.deepStrictEqual([fetched?.meta.verdict, fetched?.meta.attempts], ["ok", 2], String(exit))
+          assert.include(fetched?.data.text, "Rivers of Europe")
+          // The first browser's check asked and was killed; the replacement's asked and was answered.
+          assert.deepStrictEqual([checks, killed], [2, 1])
+          // The first attempt did not begin, as the browser's failure, which took a new Session; the second began
+          // and was the last.
+          assert.deepStrictEqual(notBegun.map(({ attempt, reason }) => ({ attempt, reason })), [
+            { attempt: 1, reason: "the browser's connection closed" }
+          ])
+          assert.deepStrictEqual(started.map(({ attempt }) => attempt), [2])
+          assert.deepStrictEqual(
+            attempts.map(({ attempt, action, reason, verdict }) => ({ attempt, action, reason, verdict })),
+            [
+              { attempt: 1, action: "new-session", reason: "the browser's connection closed", verdict: undefined },
+              { attempt: 2, action: undefined, reason: undefined, verdict: "ok" }
+            ]
+          )
+        })))
+
+      it.effect("ends a Fetch whose every browser exits while its Session is prepared at once, as a browser that cannot be kept running", () =>
+        Effect.scoped(Effect.gen(function*() {
+          const { value: { exit, tookMs }, notBegun, started, checks, killed } =
+            yield* fetchedThroughAnExitWhilePrepared(
+              3,
+              true
+            )
+          const error = Option.getOrUndefined(Exit.findErrorOption(exit))
+          assert.strictEqual(error?._tag, "Internal", String(exit))
+          assert.match(error?.message ?? "", /^The browser could not be kept running: /)
+          // One browser in its place, not one for each attempt the request had left.
+          assert.deepStrictEqual([checks, killed], [2, 2])
+          assert.deepStrictEqual(started, [])
+          assert.deepStrictEqual(notBegun.map(({ attempt, reason }) => ({ attempt, reason })), [
+            { attempt: 1, reason: "the browser's connection closed" },
+            { attempt: 2, reason: "the browser's connection closed" }
+          ])
+          // Two launches and a check in each, far inside the request's 20 s: the error comes as soon as the second
+          // browser exits.
+          assert.isBelow(tookMs, 10_000 * timeScale)
         })))
 
       it.effect("notes a diagnosis whose connection closed on the driver's own defect as no failure of the browser's", () =>

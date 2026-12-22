@@ -1170,6 +1170,18 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
   })
 
+  /**
+   * Closes `browser`, whose connection has ended, with a warning, unless it
+   * is closing already, as when it was closed for another reason first or
+   * the other of the two that discard it has.
+   */
+  const discardClosed = (browser: Running) =>
+    Effect.suspend(() =>
+      browser.closing
+        ? Effect.void
+        : Effect.andThen(Effect.logWarning("The browser connection closed; discarding its Sessions"), close(browser))
+    )
+
   /** Gives `browser` no new Sessions, and closes it once its open ones have ended. */
   const retire = Effect.fn("SessionPool.retire")(function*(browser: Running, reason: string) {
     if (browser.retired) return
@@ -1358,7 +1370,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     }
     return Effect.gen(function*() {
       if (owner.state._tag === "Closed") return yield* Effect.interrupt
-      if (slot.current !== undefined) return counted(slot.current)
+      const current = slot.current
+      if (current !== undefined) {
+        if (!current.connection.hasEnded()) return counted(current)
+        // Its connection has ended, but the fiber that follows it has not
+        // run yet: a Session that failed on that connection can ask again
+        // before then. It is discarded here, as that fiber would discard it,
+        // and a new browser launched in its place. Whichever of the two
+        // comes first closes it, and the other finds it closing.
+        yield* inPool(discardClosed(current))
+      }
       const scope = yield* Scope.fork(owner)
       // In a fiber of the pool's, so that a Session that gives up waiting, as
       // when its Fetch runs out of time, does not also wait for the launch to
@@ -1402,14 +1423,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // Owned by the pool, so that closing the browser's scope never
       // interrupts the fiber doing its cleanup.
       yield* browser.connection.closed.pipe(
-        Effect.andThen(Effect.suspend(() =>
-          browser.closing
-            ? Effect.void
-            : Effect.andThen(
-              Effect.logWarning("The browser connection closed; discarding its Sessions"),
-              close(browser)
-            )
-        )),
+        Effect.andThen(discardClosed(browser)),
         inPool,
         Effect.forkIn(owner)
       )

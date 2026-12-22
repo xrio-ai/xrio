@@ -1653,6 +1653,53 @@ layer(NodeServices.layer, { excludeTestServices: true })(
   }
 )
 
+layer(NodeServices.layer, { excludeTestServices: true })(
+  "SessionPool.fresh, as soon as its browser's connection has ended",
+  (it) => {
+    it.effect("launches a new browser for the next Session, which the closed one's discarding leaves in place", () => {
+      const lines: Array<Line> = []
+      return Effect.gen(function*() {
+        const answer = firstOf(closesPages, echoing("ip=1.1.1.1"))
+        // Every launch after the pool's first starts this one, with a connection of its own.
+        const next = yield* makeStandInBrowser(answer)
+        const connections: Array<Connection.Connection> = []
+        let launches = 0
+        // The first browser's connection ends as its first Session's check asks the IP echo endpoint, as a browser
+        // that exits soon after its launch ends it, and the check is never answered.
+        const exiting: Answer = (command, browser) =>
+          command.method === "Page.navigate" && launches === 1
+            ? Effect.andThen(
+              Effect.suspend(() => connections[0]!.abandon("The browser closed the connection")),
+              Effect.never
+            )
+            : answer(command, browser)
+        const { pool } = yield* poolOn(exiting, undefined, {
+          launchOf: (first) => (options) => recording([], connections)(launches++ === 0 ? first : next)(options)
+        })
+        // Prepared in a fiber of its own, as a Fetch prepares its attempt's Session, which then asks for its next
+        // attempt's as soon as it learns of the failure: before the fiber that follows the closed connection has
+        // discarded that browser.
+        const preparing = yield* Effect.forkDetach(pool.fresh({ checkMaxWait }).pipe(Effect.scoped))
+        const failed = yield* Effect.flip(Fiber.join(preparing))
+        const session = yield* pool.fresh({ checkMaxWait })
+        assert.deepStrictEqual(
+          [failed._tag === "CdpConnectionClosed" ? failed.reason : failed._tag, launches],
+          ["The browser closed the connection", 2]
+        )
+        assert.strictEqual(next.madeBy(session.browserContext.id), "Target.createBrowserContext")
+        // That fiber, given time to run, finds the closed browser discarded already and leaves the new one in place:
+        // the Session after is on it, with no launch.
+        yield* Effect.sleep(Duration.millis(50))
+        const after = yield* pool.fresh({ checkMaxWait })
+        assert.strictEqual(launches, 2)
+        assert.strictEqual(next.madeBy(after.browserContext.id), "Target.createBrowserContext")
+        // Discarded once, by whichever of the two came first.
+        assert.lengthOf(linesOf(lines, "The browser connection closed; discarding its Sessions"), 1)
+      }).pipe(Effect.scoped, keepingLines(lines))
+    })
+  }
+)
+
 /** As a Fetch told that its URL is the caller's text names what it reaches. */
 const namedAsCallerText = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, UrlNaming.Current, UrlNaming.callerText("https://search.example"))
