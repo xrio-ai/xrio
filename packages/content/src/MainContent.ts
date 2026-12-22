@@ -503,13 +503,13 @@ const isFramePart = (element: Element): boolean =>
  * The most characters a page may show outside its frame's parts
  * (`isFramePart`) and still show only its frame (`showsOnlyItsFrame`).
  */
-export const mostTextBesideFrame = 200
+const mostTextBesideFrame = 200
 
 /**
  * The most characters a page may show in all and still show only its frame
  * (`showsOnlyItsFrame`).
  */
-export const mostTextOfFrameOnly = 1_500
+const mostTextOfFrameOnly = 1_500
 
 /**
  * Whether the page whose body is `body` shows little but its frame, as an
