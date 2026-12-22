@@ -4,32 +4,44 @@ Date: Tue, 22 Dec 2026 00:59:53 +0000
 Subject: Hand no address to the system's programs
 
 A page's address of a scheme the browser does not load itself went to the
-system: mailto: to the mail program at once, any other scheme after a
-prompt. In a browser that an agent drives, nobody answers that prompt, and
-while it stands its tab ignores input, so any page could stop the tab from
-taking clicks or keys by naming an unknown scheme. A page's script needed
-no click for its first request, and after any trusted click it got every
-one.
+system. On Linux the browser first asked xdg-settings which program
+handles the scheme. Then it started that program at once for a scheme
+allowed by default, as mailto: is, by policy or by a remembered choice,
+and for any other scheme it showed a prompt. In a browser that an agent
+drives, nobody answers that prompt, and while it stands its tab ignores
+input, so any page could stop the tab from taking clicks or keys by
+naming an unknown scheme. A page's script needed no click for its first
+request, and after any trusted click it got every one.
 
-Stop at Chromium's decision in ExternalProtocolHandler::LaunchUrl. Keep
-the block state, the anti-flood guard and the refusal of a blocked scheme,
-but ask the system nothing, show no prompt and start no program, for every
-scheme. For a scheme the browser would have launched, still close a tab
-opened for the address alone, as after a launch, so the page reads that
-window as Chrome shows it. Remove the three helpers only the system's step
-used.
+Start no program and ask the system nothing. LaunchUrlWithoutSecurityCheck,
+the one place that started the program, which an allowlisted address, an
+accepted prompt and an allowed scheme reach, no longer calls
+platform_util::OpenExternal. It still closes a tab opened for the address
+alone, so the page reads that window as Chrome shows it. LaunchUrl keeps
+the block state and the anti-flood guard, sends an allowed scheme there
+without asking the system, and refuses any other with no prompt. The
+three helpers only the system's step used are removed rather than
+returned early from, since the build treats unreachable code as an error.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/ExternalProtocols.test.ts
 ---
- .../external_protocol_handler.cc              | 209 +++---------------
- 1 file changed, 36 insertions(+), 173 deletions(-)
+ .../external_protocol_handler.cc              | 191 ++----------------
+ 1 file changed, 22 insertions(+), 169 deletions(-)
 
 diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
-index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11f5dc1cce 100644
+index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..b9126bf77035cd90a67e12a34f45483b83952ea6 100644
 --- a/chrome/browser/external_protocol/external_protocol_handler.cc
 +++ b/chrome/browser/external_protocol/external_protocol_handler.cc
-@@ -112,19 +112,6 @@ void AddMessageToConsole(const content::WeakDocumentPtr& document,
+@@ -28,7 +28,6 @@
+ #include "chrome/browser/external_protocol/auto_launch_protocols_policy_handler.h"
+ #include "chrome/browser/external_protocol/constants.h"
+ #include "chrome/browser/external_protocol/features.h"
+-#include "chrome/browser/platform_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_registry_simple.h"
+@@ -112,19 +111,6 @@ void AddMessageToConsole(const content::WeakDocumentPtr& document,
      rfh->AddMessageToConsole(level, message);
  }
  
@@ -49,7 +61,7 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11
  ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
      const std::string& scheme,
      const url::Origin* initiating_origin,
-@@ -136,43 +123,26 @@ ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
+@@ -136,44 +122,6 @@ ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
                                                  profile);
  }
  
@@ -81,57 +93,43 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11
 -        "Failed to launch '" + ElideUrlForConsole(url) +
 -            "' because the scheme does not have a registered handler.");
 -    return;
-+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
-+// If the protocol navigation occurs in a new tab, close it.
-+// Avoid calling CloseContents if the tab is not in this browser's tab strip
-+// model; this can happen if the protocol was initiated by something
-+// internal to Chrome.
-+void CloseTabOpenedForUrl(content::WebContents* web_contents) {
-+  BrowserWindowInterface* browser =
-+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
-+  if (browser && web_contents->GetController().IsInitialNavigation() &&
-+      browser->GetTabStripModel()->count() > 1 &&
-+      browser->GetTabStripModel()->GetIndexOfWebContents(web_contents) !=
-+          TabStripModel::kNoTab) {
-+    // Defer destruction of `WebContents` to avoid synchronously destroying
-+    // NavigationURLLoader(Impl) here. See https://issues.chromium.org/361600654
-+    content::GetUIThreadTaskRunner({})->PostTask(
-+        FROM_HERE, base::BindOnce(&content::WebContents::Close,
-+                                  web_contents->GetWeakPtr()));
-   }
+-  }
 -#endif
 -
 -  ExternalProtocolHandler::RunExternalProtocolDialog(
 -      url, web_contents, page_transition, has_user_gesture,
 -      is_in_fenced_frame_tree, initiating_origin, std::move(initiator_document),
 -      program_name);
- }
+-}
 -#endif  // !BUILDFLAG(IS_ANDROID)
-+#endif
- 
+-
  void LaunchUrlWithoutSecurityCheckWithDelegate(
      const GURL& url,
-@@ -200,106 +170,10 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
-       url);
+     content::WebContents* web_contents,
+@@ -189,15 +137,14 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+   if (!web_contents)
+     return;
+ 
++  // The system's program for the scheme is not started: a browser that an
++  // agent drives starts no program of the system for a page, whether the
++  // scheme is allowed by default, by policy, by a remembered choice or by
++  // the prompt Chromium no longer shows. What the launch does for the page
++  // stays.
+   AddMessageToConsole(
+-      initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
+-      "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
+-
+-  platform_util::OpenExternal(
+-#if BUILDFLAG(IS_CHROMEOS)
+-      Profile::FromBrowserContext(web_contents->GetBrowserContext()),
+-#endif
+-      url);
++      initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++      "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
--  // If the protocol navigation occurs in a new tab, close it.
--  // Avoid calling CloseContents if the tab is not in this browser's tab strip
--  // model; this can happen if the protocol was initiated by something
--  // internal to Chrome.
--  BrowserWindowInterface* browser =
--      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
--  if (browser && web_contents->GetController().IsInitialNavigation() &&
--      browser->GetTabStripModel()->count() > 1 &&
--      browser->GetTabStripModel()->GetIndexOfWebContents(web_contents) !=
--          TabStripModel::kNoTab) {
--    // Defer destruction of `WebContents` to avoid synchronously destroying
--    // NavigationURLLoader(Impl) here. See https://issues.chromium.org/361600654
--    content::GetUIThreadTaskRunner({})->PostTask(
--        FROM_HERE, base::BindOnce(&content::WebContents::Close,
--                                  web_contents->GetWeakPtr()));
--  }
-+  CloseTabOpenedForUrl(web_contents);
+   // If the protocol navigation occurs in a new tab, close it.
+@@ -219,87 +166,6 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
  #endif
  }
  
@@ -219,7 +217,7 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11
  bool IsSchemeOriginPairAllowedByPolicy(const std::string& scheme,
                                         const url::Origin* initiating_origin,
                                         PrefService* prefs) {
-@@ -584,35 +458,24 @@ void ExternalProtocolHandler::LaunchUrl(
+@@ -584,35 +450,22 @@ void ExternalProtocolHandler::LaunchUrl(
    }
    return;
  #else
@@ -235,21 +233,19 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11
 -    } else {
 -      initiating_origin_or_precursor = initiating_origin;
 -    }
-+  // A browser that an agent drives has nobody to answer a prompt, and a page
-+  // has no reason to start a program of the system, so the address goes no
-+  // further than Chromium's decision above, for a scheme allowed by default,
-+  // by policy or by a remembered choice as for one that would prompt: the
-+  // system is asked nothing, no prompt stands in the tab and stops its input,
-+  // and no program starts. What a launch does for the page stays: a tab opened
-+  // for the address alone closes, as after one.
++  // The system is asked nothing about the scheme and no prompt is shown:
++  // nobody is there to answer one, and while it stood its tab would take no
++  // input. An allowed scheme goes on as a launch that starts no program; any
++  // other is refused.
++  if (block_state == DONT_BLOCK) {
++    LaunchUrlWithoutSecurityCheckWithDelegate(
++        escaped_url, web_contents, std::move(initiator_document),
++        g_external_protocol_handler_delegate);
++    return;
++  }
 +  AddMessageToConsole(
 +      initiator_document, blink::mojom::ConsoleMessageLevel::kError,
 +      "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
-+#if !BUILDFLAG(IS_CHROMEOS)
-+  if (block_state == DONT_BLOCK && web_contents) {
-+    CloseTabOpenedForUrl(web_contents);
-+  }
-+#endif
 +  if (g_external_protocol_handler_delegate) {
 +    g_external_protocol_handler_delegate->BlockRequest();
    }

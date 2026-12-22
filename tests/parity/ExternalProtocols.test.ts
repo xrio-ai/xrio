@@ -38,26 +38,35 @@ const standIns = Effect.fn("ExternalProtocols.standIns")(function*(directory: st
 /**
  * A page that sends itself to the address in its query: at once from its
  * own script when the query names `script`, otherwise when its first button
- * is clicked. Its second button opens the address in a new window and, a
- * second later, writes whether that window has closed to `#report`'s
- * `data-closed`.
+ * is clicked; either way it then marks `#report` with `data-tried`. Its
+ * second button opens the address in a new window and, a second later,
+ * writes whether that window has closed to `#report`'s `data-closed`. Its
+ * third button marks `#report` with `data-clicked`, so a case can tell
+ * whether the tab still takes input.
  */
 const fixture = Effect.fn("ExternalProtocols.fixture")(function*() {
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html>
       <button id="go" style="position:fixed;left:20px;top:20px;width:200px;height:80px">Go</button>
       <button id="open" style="position:fixed;left:20px;top:120px;width:200px;height:80px">Open</button>
+      <button id="mark" style="position:fixed;left:20px;top:220px;width:200px;height:80px">Mark</button>
       <pre id="report"></pre><script>
         const query = new URLSearchParams(location.search);
         const address = query.get('address');
-        document.querySelector('#go').onclick = () => { location.href = address; };
+        const report = document.querySelector('#report');
+        const go = () => {
+          location.href = address;
+          report.setAttribute('data-tried', 'true');
+        };
+        document.querySelector('#go').onclick = go;
+        document.querySelector('#mark').onclick = () => report.setAttribute('data-clicked', 'true');
         document.querySelector('#open').onclick = () => {
           const opened = window.open(address);
           setTimeout(() => {
-            document.querySelector('#report').setAttribute('data-closed', String(opened === null ? null : opened.closed));
+            report.setAttribute('data-closed', String(opened === null ? null : opened.closed));
           }, 1000);
         };
-        if (query.has('script')) addEventListener('load', () => { location.href = address; });
+        if (query.has('script')) addEventListener('load', go);
       </script>`)
   })
   return `http://127.0.0.1:${yield* listen(server)}`
@@ -70,7 +79,7 @@ const requests = Effect.fn("ExternalProtocols.requests")(function*(connection: C
   return histograms.find((value) => value.name === name)?.count ?? 0
 })
 
-/** Activates `page` and clicks it at (80, `y`): the first button at 60, the second at 160. */
+/** Activates `page` and clicks it at (80, `y`): the first button at 60, the second at 160, the third at 260. */
 const click = Effect.fn("ExternalProtocols.click")(
   function*(connection: Connection.Connection, page: Page.Page, y: number) {
     yield* connection.send("Target.activateTarget", { targetId: page.targetId })
@@ -90,13 +99,19 @@ interface Attempt {
   readonly headless: boolean
   /** For a regular profile: the scheme its person chose to always open from the page's origin. */
   readonly remembered?: string
+  /**
+   * What shows the try ran: the browser's count of addresses it was asked
+   * to hand to the system, by default; or the page's own mark, for a scheme
+   * the page itself may refuse before the browser is asked.
+   */
+  readonly ran?: "browser" | "page"
 }
 
 /**
  * Starts the browser with the stand-ins first on its `PATH`, opens the
- * page, tries `attempt.address` the way it names, waits until the browser's
- * count shows the address reached its decision, and returns the stand-ins'
- * record and the page.
+ * page, tries `attempt.address` the way it names, waits until the try has
+ * run, as `attempt.ran` says, and returns the stand-ins' record and the
+ * page.
  */
 const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attempt) {
   const fileSystem = yield* FileSystem.FileSystem
@@ -129,16 +144,18 @@ const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attemp
   )
   const url = `${origin}/?address=${encodeURIComponent(options.address)}${options.how === "script" ? "&script" : ""}`
   const page = options.where === "Session" ? yield* openSessionPage(browser, url) : yield* openRegularPage(browser, url)
-  // The browser was asked: without that, an empty record would show nothing.
-  const asked = Effect.gen(function*() {
-    while ((yield* requests(browser)) === 0) yield* Effect.sleep("20 millis")
-  })
+  // The try ran: without that, an empty record would show nothing.
+  const asked = options.ran === "page"
+    ? attributeOf(page, { attribute: "data-tried" }).pipe(Effect.asVoid)
+    : Effect.gen(function*() {
+      while ((yield* requests(browser)) === 0) yield* Effect.sleep("20 millis")
+    })
   if (options.how === "script") {
     yield* asked.pipe(Effect.timeout(browserEventBound))
   } else {
     // A page with a window drops input until its first frame is shown, which
     // its load does not wait for: the click is sent again each second until
-    // the browser has been asked.
+    // the try has run.
     yield* Effect.gen(function*() {
       while (true) {
         yield* click(browser, page, options.how === "click" ? 60 : 160)
@@ -150,6 +167,25 @@ const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attemp
   yield* Effect.sleep("1 second")
   return { browser, page, calls: yield* fileSystem.readFileString(calls) }
 })
+
+/**
+ * Requires that the tab still takes a click: a prompt left standing would
+ * make it ignore every input event, the driver's included.
+ */
+const takesAClick = Effect.fn("ExternalProtocols.takesAClick")(
+  function*(browser: Connection.Connection, page: Page.Page) {
+    yield* Effect.gen(function*() {
+      while (true) {
+        yield* click(browser, page, 260)
+        if (
+          Option.isSome(yield* attributeOf(page, { attribute: "data-clicked" }).pipe(Effect.timeoutOption("1 second")))
+        ) {
+          return
+        }
+      }
+    }).pipe(Effect.timeout(browserEventBound))
+  }
+)
 
 layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another program", (it) => {
   // A page's address of any scheme the browser does not load itself would go
@@ -163,16 +199,45 @@ layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another 
         for (const how of ["script", "click"] as const) {
           const from = how === "script" ? "the page's own script" : "a click"
           it.effect.skipIf(!onLinux)(
-            `${what} from ${from} reaches no program, in a ${where} page, ${headless ? "headless" : "with a window"}`,
+            `${what} from ${from} reaches no program and leaves the tab taking clicks, in a ${where} page, ${
+              headless ? "headless" : "with a window"
+            }`,
             () =>
               Effect.gen(function*() {
-                const { browser, calls } = yield* attempt({ address, how, where, headless })
+                const { browser, page, calls } = yield* attempt({ address, how, where, headless })
                 assert.strictEqual(calls, "")
+                yield* takesAClick(browser, page)
                 yield* closeBrowser(browser)
               }).pipe(Effect.scoped)
           )
         }
       }
+    }
+  }
+
+  // The schemes a build of Chromium opens itself, by its brand: one the page
+  // refuses before the browser is asked, and one it hands to the browser. Neither
+  // reaches a program whichever this build registers.
+  for (const scheme of ["google-chrome", "chromium"] as const) {
+    for (const how of ["script", "click"] as const) {
+      it.effect.skipIf(!onLinux)(
+        `a ${scheme}: address from ${
+          how === "script" ? "the page's own script" : "a click"
+        } reaches no program and leaves the tab taking clicks, in a Session page`,
+        () =>
+          Effect.gen(function*() {
+            const { browser, page, calls } = yield* attempt({
+              address: `${scheme}://example.com/`,
+              how,
+              where: "Session",
+              headless: true,
+              ran: "page"
+            })
+            assert.strictEqual(calls, "")
+            yield* takesAClick(browser, page)
+            yield* closeBrowser(browser)
+          }).pipe(Effect.scoped)
+      )
     }
   }
 
