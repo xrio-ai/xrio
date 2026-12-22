@@ -3045,10 +3045,8 @@ type PageDrawing =
  * again with its answer, must end (`Content.Drawing`), past which the
  * page's first render, without the region around its heading, is given:
  * half way through what reading and rendering keep before the Fetch's end,
- * the end of its `timeoutMs` or `endsBy`, whichever comes first, a quarter
- * of that time before a refused page's Formats must be made
- * (`refusedPageDeadline`), so that a page whose render was done in time is
- * never lost to the ask.
+ * the end of its `timeoutMs` or `endsBy`, whichever comes first, so that a
+ * page whose render was done in time is never lost to the ask.
  */
 export const drawnRegionDeadline = (
   request: FetchRequest,
