@@ -24,7 +24,6 @@ import {
   maxBatchUrls,
   maxFetchUrls,
   requestDecoder,
-  type Screenshot,
   SearchRequest,
   toErrorBody,
   type WebhookSecret,
@@ -444,7 +443,7 @@ const toolOf = (options: {
  */
 interface Answer {
   readonly part: Part
-  readonly images: ReadonlyArray<Screenshot>
+  readonly images: ReadonlyArray<Markdown.Image>
 }
 
 const { counted } = Markdown
@@ -473,7 +472,8 @@ const notice = (tool: ToolName, part: Part): string | undefined => {
 /**
  * A call's answer as MCP gives it: what a later part says of its text first,
  * when it says anything (`Part.lead`), then the part's text, its Screenshots
- * as images, and the notice after it.
+ * as images, each after the line that says what it is when it has one
+ * (`Markdown.Image.label`), and the notice after it.
  */
 const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
   const after = notice(tool, answer.part)
@@ -481,11 +481,14 @@ const resultOf = (tool: ToolName, answer: Answer): McpSchema.CallToolResult => {
     content: [
       ...(answer.part.lead === undefined ? [] : [{ type: "text" as const, text: answer.part.lead }]),
       { type: "text", text: answer.part.text },
-      ...answer.images.map((image) => ({
-        type: "image" as const,
-        data: Buffer.from(image.data, "base64"),
-        mimeType: image.mediaType
-      })),
+      ...answer.images.flatMap((image) => [
+        ...(image.label === undefined ? [] : [{ type: "text" as const, text: image.label }]),
+        {
+          type: "image" as const,
+          data: Buffer.from(image.screenshot.data, "base64"),
+          mimeType: image.screenshot.mediaType
+        }
+      ]),
       ...(after === undefined ? [] : [{ type: "text" as const, text: after }])
     ],
     ...(answer.part.isError ? { isError: true } : {})

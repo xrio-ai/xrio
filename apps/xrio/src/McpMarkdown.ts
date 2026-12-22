@@ -38,8 +38,23 @@ import { durationInWords } from "./Remembered.ts"
 /** A tool's result as Markdown, and the Screenshots that go with it as images. */
 export interface Rendered {
   readonly text: string
-  readonly images: ReadonlyArray<Screenshot>
+  readonly images: ReadonlyArray<Image>
 }
+
+/**
+ * A Screenshot a result gives as an image, with the line that goes right
+ * before it when it is not of a page asked for (`refusedImageLine`), so
+ * that whichever part of a long result the image comes with, it never
+ * comes without what it is.
+ */
+export interface Image {
+  readonly screenshot: Screenshot
+  readonly label?: string
+}
+
+/** The images of `screenshot`, when there is one, of a page asked for. */
+const imagesOf = (screenshot: Screenshot | undefined): ReadonlyArray<Image> =>
+  screenshot === undefined ? [] : [{ screenshot }]
 
 /**
  * A new token for the marks around the pages' content of one result: random,
@@ -136,11 +151,22 @@ const messageItem = (message: string) => `- Message: ${message.split("\n").map(h
 const pageHeading = (url: string, whole: WholeIn = "restApi") => `## Page: ${headerUrl(url, whole)}`
 
 /**
+ * The line before the image of a page the site refused, asked for as the
+ * page at `address`, as its heading names it: that the image is of that
+ * refusal, what the site answered in place of the page, not of the page.
+ */
+const refusedImageLine = (address: string) =>
+  `The next image is of the page the site refused for ${address}: what it answered in place of the page asked `
+  + "for, not that page."
+
+/**
  * How a page's header starts: its heading, and the lines that come before
  * the rest of its header, as a Crawl's page's depth and links.
  */
 interface PageHead {
   readonly heading: string
+  /** The page's address as its heading names it. */
+  readonly address: string
   readonly lines: ReadonlyArray<string>
 }
 
@@ -150,6 +176,7 @@ interface PageHead {
  */
 const askedHead = (url: string, whole: WholeIn = "restApi"): PageHead => ({
   heading: pageHeading(url, whole),
+  address: headerUrl(url, whole),
   lines: []
 })
 
@@ -460,7 +487,9 @@ const failed = (
       ...(typeof scriptError === "string" ? [between(scriptErrorStart(token), scriptError, token)] : []),
       ...(page === undefined ? [] : [content(page, token, refusedStart(token))])
     ].join("\n\n"),
-    images: page?.screenshot === undefined ? [] : [page.screenshot]
+    images: page?.screenshot === undefined
+      ? []
+      : [{ screenshot: page.screenshot, label: refusedImageLine(head?.address ?? "the call") }]
   }
 }
 
@@ -471,7 +500,7 @@ const failed = (
  */
 export const fetched = (asked: string, response: FetchResponse, token: string): Rendered => ({
   text: succeeded(askedHead(asked, "call"), asked, response.data, response.meta, token),
-  images: response.data.screenshot === undefined ? [] : [response.data.screenshot]
+  images: imagesOf(response.data.screenshot)
 })
 
 /**
@@ -516,7 +545,7 @@ const page = (each: BatchPage, head: PageHead, token: string): Rendered => {
   if (each.status === "succeeded") {
     return {
       text: succeeded(head, each.url, each.data, each.meta, token),
-      images: each.data.screenshot === undefined ? [] : [each.data.screenshot]
+      images: imagesOf(each.data.screenshot)
     }
   }
   if (each.status === "failed") {
@@ -576,6 +605,7 @@ const targetItem = (links: CrawlLinks) =>
  */
 const crawlHead = (each: CrawlPage): PageHead => ({
   heading: pageHeading(each.url),
+  address: headerUrl(each.url),
   lines: [
     item("Depth", counted(each.depth)),
     ...("links" in each && each.links !== undefined && each.status !== "skipped" ? [linksItem(each.links)] : [])

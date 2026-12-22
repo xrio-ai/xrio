@@ -132,3 +132,66 @@ layer(idleEngine)("The MCP server's fetch tool read through its cursor", (it) =>
       })
     }))
 })
+
+/** A 1 by 1 PNG, the Screenshot of the page the site refused. */
+const refusedScreenshot = {
+  mediaType: "image/png" as const,
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  width: 1,
+  height: 1
+}
+
+/** A Fetch of several URLs whose first page, loaded whole, fills the first part, and whose second the site refused. */
+const longFirstThenRefused: FetchUrlsResponse = {
+  data: {
+    pages: [
+      {
+        ...(fetchedPages.data.pages[1] as FetchUrlsResponse["data"]["pages"][number]),
+        url: HttpUrl.make("https://example.com/b")
+      },
+      {
+        url: HttpUrl.make("https://example.com/a"),
+        status: "failed",
+        error: toErrorBody(
+          new Blocked({
+            message: "The site refused the page",
+            verdict: "blocked",
+            status: 403,
+            attempts: 1,
+            page: { url: "https://example.com/a", markdown: "Members only.", screenshot: refusedScreenshot }
+          }),
+          "request-1"
+        ).error
+      }
+    ]
+  },
+  meta: { requestId: "request-3" }
+}
+
+layer(idleEngine)("The MCP server's fetch tool and a refused page's Screenshot", (it) => {
+  it.effect("names the image of a refused page as that page's in the reply that gives it, before its part comes", () =>
+    Effect.gen(function*() {
+      const fetcher = yield* Fetcher.Fetcher
+      const first = yield* withHandler(async (handler) => {
+        const session = await openSession(handler)
+        return session.callTool("fetch", { urls: ["https://example.com/b", "https://example.com/a"] })
+      }).pipe(
+        Effect.provideService(
+          Fetcher.Fetcher,
+          Fetcher.Fetcher.of({ ...fetcher, fetchUrls: () => Effect.succeed(longFirstThenRefused) })
+        )
+      )
+      // The first reply is the long page's alone, and goes on through a cursor: the refused page's part comes later.
+      assert.match(textsOf(first).at(-1) ?? "", /\{"cursor": "[^"]+"\}/u)
+      assert.notInclude(textsOf(first).join("\n"), "Refused page")
+      // Its image comes all the same, right after the line that says it is the refused page's, of that address.
+      const at = first.content.findIndex((each) => each.type === "image")
+      assert.isAbove(at, 0)
+      const before = first.content[at - 1]
+      assert.deepStrictEqual(
+        before?.type === "text" ? before.text : undefined,
+        "The next image is of the page the site refused for `https://example.com/a`: what it answered in place of "
+          + "the page asked for, not that page."
+      )
+    }))
+})

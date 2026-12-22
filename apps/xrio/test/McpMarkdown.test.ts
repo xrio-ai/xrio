@@ -306,7 +306,7 @@ describe("A tool's result in Markdown", () => {
     assert.deepStrictEqual(headings, ["### Markdown", "### Text", "### Links"])
     assert.include(text, "### Links\n\n- `https://example.com/a`")
     assert.include(text, "- Screenshot: 1 by 1 pixels, given as an image with this result")
-    assert.deepStrictEqual(images, [screenshot])
+    assert.deepStrictEqual<unknown>(images, [{ screenshot }])
   })
 
   it("says a page not from the cache was loaded, and one from it when it was read and how to read it fresh", () => {
@@ -357,7 +357,12 @@ describe("A tool's result in Markdown", () => {
     assert.include(text, "- Verdict: challenge\n- HTTP status: 403\n")
     assert.include(text, "- Screenshot: 1 by 1 pixels")
     assert.isTrue(text.endsWith(`Checking your browser\n\n${contentEnd(token)}`))
-    assert.deepStrictEqual(images, [screenshot])
+    // The image says what it is itself, whichever part of a long answer it comes with.
+    assert.deepStrictEqual<unknown>(images, [{
+      screenshot,
+      label: "The next image is of the page the site refused for `https://example.com/`: what it answered in place "
+        + "of the page asked for, not that page."
+    }])
   })
 
   it.effect("says on each later part that starts within a refused page that it goes on with what the site answered, read through the cursor of a Fetch of several URLs", () =>
