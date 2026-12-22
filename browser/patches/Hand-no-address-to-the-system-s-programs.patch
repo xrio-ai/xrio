@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:59:53 +0000
+Subject: Hand no address to the system's programs
+
+A page's address of a scheme the browser does not load itself, and did not
+refuse outright, went to the system. An address an administrator's
+allowlist names went straight to the scheme's program. For any other, the
+browser on Linux first asked xdg-settings which program handles the
+scheme. Where that was the browser itself, it went no further. Otherwise
+it started that program at once for a scheme allowed by default, as
+mailto: is, by policy or by a remembered choice, and for any other such
+scheme showed a prompt. In a browser that an agent drives, nobody answers
+that prompt, and while it stands its tab ignores input, so any page could
+stop the tab from taking clicks or keys by naming such a scheme. A page's
+script needed no click for its first request, and after any trusted click
+it got every one.
+
+Start no program and ask the system nothing, as xrio/browser's
+external_protocol decides, which two hooks read. LaunchUrl keeps the block
+state and the anti-flood guard, and then, before the system is asked
+anything, sends an allowed scheme on to the launch without the question,
+and refuses any other with no prompt. LaunchUrlWithoutSecurityCheck, the
+one place that started the program, which an allowlisted address, an
+accepted prompt and an allowed scheme reach, no longer calls
+platform_util::OpenExternal. Chromium's close of a tab opened for the
+address alone stays as it is, so that window still ends closed, as after a
+launch. For an allowed scheme that the allowlist does not name, it closes
+sooner, since it no longer waits for the system's answer.
+Chromium's code for the system's step stays in place, unreached.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ExternalProtocols.test.ts
+---
+ chrome/browser/external_protocol/BUILD.gn     |  1 +
+ .../external_protocol_handler.cc              | 41 ++++++++++++++++---
+ 2 files changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/browser/external_protocol/BUILD.gn b/chrome/browser/external_protocol/BUILD.gn
+index 88d2b58bbb4aea0e59d95a837ea03c320fabdd74..107117bba2c945d7e7bbecf739d35a429f52986d 100644
+--- a/chrome/browser/external_protocol/BUILD.gn
++++ b/chrome/browser/external_protocol/BUILD.gn
+@@ -46,6 +46,7 @@ source_set("impl") {
+     "//services/network/public/cpp",
+     "//third_party/blink/public/common",
+     "//url",
++    "//xrio/browser:external_protocol",
+   ]
+ 
+   if (is_android) {
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..35dc76b33d375ae319797532d8f9865e8bfaa1f6 100644
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -45,6 +45,7 @@
+ #include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/external_protocol.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "components/navigation_interception/intercept_navigation_delegate.h"
+@@ -189,15 +190,23 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+   if (!web_contents)
+     return;
+ 
+-  AddMessageToConsole(
+-      initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
+-      "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
++  // Xrio Browser starts no program of the system for the address; the tab's
++  // close below stays (xrio/browser/external_protocol.h).
++  if (xrio::HandsAddressToSystem()) {
++    AddMessageToConsole(
++        initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
++        "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
+ 
+-  platform_util::OpenExternal(
++    platform_util::OpenExternal(
+ #if BUILDFLAG(IS_CHROMEOS)
+-      Profile::FromBrowserContext(web_contents->GetBrowserContext()),
++        Profile::FromBrowserContext(web_contents->GetBrowserContext()),
+ #endif
+-      url);
++        url);
++  } else {
++    AddMessageToConsole(
++        initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++        "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++  }
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+   // If the protocol navigation occurs in a new tab, close it.
+@@ -584,6 +593,26 @@ void ExternalProtocolHandler::LaunchUrl(
+   }
+   return;
+ #else
++  // Xrio Browser asks the system nothing and shows no prompt
++  // (xrio/browser/external_protocol.h).
++  switch (xrio::NextExternalAddressStep(block_state == DONT_BLOCK)) {
++    case xrio::ExternalAddressStep::kLaunch:
++      LaunchUrlWithoutSecurityCheckWithDelegate(
++          escaped_url, web_contents, std::move(initiator_document),
++          g_external_protocol_handler_delegate);
++      return;
++    case xrio::ExternalAddressStep::kRefuse:
++      AddMessageToConsole(
++          initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++          "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++      if (g_external_protocol_handler_delegate) {
++        g_external_protocol_handler_delegate->BlockRequest();
++      }
++      return;
++    case xrio::ExternalAddressStep::kAskSystem:
++      break;
++  }
++
+   std::optional<url::Origin> initiating_origin_or_precursor;
+   if (initiating_origin) {
+     // Transform the initiating origin to its precursor origin if it is
