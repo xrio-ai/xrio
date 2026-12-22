@@ -50,10 +50,11 @@ export const pageFlags = {
       "With auto, also read the page in http where the Site's Playbook expects it to succeed, and probe http on a share of the Site's requests: faster and lighter where it works, but an http page can be judged ok and not be the page a browser shows, so auto leaves it out by default"
     )
   ),
+  // Optional, so that a command can tell the flag given from the default: the page is asked for either way.
   blockedPage: Flag.Boolean("blocked-page").pipe(
-    Flag.withDefault(false),
+    Flag.optional,
     Flag.withDescription(
-      "Also write a page the site refused, as a fetched page's content is written, and its Screenshot with --screenshot, before saying it was blocked; with --json, the error carries the page"
+      "What to do with a page the site refused: by default it is written to standard error before the line that says it was blocked, between lines that say it is what the site answered in place of the page, or, in the html or rawHtml Format, only a line saying where it can be read, and standard output stays empty; given, it is written to standard output as a fetched page's content is, and its Screenshot to --screenshot's file; --no-blocked-page leaves it out. With --json, the error carries it unless --no-blocked-page is given"
     )
   ),
   waitForSelector: Flag.String("wait-for-selector").pipe(
@@ -80,7 +81,7 @@ export const pageFlags = {
   action: Flag.String("action").pipe(
     Flag.atLeast(0),
     Flag.withDescription(
-      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page asked for with --blocked-page, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
+      "An action to run on the page before it is read, as JSON, such as {\"type\":\"click\",\"selector\":\"#more\"}: click, type, scroll, wait, or script, whose code runs in the page apart from the page's own scripts, as in {\"type\":\"script\",\"code\":\"return document.title\"}, and whose value --json writes in data.scripts, or, for a refused page, unless --no-blocked-page is given, in the error's details.page.scripts, which is absent when that page could not be read, or not in its time; may be repeated, and the actions run in order"
     )
   ),
   noHumanize: Flag.Boolean("no-humanize").pipe(
@@ -113,13 +114,13 @@ export const jobPageFlags = (formatSentence?: string) => ({
   ),
   blockedPage: pageFlags.blockedPage.pipe(
     Flag.withDescription(
-      "Also keep a page the site refused with the page's error, as xrio job pages --json writes it in details.page"
+      "Keep a page the site refused with the page's error, as xrio job pages --json writes it in details.page: kept by default; --no-blocked-page leaves it out"
     )
   ),
   timeout: timeoutFlag("each page may take, its wait for its Site's turn included"),
   action: pageFlags.action.pipe(
     Flag.withDescription(
-      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page kept with --blocked-page, in its error's details.page.scripts; may be repeated, and the actions run in order"
+      "An action to run on each page before it is read, as JSON, as xrio fetch --action takes one: click, type, scroll, wait, or script, whose value xrio job pages --json writes in the page's data.scripts, or, for a refused page, kept unless --no-blocked-page is given, in its error's details.page.scripts; may be repeated, and the actions run in order"
     )
   )
 })
@@ -176,7 +177,7 @@ export const pageOptionsOf = Effect.fn("PageOptions.of")(
       httpInAuto: input.httpInAuto,
       fullPage: input.fullPage,
       timeoutMs: input.timeout * 1000,
-      blockedPage: input.blockedPage,
+      ...Option.match(input.blockedPage, { onNone: () => ({}), onSome: (blockedPage) => ({ blockedPage }) }),
       ...(waitFor === undefined ? {} : { waitFor }),
       ...(actions.length === 0 ? {} : { actions }),
       humanize: !input.noHumanize,

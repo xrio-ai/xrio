@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Generated cases for the signing scripts' parsers: Base32 and the
 # one-time-code link (OneTimeCode.psm1), and the key=value records, the list
-# of signed files and the manifest (Signing.psm1). Each property runs on many
+# of signed files, the manifest, the line SHA256SUMS gives a file and the PE
+# header (Signing.psm1). Each property runs on many
 # inputs made from a seeded generator, which the test prints, so that a
 # failure is run again with XRIO_TEST_SEED set to it; test-one-time-code.ps1
 # keeps the standard's own values beside these. Run by windows-signing-test.yml;
@@ -163,6 +164,95 @@ Property 'a manifest reads back each name with its SHA-256, and refuses a line o
   [System.IO.File]::WriteAllLines($path, [string[]]($lines + @($bad)))
   Refusal { Read-Manifest $path } 'is not "<SHA-256>  <name>"'
 }
+
+$hexCharacters = '0123456789abcdef'
+# A SHA256SUMS of Others' rows and Times rows for Name, in a random order,
+# each row in one of the two forms sha256sum writes. Gives its rows and the
+# SHA-256 of Name's first row.
+function New-Sums([string]$name, [int]$times) {
+  $rows = New-Object System.Collections.ArrayList
+  # Counted loops: a range such as 1..0 counts down, and runs twice.
+  $others = $random.Next(0, 12)
+  for ($index = 1; $index -le $others; $index++) { $null = $rows.Add(@{ hex = New-Name $hexCharacters 64 64; name = "$(New-Name $nameCharacters 1 12)$index.tar.xz" }) }
+  $hex = New-Name $hexCharacters 64 64
+  for ($time = 1; $time -le $times; $time++) { $null = $rows.Insert($random.Next(0, $rows.Count + 1), @{ hex = $hex; name = $name }) }
+  $lines = @($rows | ForEach-Object { "$($_.hex) $(@(' ', '*')[$random.Next(0, 2)])$($_.name)" })
+  @{ lines = $lines; hex = $hex }
+}
+$sumsName = 'xrio-browser-1.2.3.4-win32-x64.tar.xz'
+Property 'SHA256SUMS gives the SHA-256 of a file it names once, among other rows of either form' { New-Sums $sumsName 1 } {
+  param($case)
+  $path = Join-Path $folder 'SHA256SUMS'
+  [System.IO.File]::WriteAllLines($path, [string[]]$case.lines)
+  $read = Read-SumsLine $path $sumsName
+  if ($read -cne $case.hex) { "it read $read" }
+}
+Property 'SHA256SUMS that names a file other than once is refused, with how many times' {
+  $times = @(0, 2, 3)[$random.Next(0, 3)]
+  @{ times = $times; sums = New-Sums $sumsName $times }
+} {
+  param($case)
+  $path = Join-Path $folder 'SHA256SUMS'
+  [System.IO.File]::WriteAllLines($path, [string[]]$case.sums.lines)
+  Refusal { Read-SumsLine $path $sumsName } "names $sumsName $($case.times) times, not once"
+}
+Property 'SHA256SUMS with one row of another form is refused, whichever row it is' {
+  $sums = New-Sums $sumsName 1
+  @{ lines = $sums.lines; at = $random.Next(0, $sums.lines.Count); how = $random.Next(0, 9) }
+} {
+  param($case)
+  $lines = [string[]]$case.lines.Clone()
+  $row = $lines[$case.at]
+  $hex = $row.Substring(0, 64); $rest = $row.Substring(64)
+  $lines[$case.at] = switch ($case.how) {
+    0 { ('a' + $hex.Substring(1)).ToUpperInvariant() + $rest }
+    1 { $hex.Substring(1) + $rest }
+    2 { $hex + 'a' + $rest }
+    3 { $hex + "`t" + $rest.Substring(2) }
+    4 { "$row " }
+    5 { " $row" }
+    6 { $hex + ' ' + $rest }
+    7 { "$hex$rest x" }
+    8 { '' }
+  }
+  $path = Join-Path $folder 'SHA256SUMS'
+  [System.IO.File]::WriteAllLines($path, $lines)
+  Refusal { Read-SumsLine $path $sumsName } 'a line is not as sha256sum writes it'
+}
+
+# Whether Bytes are a PE file's, as browser/tools/pack.py's certificate_entry()
+# tells one, written here apart from the module's reader: 64 bytes or more,
+# "MZ" first, and "PE\0\0" at the offset 0x3C gives, with 26 bytes there.
+function Test-PeOracle([byte[]]$bytes) {
+  if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
+  $at = [int64]$bytes[0x3C] + 256 * ([int64]$bytes[0x3D] + 256 * ([int64]$bytes[0x3E] + 256 * [int64]$bytes[0x3F]))
+  if ($at + 26 -gt $bytes.Length) { return $false }
+  $bytes[$at] -eq 0x50 -and $bytes[$at + 1] -eq 0x45 -and $bytes[$at + 2] -eq 0 -and $bytes[$at + 3] -eq 0
+}
+$peSeen = @{ $true = 0; $false = 0 }
+Property 'a file is PE as pack.py tells one, whatever its length, its header offset, and where it is cut' {
+  $bytes = New-Bytes 0 400
+  if ($bytes.Length -ge 2 -and $random.Next(0, 5) -ne 0) { $bytes[0] = 0x4D; $bytes[1] = 0x5A }
+  if ($bytes.Length -ge 64) {
+    $pick = $random.Next(0, 20)
+    $at = if ($pick -lt 14) { [int64]$random.Next(64, $bytes.Length + 1) } elseif ($pick -lt 17) { [int64]$random.Next(0, 64) } else { [int64]4294967040 + $random.Next(0, 256) }
+    [BitConverter]::GetBytes([uint32]$at).CopyTo($bytes, 0x3C)
+    if ($random.Next(0, 5) -ne 0) {
+      $signature = [byte[]](0x50, 0x45, 0, 0)
+      for ($index = 0; $index -lt 4 -and $at + $index -lt $bytes.Length; $index++) { $bytes[$at + $index] = $signature[$index] }
+    }
+  }
+  , $bytes
+} {
+  param($bytes)
+  $path = Join-Path $folder 'file.bin'
+  [System.IO.File]::WriteAllBytes($path, $bytes)
+  $expected = Test-PeOracle $bytes
+  $script:peSeen[$expected]++
+  $read = Test-PortableExecutable $path
+  if ($read -ne $expected) { "it read $read, not $expected, of $($bytes.Length) bytes" }
+}
+if ($peSeen[$true] -eq 0 -or $peSeen[$false] -eq 0) { $failures++; Write-Output "FAIL the PE cases were all $($peSeen[$true] -gt 0): none of the other kind was made" }
 
 Remove-Item -LiteralPath $folder -Recurse
 if ($failures -gt 0) { Write-Output "$failures failed, seed $seed"; exit 1 }

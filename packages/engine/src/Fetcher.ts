@@ -715,8 +715,9 @@ export class Fetcher extends Context.Service<Fetcher, {
    * wait for a turn included. Gives one page for each URL, in their order,
    * with its result or its error. A page's failure, a URL the Guard refuses
    * included, is its own and leaves the others' results, so the request as
-   * a whole never fails. Once all have ended, their Screenshots are counted
-   * in that order (`withinScreenshotsLength`): a page whose Screenshot would
+   * a whole never fails. Once all have ended, their Screenshots are counted,
+   * the results' first, in that order, then the refused pages', in that
+   * order too (`withinScreenshotsLength`): a page whose Screenshot would
    * pass the bounds `maxScreenshotsLength` names, theirs together or the
    * response's length, loses it, a result then failing with
    * `InvalidRequest`. The response's `meta` is the request's own id, which
@@ -1377,9 +1378,11 @@ type Passed = "screenshots" | "response"
 
 /**
  * The response to a request of several URLs, its pages in `data` and
- * `requestMeta` as its `meta`, their Screenshots counted in the order of `urls` once all
- * have ended, a refused page's (`Blocked.page`) among them
- * (`maxScreenshotsLength`). A page whose Screenshot would take
+ * `requestMeta` as its `meta`, their Screenshots counted once all have
+ * ended (`maxScreenshotsLength`): the results' first, in the order of
+ * `urls`, then the refused pages' (`Blocked.page`), in that order too, so
+ * that the image of a page the site refused, which a request carries by
+ * default, never costs a result its own. A page whose Screenshot would take
  * the total past `bound` characters, or the response, written as JSON, past
  * `maxResponseLength`, the most one string holds, loses it: a result fails
  * with `InvalidRequest` naming the bound it would pass, with its request's
@@ -1390,7 +1393,7 @@ type Passed = "screenshots" | "response"
  * after it decided by this same rule, stays within `maxResponseLength`. So
  * the response is within `maxResponseLength` whenever any choice of the
  * Screenshots to keep within `bound` gives one that is, and the Screenshots
- * kept are those of the earliest pages that can be. A request has at most
+ * kept are those of the earliest pages in that order that can be. A request has at most
  * `maxFetchUrls` pages, so trying each page both ways, on lengths counted
  * once, follows at most 1,024 paths of ten steps.
  */
@@ -1459,33 +1462,42 @@ export const withinScreenshotsLength = (
         screenshotLength(screenshot)
     return { whole, kept, lost: { page, screenshot, ...lost } }
   })
-  // How each page from `index` on ends, by the rule above, given the Screenshots kept before it and the length of
-  // the response so far, with the response's length once all have: `kept`, or the bound its Screenshot would pass.
+  // The pages in the order their Screenshots are counted: the results, then the pages the site refused, each in
+  // the order of `urls`. A response's length is the same in any order.
+  const order = [
+    ...counting.flatMap((page, index) => page.whole.status === "succeeded" ? [index] : []),
+    ...counting.flatMap((page, index) => page.whole.status === "succeeded" ? [] : [index])
+  ]
+  // How each page from `position` of `order` on ends, by the rule above, given the Screenshots kept before it and
+  // the length of the response so far, with the response's length once all have: `kept`, or the bound its
+  // Screenshot would pass.
   const decide = (
-    index: number,
+    position: number,
     screenshots: number,
     response: number
   ): { readonly ends: ReadonlyArray<"kept" | Passed>; readonly response: number } => {
-    const page = counting[index]
+    const page = counting[order[position] ?? counting.length]
     if (page === undefined) return { ends: [], response }
     const { kept, lost } = page
     if (lost === undefined) {
-      const rest = decide(index + 1, screenshots, response + kept)
+      const rest = decide(position + 1, screenshots, response + kept)
       return { ends: ["kept", ...rest.ends], response: rest.response }
     }
     const total = screenshots + lost.screenshot.data.length
     if (total <= bound) {
-      const rest = decide(index + 1, total, response + kept)
+      const rest = decide(position + 1, total, response + kept)
       if (rest.response <= maxResponseLength) return { ends: ["kept", ...rest.ends], response: rest.response }
     }
     const passed: Passed = total > bound ? "screenshots" : "response"
-    const rest = decide(index + 1, screenshots, response + lost[passed])
+    const rest = decide(position + 1, screenshots, response + lost[passed])
     return { ends: [passed, ...rest.ends], response: rest.response }
   }
   // The response with no page, and then its pages apart by commas.
   const { ends } = decide(0, 0, JSON.stringify({ data: { pages: [] }, meta: requestMeta }).length + pages.length - 1)
+  // Each page's end, by its place among the URLs.
+  const endOf = new Map(order.map((index, position) => [index, ends[position]]))
   const kept = Arr.map(counting, ({ lost, whole }, index) => {
-    const end = ends[index]
+    const end = endOf.get(index)
     return lost === undefined || end === undefined || end === "kept" ? whole : lostAs(lost.page, end)
   })
   return { data: { pages: kept }, meta: requestMeta }
@@ -4933,8 +4945,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * and the end of the time the request keeps for drawing
    * (`Screenshot.timeKept`), each leave that block without a Screenshot,
    * logged, so that a Fetch that ends with it is still `Blocked` in its time.
-   * A replacement that has not loaded by the page's deadline leaves the block
-   * too. A document that is no block is drawn, and fails, as its own.
+   * That time ends past the page's deadline, or sooner, past the moment a
+   * capture of a block begins, so that a block whose capture is never
+   * answered, or whose replacement never comes, holds the Fetch no longer
+   * than the time kept, however early the block came; the waits of a page
+   * that is no block, as for a check it goes on to, keep the page's time.
+   * A replacement that has not loaded by the page's deadline leaves the
+   * block too, and so does one that is no block when the captures are
+   * spent: it was never drawn, so the Fetch ends with the refusal it
+   * replaced, as without `blockedPage`. A document that is no block is
+   * drawn, and fails, as its own.
    */
   const withScreenshot = Effect.fn("Fetcher.withScreenshot")(function*<E, W>(
     request: FetchRequest,
@@ -4979,7 +4999,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         isBlock(verdict) ? { url: judgedRead.navigation.url, status: judgedRead.response.status, verdict } : undefined
       )
     }
-    const drawnBy = Monotonic.after(deadline, Screenshot.timeKept(request))
+    // When the time kept for drawing a block ends: past the page's deadline,
+    // or, once a capture begins on a block before it, past that beginning.
+    let drawnBy = Monotonic.after(deadline, Screenshot.timeKept(request))
     // Whether the page is now a refusal asked for whose time for drawing has
     // ended, which is then left as it is at once, with no wait for the cutoff.
     const pastItsTime = Effect.map(
@@ -4993,6 +5015,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return { read: shown, screenshot: undefined, clearedAfterMs }
         }
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
+        if (isBlock(shown.verdict)) {
+          drawnBy = Monotonic.at(Math.min(drawnBy, Monotonic.after(yield* Monotonic.now, Screenshot.timeKept(request))))
+        }
         const { loaderId } = shown.navigation
         // An image too long of a page that is no block refuses the Fetch, should its time end, or the page fail,
         // while the document drawn is checked.
@@ -5031,6 +5056,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         ) {
           return yield* asBlocked("the document that replaced it did not load in time")
         }
+        // The captures spent, a refusal stays the page's when what replaced it is no block, which was never drawn.
+        if (capture === 2 && !isBlock(replacement.verdict)) {
+          return yield* asBlocked("the document that replaced it came after the last capture")
+        }
         shown = replacement
         yield* judgedNow(shown)
         if (yield* pastItsTime) return yield* asBlocked("it was judged after the time kept for drawing it")
@@ -5060,10 +5089,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
     if (asked === undefined || !request.blockedPage) return yield* Effect.raceFirst(captures, failed)
     // Once the time kept for drawing has ended, the page is left as it is
     // whenever its latest document judged is a block; while it is none, its
-    // drawing goes on, bounded by the request's own time.
+    // drawing goes on, bounded by the request's own time. That time can end
+    // sooner once a block's capture begins, so it is read as it goes.
     const cutoff = Effect.gen(function*() {
-      yield* Effect.sleep(Duration.millis(Math.max(0, drawnBy - (yield* Monotonic.now))))
-      while (!isBlock(shown.verdict)) yield* Effect.sleep("100 millis")
+      while (!(yield* pastItsTime)) yield* Effect.sleep("100 millis")
       return yield* asBlocked("it was not drawn by the end of the time kept for it")
     })
     // The captures race the page's failure here (`pageFailed`), the

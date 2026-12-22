@@ -79,6 +79,8 @@ type Answer =
   | { readonly cachedAt: string; readonly links: ReadonlyArray<string>; readonly live: Answer }
   /** A Fetch that dies, as with a defect, which the queue gives up on. */
   | { readonly dies: string }
+  /** A file whose read is never answered. */
+  | { readonly hangs: true }
 
 /** A page's Fetch, as the Fetcher answers one, at `url`, its links `links`. */
 const answered = (
@@ -167,11 +169,12 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
               verdict: "challenge",
               status: 403,
               attempts: 1,
-              page: data,
+              ...(request.blockedPage ? { page: data } : {}),
               meta: refusedPageMeta
             })
           }
           if ("dies" in answer) return yield* Effect.die(new Error(answer.dies))
+          if ("hangs" in answer) return yield* Effect.never
           if ("cachedAt" in answer) {
             const result = answered(answer.cachedAt, answer.links, request)
             return { ...result, meta: { ...result.meta, cached: true, ageMs: 1_000 } }
@@ -187,13 +190,16 @@ const standIn = (site: Readonly<Record<string, Answer>>) => {
         }
       }),
     fetchFile: <E = never>(url: HttpUrl, options: FileOptions): Effect.Effect<FetchedFile, FileNotRead | E> =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         filesAsked.push(url)
         const answer = site[url]
+        if (answer !== undefined && "hangs" in answer) return Effect.never
         options.countCost?.({ bytes: 100, browserMs: 1 })
-        return answer !== undefined && "status" in answer
-          ? { url, status: answer.status, body: new TextEncoder().encode(answer.body), whole: true }
-          : { url, status: 404, body: new Uint8Array(0), whole: true }
+        return Effect.succeed(
+          answer !== undefined && "status" in answer
+            ? { url, status: answer.status, body: new TextEncoder().encode(answer.body), whole: true }
+            : { url, status: 404, body: new Uint8Array(0), whole: true }
+        )
       })
   }
   return { fetcher, pagesAsked, filesAsked, fetches }
@@ -668,7 +674,7 @@ describe("Crawler", () => {
       assert.deepStrictEqual(ended, pages)
     }).pipe(Effect.scoped))
 
-  it.effect("gives a blocked page only where its rules take where it ended, and its links only when asked for", () =>
+  it.effect("ends a page blocked wherever it went by itself, by default and with blockedPage true or false, and keeps the refused page only where its rules take where it ended, its links only when asked for", () =>
     Effect.gen(function*() {
       const { fetcher } = standIn({
         [at("/")]: { links: [at("/script"), at("/wall")] },
@@ -676,28 +682,81 @@ describe("Crawler", () => {
         ["https://other.example/wall"]: { blocks: [] },
         [at("/wall")]: { blocks: [at("/behind")] }
       })
-      const { pages } = yield* crawled(yield* crawlerWith(fetcher), crawlOf())
+      const crawler = yield* crawlerWith(fetcher)
+      for (const blockedPage of [undefined, true, false]) {
+        const { pages } = yield* crawled(crawler, crawlOf(blockedPage === undefined ? {} : { blockedPage }))
+        assert.deepStrictEqual(brief(pages), [
+          [at("/"), 0, "succeeded"],
+          [at("/script"), 1, "failed"],
+          [at("/wall"), 1, "failed"]
+        ], `blockedPage ${blockedPage}`)
+        const errors = pages.slice(1).map((page) => page.status === "failed" ? page.error : undefined)
+        const [script, wall] = errors
+        // Every field of the error but the refused page and its message is kept as the Fetch gave it.
+        for (const error of errors) {
+          const { page: _page, ...details } = error?.details ?? {}
+          assert.deepStrictEqual<unknown>(
+            [error?.type, details],
+            ["blocked", { verdict: "challenge", status: 403, attempts: 1 }],
+            `blockedPage ${blockedPage}`
+          )
+        }
+        assert.deepStrictEqual(
+          pages.slice(1).map((page) => page.status === "failed" ? page.meta : undefined),
+          [refusedPageMeta, refusedPageMeta]
+        )
+        // The page outside the Crawl's scope is never kept, and its message says why where it was asked for.
+        assert.notProperty(script?.details, "page")
+        assert.strictEqual(
+          script?.message,
+          blockedPage === false
+            ? "The page is a challenge"
+            : "The page is a challenge. The page the site refused is not kept with this error: the page went by " +
+              "itself to a URL the Crawl does not take, or whose robots.txt it has not read"
+        )
+        assert.strictEqual(wall?.message, "The page is a challenge")
+        assert.deepStrictEqual(
+          wall?.details?.["page"],
+          blockedPage === false ? undefined : { url: at("/wall"), markdown: `# ${at("/wall")}` }
+        )
+      }
+    }).pipe(Effect.scoped))
+
+  it.live("records a block where the page went by itself to another host of the Crawl at once, reading no robots.txt for the page the site refused, and keeps that page only where the host's robots.txt is read already", () =>
+    Effect.gen(function*() {
+      const { fetcher, filesAsked } = standIn({
+        [at("/")]: { links: [at("/script"), at("/next")] },
+        [at("/script")]: { goes: "https://members.example.com/wall" },
+        ["https://members.example.com/robots.txt"]: { hangs: true },
+        ["https://members.example.com/wall"]: { blocks: [] },
+        [at("/next")]: { goes: "https://docs.example.com/wall" },
+        ["https://docs.example.com/robots.txt"]: robots("User-agent: *\nAllow: /\n"),
+        ["https://docs.example.com/wall"]: { blocks: [] }
+      })
+      const crawler = yield* crawlerWith(fetcher)
+      // The robots.txt of the second host, read once by a page of its own, as a Crawl reads it for a page it loads.
+      yield* crawled(crawler, crawlOf({ url: HttpUrl.make("https://docs.example.com/"), limit: 1 }))
+      // Within the test's own time, which a read of the file that is never answered would pass.
+      const { pages } = yield* crawled(crawler, crawlOf()).pipe(Effect.timeout("3 seconds"))
       assert.deepStrictEqual(brief(pages), [
         [at("/"), 0, "succeeded"],
-        [at("/script"), 1, "skipped outOfScope"],
-        [at("/wall"), 1, "failed"]
+        [at("/script"), 1, "failed"],
+        [at("/next"), 1, "failed"]
       ])
-      const script = pages[1]
-      assert.deepStrictEqual<unknown>(
-        script?.status === "skipped" ? [script.redirectedTo, script.meta] : undefined,
-        ["https://other.example/wall", refusedPageMeta]
+      const [, script, next] = pages.map((page) => page.status === "failed" ? page.error : undefined)
+      assert.strictEqual(script?.type, "blocked")
+      assert.notProperty(script?.details, "page")
+      assert.strictEqual(
+        script?.message,
+        "The page is a challenge. The page the site refused is not kept with this error: the page went by itself " +
+          "to a URL the Crawl does not take, or whose robots.txt it has not read"
       )
-      const wall = pages[2]
-      assert.strictEqual(wall?.status === "failed" ? wall.error.type : undefined, "blocked")
-      const page = wall?.status === "failed" ? wall.error.details?.["page"] : undefined
-      assert.deepStrictEqual(page, { url: at("/wall"), markdown: `# ${at("/wall")}` })
-      // Every other field of the error is kept as the Fetch gave it.
-      if (wall?.status !== "failed") return
-      const { page: _page, ...details } = wall.error.details ?? {}
-      assert.deepStrictEqual<unknown>(
-        [wall.error.message, details, wall.meta],
-        ["The page is a challenge", { verdict: "challenge", status: 403, attempts: 1 }, refusedPageMeta]
-      )
+      assert.notInclude(filesAsked, "https://members.example.com/robots.txt")
+      // The host whose robots.txt is read already, and allows the page, keeps it.
+      assert.deepStrictEqual(next?.details?.["page"], {
+        url: "https://docs.example.com/wall",
+        markdown: "# https://docs.example.com/wall"
+      })
     }).pipe(Effect.scoped))
 
   it.effect("takes no result from the cache at another URL than its page's, and fetches the page again live", () =>

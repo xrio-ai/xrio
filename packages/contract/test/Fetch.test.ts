@@ -28,7 +28,7 @@ describe("FetchRequest", () => {
       assert.isUndefined(request.country)
       assert.isUndefined(request.persona)
       assert.isUndefined(request.referer)
-      assert.strictEqual(request.blockedPage, false)
+      assert.strictEqual(request.blockedPage, true)
       // A decoded request always has them, so its type says so: this does
       // not compile if they are typed as possibly missing.
       const filled: {
@@ -46,7 +46,7 @@ describe("FetchRequest", () => {
     const request = new FetchRequest({ url: Schema.decodeSync(HttpUrl)("https://example.com/") })
     assert.deepStrictEqual(
       [request.formats, request.mode, request.fullPage, request.timeoutMs, request.humanize, request.blockedPage],
-      [["markdown"], "auto", false, 60_000, true, false]
+      [["markdown"], "auto", false, 60_000, true, true]
     )
   })
 
@@ -62,7 +62,7 @@ describe("FetchRequest", () => {
         fullPage: true,
         timeoutMs: 5_000,
         humanize: false,
-        blockedPage: true
+        blockedPage: false
       })
       assert.deepStrictEqual(request.formats, ["html", "links"])
       assert.strictEqual(request.country, "DE")
@@ -70,7 +70,7 @@ describe("FetchRequest", () => {
       assert.strictEqual(request.referer, "https://www.example.org/search?q=a")
       assert.strictEqual(request.timeoutMs, 5_000)
       assert.isFalse(request.humanize)
-      assert.strictEqual(request.blockedPage, true)
+      assert.strictEqual(request.blockedPage, false)
     }))
 
   it.effect("takes each wait condition, an element attached unless it must be visible", () =>

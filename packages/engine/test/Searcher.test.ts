@@ -400,6 +400,8 @@ describe("Searcher", () => {
         [0, "headless"],
         [1, "headless"]
       ])
+      // Without the page a backend refused with, which a Fetch carries by default and a Search does not give.
+      assert.deepStrictEqual(requests.map((request) => request.blockedPage), [false, false])
       // Each page's Fetch carries the Search's id, so that their log lines and spans name it, is told that its URL
       // holds the caller's text, so that they name its origin alone, and is given the Search's own errors for a page
       // Xrio does not parse and for one its Site's limits hold.

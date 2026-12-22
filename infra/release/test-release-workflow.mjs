@@ -6,7 +6,7 @@
 //    patterns, read as GitHub reads them, take every tag of those forms
 //    below and none of the others;
 // 2. the workflow gives no permission, and each job names its own: files,
-//    list, sign, macos and windows read contents alone; draft writes
+//    list, sign, macos, windows and windows-verify read contents alone; draft writes
 //    contents alone, to make the draft and upload to it; attest holds
 //    id-token and attestations alone, and no other job holds either;
 //    upload-list writes contents alone; remove-artifacts and
@@ -105,7 +105,7 @@
 //    place only from it, by place-signed.sh, given the gathered files, the
 //    name files gave and the checked app.
 // 13. remove-artifacts runs on a runner GitHub hosts, after files, macos,
-//    windows, list and draft, whatever they did, checks out
+//    windows, list, draft and windows-verify, whatever they did, checks out
 //    remove-artifacts.sh alone and runs it, by one step and no other
 //    action. The script deletes the run's five artifacts that hold the
 //    release's archives or their files, the two macOS ones, the two Windows
@@ -220,7 +220,25 @@
 //    step before it passed, so it signs nothing. remove-artifacts runs
 //    whatever the run's end, a cancel's among them, by its always(), rule
 //    13.
-// Rules 1 to 9 and 11 to 18 each fail here when an edit below breaks them,
+// 19. windows-verify, named as check-draft.sh reads it, which lets that job
+//    be skipped with windows, runs after files, draft and sign, only when
+//    files names a Windows archive and draft and sign passed, on a Windows
+//    runner GitHub hosts, under a time limit, and runs these steps alone, in
+//    this order, each but the last two only once every step before it
+//    passed: line endings kept as committed; the checkout, which keeps the
+//    token out of Git's settings; the listener watch's start; release-files
+//    and release-list-signed taken, by their names; verify-archive.ps1 on
+//    the archive files names, in Windows PowerShell, against the SHA256SUMS
+//    draft gave as its output sums; Node and pnpm installed by
+//    install-windows-tools.sh; the workspace installed by its lockfile with
+//    no package's install scripts; while the repository is public alone,
+//    install-draft.ts on that archive and the signed list, right after the
+//    watch's check; while it is private alone, a notice that the build was
+//    not installed; and the watch's stop, whatever happened before it. No
+//    step that installs anything or runs Node comes before verify-archive.ps1,
+//    so that no code installed can make a refused archive pass; each step
+//    that runs something has a time limit;
+// Rules 1 to 9, 11 to 18 and 19 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -293,6 +311,83 @@ const windowsRuns = [
 ]
 // The conditions of the jobs after draft, which run past a skipped macos.
 const afterDraft = "!cancelled() && needs.draft.result == 'success'"
+const verifyCondition = `\${{ !cancelled() && ${hasWindows} && needs.draft.result == 'success' `
+  + "&& needs.sign.result == 'success' }}"
+const watchCheck =
+  "pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check \"$RUNNER_TEMP\\\\listeners\""
+const verifyRun =
+  "infra/release/windows/verify-archive.ps1 -Archive \"$env:RUNNER_TEMP\\handed\\release\\$env:WINDOWS\" "
+  + "-Sums \"$env:RUNNER_TEMP\\SHA256SUMS\" -Folder \"$env:RUNNER_TEMP\\unpacked\""
+const installDraftRun =
+  "node apps/xrio/scripts/install-draft.ts --platform \"$platform\" --folder \"$RUNNER_TEMP\\\\draft\" \\\n"
+  + "  \"$RUNNER_TEMP\\\\signed\\\\release-list.json\" \"$RUNNER_TEMP\\\\handed\\\\release\\\\$WINDOWS\""
+const windowsName = "${{ needs.files.outputs.windows }}"
+// Each step of windows-verify, in order, as what it must be: its action and
+// inputs, or what it runs, with its shell, env and condition.
+const verifySteps = [
+  { name: "the line endings kept", run: (run) => run === "git config --global core.autocrlf false" },
+  { name: "the checkout", uses: "actions/checkout", with: { "persist-credentials": false } },
+  {
+    name: "the watch's start",
+    shell: "pwsh",
+    run: (run) => run === "infra/ci-runner/watch-listeners.ps1 start \"$env:RUNNER_TEMP\\listeners\""
+  },
+  {
+    name: "release-files taken",
+    uses: "actions/download-artifact",
+    with: { name: "release-files", path: "${{ runner.temp }}/handed" }
+  },
+  {
+    name: "release-list-signed taken",
+    uses: "actions/download-artifact",
+    with: { name: "release-list-signed", path: "${{ runner.temp }}/signed" }
+  },
+  {
+    name: "verify-archive.ps1",
+    shell: windowsShell,
+    env: { SUMS: "${{ needs.draft.outputs.sums }}", WINDOWS: windowsName },
+    run: (run) =>
+      run.startsWith("$ErrorActionPreference = 'Stop'\n")
+      && run.includes("[System.IO.File]::WriteAllText(\"$env:RUNNER_TEMP\\SHA256SUMS\", $env:SUMS)\n")
+      && run.endsWith(`\n${verifyRun}`),
+    verifies: true
+  },
+  { name: "Node and pnpm", run: (run) => run === "bash infra/ci-runner/install-windows-tools.sh node" },
+  { name: "the workspace", run: (run) => run === "pnpm install --frozen-lockfile --ignore-scripts" },
+  {
+    name: "install-draft.ts, after the watch's check, while public",
+    if: isPublic,
+    env: { WINDOWS: windowsName },
+    run: (run) => run.endsWith(`\n${watchCheck}\n${installDraftRun}`)
+  },
+  {
+    name: "the notice, while private",
+    if: isPrivate,
+    run: (run) => run.startsWith("echo \"::notice::The draft's Windows build was not installed.")
+  },
+  {
+    name: "the watch's stop, whatever happened",
+    if: "always()",
+    shell: "pwsh",
+    run: (run) => run === "infra/ci-runner/watch-listeners.ps1 stop \"$env:RUNNER_TEMP\\listeners\""
+  }
+]
+// Whether <step> is <held>, as verifySteps gives it.
+const stepIs = (step, held) => {
+  const uses = held.uses === undefined
+    ? step.uses === undefined
+    : step.uses?.split("@")[0] === held.uses && JSON.stringify(step.with) === JSON.stringify(held.with)
+  const run = held.run === undefined
+    ? step.run === undefined
+    : typeof step.run === "string" && held.run(step.run.trim())
+  return uses && run && step.if === held.if && step.shell === held.shell
+    && JSON.stringify(step.env) === JSON.stringify(held.env)
+}
+// Whether <step> installs anything or runs Node: what must come after the
+// archive's checks.
+const installs = (step) =>
+  step.uses?.startsWith("actions/setup-")
+  || /\b(install-windows-tools|pnpm|npm|npx|node|corepack|pip|uv|winget|choco)\b/u.test(step.run ?? "")
 const attestCondition = `\${{ ${afterDraft} && ${isPublic} }}`
 const signCondition = `\${{ ${afterDraft} }}`
 const uploadListCondition = `\${{ ${afterDraft} && needs.sign.result == 'success' }}`
@@ -1020,7 +1115,7 @@ const problems = (text, script = removeScript) => {
   // 2. Permissions.
   if (JSON.stringify(workflow.permissions) !== "{}") found.push("2: the workflow gives a permission")
   const permissions = (name) => JSON.stringify(jobs[name]?.permissions ?? null)
-  for (const name of ["files", "list", "sign", "macos", "windows"]) {
+  for (const name of ["files", "list", "sign", "macos", "windows", "windows-verify"]) {
     if (permissions(name) !== JSON.stringify({ "contents": "read" })) found.push(`2: ${name} holds other permissions`)
   }
   if (permissions("draft") !== JSON.stringify({ "contents": "write" })) found.push("2: draft holds other permissions")
@@ -1420,12 +1515,13 @@ const problems = (text, script = removeScript) => {
   const remove = jobs["remove-artifacts"] ?? {}
   const removeSteps = remove.steps ?? []
   if (
-    !hosted(remove) || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "windows", "list", "draft"])
+    !hosted(remove)
+    || JSON.stringify(remove.needs) !== JSON.stringify(["files", "macos", "windows", "list", "draft", "windows-verify"])
     || remove.if !== "always()"
   ) {
     found.push(
-      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos, windows, list and draft, "
-        + "whatever they did"
+      "13: remove-artifacts runs other than on a runner GitHub hosts, after files, macos, windows, list, draft and "
+        + "windows-verify, whatever they did"
     )
   }
   if (
@@ -1664,6 +1760,39 @@ const problems = (text, script = removeScript) => {
       "18: windows takes windows-unsigned other than by its name, first, with no condition, or signs or gives "
         + "files on after a step before failed"
     )
+  }
+
+  // 19. The Windows archive checked on Windows, before anything is installed.
+  const verify = jobs["windows-verify"] ?? {}
+  const verifyJobSteps = verify.steps ?? []
+  if (verify.name !== "the Windows archive, verified on Windows") {
+    found.push("19: windows-verify is not named as check-draft.sh reads it")
+  }
+  if (verify["runs-on"] !== "windows-2025") {
+    found.push("19: windows-verify runs on another runner than a Windows one GitHub hosts")
+  }
+  if (JSON.stringify(verify.needs) !== JSON.stringify(["files", "draft", "sign"]) || verify.if !== verifyCondition) {
+    found.push("19: windows-verify runs other than after files, draft and sign, when files names a Windows archive")
+  }
+  if (!(Number.isInteger(verify["timeout-minutes"]) && verify["timeout-minutes"] > 0)) {
+    found.push("19: windows-verify has no time limit")
+  }
+  const asHeld = verifyJobSteps.length === verifySteps.length
+    && verifySteps.every((held, at) => stepIs(verifyJobSteps[at], held))
+  if (!asHeld) {
+    found.push(`19: windows-verify runs other than ${verifySteps.map((held) => held.name).join(", ")}, in this order`)
+  }
+  const lastCheck = verifyJobSteps.findLastIndex((step) => (step.run ?? "").includes("verify-archive.ps1"))
+  const firstInstall = verifyJobSteps.findIndex(installs)
+  if (lastCheck === -1 || (firstInstall !== -1 && firstInstall < lastCheck)) {
+    found.push("19: windows-verify installs something or runs Node before verify-archive.ps1 has checked the archive")
+  }
+  for (const step of verifyJobSteps) {
+    if (step.run !== undefined && !(Number.isInteger(step["timeout-minutes"]) && step["timeout-minutes"] > 0)) {
+      if (step.run.trim() !== "git config --global core.autocrlf false" && step.if !== isPrivate) {
+        found.push(`19: windows-verify's step "${step.name ?? step.run}" has no time limit`)
+      }
+    }
   }
   return found
 }
@@ -1964,13 +2093,13 @@ const edits = [
   ],
   [
     "13",
-    "    needs: [files, macos, windows, list, draft]\n    if: always()\n",
-    "    needs: [files, macos, windows, list, draft]\n"
+    "    needs: [files, macos, windows, list, draft, windows-verify]\n    if: always()\n",
+    "    needs: [files, macos, windows, list, draft, windows-verify]\n"
   ],
   [
     "13",
-    "    needs: [files, macos, windows, list, draft]\n    if: always()\n",
-    "    needs: [files, macos, list, draft]\n    if: always()\n"
+    "    needs: [files, macos, windows, list, draft, windows-verify]\n    if: always()\n",
+    "    needs: [files, macos, list, draft, windows-verify]\n    if: always()\n"
   ],
   [
     "13",
@@ -2446,6 +2575,137 @@ const edits = [
     "6",
     "      - name: Put the signed Windows archive in place\n",
     "      - name: Put the signed Windows archive in its place\n"
+  ],
+  // 19. windows-verify.
+  ["19", "    name: the Windows archive, verified on Windows\n", "    name: the Windows archive, checked\n"],
+  [
+    "19",
+    "    needs: [files, draft, sign]\n    if: ${{ !cancelled() && needs.files.outputs.windows != '' && ",
+    "    needs: [files, draft]\n    if: ${{ !cancelled() && needs.files.outputs.windows != '' && "
+  ],
+  [
+    "19",
+    "    if: ${{ !cancelled() && needs.files.outputs.windows != '' && needs.draft.result",
+    "    if: ${{ !cancelled() && needs.draft.result"
+  ],
+  [
+    "19",
+    " && needs.draft.result == 'success' && needs.sign.result == 'success' }}\n    runs-on: windows-2025",
+    " && needs.draft.result == 'success' }}\n    runs-on: windows-2025"
+  ],
+  [
+    "19",
+    "    runs-on: windows-2025\n    timeout-minutes: 40\n",
+    "    runs-on: [self-hosted, windows, x64]\n    timeout-minutes: 40\n"
+  ],
+  ["19", "    runs-on: windows-2025\n    timeout-minutes: 40\n", "    runs-on: windows-2025\n"],
+  [
+    "2",
+    "      # To check out the tagged commit while the repository is private.\n      contents: read\n    defaults:\n      run:\n        shell: bash\n    steps:\n      # The runner's git converts",
+    "      contents: write\n    defaults:\n      run:\n        shell: bash\n    steps:\n      # The runner's git converts"
+  ],
+  [
+    "15",
+    "    runs-on: windows-2025\n    timeout-minutes: 40\n",
+    "    runs-on: windows-2025\n    environment: windows-signing\n    timeout-minutes: 40\n"
+  ],
+  [
+    "19",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Start the listener watch\n        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 start",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      - name: Start the listener watch\n        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 start"
+  ],
+  [
+    "19",
+    "        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 start \"$env:RUNNER_TEMP\\listeners\"\n      - uses: actions/download-artifact",
+    "        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 start \"$env:RUNNER_TEMP\\listeners\"\n        if: always()\n      - uses: actions/download-artifact"
+  ],
+  [
+    "19",
+    "          name: release-list-signed\n          path: ${{ runner.temp }}/signed\n      - name: Check the Windows archive",
+    "          name: release-list-text\n          path: ${{ runner.temp }}/signed\n      - name: Check the Windows archive"
+  ],
+  [
+    "19",
+    "          SUMS: ${{ needs.draft.outputs.sums }}\n          WINDOWS:",
+    "          SUMS: ${{ needs.files.outputs.sums }}\n          WINDOWS:"
+  ],
+  [
+    "19",
+    "-Sums \"$env:RUNNER_TEMP\\SHA256SUMS\" -Folder \"$env:RUNNER_TEMP\\unpacked\"\n",
+    "-Sums \"$env:RUNNER_TEMP\\SHA256SUMS\" -Folder \"$env:RUNNER_TEMP\\unpacked\" -Certificate \"$env:RUNNER_TEMP\\other.txt\"\n"
+  ],
+  [
+    "19",
+    "      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n        timeout-minutes: 15\n",
+    "      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n        timeout-minutes: 15\n        if: always()\n"
+  ],
+  // An install before the archive's checks: the order the rule holds.
+  [
+    "19",
+    "      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n",
+    "      - run: pnpm install --frozen-lockfile --ignore-scripts\n        timeout-minutes: 10\n      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n"
+  ],
+  [
+    "19",
+    "      # Node with node:ffi, as windows.yml's jobs install it.\n      - name: Install Node and pnpm\n        timeout-minutes: 5\n        run: bash infra/ci-runner/install-windows-tools.sh node\n",
+    ""
+  ],
+  [
+    "19",
+    "      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n",
+    "      - uses: actions/setup-node@0000000000000000000000000000000000000000\n      - name: Check the Windows archive against SHA256SUMS, and each of its files' signatures\n"
+  ],
+  [
+    "19",
+    "        run: pnpm install --frozen-lockfile --ignore-scripts\n",
+    "        run: pnpm install --frozen-lockfile\n"
+  ],
+  [
+    "19",
+    "        run: pnpm install --frozen-lockfile --ignore-scripts\n",
+    "        run: pnpm install --ignore-scripts\n"
+  ],
+  [
+    "19",
+    "      - name: Install the workspace, running no package's install scripts\n        timeout-minutes: 10\n",
+    "      - name: Install the workspace, running no package's install scripts\n        timeout-minutes: 10\n        if: always()\n"
+  ],
+  [
+    "19",
+    "      - name: Install the draft's Windows build and start a Session from it\n        if: github.event.repository.visibility == 'public'\n",
+    "      - name: Install the draft's Windows build and start a Session from it\n"
+  ],
+  [
+    "19",
+    "      - name: Install the draft's Windows build and start a Session from it\n        if: github.event.repository.visibility == 'public'\n",
+    "      - name: Install the draft's Windows build and start a Session from it\n        if: always() && github.event.repository.visibility == 'public'\n"
+  ],
+  [
+    "19",
+    "          pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check \"$RUNNER_TEMP\\\\listeners\"\n          node apps/xrio/scripts/install-draft.ts",
+    "          node apps/xrio/scripts/install-draft.ts"
+  ],
+  [
+    "19",
+    "\"$RUNNER_TEMP\\\\signed\\\\release-list.json\" \"$RUNNER_TEMP\\\\handed\\\\release\\\\$WINDOWS\"",
+    "\"$RUNNER_TEMP\\\\handed\\\\release\\\\release-list.unsigned.json\" \"$RUNNER_TEMP\\\\handed\\\\release\\\\$WINDOWS\""
+  ],
+  [
+    "19",
+    "      - name: Say why the build is not installed, in a rehearsal\n        if: github.event.repository.visibility != 'public'\n        run: echo \"::notice::The draft's Windows build was not installed.",
+    "      - name: Say why the build is not installed, in a rehearsal\n        run: echo \"::notice::The draft's Windows build was not installed."
+  ],
+  [
+    "19",
+    "      - name: Stop the listener watch\n        if: always()\n        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 stop \"$env:RUNNER_TEMP\\listeners\"\n\n  # The artifacts",
+    "      - name: Stop the listener watch\n        timeout-minutes: 3\n        shell: pwsh\n        run: infra/ci-runner/watch-listeners.ps1 stop \"$env:RUNNER_TEMP\\listeners\"\n\n  # The artifacts"
+  ],
+  ["19", "      - name: Install Node and pnpm\n        timeout-minutes: 5\n", "      - name: Install Node and pnpm\n"],
+  ["8", "  windows-verify:\n", "  windows-verify:\n    continue-on-error: true\n"],
+  [
+    "13",
+    "    needs: [files, macos, windows, list, draft, windows-verify]\n",
+    "    needs: [files, macos, windows, list, draft]\n"
   ]
 ]
 
@@ -2612,7 +2872,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its eighteen rules, and each of ${edits.length} edits of it and ${scriptEdits.length} of `
+  `release.yml holds its nineteen rules, and each of ${edits.length} edits of it and ${scriptEdits.length} of `
     + "remove-artifacts.sh breaks the one it is written to; "
     + `no other of ${others.length} workflows reaches one of its eight secrets or the environment windows-signing, `
     + `and each of ${slips.length} slips is found\n`

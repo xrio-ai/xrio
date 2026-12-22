@@ -120,6 +120,40 @@ function Read-Manifest {
   $given
 }
 
+# The SHA-256 a SHA256SUMS file gives the file Name, in lowercase, from lines
+# as `sha256sum --binary` or `sha256sum` writes them: "<SHA-256> *<name>" or
+# "<SHA-256>  <name>", a name with no white space that does not start with
+# "*", as no name of a release's files does. A line of another form is
+# refused, and so is a file that names Name other than once.
+function Read-SumsLine {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+  $given = @(foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+      if ($line -cnotmatch '^([0-9a-f]{64}) [ *]([^\s*][^\s]*)$') { throw "${Path}: a line is not as sha256sum writes it: $line" }
+      if ($Matches[2] -ceq $Name) { $Matches[1] }
+    })
+  if ($given.Count -ne 1) { throw "${Path}: names $Name $($given.Count) times, not once" }
+  $given[0]
+}
+
+# Whether the file at Path is a PE file, as browser/tools/pack.py's
+# certificate_entry() tells one: a DOS header of 64 bytes that starts "MZ",
+# and, at the offset its 0x3C gives, the 24 bytes of "PE\0\0" and the COFF
+# header, with the two after them, all within the file.
+function Test-PortableExecutable {
+  param([Parameter(Mandatory)][string]$Path)
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $head = New-Object byte[] 64
+    if ($stream.Read($head, 0, 64) -lt 64 -or $head[0] -ne 0x4D -or $head[1] -ne 0x5A) { return $false }
+    $at = [int64][BitConverter]::ToUInt32($head, 0x3C)
+    if ($at + 26 -gt $stream.Length) { return $false }
+    $null = $stream.Seek($at, [System.IO.SeekOrigin]::Begin)
+    $signature = New-Object byte[] 4
+    $stream.Read($signature, 0, 4) -eq 4 -and $signature[0] -eq 0x50 -and $signature[1] -eq 0x45 -and
+      $signature[2] -eq 0 -and $signature[3] -eq 0
+  } finally { $stream.Dispose() }
+}
+
 # signtool.exe of the newest Windows SDK on the runner, for x64, refused
 # unless Microsoft signed it.
 function Find-SignTool {
@@ -170,4 +204,4 @@ function Assert-Certificate {
   if ($Certificate.Issuer -cne $Record.issuer) { throw "${What}: its certificate's issuer is $($Certificate.Issuer), not $($Record.issuer)" }
 }
 
-Export-ModuleMember -Function Invoke-Native, Read-Record, Read-Manifest, Get-ProductCode, Test-ProductInstalled, Get-Sha256, Assert-Publisher, Test-NamePart, Read-SignedFiles, Find-SignTool, Assert-SignedBy, Assert-Certificate
+Export-ModuleMember -Function Invoke-Native, Read-Record, Read-Manifest, Read-SumsLine, Test-PortableExecutable, Get-ProductCode, Test-ProductInstalled, Get-Sha256, Assert-Publisher, Test-NamePart, Read-SignedFiles, Find-SignTool, Assert-SignedBy, Assert-Certificate
