@@ -6835,14 +6835,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
           })
           if (Option.isNone(again)) return current
           yield* seen(again.value)
-          const replaced = again.value.navigation.loaderId !== shown.loaderId
+          const onAnother = again.value.navigation.loaderId !== shown.loaderId
           // Gone on to another document only as the wait ended, between its last look and the read.
-          if (replaced && wait === previous) {
+          if (onAnother && wait === previous) {
             wait = idleBoundsFrom(yield* Monotonic.now, deadline, { idleBy: settleBy, dataBy: settleBy })
           }
           current = yield* settledOn(
             again.value,
-            replaced
+            onAnother
               ? { settleBy: wait.bounds.idleBy, readBy: readByAfter(yield* Monotonic.now) }
               : { settleBy, readBy }
           )
