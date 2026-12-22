@@ -3913,7 +3913,7 @@ interface SettlingRead {
  * for a document the page commits while the browser holds a read of it, is
  * the one that ends it; none when it has not ended by then.
  */
-export const endedBy = <A, E, R>(
+export const boundedBy = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   end: Effect.Effect<Monotonic.Moment>
 ): Effect.Effect<Option.Option<A>, E, R> =>
@@ -3941,7 +3941,7 @@ export const endedBy = <A, E, R>(
  * at most, each step of it, the browser's reads included, ending by then;
  * ended so, the page is read once more, by `readBy`, and is otherwise the
  * last judgement that ended. `bounds` is read at each look and while each
- * step runs (`endedBy`), so that bounds set again meanwhile, as for a
+ * step runs (`boundedBy`), so that bounds set again meanwhile, as for a
  * document the page commits while the browser holds its read, are the ones
  * that end it. Any other reading is given as it is. `snapshot` reads the
  * document the page holds.
@@ -3986,7 +3986,7 @@ export const settledUnlessBlock = Effect.fn("Fetcher.settledUnlessBlock")(functi
       )
       return yield* judge
     })
-    const stepped = yield* endedBy(step, Effect.map(bounds, ({ settleBy }) => settleBy))
+    const stepped = yield* boundedBy(step, Effect.map(bounds, (renewed) => renewed.settleBy))
     if (Option.isNone(stepped)) {
       cut = true
       break
@@ -3996,7 +3996,7 @@ export const settledUnlessBlock = Effect.fn("Fetcher.settledUnlessBlock")(functi
   // Ended by its time, the page is read once more, by `readBy`, as a navigation reads its page once its time
   // has run out, so that what the page showed by then is read, though the last step was cut off before its read.
   if (cut && (yield* bounds).readBy > (yield* Monotonic.now)) {
-    const last = yield* endedBy(judge, Effect.map(bounds, ({ readBy }) => readBy))
+    const last = yield* boundedBy(judge, Effect.map(bounds, (renewed) => renewed.readBy))
     if (Option.isSome(last)) current = last.value
   }
   return current
@@ -4030,7 +4030,9 @@ export const documentBounds = (
   let floor = wait.bounds
   const readByAfter = (waitEnded: number) => {
     const from = Math.max(wait.bounds.idleBy, waitEnded)
-    return rulesCanFollow ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare)) : deadline
+    return rulesCanFollow
+      ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
+      : deadline
   }
   let settle: SettleBounds = { settleBy: wait.bounds.idleBy, readBy: readByAfter(start) }
   // Bounds of its own for the document of revision `revision`, from `at`.
@@ -4104,7 +4106,7 @@ export const judgedAfterWait = Effect.fn("Fetcher.judgedAfterWait")(function*<
   bounds: DocumentBounds,
   seen: (read: D) => Effect.Effect<void>
 ) {
-  const again = yield* endedBy(judge, Effect.map(bounds.renewed, ({ readBy }) => readBy))
+  const again = yield* boundedBy(judge, Effect.map(bounds.renewed, (renewed) => renewed.readBy))
   if (Option.isNone(again)) return again
   yield* seen(again.value)
   return Option.some(yield* settledUnlessBlock(judge, snapshot, again.value, bounds.renewed))
@@ -6932,10 +6934,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           read.navigation.revision,
           retriedVerdicts.some(plan.retryActionCanFollow)
         )
-        const judge = Effect.suspend(() => judged(request, opened, keep))
+        const judgedAgain = Effect.suspend(() => judged(request, opened, keep))
         let current = read
         if (settles) {
-          current = yield* settledUnlessBlock(judge, opened.snapshot, read, bounds.renewed)
+          current = yield* settledUnlessBlock(judgedAgain, opened.snapshot, read, bounds.renewed)
           yield* seen(current)
         }
         // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
@@ -6966,7 +6968,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             waitedMs,
             endedBy
           })
-          const again = yield* judgedAfterWait(judge, opened.snapshot, bounds, seen)
+          const again = yield* judgedAfterWait(judgedAgain, opened.snapshot, bounds, seen)
           if (Option.isNone(again)) return current
           current = again.value
           // Its own wait on its network, by bounds set again once it has settled.
