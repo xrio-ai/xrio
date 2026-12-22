@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import { Effect, Option, Result, Schema, Struct } from "effect"
+import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode, Warning } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
 import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
@@ -168,7 +168,13 @@ export const RenderedPage = Schema.Struct({
    * content hold under half of the words the page shows under its own
    * heading (`leavesOutHeadingContent`).
    */
-  warnings: Schema.Array(Warning)
+  warnings: Schema.Array(Warning),
+  /**
+   * How many milliseconds of the render that check took, where it was made,
+   * so that what the render itself took can be read without it: the time a
+   * second render takes is judged by the first render's own.
+   */
+  warningsMs: Schema.optionalKey(Schema.Number)
 })
 export type RenderedPage = typeof RenderedPage.Type
 
@@ -777,15 +783,20 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? "text"
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
-  const leftOut = given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
-    outcome.outcome === "found" &&
-    (yield* leavesOutHeadingContent(
+  const checked = given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+      outcome.outcome === "found"
+    ? yield* Effect.timed(leavesOutHeadingContent(
       { format: warnedOf, made: given },
       document,
       { base, scriptsRan, shownScriptsRan: options.scriptsRan ?? scriptsRan, lost, mostElements }
     ))
-  const result = page(parsedHere, outcome, leftOut ? ["headingContentLeftOut"] : [])
-  return wantsDrawn ? { ...result, wantsDrawn: true as const } : result
+    : undefined
+  const result = page(parsedHere, outcome, checked?.[1] === true ? ["headingContentLeftOut"] : [])
+  return {
+    ...result,
+    ...(checked === undefined ? {} : { warningsMs: Duration.toMillis(checked[0]) }),
+    ...(wantsDrawn ? { wantsDrawn: true as const } : {})
+  }
 })
 
 /** What `coveredFormats` reads a cleaned page with. */

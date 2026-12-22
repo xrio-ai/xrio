@@ -124,11 +124,14 @@ const secondRenderTimes = 4
  * render with what it drew fails, as where its Formats are too long, where no
  * more than `secondRenderTimes` what the first render took is left of
  * `drawing.msLeft` once it has, and where that time runs out first, which
- * stops the ask and a render in a worker. Each ask is logged, and each page
- * whose region is then not given, with why, so that how often each happens
- * can be read.
+ * stops the ask and a render in a worker. What the first render took is
+ * counted without its check for what its Formats warn of
+ * (`RenderedPage.warningsMs`), which the second render makes again: the
+ * check could take as long as the render, and asking for it would then cost
+ * a page its region. Each ask is logged, and each page whose region is then
+ * not given, with why, so that how often each happens can be read.
  */
-const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
+export const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
 ) {
@@ -136,7 +139,7 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const startedAt = yield* Clock.currentTimeMillis
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
-  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt - (first.warningsMs ?? 0)
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
   const notGiven = (why: string) =>
     Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))
@@ -298,8 +301,9 @@ const pdfReaders = Workers.make({ size: 2, memoryMiB: 2048, startFirst: false })
 /**
  * Records on the span of the render whether it parsed the page itself
  * (`content.parsed`), rather than taking its inspection's parse, how
- * Markdown and text found what to cover, and what its Formats warn of
- * (`content.warnings`), and logs a failure to find the main content, since
+ * Markdown and text found what to cover, what its Formats warn of
+ * (`content.warnings`) and how long that check took
+ * (`content.warningsMs`), and logs a failure to find the main content, since
  * they then cover the whole page.
  */
 const recorded = Effect.fnUntraced(function*(page: RenderedPage): Effect.fn.Return<Formatted> {
@@ -307,6 +311,7 @@ const recorded = Effect.fnUntraced(function*(page: RenderedPage): Effect.fn.Retu
   const outcome: MainContentOutcome | undefined = page.mainContent
   if (outcome?._tag === "Outcome") yield* Effect.annotateCurrentSpan("content.mainContent", outcome.outcome)
   if (page.warnings.length > 0) yield* Effect.annotateCurrentSpan("content.warnings", page.warnings.join(" "))
+  if (page.warningsMs !== undefined) yield* Effect.annotateCurrentSpan("content.warningsMs", page.warningsMs)
   if (outcome?._tag === "Failed") {
     yield* Effect.annotateCurrentSpan("content.mainContent", "failed")
     yield* Effect.logWarning("Readability failed, so Markdown and text cover the whole page").pipe(

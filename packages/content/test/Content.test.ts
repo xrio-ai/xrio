@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, type Layer, Schema } from "effect"
+import { Duration, Effect, type Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxFormatsLength, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { mostElementsForDrawing, renderPage } from "../src/Reading.ts"
+import { mostElementsForDrawing, type RenderedPage, renderPage } from "../src/Reading.ts"
 import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -2296,6 +2297,30 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.strictEqual(asked, 2)
     }))
 
+  it.effect("judges the time left for a second render by the first render's own, without its check for warnings", () =>
+    Effect.gen(function*() {
+      const pick: RenderedPage = { rendered: { text: "The pick" }, parsed: true, warnings: [], wantsDrawn: true }
+      const region: RenderedPage = { rendered: { text: "The region" }, parsed: true, warnings: [] }
+      const drawing: Content.Drawing = {
+        _tag: "Browser",
+        drawn: Effect.succeed(drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })),
+        msLeft: Effect.succeed(90)
+      }
+      // A first render of 100 ms leaves too little of 90 ms for a second; one of 100 ms of which its check took 80 does
+      // not, as the same render without the check would not.
+      for (const [warningsMs, given] of [[undefined, "The pick"], [80, "The region"]] as const) {
+        const first = warningsMs === undefined ? pick : { ...pick, warningsMs }
+        const page = yield* Content.renderedAsDrawn(
+          (drawn) =>
+            drawn === "unknown"
+              ? TestClock.adjust(Duration.millis(100)).pipe(Effect.as(first))
+              : Effect.succeed(region),
+          drawing
+        )
+        assert.strictEqual(page.rendered.text, given, String(warningsMs))
+      }
+    }))
+
   it.effect("reads no mark of its own in a page's attributes of the same name", () =>
     Effect.gen(function*() {
       const html = eventWithHeldNotice.replace(
@@ -3343,5 +3368,16 @@ describe("Content.render, a main content that leaves out what stands under the p
       const { spans } = yield* spansOf(inspectThenRender(Pages.productBesideItsReviews, ["markdown"]))
       const rendered = spans.find((span) => span.name === "Content.render")
       assert.strictEqual(rendered?.attributes.get("content.warnings"), "headingContentLeftOut")
+    }))
+
+  it.effect("records how long its check took, apart from the render, where it was made", () =>
+    Effect.gen(function*() {
+      const options = { formats: ["markdown"], fullPage: false, mode: "headless" } as const
+      const source = { html: Pages.productBesideItsReviews, url: pageUrl }
+      assert.isNumber((yield* renderPage(source, { ...options, warningsFor: ["markdown"] })).warningsMs)
+      assert.isUndefined((yield* renderPage(source, options)).warningsMs)
+      const { spans } = yield* spansOf(inspectThenRender(Pages.productBesideItsReviews, ["markdown"]))
+      const rendered = spans.find((span) => span.name === "Content.render")
+      assert.isNumber(rendered?.attributes.get("content.warningsMs"))
     }))
 })
