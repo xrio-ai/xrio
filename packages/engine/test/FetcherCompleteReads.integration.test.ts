@@ -6,6 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { Connection } from "@xrio-ai/driver"
 import { Context, Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import * as Cache from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
@@ -632,20 +633,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const marker = `${directory}/marker`
           // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
           // has it 600 ms after the browser's report of that end: the gate at a DOM read's moment sees the page's
-          // requests as they stood 600 ms before the read ended. The read at 1,000 ms, the fourth to ask for the
-          // page's document once it is navigated to, has its HTML when it asks for its layout snapshot. The stand-in
-          // holds that snapshot, the site answers the picture it held, and the page, as the picture fails, fetches
-          // its data; once the browser has told the Engine of the fetch, the snapshot is passed on. So the fetch
-          // starts within the read, after the moment its gate sees, however long the browser took to parse the page
-          // before it, and is pending as the read ends. The site answers it once the snapshot's answer has been
-          // passed on, as the Engine still reads the page's long served document, before it decides on the DOM's
-          // read.
+          // requests as they stood 600 ms before the read ended. The read at 1,000 ms, the fourth the schedule takes,
+          // is marked as it starts; once it has the DOM's HTML, the stand-in holds its layout snapshot, the site
+          // answers the picture it held, and the page, as the picture fails, fetches its data; once the browser has
+          // told the Engine of the fetch, the snapshot is passed on. So the fetch starts within the read, after the
+          // moment its gate sees, however long the browser took to parse the page before it, and is pending as the read
+          // ends. The site answers it once the snapshot's answer has been passed on, as the Engine still reads the
+          // page's long served document, before it decides on the DOM's read.
           const browser = yield* browserReadingThrough(
             directory,
             [
               "my $delayed = 0;",
-              "my $navigated = 0;",
-              "my $documents = 0;",
               "my $held = 0;",
               "while (my $message = <STDIN>) {",
               String
@@ -655,9 +653,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               "    select(undef, undef, undef, 0.6);",
               "  }",
               String
-                .raw`  $navigated = 1 if $message =~ /"method":"Page\.navigate"/ && $message =~ /\/catalog-fetching"/;`,
-              String.raw`  $documents++ if $navigated && $message =~ /"method":"DOM\.getDocument"/;`,
-              String.raw`  if (!$held && $documents == 4 && $message =~ /"method":"DOMSnapshot\.captureSnapshot"/) {`,
+                .raw`  if (!$held && -e "$ARGV[0].moment" && $message =~ /"method":"DOMSnapshot\.captureSnapshot"/) {`,
               "    $held = 1;",
               String.raw`    my ($id) = $message =~ /"id":(\d+)/;`,
               "    open(my $file, '>', \"$ARGV[0].snapshot\");",
@@ -688,6 +684,15 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               "}"
             ]
           )
+          // Each read the schedule takes starts a span, the moments in order: the fourth's start is marked at once,
+          // before the read asks the browser for anything, since other reads of the page ask for its document too.
+          let reads = 0
+          const tracer = Tracer.make({
+            span(options) {
+              if (options.name === "CompleteReadSchedule.readAt" && ++reads === 4) writeFileSync(`${marker}.moment`, "")
+              return Tracer.nativeTracer.span(options)
+            }
+          })
           const { engine, origin, signal, releaseData } = yield* engineBeside(true, {
             browser,
             score: scoreReturningAt("1000")
@@ -703,7 +708,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             releaseData()
           }))
           const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
-            Effect.provide(engine)
+            Effect.provide(engine),
+            Effect.provideService(Tracer.Tracer, tracer)
           )
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
