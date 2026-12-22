@@ -14,6 +14,7 @@ import {
 import {
   Array as Arr,
   Cause,
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -5941,10 +5942,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
     loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
+    const clock = yield* Clock.Clock
     const requests = new CompleteReadInputs.RequestLog()
     // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
-    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own.
-    yield* page.observe(requestEvents, (event) => requests.add(event))
+    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own. Each with when
+    // it was received, which sets the browser's clock against the Engine's.
+    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowOf(clock)))
     const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
     if (Option.isNone(streaming)) {
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})
@@ -6002,10 +6005,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           requests: () => requests.records(),
           scheduled: schedule.at,
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
-          // The requests' times count from the browser's report that the body's load ended, which the page's
-          // connection read at `document.endedAt`, and the schedule's from when the Engine had the body, later by
-          // the time it took to read a body the stream did not carry.
-          bodyReadAfterEndMs: bodyEndedAt - document.endedAt
+          // The requests' times count from the body's end as the browser timed it, which the Engine may receive
+          // hundreds of milliseconds later, and the schedule's from when the Engine had the body, later still by the
+          // time it took to read a body the stream did not carry.
+          bodyReadAfterEndMs: CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
         }).pipe(Effect.ensuring(stopReads))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
