@@ -108,13 +108,14 @@ const MetaSession = Schema.Struct({
  *   or more of the words it shows outside its header, menus, side panels
  *   and footer, as a long list can beside one of its items opened in a
  *   dialog. Content a page keeps in an `<aside>`, inside its main region or
- *   beside it, is read as part of its frame and not counted, so a page
- *   whose details or reviews stand in one is not flagged. Only the Markdown
- *   or text a request asks for of the main content is checked, its Markdown
- *   where it asks for both, never those of a whole page; on a read `auto`
- *   returns early, which gives the page's other text after its main
- *   content, the main content alone. What the page shows is read from its
- *   HTML, so text a stylesheet hides counts as shown.
+ *   beside it, is read as part of its frame and not counted, unless the
+ *   `<aside>` holds the page's `<h1>`, so a page whose details or reviews
+ *   stand in one is not flagged. Only the Markdown or text a request asks
+ *   for of the main content is checked, its Markdown where it asks for
+ *   both, never those of a whole page; on a read `auto` returns early,
+ *   which gives the page's other text after its main content, the main
+ *   content alone. What the page shows is read from its HTML, so text a
+ *   stylesheet hides counts as shown.
  *
  * A newer Engine may give a warning this list does not name yet.
  */
