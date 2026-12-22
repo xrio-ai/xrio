@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+In a Session that presents a Persona, a page now meets `google-chrome:` and `chromium:` addresses as a page in Chrome does: a `google-chrome:` address is refused before any event fires and `window.open` returns `null` for it, and a `chromium:` address goes on as any address of a scheme the browser does not load itself. Before, such a page met the two the other way round, as a page in Chromium does. The regular profile, and a Session without a Persona, whose brand lists are Chromium's own, keep Chromium's behavior.
