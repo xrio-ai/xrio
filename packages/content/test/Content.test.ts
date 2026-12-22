@@ -3120,6 +3120,13 @@ const inspectThenRender = (
     }))
   }).pipe(Effect.provide(Content.layer))
 
+/** How many times a page inspected and rendered as Markdown is searched a second time, for the warning, by its spans. */
+const secondSearches = (html: string) =>
+  Effect.map(
+    spansOf(inspectThenRender(html, ["markdown"])),
+    ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
+  )
+
 describe("Content.render, a main content that leaves out what stands under the page's own heading", () => {
   it.effect("warns where the main content holds under half of the words under the page's heading, in every Mode, of Markdown or text", () =>
     Effect.gen(function*() {
@@ -3160,13 +3167,8 @@ describe("Content.render, a main content that leaves out what stands under the p
 
   it.effect("searches the page a second time only where the main content holds under half of the words shown outside the frame", () =>
     Effect.gen(function*() {
-      const searches = (html: string) =>
-        Effect.map(
-          spansOf(inspectThenRender(html, ["markdown"])),
-          ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
-        )
-      assert.strictEqual(yield* searches(Pages.article), 0)
-      assert.strictEqual(yield* searches(Pages.productBesideItsReviews), 1)
+      assert.strictEqual(yield* secondSearches(Pages.article), 0)
+      assert.strictEqual(yield* secondSearches(Pages.productBesideItsReviews), 1)
     }))
 
   it.effect("does not search a page of more elements than its bound a second time, and warns of nothing there", () =>
@@ -3184,7 +3186,7 @@ describe("Content.render, a main content that leaves out what stands under the p
   it.effect("records the warning on the render's span", () =>
     Effect.gen(function*() {
       const { spans } = yield* spansOf(inspectThenRender(Pages.productBesideItsReviews, ["markdown"]))
-      const render = spans.find((span) => span.name === "Content.render")
-      assert.strictEqual(render?.attributes.get("content.warnings"), "headingContentLeftOut")
+      const rendered = spans.find((span) => span.name === "Content.render")
+      assert.strictEqual(rendered?.attributes.get("content.warnings"), "headingContentLeftOut")
     }))
 })
