@@ -87,6 +87,9 @@ const CrawlLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxC
  * A Crawl keeps its pages and their results until it expires, within the
  * same bounds a Batch keeps them in: at most the bytes the Engine's settings
  * give a job, and at most `maxBatchPageResultBytes` for one page's result.
+ * Its refused pages count toward those bytes as a Batch's do, so a Crawl
+ * near its bound adds fewer of the pages it finds than with
+ * `blockedPage: false`, which leaves them out.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeCrawlRequest`, which refuses it.
@@ -326,6 +329,12 @@ export const skippedPageProblem = (page: {
  * the Crawl does not take by a navigation the page started itself, by a
  * script or a refresh, which the browser has loaded by the time the Crawl
  * judges it. Its content is not kept, and no page is added from its links.
+ * A page that went there by itself and was refused there is no skipped page:
+ * it ends `failed` with `Blocked`, as a refusal at the page's own URL does,
+ * and its error keeps no page from that URL (`blockedPage`). Nor does it keep
+ * one from another host the Crawl takes whose robots.txt the Crawl has not
+ * read yet, which it does not read for a page it only keeps, so that the
+ * block is recorded at once.
  *
  * `redirectedTo` gives where the page led, without its fragment: present for
  * every reason but `tooLong`, whose URL is not given, and `disallowed`,

@@ -78,7 +78,7 @@ const afterAttempts = { meta: Schema.optionalKey(FailureMeta) }
  * the browser has answered that the page is still on that document; a
  * browser that stops partway through the answer, or does not answer that
  * check, holds the read to its time, as for an answer that never comes. A
- * document that replaces a refused page asked for
+ * document that replaces a refused page the error carries
  * (`FetchRequest.blockedPage`) while its Screenshot is drawn, and is longer
  * than that, leaves that refusal `Blocked` without its Screenshot, as any
  * failure of such a document does (see `Blocked.page`).
@@ -128,7 +128,7 @@ export const blockedDescription =
   "The site refused the page. Of a Fetch, the page of a Fetch of several URLs or a Batch, or a page a Search, a Map " +
   "or a Crawl fetches: the last attempt the site sent a response to ended blocked, challenged or on a CAPTCHA, and the " +
   "Retry Rules had nothing left to take, or no time or turn among the Site's requests for it. The details' verdict " +
-  "and status, and the page asked for with blockedPage, are that attempt's, also when the last attempt is a later one " +
+  "and status, and the refused page the error carries unless blockedPage is false, are that attempt's, also when the last attempt is a later one " +
   "the Engine had seen no response of the site's to when its time for the site's answer ran out, whether that time " +
   "ran out or the attempt after it did not begin, with no Session prepared or no time or turn left among the " +
   "Site's requests; attempts the network or the browser failed may come between the two, and one that is itself " +
@@ -182,8 +182,9 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
    */
   attempts: Schema.Int,
   /**
-   * The page of the last attempt the site sent a response to, when the request asked for it
-   * (`FetchRequest.blockedPage`): its content in the request's Formats, as a
+   * The page of the last attempt the site sent a response to, unless the request set
+   * `FetchRequest.blockedPage` to `false`: what the site answered in place of
+   * the page asked for, never the page's content, in the request's Formats, as a
    * result's `data` holds it, with its Screenshot when the request asked for
    * one and one was drawn: not when the response showed no page, nor when the
    * browser failed to draw it, or did not in the time the request keeps for
@@ -212,7 +213,7 @@ export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
  * nothing of the site's. Its Verdict is `error`, which the Retry Rules act on.
  * A renderer that crashes after the page has loaded, as during an action,
  * fails the Fetch this way too, with `PAGE_CRASHED`, but while a refused page
- * asked for with `blockedPage` is drawn: the Fetch then ends `Blocked`, its
+ * the error carries (`blockedPage`) is drawn: the Fetch then ends `Blocked`, its
  * page without a Screenshot.
  */
 export class NavigationFailed extends Schema.TaggedError<NavigationFailed>()("NavigationFailed", {

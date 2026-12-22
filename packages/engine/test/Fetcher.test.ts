@@ -1937,7 +1937,7 @@ describe("blanksOnSettling", () => {
 const meta = { requestId: "request" }
 
 describe("withinScreenshotsLength", () => {
-  it("counts every page's Screenshot in order, a refused page's included, and takes it from each that would pass", () => {
+  it("counts every page's Screenshot, a refused page's included, and takes it from each that would pass", () => {
     const late: PageOutcome = {
       url: Schema.decodeSync(HttpUrl)("https://a.test/late"),
       requestId: "request of late",
@@ -1977,6 +1977,23 @@ describe("withinScreenshotsLength", () => {
       url: late.url,
       status: "failed",
       ...toErrorBody(new Timeout({ message: "late", timeoutMs: 1_000 }), "request of late")
+    })
+  })
+
+  it("counts the results' Screenshots before a refused page's, so that a refused page's image never costs a result its own", () => {
+    // A refused page first, whose image a request carries by default, then a result: both together pass the bound.
+    const [refused, result] = withinScreenshotsLength(
+      [refusedPageWith("refused", 60), succeededWith("a", 60)],
+      100,
+      meta
+    ).data.pages
+    assert.deepStrictEqual([refused?.status, result?.status], ["failed", "succeeded"])
+    assert.isDefined(result?.status === "succeeded" ? result.data.screenshot : undefined)
+    // The refused page stays refused, its page given without the image.
+    assert.strictEqual(refused?.status === "failed" ? refused.error.type : undefined, "blocked")
+    assert.deepStrictEqual(refused?.status === "failed" ? refused.error.details?.["page"] : undefined, {
+      url: "https://a.test/refused",
+      markdown: "Access denied"
     })
   })
 
@@ -3249,6 +3266,38 @@ describe("refusedPageOf", () => {
         } elements open inside one another`
       ])
     }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
+  it.effect(
+    "leaves out a page whose Formats are longer than one result holds, and logs why",
+    () =>
+      Effect.gen(function*() {
+        const content = yield* Content.Content
+        // Links read against a long base: a short page whose links Format alone passes the bound a result's
+        // Formats have.
+        const long = `<!doctype html><head><base href="https://a.test/${"x".repeat(8_000)}/"></head><body>${
+          Array.from({ length: 4_300 }, (_, index) => `<a href=${index.toString(36)}>`).join("")
+        }</body>`
+        const inspected = yield* content.inspect({ html: long, url }, { mode: "http" })
+        const pastTheBound = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: long, pdf: false }
+        const reasons: Array<unknown> = []
+        const logger = Logger.make((options) => {
+          reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
+        })
+        // With the request's defaults, which ask for the refused page.
+        const asked = new FetchRequest({ url: Schema.decodeSync(HttpUrl)(url), formats: ["links"] })
+        const { page: carried } = yield* refusedPageOf(
+          asked,
+          pastTheBound,
+          Monotonic.after(yield* Monotonic.now, 60_000)
+        )
+          .pipe(Effect.provide(Logger.layer([logger])))
+        assert.isUndefined(carried)
+        assert.deepStrictEqual(reasons, [
+          "it could not be read into its Formats: its Formats are longer than one result holds (absoluteUrls passed the bound)"
+        ])
+      }).pipe(Effect.scoped, Effect.provide(Content.layer)),
+    { timeout: 60_000 }
+  )
 
   it.effect("carries no page of a response that was no page", () =>
     Effect.gen(function*() {

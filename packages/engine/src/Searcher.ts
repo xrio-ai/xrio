@@ -1092,6 +1092,9 @@ export const make = Effect.fn("Searcher.make")(function*(
             // marked `rdr=1`, far more often than one that arrived so.
             ...(ask === "sent" ? { referer: null } : {}),
             retryRules: resultsPageRetryRules,
+            // A Search's error says that its backend refused it, not what the backend's refusal said: a results
+            // page is the backend's, not a page the caller asked for, and a Search takes no option for it.
+            blockedPage: false,
             ...(actions.length === 0 ? {} : { actions }),
             ...(query.country === undefined ? {} : { country: query.country })
           }),

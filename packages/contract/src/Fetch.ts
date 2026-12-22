@@ -27,7 +27,7 @@ const modeByDefault: Mode = "auto"
 const fullPageByDefault = false
 const humanizeByDefault = true
 const httpInAutoByDefault = false
-const blockedPageByDefault = false
+const blockedPageByDefault = true
 // Every rule left out keeps its own default.
 const retryRulesByDefault = {}
 
@@ -506,8 +506,8 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * with `area: "page"` (see `ScreenshotRequest`). It is taken once the page
    * is read, of the same document as the Formats, in time the request keeps
    * for it (`screenshotTimeMs`), and is asked for apart from them because it
-   * costs more to make. A page the site refused has one only with
-   * `blockedPage`, in the error's `page`. In `http` Mode, where nothing
+   * costs more to make. A page the site refused has one in the error's
+   * `page`, unless `blockedPage` is `false`. In `http` Mode, where nothing
    * renders, a Screenshot fails the request with `InvalidRequest`, and
    * `auto` loads a page asked for one in a browser.
    *
@@ -518,7 +518,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
    * and the image then shows that one.
    * One that goes on during all three fails the request with
    * `InvalidRequest`, which Xrio does not try again: the page did it; a
-   * refused page asked for with `blockedPage` ends `Blocked` instead, its
+   * refused page the error carries (`blockedPage`) ends `Blocked` instead, its
    * page without the image (see `Blocked.page`). A page
    * that loads another document at the `resize` event each draw of a whole
    * page fires at it (see `ScreenshotRequest.area`) commonly does so, and
@@ -834,18 +834,19 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
     Schema.withConstructorDefault(Effect.sync(() => new RetryRules(retryRulesByDefault)))
   ),
   /**
-   * Also the page the site refused, which is never a result: a Fetch that
-   * ends with `Blocked` then carries the page of the last attempt the site
-   * sent a response to, as `Blocked` says, in the error's
-   * `page`, as a result's `data` would hold it, in the request's Formats,
-   * with `fullPage` as asked, and with its Screenshot when the request asks
-   * for one and one was drawn (see `Blocked.page`). Without it, `Blocked` carries
-   * none, and no Screenshot of the block is drawn. The pages of the attempts
-   * before that one are not kept, and nothing of a refused page is cached.
+   * Also the page the site refused, which is never a result, so that a
+   * caller can read what the site answered in place of the page; on by
+   * default. A Fetch that ends with `Blocked` carries the page of the last
+   * attempt the site sent a response to, as `Blocked` says, in the error's
+   * `page`, never in `data`, in the request's Formats, with `fullPage` as
+   * asked, and with its Screenshot when the request asks for one and one was
+   * drawn (see `Blocked.page`). With `false`, `Blocked` carries none, and no
+   * Screenshot of the block is drawn. The pages of the attempts before that
+   * one are not kept, and nothing of a refused page is cached.
    */
   blockedPage: described(
     Schema.Boolean,
-    "Whether a page the site refused is carried in the blocked error: that of the last attempt the site sent a response to",
+    "Whether a page the site refused is carried in the blocked error, never in data: that of the last attempt the site sent a response to. Its text is what the site answered in place of the page, not the page's content; false leaves it out",
     { default: blockedPageByDefault }
   ).pipe(
     Schema.withDecodingDefault(Effect.succeed(blockedPageByDefault)),
@@ -875,7 +876,7 @@ export class FetchRequest extends Schema.Class<FetchRequest>("FetchRequest")({
  * page whose `<noscript>` reads otherwise with scripting off is parsed again
  * for them, which can pass the bound after its Verdict was read. A page
  * whose Verdict was a refusal ends `Blocked` all the same: its Formats are
- * made only with `blockedPage`, and when they pass the bound, `Blocked`
+ * made only for the error's page (`blockedPage`), and when they pass the bound, `Blocked`
  * carries no `page` (see `Blocked.page`).
  *
  * So a page of markup nested past the bound fails in `http` Mode and can be
@@ -921,7 +922,7 @@ export const maxPageDepth = 4096
  * (`contentWorkers`). None of these failures is tried again by the Retry
  * Rules, since another attempt reads the same page, and none is cached. A
  * page whose Verdict was a refusal ends `Blocked` all the same, not
- * `InvalidRequest`: its Formats are made only with `blockedPage`, and when
+ * `InvalidRequest`: its Formats are made only for the error's page (`blockedPage`), and when
  * they pass the bound, `Blocked` carries no `page` (see `Blocked.page`).
  *
  * Which bound a caller meets first: a body the Engine reads whole, as every

@@ -162,7 +162,7 @@ describe("xrio crawl", () => {
         "--referer",
         "https://example.org/results",
         "--http-in-auto",
-        "--blocked-page",
+        "--no-blocked-page",
         "--wait-for-selector",
         "#main",
         "--action",
@@ -223,7 +223,7 @@ describe("xrio crawl", () => {
         referer: "https://example.org/results",
         mode: "auto",
         httpInAuto: true,
-        blockedPage: true,
+        blockedPage: false,
         humanize: false
       })
       assert.nestedInclude(third, {
@@ -233,7 +233,8 @@ describe("xrio crawl", () => {
         "actions[0].type": "click",
         "actions[0].selector": "#more"
       })
-      assert.deepInclude(fourth, { referer: null, humanize: true, fullPage: false, blockedPage: false })
+      // A refused page is kept by default.
+      assert.deepInclude(fourth, { referer: null, humanize: true, fullPage: false, blockedPage: true })
       assert.notProperty(first, "referer")
     }))
 

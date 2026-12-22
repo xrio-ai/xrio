@@ -278,6 +278,74 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         { timeout: 120_000 * timeScale }
       )
 
+      it.effect(
+        "carries what the site answered in the error's page by default, never in a result: a block by words, by status, a challenge and a captcha",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            const { origin } = yield* makeBlockSite
+            const local = yield* LocalSite
+            const refusals = [
+              ["/served-bot-suspicion", "blocked", "Our systems think you are a bot."],
+              ["/refused-with-content", "blocked", "This part of the site is for members."],
+              ["/checking", "challenge", "Checking your browser."],
+              ["/captcha", "captcha", "Please show that you are a person."]
+            ] as const
+            // A block is waited for until its time is up, so each page has less than the default, and one attempt.
+            const timeoutMs = 10_000 * timeScale
+            const fetched = (path: string, blockedPage?: boolean) =>
+              Effect.flatMap(
+                request({
+                  url: `${origin}${path}`,
+                  timeoutMs,
+                  retryRules: { maxAttempts: 1 },
+                  ...(blockedPage === undefined ? {} : { blockedPage })
+                }),
+                (fetchRequest) => Effect.flip(fetcher.fetch(fetchRequest))
+              )
+            for (const [path, verdict, said] of refusals) {
+              const error = yield* fetched(path)
+              assert.deepStrictEqual([error._tag, error._tag === "Blocked" ? error.verdict : undefined], [
+                "Blocked",
+                verdict
+              ], path)
+              assert.include(error._tag === "Blocked" ? error.page?.markdown : undefined, said, path)
+              // With false, none.
+              const left = yield* fetched(path, false)
+              assert.isUndefined(left._tag === "Blocked" ? left.page : "not blocked", path)
+            }
+            // Among a Fetch of several URLs, a result holds its own page alone, and each refusal's text is in its
+            // error's page, with no data beside it.
+            const { data: { pages } } = yield* fetcher.fetchUrls(
+              Schema.decodeUnknownSync(FetchUrlsRequest)({
+                urls: [`${local.origin}/article`, ...refusals.map(([path]) => `${origin}${path}`)],
+                timeoutMs,
+                retryRules: { maxAttempts: 1 }
+              })
+            )
+            const [article, ...refused] = pages
+            assert.strictEqual(article?.status, "succeeded")
+            for (const [, , said] of refusals) {
+              assert.notInclude(article?.status === "succeeded" ? article.data.markdown : undefined, said)
+            }
+            for (const [index, each] of refused.entries()) {
+              const [path, , said] = refusals[index] ?? ["", "", ""]
+              assert.strictEqual(each.status, "failed", path)
+              assert.notProperty(each, "data", path)
+              assert.nestedInclude(each.status === "failed" ? each.error.details : undefined, {
+                "page.url": `${origin}${path}`
+              }, path)
+              assert.include(
+                JSON.stringify(each.status === "failed" ? each.error.details?.["page"] : undefined),
+                said,
+                path
+              )
+            }
+          }),
+        // Each refusal is fetched three times, one after another, each waiting out its time.
+        { timeout: 180_000 * timeScale }
+      )
+
       it.effect("renders the document of a frame that fills the page in its place, its links read against the frame's base URL", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

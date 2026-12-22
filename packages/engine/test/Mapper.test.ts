@@ -370,6 +370,8 @@ describe("Mapper", () => {
       yield* mapWith(fetcher, { sources: "links" })
       assert.deepStrictEqual(pagesAsked, [at("/"), at("/a"), at("/b")])
       for (const request of fetchRequests) assert.deepStrictEqual(request.formats, ["links"])
+      // Without the page a site refused, which a Fetch carries by default and a Map does not give.
+      assert.deepStrictEqual(fetchRequests.map((request) => request.blockedPage), [false, false, false])
     }))
 
   it.effect("lists no URL out of scope, excluded, not included or that robots.txt disallows, and loads none", () =>
