@@ -346,6 +346,56 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         { timeout: 180_000 * timeScale }
       )
 
+      it.effect(
+        "carries the refused page when the browser holds the last read of the Retry Rules' wait to its bound, with a Screenshot or without",
+        () =>
+          Effect.gen(function*() {
+            // The refusal's renderer stops for good during the rules' wait on it, so that the browser answers no
+            // read of it: the wait's last read, with no action of the rules to follow, is held to its bound. The
+            // page as it was last read is still carried, and the Fetch ends in its time.
+            const server = createServer((incoming, response) => {
+              if (incoming.url !== "/") {
+                response.writeHead(404).end()
+                return
+              }
+              response.writeHead(403, { "content-type": "text/html; charset=utf-8" }).end(
+                page(
+                  `<h1>Members only</h1>${
+                    "<p>This part of the site is for members. Sign in to read it.</p>".repeat(15)
+                  }${runAfterLoad(lateMs, "for (;;) {}")}`
+                )
+              )
+            })
+            const origin = `http://127.0.0.1:${yield* listen(server, new Set())}`
+            const fetcher = yield* Fetcher.Fetcher
+            const timeoutMs = 10_000 * timeScale
+            for (const screenshot of [undefined, { area: "viewport" }] as const) {
+              const startedAt = performance.now()
+              const error = yield* Effect.flip(
+                fetcher.fetch(
+                  yield* request({
+                    url: `${origin}/`,
+                    timeoutMs,
+                    retryRules: { maxAttempts: 1 },
+                    ...(screenshot === undefined ? {} : { screenshot })
+                  })
+                )
+              )
+              const tookMs = performance.now() - startedAt
+              const variant = screenshot === undefined ? "without a Screenshot" : "with a Screenshot"
+              assertRefused(error, 1)
+              assert.include(
+                error._tag === "Blocked" ? error.page?.markdown : undefined,
+                "This part of the site is for members.",
+                variant
+              )
+              // Answered by its time limit, which the closing of a page whose renderer has stopped does not hold.
+              assert.isBelow(tookMs, timeoutMs + 250, variant)
+            }
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
       it.effect("renders the document of a frame that fills the page in its place, its links read against the frame's base URL", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
