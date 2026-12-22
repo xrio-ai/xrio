@@ -59,6 +59,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notProperty(article.meta, "warnings")
         }))
 
+      it.effect("warns of no frame on a short document that is no HTML page, read in http Mode or in a browser", () =>
+        Effect.gen(function*() {
+          for (const path of ["/note.xml", "/label.svg"]) {
+            for (const mode of ["http", "headless"] as const) {
+              const { meta } = yield* fetchPath(path, { mode })
+              assert.notProperty(meta, "warnings", `${path} in ${mode}`)
+            }
+          }
+        }))
+
       it.effect("fetches a page's main content, and says how it was obtained", () =>
         Effect.gen(function*() {
           const { origin } = yield* LocalSite

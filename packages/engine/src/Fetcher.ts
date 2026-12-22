@@ -2751,6 +2751,12 @@ interface Fetched {
    */
   readonly notHtml?: true
   /**
+   * A document that is no HTML page, in any Mode, as an image, plain text,
+   * XML or a drawing: it has no frame of its own, so its result warns of none
+   * (`warningsOf`).
+   */
+  readonly noFrame?: true
+  /**
    * The Mode that read the page, when it is not the attempt's: `http` for one
    * a browser Mode read as `http` Mode reads a body, its body too long to hand
    * to the browser (`Page.maxHandBackBytes`), so that none of it ran, or a
@@ -3020,11 +3026,11 @@ const dataOf = Effect.fn("Fetcher.dataOf")(function*(request: FetchRequest, page
  * What a Fetch's result warns of its page, `meta.warnings` (`Warning`): that
  * a page judged `ok` shows little but its frame (`PageSignals.frameOnly`),
  * read from the parse its Formats are rendered from. Only an HTML page has a
- * frame, so a PDF, a document the browser showed that is no page, and one
- * shown as its text, warn of none.
+ * frame, so a PDF, a document of another type in any Mode (`noFrame`), and
+ * one shown as its text, warn of none.
  */
 export const warningsOf = (page: Fetched): ReadonlyArray<Warning> =>
-  page.verdict === "ok" && !page.pdf && page.notHtml === undefined && page.shownAsText === undefined &&
+  page.verdict === "ok" && !page.pdf && page.noFrame === undefined && page.shownAsText === undefined &&
     page.inspected.signals.frameOnly
     ? ["frameOnly"]
     : []
@@ -7071,7 +7077,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
         verdict,
         inspected,
         pdf: served._tag === "Pdf",
-        ...(served._tag === "Page" && served.shownAsText ? { shownAsText: true as const } : {})
+        ...(served._tag === "Page" && served.shownAsText ? { shownAsText: true as const } : {}),
+        ...(served._tag === "Page" && !fillsItself({ mimeType: served.mediaType }) ? { noFrame: true as const } : {})
       }
       return fetched
     }
@@ -7291,7 +7298,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         pdf,
         screenshot,
         scripts,
-        ...(fillsItself(response) ? {} : { notHtml: true as const })
+        ...(fillsItself(response) ? {} : { notHtml: true as const, noFrame: true as const })
       }
       return fetched
     })

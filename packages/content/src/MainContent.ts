@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
-import { absolutizeUrls, notContentNames, unwrapNoscript } from "./Cleaning.ts"
+import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import {
   type BesideTexts,
   copiesOf,
@@ -515,13 +515,19 @@ const mostTextOfFrameOnly = 1_500
  * Whether the page whose body is `body` shows little but its frame, as an
  * app that has drawn its header and menus and not yet its content does, or
  * an empty search, an error or a sign-in page: at most
- * `mostTextBesideFrame` characters of the text a reader sees (`isHidden`),
- * outside scripts, styles and templates (`notContentNames`), and outside the frame's parts (`isFramePart`), and at most
- * `mostTextOfFrameOnly` in all, each text node's white space collapsed. The
- * walk ends once the page has shown more than either, so a long page costs
- * no more than a short one.
+ * `mostTextBesideFrame` characters of the text a reader sees outside the
+ * frame's parts (`isFramePart`), and at most `mostTextOfFrameOnly` in all,
+ * as Unicode code points, each text node's white space collapsed. A reader
+ * sees no node `isHidden` hides, nor one `unseen` names, with all under it,
+ * as the caller's reading of what a browser never draws.
+ *
+ * The walk keeps a stack of its own and ends once the page has shown more
+ * than either bound, so it reads the text up to the node that passes one,
+ * with what is hidden or unseen before it; whether an element of the frame
+ * holds the page's content (`holdsContent`) is read once for each
+ * outermost one that text stands in, over all it holds.
  */
-export const showsOnlyItsFrame = (body: Element): boolean => {
+export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
   // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
   const parts = new Map<Element, boolean>()
   const inFramePart = (text: Text): boolean => {
@@ -540,13 +546,15 @@ export const showsOnlyItsFrame = (body: Element): boolean => {
   let beside = 0
   const pending = childrenOf(body).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isHidden(node) || (isElement(node) && notContentNames.has(node.localName))) continue
+    if (isHidden(node) || unseen(node)) continue
     if (isText(node)) {
-      const length = collapseWhiteSpace(node.data).length
+      let length = 0
+      for (const _ of collapseWhiteSpace(node.data)) length += 1
       if (length === 0) continue
       shown += length
+      if (shown > mostTextOfFrameOnly) return false
       if (!inFramePart(node)) beside += length
-      if (shown > mostTextOfFrameOnly || beside > mostTextBesideFrame) return false
+      if (beside > mostTextBesideFrame) return false
     } else {
       // One at a time: spread into one call, a long list of children overflows the stack.
       for (const child of childrenOf(node).toReversed()) pending.push(child)

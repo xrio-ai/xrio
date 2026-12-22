@@ -339,10 +339,15 @@ export const PageSignals = Schema.Struct({
    * panels and footer, as an app that has drawn them and not yet its content
    * does, or an empty search, an error or a sign-in page: at most 200
    * characters of the text a reader sees outside the frame, and at most 1,500
-   * in all (`showsOnlyItsFrame`). Read from the HTML alone, as Markdown and
-   * text read what a reader sees, so a page whose content a frame or a
-   * drawing holds shows only its frame here; and a short page whose own text
-   * is no longer than that, as a short notice is, does too.
+   * in all, as Unicode code points (`showsOnlyItsFrame`). It reads the parse
+   * the page's Formats are made from, and leaves out what `characters` reads
+   * as not drawn: a fallback's content and what a drawing or a formula holds
+   * and does not draw; and `<noscript>`, where the page's scripts ran, which
+   * a browser that runs them never shows, but not in `http` Mode, whose
+   * Formats keep it. Read from the HTML alone, so text a stylesheet hides
+   * counts, and a page whose content a frame or a drawing holds shows only
+   * its frame here; and a short page whose own text is no longer than that,
+   * as a short notice is, does too.
    */
   frameOnly: Schema.Boolean,
   /**
@@ -398,6 +403,23 @@ const segmenter = new Intl.Segmenter("und", { granularity: "word" })
 // own page; this holds in every Mode, `http` included, where the Formats
 // keep `<noscript>`.
 const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
+
+/**
+ * Whether a reader never sees `node`, with all under it, as `characters`
+ * reads a page, in a page whose scripts did not run (`PageSignals.frameOnly`):
+ * a script, a style or a template (`notContentNames`), a fallback's content
+ * (`inAFallback`), or what a drawing or a formula holds and does not draw,
+ * an HTML `<title>` outside the head among them (`notDrawnNames`).
+ */
+const isUnshown = (node: Node): boolean =>
+  (isElement(node) &&
+    (notContentNames.has(node.localName) ||
+      (notDrawnNames.has(node.localName) && (node.localName === "title" || !isHtmlInTree(node))))) ||
+  inAFallback(node)
+
+/** As `isUnshown`, in a page whose scripts ran, where a browser shows no `<noscript>` either. */
+const isUnshownWhereScriptsRan = (node: Node): boolean =>
+  (isElement(node) && node.localName === "noscript") || isUnshown(node)
 
 /**
  * Whether `node` is a fallback's content: what an HTML frame, page of frames,
@@ -1558,7 +1580,7 @@ const refreshAfterOf = (elements: ReadonlyArray<Element>): number | undefined =>
  * a CAPTCHA. `mainContent` finds the page's main content for
  * `asksToContinue` (`MainContentSearch`).
  */
-export const signalsOf = (document: Document, mainContent: MainContentSearch): PageSignals => {
+export const signalsOf = (document: Document, mainContent: MainContentSearch, scriptsRan: boolean): PageSignals => {
   const shown = shownUnder(document)
   const elements = shown.filter(isElement)
   const text = statedTextOf(shown.filter(isText))
@@ -1569,6 +1591,10 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
   const named = new Set(document.querySelectorAll(captchaSelector))
   // Not `document.body`: in linkedom it adds a `<body>` to a page of frames.
   const body = document.querySelector("body") ?? document.documentElement
+  // The body of the parse the Formats are made from, which in `http` Mode can be one with scripting off.
+  const formatsBody = mainContent.formatsParse === undefined
+    ? body
+    : mainContent.formatsParse.querySelector("body") ?? mainContent.formatsParse.documentElement
   // The page's text holds every node's, joined with spaces, so a page whose
   // text holds no phrase has no node that does. So only a page whose text
   // holds it is walked for what the `hidden` attribute hides, in the one walk.
@@ -1609,7 +1635,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch): P
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
-    frameOnly: showsOnlyItsFrame(body),
+    frameOnly: showsOnlyItsFrame(formatsBody, scriptsRan ? isUnshownWhereScriptsRan : isUnshown),
     // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
     // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
     // and text read, since the search reads the whole page again. The page's own text is read so only when it names

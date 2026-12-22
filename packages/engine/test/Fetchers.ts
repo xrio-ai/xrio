@@ -279,6 +279,13 @@ export const site = makeTextSite({
     403,
     page("<h1>Checking</h1><script>setTimeout(() => location.replace('/filled-late-after-check'), 3000)</script>")
   ),
+  // Short documents that are no HTML page, which have no frame of their own.
+  "/note.xml": { status: 200, type: "application/xml", body: "<note><to>Rivers</to><body>Bridges</body></note>" },
+  "/label.svg": {
+    status: 200,
+    type: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="0" y="20">Rivers</text></svg>'
+  },
   // An app's page that has drawn its header, menus and footer, and no content, as when its data never came.
   "/app-shell": html(
     200,

@@ -1440,6 +1440,29 @@ describe("Content.inspect", () => {
       }
     }))
 
+  it.effect("reads no text a browser draws nowhere for either bound: a <noscript> where scripts ran, a drawing's names, a fallback", () =>
+    Effect.gen(function*() {
+      const fallback = framed(`<div id="app"></div><noscript><p>${paragraph}</p></noscript>`)
+      assert.isTrue((yield* inspect(fallback, "headless")).frameOnly)
+      // In `http` Mode no script ran, and the Formats keep what `<noscript>` holds, so the page shows it.
+      assert.isFalse((yield* inspect(fallback, "http")).frameOnly)
+      for (
+        const page of [
+          framed(`<main><svg><title>${paragraph}</title><desc>${paragraph}</desc><circle r="5"></circle></svg></main>`),
+          framed(`<main><video src="/clip.mp4">${paragraph}</video><iframe src="/frame">${paragraph}</iframe></main>`),
+          framed(`<main><math><annotation>${paragraph}</annotation><mi>x</mi></math></main>`)
+        ]
+      ) {
+        assert.isTrue((yield* inspect(page)).frameOnly, page)
+      }
+    }))
+
+  it.effect("counts each bound in Unicode code points, so a character outside the Basic Multilingual Plane is one", () =>
+    Effect.gen(function*() {
+      assert.isTrue((yield* inspect(framed(`<main><p>${"😀".repeat(200)}</p></main>`))).frameOnly)
+      assert.isFalse((yield* inspect(framed(`<main><p>${"😀".repeat(201)}</p></main>`))).frameOnly)
+    }))
+
   it.effect("reads a page that shows more than 200 characters beside its frame, or 1,500 in all, as more than its frame", () =>
     Effect.gen(function*() {
       for (
