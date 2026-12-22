@@ -330,9 +330,13 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       }))
   })
 
-  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts.
+  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts. It keeps
+  // no free space on its disk: the job queue holds a page back, until one running ends, while the disk's room above
+  // that floor lacks what each page running may write, and the temporary folder its state directory is in, which
+  // other tests write to as well, can be small, as CI's 2 GiB in memory is: with 700 MB of that taken, the floor of
+  // 1 GiB let one page run at a time. The floor's holds are the job queue's own tests'.
   const batchStarts = recordStarts()
-  layer(engineLayer({ concurrency: 4, siteLimits: {} }).pipe(Layer.provide(batchStarts.layer)), {
+  layer(engineLayer({ concurrency: 4, siteLimits: {}, minFreeBytes: 0 }).pipe(Layer.provide(batchStarts.layer)), {
     excludeTestServices: true,
     timeout: 120_000
   })(

@@ -156,7 +156,8 @@ export const unlimited: SiteLimitsSettings = {
  * or else a new state directory, the article site beside it (`ArticleSite`) and its echo
  * endpoint, `siteLimits`, or else none, `concurrency` pages of jobs at
  * once, or else the default, an ended job kept `keepEndedForMs`, or else the
- * default, and `contentWorkers` workers reading pages, or else the default.
+ * default, `contentWorkers` workers reading pages, or else the default, and
+ * `minFreeBytes` of free space kept on its disk, or else the default.
  * Its Guard opens loopback, where the local site
  * stands in for the web, and nothing else.
  */
@@ -167,6 +168,7 @@ export const engineLayer = (
     readonly keepEndedForMs?: number
     readonly contentWorkers?: number
     readonly stateDirectory?: string
+    readonly minFreeBytes?: number
   } = {}
 ) =>
   Layer.unwrap(Effect.gen(function*() {
@@ -189,7 +191,8 @@ export const engineLayer = (
           ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
           ...(options.keepEndedForMs === undefined ? {} : { keepEndedForMs: options.keepEndedForMs })
         },
-        ...(options.contentWorkers === undefined ? {} : { contentWorkers: options.contentWorkers })
+        ...(options.contentWorkers === undefined ? {} : { contentWorkers: options.contentWorkers }),
+        ...(options.minFreeBytes === undefined ? {} : { minFreeBytes: options.minFreeBytes })
       }),
       Layer.succeed(ArticleSite, site)
     )
