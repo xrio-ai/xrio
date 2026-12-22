@@ -227,12 +227,15 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
     true
   )
   // The renderer tells the browser of the user's activation on the frame's
-  // own channel to it, and asks for `showOpenFilePicker`'s picker on another,
-  // which the browser can read first and refuse, as `NotAllowedError`, for an
-  // activation it has not been told of yet. An alert is a call on the frame's
-  // channel, which the browser takes only after what came before it there,
-  // the activation included, and the driver answers it once the browser has
-  // opened it: the picker is asked for once the browser has the activation.
+  // own channel to it, `LocalFrameHost.UpdateUserActivationState`, and asks
+  // for `showOpenFilePicker`'s picker on another, which the browser can read
+  // first and refuse, as `NotAllowedError`, for an activation it has not been
+  // told of yet. The alert is there for that order, not as part of what the
+  // case checks: it is a call on the frame's channel too,
+  // `LocalFrameHost.RunModalAlertDialog`, which the browser takes only after
+  // what came before it there, the activation included, and the driver
+  // answers it once the browser has opened it, so the picker is asked for
+  // once the browser has the activation.
   const showOpenFilePicker = yield* evaluate(
     page,
     `(alert("Activated"), showOpenFilePicker()).then(
@@ -244,9 +247,11 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
   const pickers = yield* Schema.decodeUnknownEffect(FilePickers)({ fileInput, showOpenFilePicker })
   // The browser writes a picker's warning before it ends the picker, but on
   // another channel to the renderer, so the page can learn the picker ended
-  // first: a warning is waited for as it comes, and the absence of one read
-  // after the time one written before the end takes to come.
+  // first: a warning is waited for as it comes.
   const warned = (count: number) => Stream.runCollect(Stream.take(warnings, count))
+  // An absence has no event to wait for, so it is read over two seconds after
+  // the pickers' end. Too short a window could only let the case pass with a
+  // warning that came later, never fail it with one that did not come.
   const warnedWithin = Stream.runCollect(Stream.interruptWhen(warnings, Effect.sleep("2 seconds")))
   return { ...pickers, warned, warnedWithin }
 })
