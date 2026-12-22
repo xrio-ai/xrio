@@ -586,6 +586,7 @@ describe("xrio fetch through an Engine's REST API", () => {
       const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
       assert.strictEqual(ran.code, exitCodes.blocked, ran.stderr)
       // The lines as such a reader splits them: the page's each after its mark, between xrio's own.
+      // oxlint-disable-next-line no-control-regex -- the control characters are what it splits at.
       const lines = ran.stderr.trimEnd().split(/\r\n|[\n\r\u000b\u000c\u001c-\u001e\u0085\u2028\u2029]/u)
       assert.deepStrictEqual(lines, [
         refusedPageStart,

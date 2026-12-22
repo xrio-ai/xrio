@@ -695,7 +695,10 @@ describe("Crawler", () => {
             `blockedPage ${blockedPage}`
           )
         }
-        assert.deepStrictEqual(pages.slice(1).map((page) => page.meta), [refusedPageMeta, refusedPageMeta])
+        assert.deepStrictEqual(
+          pages.slice(1).map((page) => page.status === "failed" ? page.meta : undefined),
+          [refusedPageMeta, refusedPageMeta]
+        )
         // The page outside the Crawl's scope is never kept, and its message says why where it was asked for.
         assert.notProperty(script?.details, "page")
         assert.strictEqual(
