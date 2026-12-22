@@ -12,11 +12,7 @@ const leastRegionCharacters = 200
 
 /**
  * The share of a text's words under which a main content holds too little
- * of it: under half. Measured on 3,982 pages read by a browser, a main
- * content held under half of the words under the page's heading on 116, and
- * on every one of them under half of the words the page shows outside its
- * frame too, so that the first is read only where the second holds
- * (`mayLeaveOut`).
+ * of it: under half.
  */
 const leastShareGiven = 0.5
 
@@ -45,11 +41,17 @@ const shareGivenOf = (text: string, given: ReadonlyArray<string>): number => {
  * Whether a main content whose words are `given` may leave out most of
  * what stands under the page's own heading, so that the part under it is
  * worth finding (`leavesOut`): it holds under half of the words the page
- * whose body is `body` shows outside its frame (`textBesideFrameOf`). A main
- * content that holds most of those holds most of any part of them.
+ * whose body is `body` shows outside its frame (`textBesideFrameOf`), what a
+ * reader sees read as `unseen` says. A heuristic, which saves the search on
+ * most pages: of 3,982 pages a browser read, a main content held under half
+ * of the words under the page's heading on 116, and on each of them under
+ * half of the words the page shows outside its frame too. A main content
+ * can hold most of the page's words and still leave out most of the part
+ * under its heading, as a long list does beside one of its items opened in
+ * a dialog: such a page is not read.
  */
-export const mayLeaveOut = (given: ReadonlyArray<string>, body: Element): boolean =>
-  shareGivenOf(textBesideFrameOf(body), given) < leastShareGiven
+export const mayLeaveOut = (given: ReadonlyArray<string>, body: Element, unseen: (node: Node) => boolean): boolean =>
+  shareGivenOf(textBesideFrameOf(body, unseen), given) < leastShareGiven
 
 /**
  * Whether a main content whose words are `given` leaves out most of

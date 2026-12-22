@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
 import { Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
@@ -82,7 +83,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
  * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
  * that runs the page's scripts does not show, whose script adds one short
- * line, with the picture `/short` has; and the IP echo endpoint.
+ * line, with the picture `/short` has; `/storm-lantern`, a product's page
+ * whose main content leaves out its details and reviews, with the picture
+ * the site holds; and the IP echo endpoint.
  * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -104,6 +107,8 @@ const completeSite = Effect.gen(function*() {
       response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
     } else if (pathname === "/complete") {
       answer(page(`${article}<img src="/held.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/storm-lantern") {
+      answer(productBesideItsReviews.replace("</main>", `<img src="/held.png" alt=""></main>`))
     } else if (pathname === "/shell") {
       answer(
         page(
@@ -469,6 +474,21 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           // Read early, from the document as it arrived, which is the case this holds.
           assert.isDefined(returned)
           assert.notProperty(result.meta, "warnings")
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "warns of a complete read whose main content leaves out most of what stands under the page's heading",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(true)
+          const { result, returned } = yield* fetchLogged(origin, "/storm-lantern").pipe(Effect.provide(engine))
+          // Read early, from the document as it arrived, which is the case this holds.
+          assert.isDefined(returned)
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["http", "ok"])
+          assert.include(result.data.markdown ?? "", "hand-blown glass")
+          assert.deepStrictEqual(result.meta.warnings, ["headingContentLeftOut"])
         }),
       60_000 * timeScale
     )

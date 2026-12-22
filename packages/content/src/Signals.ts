@@ -431,6 +431,14 @@ const isUnshownWhereScriptsRan = (node: Node): boolean =>
   isUnshown(node)
 
 /**
+ * Whether a reader never sees `node`, with all under it, in a page whose
+ * scripts ran or not, as `scriptsRan` says: `isUnshownWhereScriptsRan` or
+ * `isUnshown`, as `PageSignals.frameOnly` reads it.
+ */
+export const unshownWhere = (scriptsRan: boolean): (node: Node) => boolean =>
+  scriptsRan ? isUnshownWhereScriptsRan : isUnshown
+
+/**
  * Whether `node` is a fallback's content: what an HTML frame, page of frames,
  * plugin, video or sound holds for a browser without them (`fallbackNames`),
  * not a formula's element of the same name. The element itself is not, so
@@ -1644,7 +1652,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch, sc
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
-    frameOnly: showsOnlyItsFrame(formatsBody, scriptsRan ? isUnshownWhereScriptsRan : isUnshown),
+    frameOnly: showsOnlyItsFrame(formatsBody, unshownWhere(scriptsRan)),
     // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
     // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
     // and text read, since the search reads the whole page again. The page's own text is read so only when it names

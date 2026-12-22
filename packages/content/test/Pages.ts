@@ -1796,28 +1796,8 @@ export const articleUnderSiteName = (page: {
 </article></main></body></html>`
 }
 
-/**
- * A product's page: its heading, then its description, which Readability
- * picks, in one column, beside its details and its reviews in another, which
- * it leaves out, under the same heading. The description is long enough that
- * the region around the heading is not given in its place.
- */
-export const productBesideItsReviews =
-  `<!DOCTYPE html><html><head><title>Storm Lantern | Fernvale Workshop</title></head><body>
-<header><a href="/">Fernvale Workshop</a><nav><a href="/lamps">Lamps</a> <a href="/tools">Tools</a> <a href="/cart">Cart</a></nav></header>
-<main>
-<div class="product-top"><h1>Storm Lantern</h1><span class="price">$64</span></div>
-<div class="columns">
-<div class="left"><div class="gallery"><img src="/lantern.jpg" alt=""></div>
-<div class="description"><div class="copy">
-<p>The storm lantern is made of brass and hand-blown glass in a small workshop by the harbor. Its wick burns for eleven hours on a single filling of lamp oil, and the chimney stays cool enough to carry by the top ring.</p>
-<p>A hinged door lets you trim the wick without lifting the glass, and the base unscrews for cleaning. Every lantern is tested in a wind tunnel before it leaves the bench, so the flame holds steady on a boat deck or a porch in a gale.</p>
-<p>The brass darkens over the first months to a deep bronze, which many owners prefer; a cloth and a little polish bring back the shine. Spare chimneys, wicks and burners are sold separately and fit every model made since the workshop opened.</p>
-<p>The lantern hangs from a hook or stands on its own three feet, and it ships in a wooden crate lined with straw that can be kept for storage over the summer. We repair any lantern we have made, at any age, for the cost of the parts.</p>
-<p>To light it, fill the tank two thirds full, let the wick soak for ten minutes, raise the chimney with the side lever and touch a match to the wick. Lower the chimney, and turn the wheel until the flame is a clean half moon with no smoke.</p>
-</div></div></div>
-<div class="right">
-<div class="box"><h2>Details</h2><dl>
+/** The details and reviews of the product page's (`productBesideItsReviews`), which its description leaves out. */
+const lanternDetailsAndReviews = `<div class="box"><h2>Details</h2><dl>
 <dt>Height</dt><dd>Thirty-one centimeters to the top of the ring</dd>
 <dt>Weight</dt><dd>One kilogram and two hundred grams, empty</dd>
 <dt>Fuel</dt><dd>Paraffin or kerosene, never petrol</dd>
@@ -1841,12 +1821,66 @@ export const productBesideItsReviews =
 <li>Our scout troop carried six across the moor at midnight and none blew out despite gusty rain.</li>
 <li>Patina came in evenly and quickly near the sea air; it now looks a century old in the best way.</li>
 <li>Packaging was plastic free, which mattered to us. Instructions printed on recycled card inside the lid.</li>
-</ul></div>
-</div>
-</div>
+</ul></div>`
+
+/** The product page's (`productBesideItsReviews`) gallery and description, which Readability picks. */
+const lanternDescription = `<div class="left"><div class="gallery"><img src="/lantern.jpg" alt=""></div>
+<div class="description"><div class="copy">
+<p>The storm lantern is made of brass and hand-blown glass in a small workshop by the harbor. Its wick burns for eleven hours on a single filling of lamp oil, and the chimney stays cool enough to carry by the top ring.</p>
+<p>A hinged door lets you trim the wick without lifting the glass, and the base unscrews for cleaning. Every lantern is tested in a wind tunnel before it leaves the bench, so the flame holds steady on a boat deck or a porch in a gale.</p>
+<p>The brass darkens over the first months to a deep bronze, which many owners prefer; a cloth and a little polish bring back the shine. Spare chimneys, wicks and burners are sold separately and fit every model made since the workshop opened.</p>
+<p>The lantern hangs from a hook or stands on its own three feet, and it ships in a wooden crate lined with straw that can be kept for storage over the summer. We repair any lantern we have made, at any age, for the cost of the parts.</p>
+<p>To light it, fill the tank two thirds full, let the wick soak for ten minutes, raise the chimney with the side lever and touch a match to the wick. Lower the chimney, and turn the wheel until the flame is a clean half moon with no smoke.</p>
+</div></div></div>`
+
+/** The product page's frame, around `main`. */
+const lanternPage = (main: string) =>
+  `<!DOCTYPE html><html><head><title>Storm Lantern | Fernvale Workshop</title></head><body>
+<header><a href="/">Fernvale Workshop</a><nav><a href="/lamps">Lamps</a> <a href="/tools">Tools</a> <a href="/cart">Cart</a></nav></header>
+<main>
+${main}
 </main>
 <footer><a href="/help">Help</a> <a href="/terms">Terms</a> <p>© 2026 Fernvale Workshop.</p></footer>
 </body></html>`
+
+/**
+ * A product's page: its heading, then its description, which Readability
+ * picks, in one column, beside its details and its reviews in another, which
+ * it leaves out, under the same heading. The description is long enough that
+ * the region around the heading is not given in its place.
+ */
+export const productBesideItsReviews = lanternPage(
+  `<div class="product-top"><h1>Storm Lantern</h1><span class="price">$64</span></div>
+<div class="columns">
+${lanternDescription}
+<div class="right">
+${lanternDetailsAndReviews}
+</div>
+</div>`
+)
+
+/**
+ * The product page (`productBesideItsReviews`) with its details and reviews
+ * where a page can also keep them: in an `<aside>` beside the description,
+ * inside the main region, or in the header that holds the page's heading.
+ */
+export const productWithDetailsIn = (place: "aside" | "header") =>
+  lanternPage(
+    place === "aside"
+      ? `<div class="product-top"><h1>Storm Lantern</h1><span class="price">$64</span></div>
+<div class="columns">
+${lanternDescription}
+<aside class="right">
+${lanternDetailsAndReviews}
+</aside>
+</div>`
+      : `<header class="product-top"><h1>Storm Lantern</h1><span class="price">$64</span>
+${lanternDetailsAndReviews}
+</header>
+<div class="columns">
+${lanternDescription}
+</div>`
+  )
 
 /**
  * A list of results with one of them opened over it in a dialog, which holds

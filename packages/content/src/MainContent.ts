@@ -605,19 +605,32 @@ const inFramePartOf = (body: Element, unseen: (node: Node) => boolean): (text: T
 }
 
 /**
- * The text a reader sees under `body` outside the parts of the page's frame
- * (`isFramePart`), what `showsOnlyItsFrame` counts beside them: each text
- * node's, its white space collapsed, a space between them, but what
- * `isHidden` hides.
+ * The text a reader sees under `root`, the page's body or a part of it,
+ * outside the parts of the page's frame (`isFramePart`), read for the page
+ * whose body is `body` as `showsOnlyItsFrame` reads them: each text node's,
+ * its white space collapsed, a space between them, but what `isHidden` hides
+ * and what `unseen` names, with all under it, as the caller's reading of
+ * what a browser never draws; an element of the frame holds the page's
+ * content only where a reader sees it.
  */
-export const textBesideFrameOf = (body: Element): string => {
-  const inFramePart = inFramePartOf(body, isHidden)
-  return shownTextsUnder(body)
+const textBesideFrame = (root: Node, body: Element, unseen: (node: Node) => boolean): string => {
+  const unseenByReader = (node: Node): boolean => isHidden(node) || unseen(node)
+  const inFramePart = inFramePartOf(body, unseenByReader)
+  return descendantsOf(root, unseenByReader)
+    .filter(isText)
     .filter((text) => !inFramePart(text))
     .map((text) => collapseWhiteSpace(text.data))
     .filter((text) => text !== "")
     .join(" ")
 }
+
+/**
+ * The text a reader sees under `body` outside the parts of the page's frame,
+ * what `showsOnlyItsFrame` counts beside them, read as `textBesideFrame`
+ * reads it.
+ */
+export const textBesideFrameOf = (body: Element, unseen: (node: Node) => boolean): string =>
+  textBesideFrame(body, body, unseen)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -2058,13 +2071,9 @@ export const ownHeadingRegionOf = (main: MainContent, page: Document, places: Pl
 }
 
 /**
- * The text a reader sees in `region`, a part of the page, outside the parts
- * of the page's own frame inside it (`isPageFrame`): each text node's, its
- * white space collapsed, a space between them, but what `isHidden` hides.
+ * The text a reader sees in `region`, a part of the page whose body is
+ * `body`, outside the parts of the page's frame, read as `textBesideFrame`
+ * reads it, so that a part of the page is read as the page is (`textBesideFrameOf`).
  */
-export const regionTextOf = (region: Element): string =>
-  descendantsOf(region, (node) => isHidden(node) || (isElement(node) && isPageFrame(node)))
-    .filter(isText)
-    .map((text) => collapseWhiteSpace(text.data))
-    .filter((text) => text !== "")
-    .join(" ")
+export const regionTextOf = (region: Element, body: Element, unseen: (node: Node) => boolean): string =>
+  textBesideFrame(region, body, unseen)

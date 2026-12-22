@@ -104,8 +104,12 @@ const MetaSession = Schema.Struct({
  *   three pages flagged in ten are whole, their heading's part holding a
  *   side rail, a byline or a membership ask as well; a page whose missing
  *   part stands outside the part around its heading is not flagged, nor one
- *   with more than 250,000 elements. Only Markdown and text of the main
- *   content are checked, never those of a whole page.
+ *   with more than 250,000 elements, nor one whose main content holds half
+ *   or more of the words it shows outside its header, menus, side panels
+ *   and footer, as a long list can beside one of its items opened in a
+ *   dialog. Only Markdown and text of the main content are checked, never
+ *   those of a whole page; on a read `auto` returns early, which gives the
+ *   page's other text after its main content, the main content alone.
  *
  * A newer Engine may give a warning this list does not name yet.
  */

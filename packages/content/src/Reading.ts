@@ -41,7 +41,7 @@ import {
 } from "./Parsing.ts"
 import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
-import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf } from "./Signals.ts"
+import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf, unshownWhere } from "./Signals.ts"
 import { textOf } from "./Text.ts"
 import { comparableWordsIn, comparableWordsOf } from "./Words.ts"
 
@@ -757,11 +757,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered
   )
   // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
-  const given = rendered.markdown === undefined ? comparableWordsIn(rendered.text ?? "") : comparableWordsOf(
-    rendered.markdown
-  )
   const leftOut = options.warnings === true && outcome._tag === "Outcome" && outcome.outcome === "found" &&
-    (yield* leavesOutHeadingContent(given, document, base, scriptsRan, lost, mostElements))
+    (yield* leavesOutHeadingContent(rendered, document, base, scriptsRan, lost, mostElements))
   const result = page(parsedHere, outcome, leftOut ? ["headingContentLeftOut"] : [])
   return wantsDrawn ? { ...result, wantsDrawn: true as const } : result
 })
@@ -880,51 +877,66 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
 })
 
 /**
- * Whether a main content whose words are `given` leaves out most of what
- * `page`, cleaned and without its `<noscript>`s and `<title>`s, shows under
- * its own heading (`Warning`'s `headingContentLeftOut`). Read only where it
- * holds under half of the words the page shows outside its frame
- * (`mayLeaveOut`), and on a page of no more than `mostElements` elements
- * (`mostElementsForPlaces`), since the part under the heading is found by a
- * second search (`searchUnderHeading`). Measured on 3,982 pages a browser
- * read, a sixth of them passed that gate, and the search took them 42.5 ms
- * at the median and 143 ms at the 90th percentile, 1.8 s at most. A check
- * that fails, as a search can, finds none.
+ * Whether the main content `rendered` gives, its Markdown, or its text where
+ * no Markdown was asked for, leaves out most of what `page`, cleaned and
+ * without its `<noscript>`s and `<title>`s, shows under its own heading
+ * (`Warning`'s `headingContentLeftOut`), what a reader sees read as
+ * `scriptsRan` says (`unshownWhere`). Read only where its words hold under
+ * half of the words the page shows outside its frame (`mayLeaveOut`), and on
+ * a page of no more than `mostElements` elements (`mostElementsForPlaces`),
+ * since the part under the heading is found by a second search
+ * (`searchUnderHeading`). Measured on 3,982 pages a browser read, a sixth of
+ * them passed that gate, and the search took them 42.5 ms at the median and
+ * 143 ms at the 90th percentile, 1.8 s at most. A check that fails, as a
+ * search can, finds none.
  */
 const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(function*(
-  given: ReadonlyArray<string>,
+  rendered: Pick<Rendered, "markdown" | "text">,
   page: Document,
   base: URL,
   scriptsRan: boolean,
   lost: ReadonlyArray<TakenOut>,
   mostElements: number
 ) {
+  const unseen = unshownWhere(scriptsRan)
   const gated = Effect.try({
-    try: () => mayLeaveOut(given, bodyOf(page)) && !holdsMoreElementsThan(page, mostElements),
+    try: () => {
+      const given = rendered.markdown === undefined
+        ? comparableWordsIn(rendered.text ?? "")
+        : comparableWordsOf(rendered.markdown)
+      return mayLeaveOut(given, bodyOf(page), unseen) && !holdsMoreElementsThan(page, mostElements)
+        ? given
+        : undefined
+    },
     catch: unreadable
   })
   return yield* Effect.flatMap(
     gated,
-    (passed) => passed ? searchUnderHeading(given, page, base, scriptsRan, lost) : Effect.succeed(false)
+    (given) =>
+      given === undefined
+        ? Effect.succeed(false)
+        : searchUnderHeading(given, page, base, scriptsRan, lost, unseen)
   ).pipe(Effect.catch(() => Effect.succeed(false)))
 })
 
 /**
  * Whether a main content whose words are `given` leaves out most of what
- * `page` shows under its own heading (`leavesOut`): the page is searched for
- * its main content again, in a copy that `copyWith` makes of it and `lost`,
- * marked with its elements' places (`markPlaces`), so that the part under
- * the heading can be found around the pick's parts (`ownHeadingRegionOf`),
- * and what it shows read (`regionTextOf`). A search that finds no main
- * content, or one Markdown and text do not take (`notContentBecause`), finds
- * none.
+ * `page` shows under its own heading (`leavesOut`), what a reader sees read
+ * as `unseen` says: the page is searched for its main content again, in a
+ * copy that `copyWith` makes of it and `lost`, marked with its elements'
+ * places (`markPlaces`), so that the part under the heading can be found
+ * around the pick's parts (`ownHeadingRegionOf`), and what it shows read as
+ * the page's text outside its frame is (`regionTextOf`). A search that finds
+ * no main content, or one Markdown and text do not take
+ * (`notContentBecause`), finds none.
  */
 const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
   given: ReadonlyArray<string>,
   page: Document,
   base: URL,
   scriptsRan: boolean,
-  lost: ReadonlyArray<TakenOut>
+  lost: ReadonlyArray<TakenOut>,
+  unseen: (node: Node) => boolean
 ) {
   return yield* Effect.try({
     try: () => {
@@ -935,7 +947,7 @@ const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
       const main = mainContentOf(copy, base, { scriptsRan, listings: true })
       if (main === undefined || notContentBecause(main) !== undefined) return false
       const region = ownHeadingRegionOf(main, page, places)
-      return region !== undefined && leavesOut(given, regionTextOf(region))
+      return region !== undefined && leavesOut(given, regionTextOf(region, bodyOf(page), unseen))
     },
     catch: unreadable
   })

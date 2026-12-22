@@ -3120,6 +3120,12 @@ const inspectThenRender = (
     }))
   }).pipe(Effect.provide(Content.layer))
 
+/** Forty made-up lines, more words than the article beside them, for text a page holds but a browser does not draw. */
+const pickupPoints = Array.from(
+  { length: 40 },
+  (_, index) => `Pickup point ${index} beside the ferry terminal kiosk number ${index * 7} open early`
+)
+
 /** How many times a page inspected and rendered as Markdown is searched a second time, for the warning, by its spans. */
 const secondSearches = (html: string) =>
   Effect.map(
@@ -3128,7 +3134,7 @@ const secondSearches = (html: string) =>
   )
 
 describe("Content.render, a main content that leaves out what stands under the page's own heading", () => {
-  it.effect("warns where the main content holds under half of the words under the page's heading, in every Mode, of Markdown or text", () =>
+  it.effect("warns where the main content holds under half of the words under the page's heading, in http and headless Mode, of Markdown or text", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         for (const format of ["markdown", "text"] as const) {
@@ -3140,6 +3146,49 @@ describe("Content.render, a main content that leaves out what stands under the p
           assert.deepStrictEqual(warnings, ["headingContentLeftOut"], `${mode}, ${format}`)
         }
       }
+    }))
+
+  for (const place of ["aside", "header"] as const) {
+    it.effect(
+      `warns where what is left out stands in ${
+        place === "aside" ? "an aside inside the main region" : "the header that holds the page's heading"
+      }`,
+      () =>
+        Effect.gen(function*() {
+          for (const mode of ["http", "headless"] as const) {
+            const { rendered, warnings } = yield* inspectThenRender(Pages.productWithDetailsIn(place), ["markdown"], {
+              mode
+            })
+            assert.include(rendered.markdown ?? "", "hand-blown glass", mode)
+            assert.notInclude(rendered.markdown ?? "", "henhouse", mode)
+            assert.deepStrictEqual(warnings, ["headingContentLeftOut"], mode)
+          }
+        })
+    )
+  }
+
+  it.effect("warns of nothing for a datalist's options, which a browser never draws in place, in http and headless Mode", () =>
+    Effect.gen(function*() {
+      const options = pickupPoints.map((point) => `<option>${point}</option>`).join("")
+      const page = Pages.article.replace(
+        "</article>",
+        `<input list="pickup"><datalist id="pickup">${options}</datalist></article>`
+      )
+      for (const mode of ["http", "headless"] as const) {
+        assert.deepStrictEqual((yield* inspectThenRender(page, ["markdown"], { mode })).warnings, [], mode)
+      }
+    }))
+
+  it.effect("warns of nothing for a canvas's fallback where the page's scripts ran", () =>
+    Effect.gen(function*() {
+      // The product's reviews drawn on a canvas, whose fallback a browser that runs the page's scripts does not show.
+      const fallback = `<canvas width="600" height="400"><p>${pickupPoints.join(". ")}.</p></canvas>`
+      const page = Pages.productBesideItsReviews.replace(
+        /<div class="box"><h2>Reviews<\/h2>[\s\S]*?<\/ul><\/div>/,
+        fallback
+      )
+      assert.notInclude(page, "henhouse")
+      assert.deepStrictEqual((yield* inspectThenRender(page, ["markdown"], { mode: "headless" })).warnings, [])
     }))
 
   it.effect("warns where the page names itself only in a dialog's heading, whose details are left out", () =>
