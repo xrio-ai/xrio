@@ -129,7 +129,7 @@ Refused 'a SHA256SUMS with a line of another form is refused' (
 ) @('a line is not as sha256sum writes it: not a line of sha256sum')
 $existing = Join-Path $scratch 'existing'
 $null = New-Item -ItemType Directory -Path $existing
-Refused 'a folder that exists is refused' (Invoke-Verify 'signed.tar.xz' -Folder $existing) @("$existing exists already")
+Refused 'a folder that exists is refused' (Invoke-Verify 'signed.tar.xz' -Folder $existing) @("$existing exists already, a refusal it does not give")
 
 if ($failures -gt 0) {
   Write-Output "$failures failed"
