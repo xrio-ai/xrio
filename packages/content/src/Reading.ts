@@ -185,8 +185,9 @@ export const mostElementsForPlaces = 250_000
  * before that region was given. Asking, and rendering the page again with
  * the answer, add to a Fetch as the page grows: measured on pages of the
  * rule's shape, a whole Fetch took 0.6 seconds more at the median at 14,000
- * elements, about a second more at 20,000, and 9.2 seconds more at 240,000.
- * The saved pages the region rule widens hold 837 to 5,035 elements.
+ * elements, about a second more at 20,000, and 9.2 seconds more at about
+ * 160,000. The saved pages the region rule widens hold 837 to 5,035
+ * elements.
  */
 export const mostElementsForDrawing = 15_000
 
