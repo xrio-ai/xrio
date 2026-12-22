@@ -2,11 +2,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page, Targets } from "@xrio-ai/driver"
-import { Effect, Option } from "effect"
+import { Effect, FileSystem, Option } from "effect"
 import { createServer } from "node:http"
 import { linuxSessionsFor } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
 import { browserEventBound, launch } from "./Launch.ts"
+import { standIns } from "./ProgramStandIns.ts"
 import { attributeOf } from "./Report.ts"
 import { listen } from "./Server.ts"
 import { buildPersonaSkip, onLinux, personasHere, withoutPersonas } from "./Skips.ts"
@@ -199,9 +200,16 @@ const clickThrough = Effect.fn("DirectLaunchScheme.clickThrough")(
 
 type Where = "Session with a Persona" | "Session without a Persona" | "regular profile"
 
-/** Starts the browser, opens the page in `where`, tries `scheme` the way `way` names, and returns what the page read. */
+/**
+ * Starts the browser with the stand-ins first on its `PATH`, opens the page
+ * in `where`, tries `scheme` the way `way` names, and returns what the page
+ * read and the stand-ins' record.
+ */
 const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, scheme: Scheme, way: Way) {
-  const browser = yield* launch()
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-direct-launch-" })
+  const { path, calls } = yield* standIns(directory)
+  const browser = yield* launch([], undefined, { PATH: path })
   const origin = yield* fixture()
   const url = `${origin}/?address=${encodeURIComponent(addressOf(scheme))}&way=${way}`
   let target: Page.Page
@@ -223,7 +231,7 @@ const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, 
   const reading = JSON.parse(
     yield* attributeOf(target, { attribute: "data-reading" }).pipe(Effect.timeout(browserEventBound))
   ) as unknown
-  return reading
+  return { reading, calls: yield* fileSystem.readFileString(calls) }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("The browser's own direct-launch scheme", (it) => {
@@ -236,10 +244,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
             const skip = yield* buildPersonaSkip
             test.skip(skip !== undefined, skip)
             test.skip(!personasHere, withoutPersonas)
-            assert.deepStrictEqual(
-              yield* attempt("Session with a Persona", scheme, way),
-              expected(scheme, way, "google-chrome")
-            )
+            const { reading, calls } = yield* attempt("Session with a Persona", scheme, way)
+            assert.deepStrictEqual(reading, expected(scheme, way, "google-chrome"))
+            // Neither scheme reaches a program of the system, whichever the browser registers.
+            assert.strictEqual(calls, "")
           }).pipe(Effect.scoped)
       )
     }
@@ -256,7 +264,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
           `a ${scheme}: address by ${way} reads as in Chromium, in a ${where}`,
           () =>
             Effect.gen(function*() {
-              assert.deepStrictEqual(yield* attempt(where, scheme, way), expected(scheme, way, "chromium"))
+              const { reading, calls } = yield* attempt(where, scheme, way)
+              assert.deepStrictEqual(reading, expected(scheme, way, "chromium"))
+              assert.strictEqual(calls, "")
             }).pipe(Effect.scoped)
         )
       }
