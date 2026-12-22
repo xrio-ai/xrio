@@ -4,7 +4,7 @@ import type { Connection, Page, Protocol } from "@xrio-ai/driver"
 import { Duration, Effect } from "effect"
 
 /** The parameters of the layout snapshot `drawnPageOf` reads: the one computed style it needs. */
-export const snapshotParameters = {
+const snapshotParameters = {
   computedStyles: ["visibility"]
 } satisfies Protocol.DOMSnapshot.CaptureSnapshotParams
 
