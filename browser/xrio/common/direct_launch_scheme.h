@@ -15,7 +15,9 @@ inline constexpr char kChromiumDirectLaunchScheme[] = "chromium";
 // that presents a Persona, whose brand lists name Google Chrome, registers
 // Chrome's; any other renderer, whose brand lists are Chromium's own, keeps
 // Chromium's. Both follow from the same switch, so the scheme always agrees
-// with the brand lists the page reads.
+// with the brand lists the page reads. The browser's own check of a
+// navigation to the scheme follows the same condition
+// (xrio/browser/direct_launch_scheme.h), and the two must stay one.
 inline const char* DirectLaunchScheme() {
   return GetSessionPlatform() ? kGoogleChromeDirectLaunchScheme
                               : kChromiumDirectLaunchScheme;

@@ -8,24 +8,75 @@ whose addresses a page may not open: google-chrome: in a build with
 Chrome's branding, and chromium: in any other, as this one is. A page's
 navigation to that scheme is refused before any event fires, and
 window.open returns null for it; an address of the other scheme goes on
-as any scheme the browser does not load itself. So a page in a Session,
-whose brand lists name Google Chrome, met chromium: as Chrome meets
-google-chrome:, and the reverse.
+as any scheme the browser does not load itself. The browser checks a
+navigation against the same scheme, and ends a renderer that sent it from
+a page as compromised. So a page in a Session, whose brand lists name
+Google Chrome, met chromium: as Chrome meets google-chrome:, and the
+reverse.
 
 Register the scheme xrio/common's direct_launch_scheme decides, which a
 hook reads: google-chrome: in a renderer of a context that presents a
 Persona, and chromium: in any other, whose brand lists are Chromium's
 own. Both follow from the switch that every renderer of such a context
 gets, and no other. The registration stays behind the same feature and
-the same systems as before.
+the same systems as before. A second hook, in the browser's handling of
+an address for another program, skips Chromium's check against chromium:
+for a page of a context that presents a Persona, as xrio/browser's
+direct_launch_scheme decides from the same presented Persona, so such a
+page's chromium: address goes on as any other scheme's. For such a page,
+the browser does not take google-chrome: in that check: a browser-started
+address of it is not opened in a new tab, and a renderer that sends one
+is not ended. Its renderer refuses that scheme itself, so a page cannot
+send one.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/DirectLaunchScheme.test.ts
 ---
+ chrome/browser/BUILD.gn                           |  1 +
+ chrome/browser/chrome_content_browser_client.cc   |  8 +++++++-
  chrome/renderer/BUILD.gn                          |  1 +
  chrome/renderer/chrome_content_renderer_client.cc | 10 ++++------
- 2 files changed, 5 insertions(+), 6 deletions(-)
+ 4 files changed, 13 insertions(+), 7 deletions(-)
 
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 87b0a14c429c532316f3259ae95fd32d29227963..bef4712e39047ab66097812b707c8f4e5e03b01a 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1452,6 +1452,7 @@ source_set("core") {
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
+     "//ui/webui/tracked_element",
+     "//xrio/browser:code_integrity_libraries",
++    "//xrio/browser:direct_launch_scheme",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:input_preferences",
+     "//xrio/browser:session_context",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 0f0800fb0a413ac4d8f75d669fb7a8f08be57618..ef24c733ab35d6bddf34a46738e09151d9aa39f4 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -476,6 +476,7 @@
+ #include "ui/webui/buildflags.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/direct_launch_scheme.h"
+ #include "xrio/browser/input_preferences.h"
+ #include "url/third_party/mozilla/url_parse.h"
+ #include "url/url_constants.h"
+@@ -7674,8 +7675,13 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+   // and blob: schemes are rejected by ValidateLaunchUrlWebSafe). These
+   // resolved navigations are treated as renderer-initiated with an opaque
+   // origin as a secure fallback when the initiator is missing.
++  // Xrio Browser: a page of a context that presents a Persona has Google
++  // Chrome's direct-launch scheme, not this build's
++  // (xrio/browser/direct_launch_scheme.h).
+   if (std::optional<GURL> new_url =
+-          startup::ExtractGoogleChromeSchemeInnerUrl(url)) {
++          xrio::HasBuildDirectLaunchScheme(web_contents_getter.Run())
++              ? startup::ExtractGoogleChromeSchemeInnerUrl(url)
++              : std::nullopt) {
+     // Direct launch scheme navigations originating from Chrome's own renderers
+     // are blocked in Blink (see TODO(deepakr) in FrameLoader). Receiving an
+     // un-blocked direct launch scheme from a renderer document indicates a
 diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
 index 00fb18e0d1bf9ee3c1d24075472727bd3adefe01..72674ab74c5661e7a06ed39545efa313369276f4 100644
 --- a/chrome/renderer/BUILD.gn
