@@ -86,13 +86,15 @@ const MetaSession = Schema.Struct({
  *   when it was read shows so, as do an empty search, an error and a sign-in
  *   page; so does a page whose content is an image or a canvas, which hold
  *   no text of the page's (a canvas's fallback counts only where no script
- *   ran), or a short page whose own text is no longer than that. A page whose
- *   content is in a frame is judged by the document read: by the frame's own
- *   where a browser reads a frame that fills the page in the page's place,
- *   and otherwise by the page's, which holds none of the frame's text, so it
- *   is flagged when the page's own text is within both bounds. A caller that
- *   expected more can fetch it again with a wait for what it expects
- *   (`waitFor`).
+ *   ran), or a short page whose own text is no longer than that. It reads
+ *   what the page shows when it is read, so a page that draws its content
+ *   only once it is scrolled into view is flagged even when its text is in
+ *   the result. A page whose content is in a frame is judged by the document
+ *   read: by the frame's own where a browser reads a frame that fills the
+ *   page in the page's place, and otherwise by the page's, which holds none
+ *   of the frame's text, so it is flagged when the page's own text is within
+ *   both bounds. A caller that expected more can fetch it again with a wait
+ *   for what it expects (`waitFor`).
  * - `headingContentLeftOut`: Markdown or text of the page's main content
  *   hold under half of the words the page shows under its own heading, the
  *   `<h1>` that names it, in the part of the page that holds both that
@@ -181,7 +183,7 @@ export const Meta = Schema.Struct({
   warnings: Schema.optionalKey(
     described(
       Schema.Array(Warning),
-      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it; headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage"
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it (it reads what the page shows when it is read, so a page that draws its content only once it is scrolled into view is flagged even when its text is in the result); headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage"
     )
   )
 })
