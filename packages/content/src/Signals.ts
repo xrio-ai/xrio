@@ -461,11 +461,13 @@ const isCollapsed = (select: Element): boolean =>
  */
 const chosenOptionOf = (select: Element): Element | undefined => {
   const options = [...select.querySelectorAll("option")].filter((option) => selectOf(option) === select)
-  const disabled = (option: Element) =>
-    option.hasAttribute("disabled") ||
-    (option.parentElement?.localName === "optgroup" && option.parentElement.hasAttribute("disabled"))
-  return options.findLast((option) => option.hasAttribute("selected")) ?? options.find((option) => !disabled(option))
+  return options.findLast((option) => option.hasAttribute("selected")) ?? options.find((option) => !isDisabled(option))
 }
+
+/** Whether an `<option>` is disabled, by its own `disabled` or by its `<optgroup>`'s. */
+const isDisabled = (option: Element): boolean =>
+  option.hasAttribute("disabled") ||
+  (option.parentElement?.localName === "optgroup" && option.parentElement.hasAttribute("disabled"))
 
 /**
  * Whether a reader never sees `node`, with all under it, in a page whose
