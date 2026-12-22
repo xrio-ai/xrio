@@ -767,7 +767,11 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered.metadata = metadata
   }
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
-  yield* Effect.try({ try: () => lost.push(...removeTitles(document)), catch: unreadable })
+  const titles = yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
+  lost.push(...titles)
+  // The page's title, as a browser takes it, its first: the check reads a side panel as content only where it holds
+  // the heading that names the page by it.
+  const title = titles[0] === undefined ? undefined : collapseWhiteSpace(titles[0].element.textContent ?? "").trim()
 
   const { outcome, wantsDrawn } = yield* coveredFormats(
     {
@@ -801,7 +805,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? yield* Effect.timed(leavesOutHeadingContent(
       { format: warnedOf, made: given },
       document,
-      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements }
+      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
     ))
     : undefined
   const result = page(parsedHere, outcome, checked?.[1] === true ? ["headingContentLeftOut"] : [])
@@ -939,6 +943,8 @@ interface LeftOutReading {
    * was shown none of it.
    */
   readonly unshownFallbacks: ReadonlySet<Node>
+  /** The page's title, which names its own heading (`textBesideFrameOf`); none where it has no `<title>`. */
+  readonly title: string | undefined
   /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
   readonly lost: ReadonlyArray<TakenOut>
   /** The most elements a page may hold to be searched a second time (`mostElementsForPlaces`). */
@@ -977,7 +983,8 @@ const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(fun
         (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
       )
       const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
-      return mayLeaveOut(words, bodyOf(page), unseenByReader) && !holdsMoreElementsThan(page, reading.mostElements)
+      return mayLeaveOut(words, bodyOf(page), unseenByReader, reading.title) &&
+          !holdsMoreElementsThan(page, reading.mostElements)
         ? { words, unseenByReader }
         : undefined
     },
@@ -1007,7 +1014,7 @@ const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(fun
 const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
   given: ReadonlyArray<string>,
   page: Document,
-  { base, scriptsRan, lost }: LeftOutReading,
+  { base, scriptsRan, lost, title }: LeftOutReading,
   unseenByReader: (node: Node) => boolean
 ) {
   return yield* Effect.try({
@@ -1019,7 +1026,7 @@ const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
       const main = mainContentOf(copy, base, { scriptsRan, listings: true })
       if (main === undefined || notContentBecause(main) !== undefined) return false
       const region = ownHeadingRegionOf(main, page, places, unseenByReader)
-      return region !== undefined && leavesOut(given, regionTextOf(region, unseenByReader))
+      return region !== undefined && leavesOut(given, regionTextOf(region, unseenByReader, title))
     },
     catch: unreadable
   })

@@ -42,8 +42,9 @@ const shareGivenOf = (text: string, given: ReadonlyArray<string>): number => {
  * what stands under the page's own heading, so that the part under it is
  * worth finding (`leavesOut`): it holds under half of the words the page
  * whose body is `body` shows outside its frame (`textBesideFrameOf`), what a
- * reader sees read as `unseenByReader` (`unseenByReaderIn`) says, as the
- * part under the heading is read. A heuristic, which saves the search on
+ * reader sees read as `unseenByReader` (`unseenByReaderIn`) says, and a side
+ * panel counted only where it holds the heading that names the page by
+ * `title`, as the part under the heading is read. A heuristic, which saves the search on
  * most pages: of 3,982 pages a browser read, a main content held under half
  * of the words under the page's heading on 116, and on each of them under
  * half of the words the page shows outside its frame too. A main content
@@ -54,8 +55,9 @@ const shareGivenOf = (text: string, given: ReadonlyArray<string>): number => {
 export const mayLeaveOut = (
   given: ReadonlyArray<string>,
   body: Element,
-  unseenByReader: (node: Node) => boolean
-): boolean => shareGivenOf(textBesideFrameOf(body, unseenByReader), given) < leastShareGiven
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): boolean => shareGivenOf(textBesideFrameOf(body, unseenByReader, title), given) < leastShareGiven
 
 /**
  * Whether a main content whose words are `given` leaves out most of

@@ -623,8 +623,10 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
  * page's own frame holds (`isPageFrame`), a header, menu, side panel or
  * footer wherever it stands, unless it holds the page's content a reader
  * sees (`holdsShownContent`), as a header that holds the page's heading
- * does; a side panel (`isSidePanel`) only where it holds the page's `<h1>`,
- * so that a rail of related stories, each an `<article>`, stays frame.
+ * does; a side panel (`isSidePanel`) only where it holds the page's own
+ * heading, a shown `<h1>` that names the page by `title` (`namesThePage`),
+ * never without a title, so that a rail of related stories, each an
+ * `<article>` or under an `<h1>` of its own, stays frame.
  * Text runs on across inline markup and is set apart where an element
  * sets words apart (`setsWordsApart`), as a reader reads it, its white space
  * collapsed, so that a word split by markup, as `<b>l</b>antern`, stays one.
@@ -634,12 +636,18 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
  * menus and footers kept inside an article or the main region. Walked
  * without recursion, as `descendantsOf` walks.
  */
-const textOutsideFrame = (root: Element, unseenByReader: (node: Node) => boolean): string => {
+const textOutsideFrame = (
+  root: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => {
   if (!isSeenBy(root, unseenByReader)) return ""
+  const isPageHeading = (part: Element) =>
+    title !== undefined && part.localName === "h1" && namesThePage(title, shownTextOf(part, unseenByReader))
   const isFrameOfPage = (node: Node): boolean =>
     isElement(node) && isPageFrame(node) &&
     !(isSidePanel(node)
-      ? holdsShownContent(node, unseenByReader, (part) => part.localName === "h1")
+      ? holdsShownContent(node, unseenByReader, isPageHeading)
       : holdsShownContent(node, unseenByReader))
   const pieces: Array<string> = []
   // Nodes still to read, and the space owed where an element that sets words apart ends.
@@ -661,8 +669,11 @@ const textOutsideFrame = (root: Element, unseenByReader: (node: Node) => boolean
 }
 
 /** The text a reader sees under `body` outside the page's frame, read as `textOutsideFrame` reads it. */
-export const textBesideFrameOf = (body: Element, unseenByReader: (node: Node) => boolean): string =>
-  textOutsideFrame(body, unseenByReader)
+export const textBesideFrameOf = (
+  body: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => textOutsideFrame(body, unseenByReader, title)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -2120,5 +2131,8 @@ export const ownHeadingRegionOf = (
  * frame, read as `textOutsideFrame` reads it, so that a part of the page is
  * read as the page is (`textBesideFrameOf`).
  */
-export const regionTextOf = (region: Element, unseenByReader: (node: Node) => boolean): string =>
-  textOutsideFrame(region, unseenByReader)
+export const regionTextOf = (
+  region: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => textOutsideFrame(region, unseenByReader, title)

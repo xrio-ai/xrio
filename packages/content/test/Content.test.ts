@@ -3239,6 +3239,15 @@ describe("Content.render, a main content that leaves out what stands under the p
       }
     }))
 
+  it.effect("reads an aside under an <h1> of its own as the page's frame, the page's heading being another", () =>
+    Effect.gen(function*() {
+      const rail = Pages.productWithDetailsIn("aside").replace("<h2>Reviews</h2>", "<h1>Customer Reviews</h1>")
+      assert.include(rail, "<h1>Customer Reviews</h1>")
+      for (const mode of ["http", "headless"] as const) {
+        assert.deepStrictEqual((yield* inspectThenRender(rail, ["markdown"], { mode })).warnings, [], mode)
+      }
+    }))
+
   it.effect("warns of nothing for a datalist's options, which a browser never draws in place, in http and headless Mode", () =>
     Effect.gen(function*() {
       const options = pickupPoints.map((point) => `<option>${point}</option>`).join("")
