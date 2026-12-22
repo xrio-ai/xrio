@@ -555,12 +555,24 @@ const mostTextBesideFrame = 200
 const mostTextOfFrameOnly = 1_500
 
 /**
+ * The text a browser shows for `node` where it is an `<option>` with a
+ * `label` that is not empty: that label, in place of the option's own text,
+ * in a collapsed `<select>`'s box as in a list box; none for any other node.
+ */
+const shownLabelOf = (node: Node): string | undefined => {
+  if (!isHtmlElement(node) || node.localName !== "option") return undefined
+  const label = node.getAttribute("label")
+  return label === null || label === "" ? undefined : label
+}
+
+/**
  * Whether the page whose body is `body` shows little but its frame, as an
  * app that has drawn its header and menus and not yet its content does, or
  * an empty search, an error or a sign-in page: at most
  * `mostTextBesideFrame` characters of the text a reader sees outside the
  * frame's parts (`isFramePart`), and at most `mostTextOfFrameOnly` in all,
- * as Unicode code points, each text node's white space collapsed. What a
+ * as Unicode code points, each text node's white space collapsed, and an
+ * option with a label counted as its label (`shownLabelOf`). What a
  * reader sees is read one way for both, the text and the content a part of
  * the frame holds (`holdsShownContent`), as `unseenByReaderIn` reads it,
  * given `unseen`. The body and each element around it are read first, so a
@@ -579,9 +591,9 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   const holds = (element: Element) => holdsShownContent(element, unseenByReader)
   // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
   const parts = new Map<Element, boolean>()
-  const inFramePart = (text: Text): boolean => {
+  const inFramePart = (node: Node): boolean => {
     let outermost: Element | undefined
-    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+    for (let element = node.parentElement; element !== null && element !== body; element = element.parentElement) {
       if (isFrame(element)) outermost = element
     }
     if (outermost === undefined) return false
@@ -596,17 +608,24 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   for (let around: Element | null = body; around !== null; around = around.parentElement) {
     if (unseenByReader(around)) return true
   }
+  // Whether the text `node` shows passes either bound, counted.
+  const passes = (text: string, node: Node): boolean => {
+    let length = 0
+    for (const _ of collapseWhiteSpace(text)) length += 1
+    if (length === 0) return false
+    shown += length
+    if (shown > mostTextOfFrameOnly) return true
+    if (!inFramePart(node)) beside += length
+    return beside > mostTextBesideFrame
+  }
   const pending = childrenOf(body).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (unseenByReader(node)) continue
-    if (isText(node)) {
-      let length = 0
-      for (const _ of collapseWhiteSpace(node.data)) length += 1
-      if (length === 0) continue
-      shown += length
-      if (shown > mostTextOfFrameOnly) return false
-      if (!inFramePart(node)) beside += length
-      if (beside > mostTextBesideFrame) return false
+    const label = shownLabelOf(node)
+    if (label !== undefined) {
+      if (passes(label, node)) return false
+    } else if (isText(node)) {
+      if (passes(node.data, node)) return false
     } else {
       // One at a time: spread into one call, a long list of children overflows the stack.
       for (const child of childrenOf(node).toReversed()) pending.push(child)
@@ -628,8 +647,8 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
  * never without a title, so that a rail of related stories, each an
  * `<article>` or under an `<h1>` of its own, stays frame.
  * Text runs on across inline markup and is set apart where an element
- * sets words apart (`setsWordsApart`), as a reader reads it, its white space
- * collapsed, so that a word split by markup, as `<b>l</b>antern`, stays one.
+ * sets words apart (`setsWordsApart`), as a reader reads it, an option with a
+ * label read as its label (`shownLabelOf`), its white space collapsed, so that a word split by markup, as `<b>l</b>antern`, stays one.
  * Measured on 3,982 pages a browser read, reading the frame's parts as
  * `showsOnlyItsFrame` does, with those inside a section counted, made the
  * warning that reads this fire on 22 more, mostly for related stories, side
@@ -653,8 +672,13 @@ const textOutsideFrame = (
   // Nodes still to read, and the space owed where an element that sets words apart ends.
   const pending: Array<Node | " "> = childrenOf(root).toReversed()
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (next === " ") pieces.push(next)
-    else if (unseenByReader(next) || isFrameOfPage(next)) continue
+    if (next === " ") {
+      pieces.push(next)
+      continue
+    }
+    if (unseenByReader(next) || isFrameOfPage(next)) continue
+    const label = shownLabelOf(next)
+    if (label !== undefined) pieces.push(" ", label, " ")
     else if (isText(next)) pieces.push(next.data)
     else if (isElement(next)) {
       if (setsWordsApart(next)) {

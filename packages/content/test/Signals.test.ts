@@ -1526,6 +1526,9 @@ describe("Content.inspect", () => {
         // Not one inside a disabled group, which a reader may not choose either.
         const inDisabledGroup = `<optgroup label="Closed" disabled><option>${"a".repeat(201)}</option></optgroup>`
         assert.isTrue((yield* inspect(townSearch(`${inDisabledGroup}${places}`), mode)).frameOnly, mode)
+        // The one it shows is shown by its label, where it has one, in place of its text.
+        const labelled = `<option selected label="${"a".repeat(201)}">A</option>`
+        assert.isFalse((yield* inspect(townSearch(`${labelled}${places}`), mode)).frameOnly, mode)
         // A list box shows its options in place.
         const listBox = framed(`<main><select multiple>${places}</select></main>`)
         assert.isFalse((yield* inspect(listBox, mode)).frameOnly, mode)
