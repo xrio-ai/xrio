@@ -988,7 +988,10 @@ jobs:
   #    Session from it, with an empty location database. It runs only while
   #    the repository is public: before then, sign signs the list with a
   #    throwaway key that this checkout does not trust, so a rehearsal says
-  #    it left the install out.
+  #    it left the install out. Its folder is under the runner user's
+  #    profile, as a user's own install keeps its state: on Windows the
+  #    Engine refuses a state directory in a folder others may add to, as
+  #    the runner's RUNNER_TEMP is.
   # The listener watch runs from after the checkout, before the archive is
   # taken, to after the last step.
   # A stated limit: remove-artifacts waits for this job, so release-files
@@ -1052,7 +1055,7 @@ jobs:
           platform=${WINDOWS%.tar.xz}
           platform=win32-${platform##*-win32-}
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$RUNNER_TEMP\\listeners"
-          node apps/xrio/scripts/install-draft.ts --platform "$platform" --folder "$RUNNER_TEMP\\draft" \
+          node apps/xrio/scripts/install-draft.ts --platform "$platform" --folder "$USERPROFILE\\xrio-draft" \
             "$RUNNER_TEMP\\signed\\release-list.json" "$RUNNER_TEMP\\handed\\release\\$WINDOWS"
       - name: Say why the build is not installed, in a rehearsal
         if: github.event.repository.visibility != 'public'

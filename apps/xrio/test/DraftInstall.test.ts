@@ -114,6 +114,22 @@ describe("DraftInstall.installDraft", () => {
       assert.isFalse(yield* browserDirectoryMade(files))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
+  // Storage's refusals give their reason in a field of their own, not in their message.
+  it.effect("says why its state directory cannot keep the list, installing nothing", () =>
+    Effect.gen(function*() {
+      const archive = Buffer.from("a".repeat(1_000))
+      const files = yield* draftOf(listText([{ version: library, archive, url: draftUrl }]), archive)
+      // A link left where the state directory goes, to a folder not there: the
+      // script finds no state directory, and Storage cannot make one.
+      const fileSystem = yield* FileSystem.FileSystem
+      const { stateDirectory } = DraftInstall.foldersIn(files.folder)
+      yield* fileSystem.makeDirectory(files.folder)
+      yield* fileSystem.symlink(join(files.folder, "absent"), stateDirectory)
+      const message = yield* refusalOf(files)
+      assert.match(message, /cannot keep the list: \S/)
+      assert.isFalse(yield* browserDirectoryMade(files))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
   it.effect("refuses a working folder an earlier run used, before reading anything", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
