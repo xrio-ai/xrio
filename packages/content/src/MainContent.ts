@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
+import { type DrawnParts, ownTextOf } from "./Drawn.ts"
 import {
   type BesideTexts,
   copiesOf,
@@ -1413,6 +1414,11 @@ const innermostHolderOf = (elements: ReadonlyArray<Element>): Element | undefine
 // so that a part of the frame that holds any of them stays.
 const regionKeptMark = "data-xrio-region-kept"
 
+// Mark, in the copy of the heading's region, what the browser drew nothing
+// of, and the elements whose own text it did not draw (`DrawnParts`).
+const undrawnMark = "data-xrio-undrawn"
+const undrawnTextMark = "data-xrio-undrawn-text"
+
 /**
  * A copy of `region`, a part of the page around its own heading, made by
  * `copy`, as `headingRegionOf` gives it: ready to be read as Readability
@@ -1427,17 +1433,30 @@ const regionKeptMark = "data-xrio-region-kept"
  * that is or holds one of `kept`, the heading and the pick's parts, or shows
  * only text that `pickText`, the pick's, holds, is taken out, whatever it
  * is, so that what the pick gives stays in its place in the region where
- * it can.
+ * it can. Where `drawn` gives what the browser drew of the page, the copy is
+ * also without what it drew nothing of, and without the text right inside
+ * an element whose text it did not draw (`DrawnParts`), with the same
+ * exceptions.
  */
 const regionCopyOf = (
   region: Element,
   kept: ReadonlyArray<Element>,
   copy: (element: Element) => Node,
-  pickText: string
+  pickText: string,
+  drawn: DrawnParts | undefined
 ): Element | undefined => {
-  for (const element of kept) element.setAttribute(regionKeptMark, "")
+  const marked: Array<readonly [Element, string]> = [
+    ...kept.map((element) => [element, regionKeptMark] as const),
+    ...[...drawn?.undrawn ?? []].filter((element) => region.contains(element)).map((element) =>
+      [element, undrawnMark] as const
+    ),
+    ...[...drawn?.undrawnText ?? []].filter((element) => region.contains(element)).map((element) =>
+      [element, undrawnTextMark] as const
+    )
+  ]
+  for (const [element, mark] of marked) element.setAttribute(mark, "")
   const copied = copy(region)
-  for (const element of kept) element.removeAttribute(regionKeptMark)
+  for (const [element, mark] of marked) element.removeAttribute(mark)
   if (!isElement(copied)) return undefined
   recoverNoscriptImages(copied)
   // What holds the heading or a part of the pick, by its marks, or shows only text the pick shows, as text
@@ -1453,13 +1472,21 @@ const regionCopyOf = (
     if (!copied.contains(part)) continue
     const frame = isPageFrame(part) && (!isSidePanel(part) || isBoxOfLinks(part))
     const title = part.localName === "title" && isHtmlElement(part) && isAPageTitle(part)
-    if ((isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) part.remove()
+    const undrawn = part.hasAttribute(undrawnMark)
+    if ((undrawn || isUnseen(part) || isNoscript(part) || isDialog(part) || title || frame) && !holdsKept(part)) {
+      part.remove()
+    }
+  }
+  for (const part of copied.querySelectorAll(`[${undrawnTextMark}]`)) {
+    for (const text of ownTextOf(part)) if (!holdsKept(text)) text.remove()
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)
   }
-  for (const element of copied.querySelectorAll(`[${regionKeptMark}]`)) element.removeAttribute(regionKeptMark)
-  copied.removeAttribute(regionKeptMark)
+  for (const mark of [regionKeptMark, undrawnMark, undrawnTextMark]) {
+    for (const element of copied.querySelectorAll(`[${mark}]`)) element.removeAttribute(mark)
+    copied.removeAttribute(mark)
+  }
   loadLazyImages(copied)
   return copied
 }
@@ -1689,8 +1716,10 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * region, is not taken. Its copy is made by `copy`, which gives a copy of a
  * part of the page with its `<noscript>`s, ready to be read as Readability
  * makes its pick, its URLs made absolute against `base` as the pick's are,
- * without the frame's parts and what a reader does not see, but what holds
- * the heading or a part of the pick (`regionCopyOf`); and is taken only when
+ * without the frame's parts and what a reader does not see, nor, where
+ * `drawn` gives what the browser drew of the page, what it did not draw, but
+ * what holds the heading or a part of the pick (`regionCopyOf`); and is
+ * taken only when
  * it shows at least twice the text the pick shows (`shownTextLengthOf`): a
  * pick that is most of the region is the content, the heading Markdown and
  * text put back above it (`removedHeadingOf`), and the rest the region's own
@@ -1710,7 +1739,8 @@ export const headingRegionOf = (
   places: Places,
   copy: (element: Element) => Node,
   base: URL,
-  takenOutHeading?: string
+  takenOutHeading: string | undefined,
+  drawn: DrawnParts | undefined
 ): Element | undefined => {
   const found = places.length === 0 ? undefined : headingCaseOf(main, page)
   if (found === undefined) return undefined
@@ -1725,7 +1755,7 @@ export const headingRegionOf = (
     ? placed.filter(inMain).length * 2 > placed.length ? found.region : undefined
     : regionBesideShortPick(innermostHolderOf([pick, heading]), mains.length === 0 ? undefined : inMain)
   if (region === undefined || inFrame(region)) return undefined
-  const copied = regionCopyOf(region, [heading, ...placed], copy, shownTextOf(main.element))
+  const copied = regionCopyOf(region, [heading, ...placed], copy, shownTextOf(main.element), drawn)
   if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
   const content = wrapped(copied)
   turnStrayTablePartsIntoDivs(content)

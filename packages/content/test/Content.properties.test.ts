@@ -4,6 +4,9 @@ import { Arbitrary, Effect, Exit, Schema } from "effect"
 import { ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 
+// Pages no browser drew, which these tests give Content directly.
+const noBrowser = { _tag: "NoBrowser" } as const
+
 const allFormats = ["markdown", "html", "rawHtml", "text", "links", "metadata"] as const
 
 const render = (html: string, fullPage: boolean, mode: ResolvedMode) =>
@@ -29,7 +32,7 @@ const inspectThenRender = (html: string, fullPage: boolean, mode: ResolvedMode) 
     const content = yield* Content.Content
     return yield* Effect.scoped(Effect.gen(function*() {
       const page = yield* content.inspect({ html, url: "https://example.com/dir/page" }, { mode })
-      return yield* page.render({ formats: allFormats, fullPage })
+      return yield* page.render({ formats: allFormats, fullPage }, noBrowser)
     }))
   }).pipe(Effect.provide(Content.layer))
 

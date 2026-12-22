@@ -11,6 +11,9 @@ import { longestHold } from "./Holds.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
+// Pages no browser drew, which these tests give Content directly.
+const noBrowser = { _tag: "NoBrowser" } as const
+
 const pageUrl = "https://example.com/blog/tides"
 const allFormats: ReadonlyArray<Format> = ["markdown", "html", "rawHtml", "text", "links", "metadata"]
 
@@ -32,7 +35,10 @@ const readBothWays = (html: string, mode: ResolvedMode) =>
     const source = { html, url: pageUrl }
     const inspected = yield* Effect.scoped(Effect.gen(function*() {
       const page = yield* content.inspect(source, { mode })
-      return { signals: page.signals, rendered: yield* page.render({ formats: allFormats, fullPage: false }) }
+      return {
+        signals: page.signals,
+        rendered: yield* page.render({ formats: allFormats, fullPage: false }, noBrowser)
+      }
     }))
     const rendered = yield* content.render(source, { formats: allFormats, fullPage: false, mode })
     return { ...inspected, renderedAlone: rendered }
@@ -202,8 +208,8 @@ describe("Content.inspect", () => {
       const content = yield* Content.Content
       const twice = Effect.scoped(Effect.gen(function*() {
         const page = yield* content.inspect({ html: Pages.article, url: pageUrl }, { mode: "headless" })
-        const first = yield* page.render({ formats: allFormats, fullPage: false })
-        return { first, second: yield* page.render({ formats: allFormats, fullPage: false }) }
+        const first = yield* page.render({ formats: allFormats, fullPage: false }, noBrowser)
+        return { first, second: yield* page.render({ formats: allFormats, fullPage: false }, noBrowser) }
       }))
       const { spans, value } = yield* spansOf(twice)
       assert.strictEqual(parses(spans), 2)
@@ -389,7 +395,7 @@ describe("Content.layerWorkers", () => {
               const inspected = yield* content.inspect({ html: Pages.headlineUnlikeTitle, url: pageUrl }, {
                 mode: "headless"
               })
-              return yield* inspected.render({ formats: allFormats, fullPage: false })
+              return yield* inspected.render({ formats: allFormats, fullPage: false }, noBrowser)
             })),
           { concurrency: "unbounded" }
         )
@@ -501,7 +507,7 @@ describe("Content.layerWorkers", () => {
             content.inspect({ html: Pages.headlineUnlikeTitle, url: pageUrl }, { mode: "headless" })
           ], { concurrency: "unbounded" })
           // Both workers are free now, and the first is the one a new call goes to.
-          return yield* second.render({ formats: allFormats, fullPage: false })
+          return yield* second.render({ formats: allFormats, fullPage: false }, noBrowser)
         })))
         assert.deepStrictEqual(rendersParsed(spans), [false])
         assert.deepStrictEqual(value, expected.rendered)
@@ -517,7 +523,7 @@ describe("Content.layerWorkers", () => {
         const inspectThenRender = (html: string) =>
           Effect.scoped(Effect.gen(function*() {
             const page = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
-            return yield* page.render({ formats: ["markdown"], fullPage: false })
+            return yield* page.render({ formats: ["markdown"], fullPage: false }, noBrowser)
           }))
         // The worker started and answering, so that the large page's time
         // runs out while the worker reads it, not while it starts.
@@ -558,7 +564,7 @@ describe("Content.layerWorkers", () => {
           while (warnings.length < 2 && Date.now() < after) yield* Effect.sleep(Duration.millis(50))
           assert.strictEqual(warnings.length, 2)
           // The page whose parse went with the worker is parsed again for its render.
-          const rendered = yield* held.render({ formats: ["markdown"], fullPage: false })
+          const rendered = yield* held.render({ formats: ["markdown"], fullPage: false }, noBrowser)
           assert.include(rendered.markdown ?? "", "How tides work")
         })).pipe(
           Effect.provide(
@@ -621,7 +627,7 @@ describe("Content.layerWorkers", () => {
           // waiting behind it, cut short before the worker takes the parse.
           const busy = yield* Effect.forkChild(content.render({ html: largeArticle(0.5), url: pageUrl }, markdown))
           yield* Effect.sleep(Duration.millis(20))
-          const waiting = yield* Effect.forkChild(held.render({ formats: ["markdown"], fullPage: false }))
+          const waiting = yield* Effect.forkChild(held.render({ formats: ["markdown"], fullPage: false }, noBrowser))
           yield* Effect.sleep(Duration.millis(20))
           yield* Fiber.interrupt(waiting)
           yield* Fiber.join(busy)
@@ -703,7 +709,7 @@ describe("Content.layerWorkers", () => {
           )
         ], { concurrency: "unbounded" })
         assert.deepStrictEqual(large, new Content.PageTooLarge())
-        const rendered = yield* waiting.render({ formats: ["markdown"], fullPage: false })
+        const rendered = yield* waiting.render({ formats: ["markdown"], fullPage: false }, noBrowser)
         assert.include(rendered.markdown ?? "", "How tides work")
       }).pipe(Effect.scoped, Effect.provide(Content.layerWorkers({ size: 1, heapMb: 64, smallPage: 0 }))),
     60_000
@@ -824,7 +830,7 @@ describe("Content.layerWorkers", () => {
             fullPage: false,
             mode: "headless"
           }).pipe(Effect.flip)
-          return yield* page.render({ formats: allFormats, fullPage: false })
+          return yield* page.render({ formats: allFormats, fullPage: false }, noBrowser)
         })))
         assert.deepStrictEqual(rendered, expected.rendered)
         // The large page's render failed, and records nothing; the inspected

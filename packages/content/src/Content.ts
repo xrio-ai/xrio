@@ -17,6 +17,7 @@ import {
   type MarkInputsRead,
   markInputsRead
 } from "./CompleteReadText.ts"
+import type { Drawing, Drawn } from "./Drawn.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
   type FormatOptions,
@@ -35,6 +36,7 @@ export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLe
 export { leastCompleteCharacters } from "./Completeness.ts"
 export { comparableWordsOf } from "./Completeness.ts"
 export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+export { type Drawing, DrawnPage, namesHashOf } from "./Drawn.ts"
 export {
   FormatsTooLong,
   type PageRefused,
@@ -80,9 +82,33 @@ export interface InspectOptions {
 export interface Inspected {
   /** What the whole page shows, for judging its Verdict. */
   readonly signals: PageSignals
-  /** The page in the requested Formats, as the Mode it was inspected for reads it. */
-  readonly render: (options: FormatOptions) => Effect.Effect<Rendered, ReadFailure>
+  /**
+   * The page in the requested Formats, as the Mode it was inspected for
+   * reads it, and, for the region around the page's own heading, as
+   * `drawing` says the browser drew it: a page a browser drew is rendered
+   * without the region first, and rendered again with it, once the browser
+   * is asked what it drew, only where the region may be given.
+   */
+  readonly render: (options: FormatOptions, drawing: Drawing) => Effect.Effect<Rendered, ReadFailure>
 }
+
+/**
+ * Renders a page with `renderWith`, told what the browser drew of it as
+ * `drawing` says: with nothing for HTML no browser drew; for one a browser
+ * drew, as `unknown` first, and again with what the browser drew only where
+ * that first render wants it (`RenderedPage.wantsDrawn`) and the browser
+ * says, the first render given where it cannot.
+ */
+const renderedAsDrawn = (
+  renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
+  drawing: Drawing
+): Effect.Effect<RenderedPage, ReadFailure> =>
+  drawing._tag === "NoBrowser"
+    ? renderWith(undefined)
+    : Effect.flatMap(renderWith("unknown"), (first) =>
+      first.wantsDrawn === true
+        ? Effect.flatMap(drawing.drawn, (page) => page === undefined ? Effect.succeed(first) : renderWith(page))
+        : Effect.succeed(first))
 
 /**
  * Turns a page's HTML into Formats: Markdown and text of its main content or
@@ -266,11 +292,11 @@ const heldInThisProcess = (
   let held = parsed
   return {
     signals,
-    render: (formats: FormatOptions) =>
+    render: (formats: FormatOptions, drawn: Drawn | undefined) =>
       around(Effect.suspend(() => {
         const document = held
         held = undefined
-        return renderPage(source, { ...formats, mode }, document)
+        return renderPage(source, { ...formats, mode, ...(drawn === undefined ? {} : { drawn }) }, document)
       }))
   }
 }
@@ -299,7 +325,10 @@ const inTheCallingProcess = {
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
       Effect.map((inspected): Inspected => {
         const held = heldInThisProcess(source, mode, inspected)
-        return { signals: held.signals, render: (formats) => renderedBy(held.render(formats)) }
+        return {
+          signals: held.signals,
+          render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
+        }
       }),
       Effect.withSpan("Content.inspect")
     )
@@ -458,7 +487,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,
-            render: (formats) => renderedBy(render(formats))
+            render: (formats, drawing) => renderedBy(renderedAsDrawn((drawn) => render(formats, drawn), drawing))
           })),
           Effect.withSpan("Content.inspect")
         )

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import { drawnOrderOf, type DrawnPage, namesHashOf } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
+import { parseDocument } from "../src/Parsing.ts"
 import { renderPage } from "../src/Reading.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -19,15 +21,71 @@ const pageUrl = "https://example.com/blog/tides"
 const render = (
   html: string,
   formats: ReadonlyArray<Format>,
-  options: { readonly url?: string; readonly fullPage?: boolean; readonly mode?: ResolvedMode } = {}
+  options: {
+    readonly url?: string
+    readonly fullPage?: boolean
+    readonly mode?: ResolvedMode
+    readonly drawn?: DrawnPage | "unknown"
+  } = {}
 ) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
     return yield* content.render(
       { html, url: options.url ?? pageUrl },
-      { formats, fullPage: options.fullPage ?? false, mode: options.mode ?? "headless" }
+      {
+        formats,
+        fullPage: options.fullPage ?? false,
+        mode: options.mode ?? "headless",
+        ...(options.drawn === undefined ? {} : { drawn: options.drawn })
+      }
     )
   }).pipe(Effect.provide(Content.layer))
+
+/** Inspects a page in `headless` Mode and renders its Markdown and text, as `drawing` says a browser drew it. */
+const inspectedAs = (html: string, drawing: Content.Drawing) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+    return yield* inspected.render({ formats: ["markdown", "text"], fullPage: false }, drawing)
+  }).pipe(Effect.scoped, Effect.provide(Content.layer))
+
+/** A browser that says it drew `drawn` of the page. */
+const browserGiving = (drawn: DrawnPage | undefined): Content.Drawing => ({
+  _tag: "Browser",
+  drawn: Effect.succeed(drawn)
+})
+
+/**
+ * What a browser would say it drew of `html`, a page with no shadow roots,
+ * as it would walk it: nothing of the elements `undrawn` selects, and none
+ * of the text right inside those `undrawnText` selects.
+ */
+const drawnAs = (html: string, selectors: { readonly undrawn?: string; readonly undrawnText?: string }): DrawnPage => {
+  const document = Result.getOrThrow(parseDocument(html, { scripting: true }))
+  const order = drawnOrderOf(document)
+  const at = (selector: string | undefined) =>
+    selector === undefined ? [] : [...document.querySelectorAll(selector)].map((element) => order.indexOf(element))
+  return {
+    elements: order.length,
+    names: namesHashOf(order.map((element) => element.localName)),
+    undrawn: at(selectors.undrawn),
+    undrawnText: at(selectors.undrawnText)
+  }
+}
+
+/**
+ * `Pages.eventBesideItsHeader`, whose header also holds a notice its
+ * stylesheet hides by a class, a reminder hidden by `aria-hidden` and an
+ * offer hidden by an inline style, beside the promotion its `hidden`
+ * attribute hides.
+ */
+const eventWithHeldNotice = Pages.eventBesideItsHeader(Pages.seatMapNote)
+  .replace("</title></head>", "</title><style>.held-notice { display: none }</style></head>")
+  .replace(
+    "<span hidden>Promo code inside</span>",
+    `<ul><li class="held-notice">Sold out</li></ul><span hidden>Promo code inside</span>` +
+      `<span aria-hidden="true">Members save more</span><span style="display: none">Gift cards here</span>`
+  )
 
 /** Measures what a page shows, read in `mode`, with the Content service that runs in this process. */
 const inspect = (html: string, mode: ResolvedMode = "headless") =>
@@ -1939,6 +1997,94 @@ describe("Content.render, the region of the page's own heading", () => {
       ),
       "without a wrapper"
     ))
+
+  it.effect("leaves out of the region what the browser drew nothing of, where a stylesheet hides it by a class", () =>
+    Effect.gen(function*() {
+      const html = eventWithHeldNotice
+      const drawn = drawnAs(html, { undrawn: ".held-notice" })
+      for (
+        const rendered of [
+          yield* inspectedAs(html, browserGiving(drawn)),
+          yield* render(html, ["markdown", "text"], { drawn })
+        ]
+      ) {
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          // The region, with what is shown.
+          for (const expected of ["Sat, Mar 14, 8:00 PM", "12 Pier Street, Fernvale", "Seat Map"]) {
+            assert.include(value, expected, format)
+          }
+          // Not what the stylesheet hides, nor what Content leaves out already: by the `hidden` attribute,
+          // `aria-hidden` and an inline style.
+          for (const unexpected of ["Sold out", "Promo code inside", "Members save more", "Gift cards here"]) {
+            assert.notInclude(value, unexpected, format)
+          }
+        }
+      }
+    }))
+
+  it.effect("leaves out the text right inside an element the browser drew none of the text of, and keeps what it drew inside", () =>
+    Effect.gen(function*() {
+      const html = eventWithHeldNotice.replace(
+        `<li class="held-notice">Sold out</li>`,
+        `<li class="faded">Last seats tonight <b class="shown">Box office opens at noon</b></li>`
+      )
+      const rendered = yield* render(html, ["text"], { drawn: drawnAs(html, { undrawnText: ".faded" }) })
+      assert.include(rendered.text ?? "", "Box office opens at noon")
+      assert.notInclude(rendered.text ?? "", "Last seats tonight")
+    }))
+
+  it.effect("gives the pick alone where a browser drew the page but cannot say what it drew", () =>
+    Effect.gen(function*() {
+      const rendered = yield* inspectedAs(eventWithHeldNotice, browserGiving(undefined))
+      for (const format of ["markdown", "text"] as const) {
+        const value = rendered[format] ?? ""
+        assert.include(value, "Seat Map", format)
+        for (const unexpected of ["12 Pier Street, Fernvale", "Sold out"]) assert.notInclude(value, unexpected, format)
+      }
+      // As Content gives it told it is unknown, and as when what the browser gives is not of this page.
+      const unknown = yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: "unknown" })
+      assert.deepStrictEqual(rendered, unknown)
+      const otherPage = { ...drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" }), names: 0 }
+      assert.deepStrictEqual(yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: otherPage }), unknown)
+      const fewer = drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })
+      assert.deepStrictEqual(
+        yield* render(eventWithHeldNotice, ["markdown", "text"], { drawn: { ...fewer, elements: fewer.elements - 1 } }),
+        unknown
+      )
+    }))
+
+  it.effect("asks the browser what it drew only of a page whose region around its heading may be given", () =>
+    Effect.gen(function*() {
+      let asked = 0
+      const drawing: Content.Drawing = {
+        _tag: "Browser",
+        drawn: Effect.sync(() => {
+          asked++
+          return undefined
+        })
+      }
+      yield* inspectedAs(articleInside(1), drawing)
+      assert.strictEqual(asked, 0)
+      yield* inspectedAs(eventWithHeldNotice, drawing)
+      assert.strictEqual(asked, 1)
+    }))
+
+  it.effect("gives the region as the HTML alone shows it where no browser drew the page", () =>
+    Effect.gen(function*() {
+      // A page saved and given to Content, with nothing to say what a browser would draw of it: what a stylesheet
+      // hides is not known.
+      for (
+        const rendered of [
+          yield* inspectedAs(eventWithHeldNotice, { _tag: "NoBrowser" }),
+          yield* render(eventWithHeldNotice, ["markdown", "text"])
+        ]
+      ) {
+        for (const expected of ["12 Pier Street, Fernvale", "Seat Map", "Sold out"]) {
+          assert.include(rendered.text ?? "", expected)
+        }
+      }
+    }))
 
   it.effect("keeps a side panel of notes in the region around the page's heading, though Readability leaves it out", () =>
     Effect.gen(function*() {

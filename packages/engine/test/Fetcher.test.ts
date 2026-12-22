@@ -3214,13 +3214,15 @@ describe("unreadRefusal", () => {
 
 describe("refusedPageOf", () => {
   const url = "https://a.test/listings"
+  // Each page given as no browser drew it: these are tests of where the page goes, not of what a browser drew.
+  const drawing = { _tag: "NoBrowser" } as const
   const html = "<!DOCTYPE html><title>Listings</title><h1>Listings</h1><p>Three rooms by the river.</p>"
 
   /** A refused page as an attempt judged it, read in this process, as with `contentWorkers: 0`. */
   const refused = Effect.gen(function*() {
     const content = yield* Content.Content
     const inspected = yield* content.inspect({ html, url }, { mode: "headless" })
-    return { url, status: 200, verdict: "captcha" as const, inspected, rawHtml: html, pdf: false }
+    return { url, status: 200, verdict: "captcha" as const, inspected, drawing, rawHtml: html, pdf: false }
   })
   const request = new FetchRequest({
     url: Schema.decodeSync(HttpUrl)(url),
@@ -3250,7 +3252,7 @@ describe("refusedPageOf", () => {
       // past the bound.
       const deep = `<!DOCTYPE html><title>Refused</title><noscript><div></noscript>${"<div>".repeat(maxPageDepth - 2)}`
       const inspected = yield* content.inspect({ html: deep, url }, { mode: "http" })
-      const tooDeep = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: deep, pdf: false }
+      const tooDeep = { url, status: 403, verdict: "blocked" as const, inspected, drawing, rawHtml: deep, pdf: false }
       const reasons: Array<unknown> = []
       const logger = Logger.make((options) => {
         reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])
@@ -3278,7 +3280,15 @@ describe("refusedPageOf", () => {
           Array.from({ length: 4_300 }, (_, index) => `<a href=${index.toString(36)}>`).join("")
         }</body>`
         const inspected = yield* content.inspect({ html: long, url }, { mode: "http" })
-        const pastTheBound = { url, status: 403, verdict: "blocked" as const, inspected, rawHtml: long, pdf: false }
+        const pastTheBound = {
+          url,
+          status: 403,
+          verdict: "blocked" as const,
+          inspected,
+          drawing,
+          rawHtml: long,
+          pdf: false
+        }
         const reasons: Array<unknown> = []
         const logger = Logger.make((options) => {
           reasons.push(options.fiber.getRef(References.CurrentLogAnnotations)["reason"])

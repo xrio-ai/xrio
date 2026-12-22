@@ -3,6 +3,7 @@ import { htmlToMarkdown } from "@mdream/js"
 import { Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
+import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { linksOf } from "./Links.ts"
@@ -75,7 +76,16 @@ export const RenderOptions = Schema.Struct({
    * keeps what its `<noscript>` holds, as a browser with scripting off shows
    * it; in a browser Mode, scripts ran and `<noscript>` shows nothing.
    */
-  mode: ResolvedMode
+  mode: ResolvedMode,
+  /**
+   * What the browser drew of the page, for the region around the page's own
+   * heading (`headingRegionOf`), which leaves out what it did not draw: not
+   * given where no browser drew the HTML, and the region is given as the
+   * HTML alone shows it; `unknown` where one drew it but what it drew is not
+   * known, and the region is not given, but `RenderedPage.wantsDrawn` says
+   * when it may be, given what the browser drew.
+   */
+  drawn: Schema.optionalKey(Drawn)
 })
 export type RenderOptions = typeof RenderOptions.Type
 
@@ -121,7 +131,14 @@ export type MainContentOutcome = typeof MainContentOutcome.Type
 export const RenderedPage = Schema.Struct({
   rendered: Rendered,
   parsed: Schema.Boolean,
-  mainContent: Schema.optionalKey(MainContentOutcome)
+  mainContent: Schema.optionalKey(MainContentOutcome),
+  /**
+   * Given a render whose `drawn` was `unknown`, which so gave Readability's
+   * pick, where the region around the page's own heading may be given in
+   * its place once what the browser drew is known: it is the render to make
+   * again with it.
+   */
+  wantsDrawn: Schema.optionalKey(Schema.Literal(true))
 })
 export type RenderedPage = typeof RenderedPage.Type
 
@@ -372,8 +389,9 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * region the page marks or the page's frame, its header, menus, side panels
  * and footer; the region of the page's own heading, when the pick holds none
  * of it and is a part of that region (`headingRegionOf`), copied by
- * `copyPart` with its URLs made absolute against `base`, which holds that
- * heading, so that none is put above it (`holdsHeading`); or else the whole
+ * `copyPart` with its URLs made absolute against `base`, without what
+ * `drawn` says the browser did not draw, which holds that heading, so that
+ * none is put above it (`holdsHeading`); or else the whole
  * page when the pick holds too little of the page's, as
  * `leastMainContentCharacters` says. The whole page's text is read only for
  * a pick short enough to be too little.
@@ -383,6 +401,7 @@ const coverOf = (
   page: Document,
   places: Places,
   base: URL,
+  drawn: DrawnParts | undefined,
   copyPart: (element: Element) => Node = (element) => element.cloneNode(true)
 ) => {
   if (main === undefined) return { main, outcome: { _tag: "Outcome", outcome: "notFound" } as const }
@@ -391,7 +410,7 @@ const coverOf = (
   const tooLittle = isTooLittle(main, page)
   // A pick too little to be taken gives the whole page, as it did before, and no region of the heading.
   const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
-  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut)
+  const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut, drawn)
   if (places.length > 0) unmarkPlaces(main.element)
   // The region holds the page's own heading where the page shows it, so no heading is put above it.
   if (region !== undefined) {
@@ -424,6 +443,11 @@ const coverOf = (
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
  * `deepestPageForMainContent`.
+ *
+ * The region leaves out what `drawn` says the browser did not draw. Where a
+ * browser drew the page but what it drew is `unknown`, a pick the region
+ * may replace is not searched again: the pick is given, with `wantsDrawn`,
+ * since the region would give text the browser may not show.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -431,17 +455,27 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   base: URL,
   scriptsRan: boolean,
   copyAgain: ((node: Node) => Node) | undefined,
-  mostElements: number
+  mostElements: number,
+  drawn: DrawnParts | "unknown" | undefined
 ) {
   return yield* Effect.try({
     try: () => {
-      const searched = searchedWithoutPlaces(takeCopy(), page, base, scriptsRan, copyAgain !== undefined, mostElements)
+      const searched = searchedWithoutPlaces(
+        takeCopy(),
+        page,
+        base,
+        scriptsRan,
+        copyAgain !== undefined,
+        mostElements,
+        drawn === "unknown"
+      )
       if (searched !== undefined) return searched
-      // Left to this search only where `copyAgain` is given.
+      // Left to this search only where `copyAgain` is given and what the browser drew is not unknown.
       const copy = copyAgain?.(page)
-      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base)
+      const parts = drawn === "unknown" ? undefined : drawn
+      if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, copyAgain)
+      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, parts, copyAgain)
     },
     catch: unreadable
   })
@@ -458,8 +492,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * for a pick that the region of the page's own heading may replace
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
- * no more than `mostElements` elements. A function of its own, so that nothing
- * holds the pick, or the copy it was taken from, once it is done.
+ * no more than `mostElements` elements; for such a pick on a page whose
+ * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * that nothing holds the pick, or the copy it was taken from, once it is done.
  */
 const searchedWithoutPlaces = (
   copy: Document | undefined,
@@ -467,13 +502,14 @@ const searchedWithoutPlaces = (
   base: URL,
   scriptsRan: boolean,
   withPlaces: boolean,
-  mostElements: number
+  mostElements: number,
+  drawnUnknown: boolean
 ) => {
   const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
-  return withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-      mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
-    ? undefined
-    : coverOf(main, page, [], base)
+  const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
+  return drawnUnknown ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
 
 /**
@@ -567,6 +603,14 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const scriptsRan = options.mode !== "http"
   const parsedHere = parsed === undefined
   const document = parsed ?? (yield* parse(source.html, { scripting: scriptsRan })).document
+  // What the browser drew, matched to the page as parsed, before anything of it moves; `unknown` where the
+  // browser's walk of the page does not agree with the parse's, as for a page it gave unknown.
+  const told = options.drawn
+  const drawn = told === undefined || !scriptsRan
+    ? undefined
+    : told === "unknown"
+    ? "unknown"
+    : yield* Effect.try({ try: () => drawnPartsOf(document, told) ?? "unknown", catch: unreadable })
   const baseElement = baseOf(document, { scripting: scriptsRan })
   const base = baseUrlOf(baseElement, pageUrl)
   const cleanedWithin = yield* Effect.try({
@@ -645,7 +689,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       base,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
-      mostElements
+      mostElements,
+      drawn
     )
   const { main } = found
   const element = main?.element ?? bodyOf(document)
@@ -681,7 +726,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }
-  return page(parsedHere, found.outcome)
+  const result = page(parsedHere, found.outcome)
+  return "wantsDrawn" in found ? { ...result, wantsDrawn: true as const } : result
 })
 
 /**

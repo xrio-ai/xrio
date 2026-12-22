@@ -3,21 +3,16 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
-import { Content } from "@xrio-ai/content"
 import { Connection } from "@xrio-ai/driver"
-import { Context, Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import * as Cache from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
-import * as Guard from "../src/Guard.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
-import * as Politeness from "../src/Politeness.ts"
-import * as Storage from "../src/Storage.ts"
 import { page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
-import { browserReadingThrough, engineLayer, executablePath, paragraph, request, unlimited } from "./Fetchers.ts"
+import { browserReadingThrough, engineLayer, executablePath, fetcherOver, paragraph, request } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
@@ -290,29 +285,6 @@ const engineBeside = (
       })
     )
     return { ...site, engine }
-  })
-
-/**
- * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
- * `options` and the Engine's other services as the tests' Engine has them
- * but for Content, read in the calling process, and its cache, empty: for
- * an option the Engine does not let its settings give.
- */
-const fetcherOver = <S>(engine: Context.Context<S>, options: Fetcher.FetcherOptions) =>
-  Effect.gen(function*() {
-    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
-    const built = yield* Layer.build(
-      Fetcher.layer(options).pipe(
-        Layer.provide(Layer.mergeAll(
-          Content.layer,
-          Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
-          Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
-          Politeness.layer(unlimited),
-          Layer.succeedContext(engine)
-        ))
-      )
-    )
-    return Context.get(built, Fetcher.Fetcher)
   })
 
 describe.skipIf(executablePath === undefined)("Fetcher with a browser and complete reads", () => {
