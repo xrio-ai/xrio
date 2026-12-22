@@ -780,7 +780,10 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
     formatsParse: formatsParse === document ? undefined : formatsParse,
     find: () => formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, pageUrl, mode)
   }
-  const signals = yield* Effect.try({ try: () => signalsOf(document, mainContent, mode !== "http"), catch: madeTooLong("verdictText") })
+  const signals = yield* Effect.try({
+    try: () => signalsOf(document, mainContent, mode !== "http"),
+    catch: madeTooLong("verdictText")
+  })
   const inspected: InspectedPage = { signals, parsed: formatsParse }
   return inspected
 })
