@@ -62,7 +62,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-sign-files.ps1
       - name: Test the client's install refusals, and the sign-out after them
-        timeout-minutes: 5
+        # Its four refusals each download the vendor's installer, which took
+        # 65 to 123 seconds a download on these runners on 2026-12-22, so
+        # that the four ran 3 min 57 s in one run and over 5 min in another.
+        timeout-minutes: 12
         if: ${{ !cancelled() }}
         run: infra/release/windows/test-install-client.ps1
       # Before the client is installed: while no account is signed in, the
