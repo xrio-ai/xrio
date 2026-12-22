@@ -1160,27 +1160,28 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * Closes `browser`, its open Sessions failing, in a fiber of the pool's:
    * closing its scope interrupts its own fibers, such as its checks', and a
    * browser that hangs takes seconds to stop, which no Session waits for.
+   * Whether this call closed it: false for one closing already, which its
+   * first close marked in the same step as it checked.
    */
   const close = Effect.fn("SessionPool.close")(function*(browser: Running) {
-    if (browser.closing) return
+    if (browser.closing) return false
     browser.closing = true
     yield* Deferred.succeed(browser.retiredSignal, undefined)
     if (browser.slot.current === browser) browser.slot.current = undefined
     browser.slot.running.delete(browser)
     yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
+    return true
   })
 
   /**
    * Closes `browser`, whose connection has ended, with a warning, unless it
    * is closing already, as when it was closed for another reason first or
-   * the other of the two that discard it has.
+   * the other of the two that discard it has: so it is closed, and the
+   * warning logged, once.
    */
-  const discardClosed = (browser: Running) =>
-    Effect.suspend(() =>
-      browser.closing
-        ? Effect.void
-        : Effect.andThen(Effect.logWarning("The browser connection closed; discarding its Sessions"), close(browser))
-    )
+  const discardClosed = Effect.fn("SessionPool.discardClosed")(function*(browser: Running) {
+    if (yield* close(browser)) yield* Effect.logWarning("The browser connection closed; discarding its Sessions")
+  })
 
   /** Gives `browser` no new Sessions, and closes it once its open ones have ended. */
   const retire = Effect.fn("SessionPool.retire")(function*(browser: Running, reason: string) {

@@ -4129,6 +4129,30 @@ interface Learned {
 /** How a page an attempt judged ended it, or how the attempt failed. */
 type AttemptExit<A> = Exit.Exit<A & { readonly verdict: VerdictName }, { readonly _tag: string }>
 
+/** How the browser failed when its connection closed, as when it exited or was replaced ({@link browserFailureOf}). */
+const connectionClosed = "the browser's connection closed"
+
+/**
+ * Whether the browser's connection closed in the attempt `retried` records,
+ * as when the browser exited, rather than a renderer crashing or a page going
+ * away in a browser that ran on.
+ */
+const lostTheBrowser = (retried: Retried | undefined): boolean =>
+  retried?.ended._tag === "BrowserFailure" && retried.ended.reason === connectionClosed
+
+/**
+ * The error of a request whose browser closed its connection before the
+ * attempt's page was asked for, right after it had closed it in the attempt
+ * before, as when every browser launched exits soon after its start: the
+ * browser could not be kept running. With the reason `closed` gives, which
+ * says too when a new browser could not be started at all.
+ */
+const notKeptRunning = (closed: CdpConnectionClosed | undefined) =>
+  new Internal({
+    message: "The browser could not be kept running: its connection closed before the page was asked for, "
+      + `right after it had closed in the attempt before${closed === undefined ? "" : ` (${closed.reason})`}`
+  })
+
 /**
  * How the browser failed, as `error` tells it, in the Fetch's log and a
  * diagnosis's notes; undefined for an error that is not the browser's
@@ -4143,7 +4167,7 @@ const browserFailureIn = (error: unknown): string | undefined =>
     // A connection that closed on a defect in reading the browser's
     // messages is the driver's own failure, which another browser meets too.
     : error instanceof CdpConnectionClosed
-    ? error.defect === true ? undefined : "the browser's connection closed"
+    ? error.defect === true ? undefined : connectionClosed
     : undefined
 
 /**
@@ -5270,11 +5294,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * attempt whose browser closed its connection while the attempt's Session
    * was being prepared on it, as a browser that exits soon after its launch
    * does: the Session Pool replaces that browser, and the next attempt's
-   * Session is prepared on the new one. That happens once in a row: when
-   * the attempt before also failed in the browser, the request fails at once
-   * with `Internal`, since the browser could not be kept running. A browser
-   * that could not be started at all fails before any Session begins
-   * preparing on it, and is not tried again. `plan` tells `load` how
+   * Session is prepared on the new one. A browser that could not be started
+   * at all fails before any Session begins preparing on it, and is not tried
+   * again. When the browser's connection closes before an attempt's page is
+   * asked for, as its Session is prepared, its page opened or a browser
+   * started for it, right after it closed in the attempt before, the request
+   * fails at once with `Internal`, since the browser could not be kept
+   * running. `plan` tells `load` how
    * the rules shape the attempt: when its `wait` ends, how long its page
    * may take to answer, and where it arrives from (`arrivalOf`). Each Fresh
    * Session's Exit IP check gets at most `checkShare` of the request's time
@@ -5711,58 +5737,45 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return Effect.asVoid(Effect.forkDetach(close(false)))
         })
         const noSession = kept === undefined && preparedSession === undefined
-        // The browser closed its connection once the attempt's Fresh Session
-        // had begun preparing on it, as a browser that exits soon after its
-        // launch does: the browser's failure, not the Session's, which the
-        // pool answers by launching another browser for the next Session. A
-        // connection closed on the driver's own defect is no such failure.
-        const lostInPreparation = freshBegan && startFailure instanceof CdpConnectionClosed
-          ? browserFailureIn(startFailure)
+        // Whether the attempt before ended as the browser's connection
+        // closed, as when the browser exited: not a renderer that crashed or a
+        // page that went away in a browser that ran on.
+        const lostBefore = lostTheBrowser(retried.at(-1))
+        // The browser's connection closed as the attempt's Session was
+        // prepared, or as a browser was started for it, not on the driver's
+        // own defect.
+        const closedAtStart = startFailure instanceof CdpConnectionClosed && startFailure.defect !== true
+          ? startFailure
           : undefined
-        if (lostInPreparation !== undefined) {
-          // Right after an attempt the browser failed too, the browser could
-          // not be kept running, and the request ends at once rather than
-          // launch browser after browser until its attempts run out.
-          const again = retried.at(-1)?.ended._tag === "BrowserFailure"
-          const retries = !again && situation(false).attemptsLeft > 0 && (yield* Monotonic.now) < deadline
-          if (again || retries) {
-            const tookMs = Math.round(yield* attemptTook)
-            if (retries) {
-              yield* Effect.logWarning(
-                "The browser failed while the attempt's Session was prepared, so the Fetch tries again in a new Session"
-              ).pipe(
-                Effect.annotateLogs({
-                  attempt: attempts,
-                  mode,
-                  reason: lostInPreparation,
-                  action: "new-session",
-                  tookMs
-                })
-              )
-            }
-            yield* logNotBegun({
-              attempt: attempts,
-              mode,
-              reason: lostInPreparation,
-              ...(retries ? { action: "new-session" } : {}),
-              tookMs
-            })
-            if (noSession) yield* handOff
-            else yield* close(false)
-            if (again) {
-              return yield* new Internal({
-                message: `The browser could not be kept running: ${lostInPreparation} while the page's Session was `
-                  + "prepared, right after the attempt before had failed in the browser"
-              })
-            }
-            retried.push({
-              ended: { _tag: "BrowserFailure", reason: lostInPreparation },
-              arrivedFromResults: false,
-              action: "new-session",
-              tookMs
-            })
-            continue
+        // Once the attempt's Fresh Session had begun preparing on the browser,
+        // as on a browser that exits soon after its launch: the browser's
+        // failure, not the Session's, which the pool answers by launching
+        // another browser for the next Session. One that could not be started
+        // at all fails before then, and is not tried again.
+        const retries = closedAtStart !== undefined && freshBegan && !lostBefore &&
+          situation(false).attemptsLeft > 0 && (yield* Monotonic.now) < deadline
+        if (closedAtStart !== undefined && (lostBefore || retries)) {
+          const tookMs = Math.round(yield* attemptTook)
+          const reason = freshBegan ? connectionClosed : reasonOf(closedAtStart)
+          if (retries) {
+            yield* Effect.logWarning(
+              "The browser failed while the attempt's Session was prepared, so the Fetch tries again in a new Session"
+            ).pipe(Effect.annotateLogs({ attempt: attempts, mode, reason, action: "new-session", tookMs }))
           }
+          yield* logNotBegun({ attempt: attempts, mode, reason, ...(retries ? { action: "new-session" } : {}), tookMs })
+          if (noSession) yield* handOff
+          else yield* close(false)
+          // Right after the attempt before lost the browser too, the browser
+          // could not be kept running, and the request ends at once rather
+          // than launch browser after browser until its attempts run out.
+          if (lostBefore) return yield* notKeptRunning(closedAtStart)
+          retried.push({
+            ended: { _tag: "BrowserFailure", reason: connectionClosed },
+            arrivedFromResults: false,
+            action: "new-session",
+            tookMs
+          })
+          continue
         }
         if (whyNotBegun !== undefined && before !== undefined) {
           if (whyNotBegun._tag === "NoSession") {
@@ -5792,6 +5805,18 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // How the attempt ended, for what follows it: the browser's failure,
         // or else its Verdict, if it has one.
         const browserFailed = browserFailureOfExit(outcome)
+        // Whether the attempt's page was asked for, so that the attempt began.
+        const asked = live !== undefined && live.attempt === attempts
+        // The browser's connection closed again before this attempt's page was
+        // asked for, as when the browser that replaced one that exited exits
+        // too while the attempt's page is opened: as above, the browser could
+        // not be kept running, and the request ends at once.
+        if (!asked && lostBefore && browserFailed === connectionClosed) {
+          yield* logNotBegun({ attempt: attempts, mode, reason: browserFailed, tookMs: Math.round(yield* attemptTook) })
+          yield* close(false)
+          const closed = Option.getOrUndefined(Exit.findErrorOption(outcome))
+          return yield* notKeptRunning(closed instanceof CdpConnectionClosed ? closed : undefined)
+        }
         const verdict = browserFailed === undefined ? retryVerdict(outcome) : undefined
         const endedWith: Retried["ended"] | undefined = browserFailed !== undefined
           ? { _tag: "BrowserFailure", reason: browserFailed }
@@ -5867,7 +5892,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
           return last
         }
         const tookMs = Math.round(yield* attemptTook)
-        const asked = live !== undefined && live.attempt === attempts
         if (endedWith._tag === "BrowserFailure") {
           // The attempt's end, as the retry line is for one the rules acted
           // on: its reason, the action the browser's failure takes, and its time.

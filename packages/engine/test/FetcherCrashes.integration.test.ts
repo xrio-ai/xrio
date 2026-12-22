@@ -504,6 +504,46 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         })
     )
 
+    it.effect.skipIf(!crashingTakesHeapLimit || process.platform === "win32")(
+      "tries a page again on a new browser when its browser exits as the Session after a renderer's crash is prepared",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const crashing = yield* makeCrashingSite
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          // The first browser is killed as it is asked for its third BrowserContext: its first Session's check's
+          // and that Session's own are the first two, so the third is the check of the Session after the crash, in
+          // the same browser. The filter of the browser launched in its place counts from none, and sees two.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "my $creations = 0;",
+              "while (my $message = <STDIN>) {",
+              `  if ($message =~ ${creatingAContext} && ++$creations == 3) {`,
+              "    kill 'KILL', $ARGV[1] if getppid() == $ARGV[1];",
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            `${directory}/unused`,
+            yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"])
+          )
+          // Every Session checks its Exit IP, so that each makes its check's BrowserContext.
+          const engine = yield* Layer.build(
+            engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace`, directExitIpMaxAgeMs: 0 })
+          )
+          const { meta } = yield* Context.get(engine, Fetcher.Fetcher).fetch(
+            yield* request({ url: `${crashing.origin}/crashes-once`, retryRules: { error: [], maxAttempts: 3 } })
+          )
+          // The crash takes a new Session in the same browser, and that browser's exit, the Fetch's first, another
+          // in the browser launched in its place, where the page loads: a renderer's crash is no browser that could
+          // not be kept running.
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 3])
+          assert.strictEqual(crashing.received("/crashes-once"), 2)
+        })
+    )
+
     it.effect.skipIf(!crashingTakesHeapLimit)(
       "takes no viewport capture of a diagnostic attempt whose renderer crashed, and one in the Session after it",
       () =>
