@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Built into content_unittests. Which page ends its renderer for a
-// direct-launch address it sent: no page can send one its own renderer
-// refuses, so only this test holds the browser's side.
+// direct-launch address that reaches the browser with the page's document as
+// its initiator. tests/parity/DirectLaunchScheme.test.ts reaches the same
+// check through a server's redirect; this holds the decision for every kind
+// of page, and for addresses no redirect case tries.
 #include "xrio/browser/direct_launch_scheme.h"
 
 #include <memory>
@@ -56,8 +58,15 @@ TEST_F(DirectLaunchSchemeTest, APersonaPageEndsItsRendererForGoogleChrome) {
   const auto context = CreateSessionContext(/*with_persona=*/true);
   const auto page = CreatePage(context.get());
   EXPECT_FALSE(xrio::HasBuildDirectLaunchScheme(page.get()));
-  EXPECT_TRUE(
-      xrio::IsRefusedByPageRenderer(page.get(), GURL(kGoogleChromeAddress)));
+  // Chromium's check takes every address of its scheme, whatever follows the
+  // scheme: its extraction accepts "scheme:" and "scheme://" before anything,
+  // and it ends the renderer before it looks at the inner address.
+  for (const char* address :
+       {kGoogleChromeAddress, "google-chrome:", "google-chrome://",
+        "google-chrome:not an address", "GOOGLE-CHROME:https://example.com/"}) {
+    EXPECT_TRUE(xrio::IsRefusedByPageRenderer(page.get(), GURL(address)))
+        << address;
+  }
   for (const char* address : {kChromiumAddress, kWebAddress, kMailAddress}) {
     EXPECT_FALSE(xrio::IsRefusedByPageRenderer(page.get(), GURL(address)))
         << address;

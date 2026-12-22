@@ -32,10 +32,13 @@ inline bool HasBuildDirectLaunchScheme(content::WebContents* web_contents) {
 // address of the direct-launch scheme that page's renderer registers in place
 // of the build's: google-chrome:, for a page of a context that presents a
 // Persona. That renderer refuses such an address before it sends anything,
-// so one that arrives comes from a compromised renderer, which the browser
-// ends, as Chromium ends one that sends the build's own scheme and as Chrome
-// ends one that sends google-chrome:. The renderer registers the scheme only
-// while Chrome's feature for it is on, so the caller checks that feature too.
+// so one that arrives comes from a compromised renderer, or from a server's
+// redirect of the page's own navigation, which the browser checks with the
+// page's document as its initiator. Either way the browser ends that
+// renderer, as Chromium does for the build's own scheme and Chrome for
+// google-chrome:, whatever follows the scheme. The renderer registers the
+// scheme only while Chrome's feature for it is on, so the caller checks that
+// feature too.
 inline bool IsRefusedByPageRenderer(content::WebContents* web_contents,
                                     const GURL& url) {
   return !HasBuildDirectLaunchScheme(web_contents) &&
