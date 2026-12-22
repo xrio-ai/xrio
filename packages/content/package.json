@@ -11,7 +11,8 @@
     "./CompleteReadText": "./src/CompleteReadText.ts",
     "./Files": "./src/Files.ts",
     "./test/Pdfs": "./test/Pdfs.ts",
-    "./test/Holds": "./test/Holds.ts"
+    "./test/Holds": "./test/Holds.ts",
+    "./test/Pages": "./test/Pages.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

@@ -53,3 +53,48 @@ describe("Content.render, a page near the bound on elements of the second search
     300_000
   )
 })
+
+/** The product's page, its elements made up to `elements` with empty elements after its main region. */
+const productWith = (elements: number) => {
+  const product = Pages.productBesideItsReviews
+  const own = parseHTML(product).document.querySelectorAll("*").length
+  return product.replace("<footer>", `<div class="filler">${"<i></i>".repeat(elements - own - 1)}</div><footer>`)
+}
+
+describe("Content.render, the warning of a main content that leaves out what stands under the heading, near the bound", () => {
+  it.effect(
+    "warns of a page just under it within three quarters of a worker's heap, and searches one just over it once",
+    () =>
+      Effect.gen(function*() {
+        const under = yield* Effect.gen(function*() {
+          const content = yield* Content.Content
+          return yield* Effect.scoped(Effect.gen(function*() {
+            const page = yield* content.inspect({ html: productWith(mostElementsForPlaces - 100), url: pageUrl }, {
+              mode: "headless"
+            })
+            return yield* page.render(
+              { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+              { _tag: "NoBrowser" }
+            )
+          }))
+        }).pipe(Effect.provide(Content.layerWorkers({ size: 1, heapMb: 1536, smallPage: 0 })))
+        assert.deepStrictEqual(under.warnings, ["headingContentLeftOut"])
+        // Just over: one copy, for the first search, and no warning.
+        const { copies, over } = yield* Effect.acquireUseRelease(
+          Effect.sync(() => vi.spyOn(parseHTML("<html></html>").Document.prototype, "cloneNode")),
+          (spy) =>
+            Effect.map(
+              renderPage({ html: productWith(mostElementsForPlaces + 100), url: pageUrl }, {
+                ...options,
+                warningsFor: ["markdown"]
+              }),
+              (rendered) => ({ copies: spy.mock.calls.length, over: rendered })
+            ),
+          (spy) => Effect.sync(() => spy.mockRestore())
+        )
+        assert.strictEqual(copies, 1)
+        assert.deepStrictEqual(over.warnings, [])
+      }),
+    300_000
+  )
+})

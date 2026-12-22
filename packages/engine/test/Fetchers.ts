@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
+import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { type Block, inflatingPdfOf, layOut, pdfOf } from "@xrio-ai/content/test/Pdfs"
 import { Browser, Png } from "@xrio-ai/driver"
 import { Context, Duration, Effect, FileSystem, Layer, Logger, References, Schema, Scope } from "effect"
@@ -298,6 +299,8 @@ export const site = makeTextSite({
     page(`<iframe src="/notice.txt" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>`)
   ),
   "/notice.txt": { status: 200, type: "text/plain", body: "Closed for maintenance until noon." },
+  // A product's page whose main content, its description, leaves out its details and reviews under the same heading.
+  "/storm-lantern": html(200, productBesideItsReviews),
   // An app's page that has drawn its header, menus and footer, and no content, as when its data never came.
   "/app-shell": html(
     200,

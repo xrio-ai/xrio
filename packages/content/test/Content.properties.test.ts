@@ -32,7 +32,7 @@ const inspectThenRender = (html: string, fullPage: boolean, mode: ResolvedMode) 
     const content = yield* Content.Content
     return yield* Effect.scoped(Effect.gen(function*() {
       const page = yield* content.inspect({ html, url: "https://example.com/dir/page" }, { mode })
-      return yield* page.render({ formats: allFormats, fullPage }, noBrowser)
+      return (yield* page.render({ formats: allFormats, fullPage }, noBrowser)).rendered
     }))
   }).pipe(Effect.provide(Content.layer))
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { htmlToMarkdown } from "@mdream/js"
-import { Effect, Option, Result, Schema, Struct } from "effect"
-import { FetchData, Format, maxFormatsLength, ResolvedMode } from "xrio-contract"
+import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
+import { FetchData, Format, maxFormatsLength, ResolvedMode, Warning } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
 import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
+import { leavesOut, mayLeaveOut } from "./LeftOut.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
@@ -18,11 +19,14 @@ import {
   mayTakeHeadingRegion,
   modalTextLengthOf,
   notContentBecause,
+  ownHeadingRegionOf,
   type Places,
+  regionTextOf,
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf,
-  unmarkPlaces
+  unmarkPlaces,
+  unseenByReaderIn
 } from "./MainContent.ts"
 import { metadataOf } from "./Metadata.ts"
 import {
@@ -38,8 +42,9 @@ import {
 } from "./Parsing.ts"
 import { serializeWithin } from "./Serializing.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
-import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf } from "./Signals.ts"
+import { type FoundMainContent, type MainContentSearch, type PageSignals, signalsOf, unshownWhere } from "./Signals.ts"
 import { textOf } from "./Text.ts"
+import { comparableWordsIn, readerWordsOf } from "./Words.ts"
 
 /**
  * A page's HTML, and the URL it was finally loaded from, which its relative
@@ -64,7 +69,16 @@ export const FormatOptions = Schema.Struct({
   /** The Formats to produce; nothing else is computed. */
   formats: Schema.Array(Format),
   /** Markdown and text of the whole page instead of its main content. */
-  fullPage: Schema.Boolean
+  fullPage: Schema.Boolean,
+  /**
+   * The Formats the caller is given, of whose main content what the Formats
+   * warn of is read (`RenderedPage`'s `warnings`): its Markdown where they
+   * hold it, or else its text; nothing where they hold neither, or where
+   * this is not given, since the check can take a second search of the page
+   * for its main content. A caller given fewer Formats than it asks for, as
+   * a read scored before it is returned, names those it is given.
+   */
+  warningsFor: Schema.optionalKey(Schema.Array(Format))
 })
 export type FormatOptions = typeof FormatOptions.Type
 
@@ -77,6 +91,15 @@ export const RenderOptions = Schema.Struct({
    * it; in a browser Mode, scripts ran and `<noscript>` shows nothing.
    */
   mode: ResolvedMode,
+  /**
+   * Whether the page's scripts ran where its HTML was taken, for what its
+   * reader was shown, which the check of what the Formats warn of reads
+   * (`unshownWhere`): by default, true in every Mode but `http`. A browser's
+   * DOM read as `http` Mode reads a document is parsed and searched as that
+   * Mode reads it, while its reader was shown what a browser that ran its
+   * scripts shows.
+   */
+  scriptsRan: Schema.optionalKey(Schema.Boolean),
   /**
    * What the browser drew of the page, for the region around the page's own
    * heading (`headingRegionOf`), which leaves out what it did not draw: not
@@ -138,7 +161,20 @@ export const RenderedPage = Schema.Struct({
    * its place once what the browser drew is known: it is the render to make
    * again with it.
    */
-  wantsDrawn: Schema.optionalKey(Schema.Literal(true))
+  wantsDrawn: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * What the Formats the caller is given warn of (`FormatOptions.warningsFor`):
+   * `headingContentLeftOut`, where their Markdown or text of the main
+   * content hold under half of the words the page shows under its own
+   * heading (`leavesOutHeadingContent`).
+   */
+  warnings: Schema.Array(Warning),
+  /**
+   * How many milliseconds of the render that check took, where it was made,
+   * so that the render's span records it apart from what the render itself
+   * took. A render that wants what the browser drew makes no check.
+   */
+  warningsMs: Schema.optionalKey(Schema.Number)
 })
 export type RenderedPage = typeof RenderedPage.Type
 
@@ -618,8 +654,14 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
 ) {
   const wanted = new Set(options.formats)
   const rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] } = {}
-  const page = (parsedHere: boolean, mainContent?: MainContentOutcome): RenderedPage =>
-    mainContent === undefined ? { rendered, parsed: parsedHere } : { rendered, parsed: parsedHere, mainContent }
+  const page = (
+    parsedHere: boolean,
+    mainContent?: MainContentOutcome,
+    warnings: ReadonlyArray<Warning> = []
+  ): RenderedPage =>
+    mainContent === undefined
+      ? { rendered, parsed: parsedHere, warnings }
+      : { rendered, parsed: parsedHere, mainContent, warnings }
   const budget = allowance()
   if (wanted.has("rawHtml")) {
     const raw = source.rawHtml ?? source.html
@@ -679,8 +721,19 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // Where scripts ran, what the page loses here and below is kept, so that
   // a second copy can be made as the first was (`copyWith`).
   const lost: Array<TakenOut> = []
+  // Where the page is read as no script ran though its scripts ran where its HTML was taken, as `auto` reads a
+  // browser's DOM, what its `<noscript>`s held is unwrapped for its Formats, but a reader was shown none of it, as of
+  // a `<canvas>`'s fallback: the check for what the Formats warn of reads it as unseen.
+  const shownScriptsRan = options.scriptsRan ?? scriptsRan
+  const unshownFallbacks = new Set<Node>()
   yield* Effect.try({
-    try: () => scriptsRan ? lost.push(...removeNoscript(document)) : unwrapNoscript(document),
+    try: () => {
+      if (scriptsRan) lost.push(...removeNoscript(document))
+      else {
+        const unwrapped = unwrapNoscript(document)
+        if (shownScriptsRan) { for (const node of unwrapped) unshownFallbacks.add(node) }
+      }
+    },
     catch: unreadable
   })
   // Written whole only for `html`; otherwise only its length is needed, and
@@ -714,21 +767,101 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered.metadata = metadata
   }
   if (!wantsMarkdown && !wantsText) return page(parsedHere)
-  yield* Effect.try({ try: () => lost.push(...removeTitles(document)), catch: unreadable })
+  const titles = yield* Effect.try({ try: () => removeTitles(document), catch: unreadable })
+  lost.push(...titles)
+  // The page's title, as a browser takes it, its first: the check reads a side panel as content only where it holds
+  // the heading that names the page by it.
+  const title = titles[0] === undefined ? undefined : collapseWhiteSpace(titles[0].element.textContent ?? "").trim()
 
-  const found = !wantsMainContent
-    ? wholePage("fullPage")
-    : cleaned === undefined || cleaned.length > largestPageForMainContent
-    ? wholePage("tooLarge")
-    : takeCopy === undefined
-    ? wholePage("tooDeep")
+  const { outcome, wantsDrawn } = yield* coveredFormats(
+    {
+      document,
+      base,
+      scriptsRan,
+      lost,
+      mostElements: tooLargeToAsk ? 0 : mostElements,
+      drawn,
+      wanted: { markdown: wantsMarkdown, text: wantsText },
+      search: !wantsMainContent
+        ? "fullPage"
+        : cleaned === undefined || cleaned.length > largestPageForMainContent
+        ? "tooLarge"
+        : takeCopy ?? "tooDeep"
+    },
+    budget,
+    rendered
+  )
+  // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
+  // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
+  // render given, after the time for asking the browser, so that it spends none of that time.
+  const warnedOf = options.warningsFor?.includes("markdown") === true
+    ? "markdown"
+    : options.warningsFor?.includes("text") === true
+    ? "text"
+    : undefined
+  const given = warnedOf === undefined ? undefined : rendered[warnedOf]
+  const checked = !wantsDrawn && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+      outcome.outcome === "found"
+    ? yield* Effect.timed(leavesOutHeadingContent(
+      { format: warnedOf, made: given },
+      document,
+      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
+    ))
+    : undefined
+  const result = page(parsedHere, outcome, checked?.[1] === true ? ["headingContentLeftOut"] : [])
+  return {
+    ...result,
+    ...(checked === undefined ? {} : { warningsMs: Duration.toMillis(checked[0]) }),
+    ...(wantsDrawn ? { wantsDrawn: true as const } : {})
+  }
+})
+
+/** What `coveredFormats` reads a cleaned page with. */
+interface Covering {
+  /** The cleaned page, without its `<noscript>`s and `<title>`s. */
+  readonly document: Document
+  /** The URL the page's relative URLs resolve against. */
+  readonly base: URL
+  /** Whether the page's scripts ran, as its Mode says. */
+  readonly scriptsRan: boolean
+  /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
+  readonly lost: ReadonlyArray<TakenOut>
+  /** The most elements a page may hold to be searched a second time (`findMainContent`). */
+  readonly mostElements: number
+  /** What the browser drew of the page, matched to its parse (`findMainContent`). */
+  readonly drawn: DrawnParts | "unknown" | undefined
+  /** The Formats asked for of the two. */
+  readonly wanted: { readonly markdown: boolean; readonly text: boolean }
+  /**
+   * How to find what they cover: the copy that the search for the main
+   * content takes, or why it is not searched for, so that they give the whole page.
+   */
+  readonly search: (() => Document | undefined) | "fullPage" | "tooLarge" | "tooDeep"
+}
+
+/**
+ * Markdown and text of a cleaned page, as `covering` says, its main content
+ * or the whole page, each counted against `budget` as it is made, and put in
+ * `rendered`, in that order, how its main content was found, and whether the
+ * render wants what the browser drew (`RenderedPage.wantsDrawn`). A function
+ * of its own, so that nothing holds the main content found, or the copy it
+ * was found in, once they are made.
+ */
+const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
+  covering: Covering,
+  budget: ReturnType<typeof allowance>,
+  rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] }
+) {
+  const { document, base, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
+  const found = typeof search === "string"
+    ? wholePage(search)
     : yield* findMainContent(
-      takeCopy,
+      search,
       document,
       base,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
-      tooLargeToAsk ? 0 : mostElements,
+      mostElements,
       drawn
     )
   const { main } = found
@@ -743,7 +876,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     given: { readonly element: Element; readonly heading: string | undefined } | undefined
   ) =>
     Effect.gen(function*() {
-      const markdown = wantsMarkdown
+      const markdown = wanted.markdown
         ? yield* Effect.try({
           try: () => {
             const made = markdownOf(element, heading, scriptsRan)
@@ -758,7 +891,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
         })
         : undefined
       if (markdown !== undefined && markdown.made === undefined) return yield* tooLong("markdown")
-      const text = wantsText
+      const text = wanted.text
         ? yield* Effect.try({
           try: () => ({
             made: textFor(element, heading),
@@ -793,8 +926,110 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }
-  const result = page(parsedHere, found.outcome)
-  return "wantsDrawn" in found ? { ...result, wantsDrawn: true as const } : result
+  return { outcome: found.outcome, wantsDrawn: "wantsDrawn" in found }
+})
+
+/** What `leavesOutHeadingContent` reads a cleaned page with, beside the page itself. */
+interface LeftOutReading {
+  /** The URL the page's relative URLs resolve against. */
+  readonly base: URL
+  /** Whether the page's scripts ran, as its Mode says, for how it is searched for its main content. */
+  readonly scriptsRan: boolean
+  /** Whether its scripts ran where its HTML was taken, for what its reader was shown (`RenderOptions.scriptsRan`). */
+  readonly shownScriptsRan: boolean
+  /**
+   * What the page's `<noscript>`s held, unwrapped where it is read as no
+   * script ran though its scripts ran where its HTML was taken: its reader
+   * was shown none of it.
+   */
+  readonly unshownFallbacks: ReadonlySet<Node>
+  /** The page's title, which names its own heading (`textBesideFrameOf`); none where it has no `<title>`. */
+  readonly title: string | undefined
+  /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
+  readonly lost: ReadonlyArray<TakenOut>
+  /** The most elements a page may hold to be searched a second time (`mostElementsForPlaces`). */
+  readonly mostElements: number
+}
+
+/**
+ * Whether the main content `given` gives, as Markdown or as text, the
+ * Format the caller is given (`FormatOptions.warningsFor`), leaves out most
+ * of what `page`, cleaned and without its `<noscript>`s and `<title>`s,
+ * shows under its own heading (`Warning`'s `headingContentLeftOut`). What
+ * a reader sees is read by one rule for the whole check, the gate, the
+ * heading and the part under it (`unseenByReaderIn`), given what a browser
+ * never draws as `reading.shownScriptsRan` says (`unshownWhere`), and what
+ * `reading.unshownFallbacks` holds. Read only
+ * where its words hold under half of the words the page shows outside its
+ * frame (`mayLeaveOut`), and on a page of no more than
+ * `reading.mostElements` elements, since the part under the heading is
+ * found by a second search (`searchUnderHeading`). Measured on 3,982 pages
+ * a browser read, a sixth of them passed that gate, and the search took
+ * them 43.2 ms at the median and 146 ms at the 90th percentile, 1.5 s at
+ * most, before the gate read what a page marks hidden behind a modal
+ * dialog, which looks at every element once more. A check that fails, as a
+ * search can, finds none.
+ */
+const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(function*(
+  given: { readonly format: "markdown" | "text"; readonly made: string },
+  page: Document,
+  reading: LeftOutReading
+) {
+  const gated = Effect.try({
+    try: () => {
+      const neverDrawn = unshownWhere(reading.shownScriptsRan)
+      const unseenByReader = unseenByReaderIn(
+        page,
+        (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
+      )
+      const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
+      return mayLeaveOut(words, bodyOf(page), unseenByReader, reading.title) &&
+          !holdsMoreElementsThan(page, reading.mostElements)
+        ? { words, unseenByReader }
+        : undefined
+    },
+    catch: unreadable
+  })
+  return yield* Effect.flatMap(
+    gated,
+    (passed) =>
+      passed === undefined
+        ? Effect.succeed(false)
+        : searchUnderHeading(passed.words, page, reading, passed.unseenByReader)
+  ).pipe(Effect.catch(() => Effect.succeed(false)))
+})
+
+/**
+ * Whether a main content whose words are `given` leaves out most of what
+ * `page` shows under its own heading (`leavesOut`), what a reader sees read
+ * as `unseenByReader` (`unseenByReaderIn`) says: the page is searched for its
+ * main content again, as `reading.scriptsRan` says, in a copy that
+ * `copyWith` makes of it and `reading.lost`, marked with its elements'
+ * places (`markPlaces`), so that the part under the heading can be found
+ * around the pick's parts (`ownHeadingRegionOf`), and what it shows read as
+ * the page's text outside its frame is (`regionTextOf`). A search that finds
+ * no main content, or one Markdown and text do not take
+ * (`notContentBecause`), finds none.
+ */
+const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
+  given: ReadonlyArray<string>,
+  page: Document,
+  { base, scriptsRan, lost, title }: LeftOutReading,
+  unseenByReader: (node: Node) => boolean
+) {
+  return yield* Effect.try({
+    try: () => {
+      const copy = copyWith(page, lost)
+      if (!isDocument(copy)) return false
+      const places = markPlaces(copy, page)
+      if (places.length === 0) return false
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true })
+      if (main === undefined || notContentBecause(main) !== undefined) return false
+      const region = ownHeadingRegionOf(main, page, places, unseenByReader)
+      return region !== undefined && leavesOut(given, regionTextOf(region, unseenByReader, title))
+    },
+    catch: unreadable
+  })
 })
 
 /**

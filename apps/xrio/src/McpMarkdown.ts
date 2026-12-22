@@ -311,7 +311,10 @@ const remembered = (ageMs: number | undefined) =>
 const warningsInWords: Record<Warning, string> = {
   frameOnly: "frameOnly: the page showed little but its header, menus, side panels and footer, as an app not yet "
     + "drawn, an empty search, an error or a sign-in page does; if you expected more, fetch it again with a "
-    + "\"waitFor\" for what you expect"
+    + "\"waitFor\" for what you expect",
+  headingContentLeftOut: "headingContentLeftOut: the main content given holds under half of the words the page shows "
+    + "under its own heading, as when only one block of a listing, a thread or an article was taken, though about "
+    + "three such pages in ten are whole; for the rest, fetch it again with \"fullPage\": true"
 }
 
 /** What a result's `meta` says of the page, for its header. */

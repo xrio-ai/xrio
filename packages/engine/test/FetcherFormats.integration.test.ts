@@ -59,6 +59,19 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           assert.notProperty(article.meta, "warnings")
         }))
 
+      it.effect("warns of a main content that leaves out most of what stands under the page's heading, and not of the whole page", () =>
+        Effect.gen(function*() {
+          for (const mode of ["http", "headless"] as const) {
+            const { data, meta } = yield* fetchPath("/storm-lantern", { mode })
+            assert.strictEqual(meta.verdict, "ok", mode)
+            assert.notInclude(data.markdown ?? "", "henhouse", mode)
+            assert.deepStrictEqual(meta.warnings, ["headingContentLeftOut"], mode)
+          }
+          const whole = yield* fetchPath("/storm-lantern", { mode: "headless", fullPage: true })
+          assert.include(whole.data.markdown ?? "", "henhouse")
+          assert.notProperty(whole.meta, "warnings")
+        }))
+
       it.effect("warns of no frame on a short document that is no HTML page, read in http Mode or in a browser", () =>
         Effect.gen(function*() {
           for (const path of ["/note.xml", "/label.svg"]) {

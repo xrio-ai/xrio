@@ -8,6 +8,7 @@ import {
   descendantsOf,
   isAPageTitle,
   isElement,
+  isHtmlElement,
   isHtmlIn,
   isHtmlInTree,
   isText,
@@ -344,8 +345,9 @@ export const PageSignals = Schema.Struct({
    * as not drawn: a fallback's content and what a drawing or a formula holds
    * and does not draw; and, where the page's scripts ran, `<noscript>` and a
    * `<canvas>`'s fallback, which a browser that runs them never shows, but
-   * not in `http` Mode, whose reader is shown both; and a `<datalist>`'s
-   * options. Read from the HTML alone, so text a stylesheet hides counts,
+   * not in `http` Mode, whose reader is shown both; a `<datalist>`'s
+   * options; and the options a collapsed `<select>` keeps until it is
+   * opened. Read from the HTML alone, so text a stylesheet hides counts,
    * and an image, a canvas or a frame's own document adds no text of this
    * page's; a short page whose own text is within the bounds, as a short
    * notice is, shows only its frame here too.
@@ -429,6 +431,64 @@ const isUnshown = (node: Node): boolean =>
 const isUnshownWhereScriptsRan = (node: Node): boolean =>
   (isElement(node) && (node.localName === "noscript" || (node.localName === "canvas" && isHtmlInTree(node)))) ||
   isUnshown(node)
+
+/**
+ * The `<select>` an `<option>` is a choice of, right inside it or inside one
+ * of its `<optgroup>`s; none for any other node.
+ */
+const selectOf = (node: Node): Element | undefined => {
+  if (!isElement(node) || node.localName !== "option") return undefined
+  const holder = node.parentElement
+  const select = holder?.localName === "optgroup" ? holder.parentElement : holder
+  return select !== null && select !== undefined && select.localName === "select" && isHtmlElement(select)
+    ? select
+    : undefined
+}
+
+/**
+ * Whether a `<select>` is collapsed: one that offers a single choice in a
+ * box, with neither `multiple` nor a `size` over 1, which draws only the
+ * option chosen in place and the others only once it is opened.
+ */
+const isCollapsed = (select: Element): boolean =>
+  !select.hasAttribute("multiple") && !(Number(select.getAttribute("size")) > 1)
+
+/**
+ * The option a collapsed `<select>` shows, as a browser chooses it from the
+ * HTML: the last that has `selected`, or else the first that is not
+ * disabled, by its own `disabled` or by its `<optgroup>`'s; none where every
+ * option is disabled.
+ */
+const chosenOptionOf = (select: Element): Element | undefined => {
+  const options = [...select.querySelectorAll("option")].filter((option) => selectOf(option) === select)
+  return options.findLast((option) => option.hasAttribute("selected")) ?? options.find((option) => !isDisabled(option))
+}
+
+/** Whether an `<option>` is disabled, by its own `disabled` or by its `<optgroup>`'s. */
+const isDisabled = (option: Element): boolean =>
+  option.hasAttribute("disabled") ||
+  (option.parentElement?.localName === "optgroup" && option.parentElement.hasAttribute("disabled"))
+
+/**
+ * Whether a reader never sees `node`, with all under it, in a page whose
+ * scripts ran or not, as `scriptsRan` says: `isUnshownWhereScriptsRan` or
+ * `isUnshown`, as `PageSignals.frameOnly` reads it; or an option of a
+ * collapsed `<select>` (`isCollapsed`) but the one it shows
+ * (`chosenOptionOf`), as a list of a country's regions behind a placeholder.
+ * Each check that reads a page takes its own: the option each select shows
+ * is read once, for the page as the check reads it.
+ */
+export const unshownWhere = (scriptsRan: boolean): (node: Node) => boolean => {
+  const chosen = new Map<Element, Element | undefined>()
+  const isUnchosenOption = (node: Node): boolean => {
+    const select = selectOf(node)
+    if (select === undefined || !isCollapsed(select)) return false
+    if (!chosen.has(select)) chosen.set(select, chosenOptionOf(select))
+    return chosen.get(select) !== node
+  }
+  const neverDrawn = scriptsRan ? isUnshownWhereScriptsRan : isUnshown
+  return (node) => neverDrawn(node) || isUnchosenOption(node)
+}
 
 /**
  * Whether `node` is a fallback's content: what an HTML frame, page of frames,
@@ -1644,7 +1704,7 @@ export const signalsOf = (document: Document, mainContent: MainContentSearch, sc
     // whose text has no word a phrase ends in names no error.
     namesAnError: errorPhraseEnds.test(text) && errorPhrases.test(statedTextOf(unhiddenTextsUnder(document))),
     onlyAFrame: drawsOnlyAFrame(body, pageText.drawn),
-    frameOnly: showsOnlyItsFrame(formatsBody, scriptsRan ? isUnshownWhereScriptsRan : isUnshown),
+    frameOnly: showsOnlyItsFrame(formatsBody, unshownWhere(scriptsRan)),
     // The main content is searched for only on a page whose text outside elements with the `hidden` attribute,
     // or the text its Formats read, asks so in some words, and that offers a button to press, in the parse Markdown
     // and text read, since the search reads the whole page again. The page's own text is read so only when it names

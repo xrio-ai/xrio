@@ -51,7 +51,7 @@ ResolvedMode = Literal["http", "headless", "headed"]
 Verdict = Literal["ok", "blocked", "challenge", "captcha", "empty", "error", "timeout"]
 """What the Engine read an attempt's page as."""
 
-ResultWarning = Literal["frameOnly"]
+ResultWarning = Literal["frameOnly", "headingContentLeftOut"]
 """Something the Engine noticed about a page it read as ``ok`` that the Verdict does not say."""
 
 PersonaOs = Literal["windows", "macos", "linux"]
@@ -702,6 +702,12 @@ class Meta(_Result):
 
     ``frameOnly``: the page showed little but its header, menus, side panels and footer, as an app not yet drawn, an
     empty search, an error or a sign-in page does; fetch it again with a wait for what you expect.
+
+    ``headingContentLeftOut``: the main content given holds under half of the words the page shows under its own
+    heading, as when only one block of a listing, a thread or an article was taken, though about three such pages in
+    ten are whole; content in an ``<aside>`` is read as the page's frame and not counted, unless it holds the ``<h1>``
+    that names the page. Fetch it again with
+    ``full_page`` for the rest.
     """
 
 

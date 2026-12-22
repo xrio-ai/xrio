@@ -34,6 +34,16 @@ const paragraphs = new Set([
 const lines = new Set(["caption", "dd", "div", "dt", "figcaption", "legend", "li", "option", "summary", "tr"])
 const cells = new Set(["td", "th"])
 
+/**
+ * Whether an element sets the words inside it apart from those around it,
+ * as `textOf` writes it: a paragraph, a line of its own, a table cell or a
+ * line break. Text around any other element runs on, so that a word split
+ * by inline markup, as `<b>l</b>antern`, stays one word.
+ */
+export const setsWordsApart = (element: Element): boolean =>
+  paragraphs.has(element.localName) || lines.has(element.localName) || cells.has(element.localName) ||
+  element.localName === "br"
+
 /** Builds text from pieces, keeping at most one blank line between blocks and no space at a line's ends. */
 class TextBuilder {
   // The text so far, as pieces that are never empty, joined once at the end:

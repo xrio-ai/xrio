@@ -93,10 +93,35 @@ const MetaSession = Schema.Struct({
  *   is flagged when the page's own text is within both bounds. A caller that
  *   expected more can fetch it again with a wait for what it expects
  *   (`waitFor`).
+ * - `headingContentLeftOut`: Markdown or text of the page's main content
+ *   hold under half of the words the page shows under its own heading, the
+ *   `<h1>` that names it, in the part of the page that holds both that
+ *   heading and the main content found, or, on a page that names itself only
+ *   in a dialog's `<h1>`, in that dialog: of a page whose content stands in
+ *   several blocks, as a listing, a thread or an article's sections, only
+ *   one may have been taken. A caller that wants the rest can fetch the page
+ *   again with `fullPage`, for Markdown and text of the whole page. About
+ *   three pages flagged in ten are whole, their heading's part holding a
+ *   side rail, a byline or a membership ask as well; a page whose missing
+ *   part stands outside the part around its heading is not flagged, nor one
+ *   with more than 250,000 elements, nor one whose main content holds half
+ *   or more of the words it shows outside its header, menus, side panels
+ *   and footer, as a long list can beside one of its items opened in a
+ *   dialog. Content a page keeps in an `<aside>`, inside its main region or
+ *   beside it, is read as part of its frame and not counted, unless the
+ *   `<aside>` holds the `<h1>` that names the page, so a page whose details
+ *   or reviews stand in one is not flagged. Where the Engine would render a
+ *   page a browser read again with what the browser drew, and could not, as
+ *   when too little time was left, the result carries no such warning. Only
+ *   the Markdown or text a request asks for of the main content is checked,
+ *   its Markdown where it asks for both, never those of a whole page; on a
+ *   read `auto` returns early, which gives the page's other text after its
+ *   main content, the main content alone. What the page shows is read from
+ *   its HTML, so text a stylesheet hides counts as shown.
  *
  * A newer Engine may give a warning this list does not name yet.
  */
-export const Warning = Schema.Literals(["frameOnly"])
+export const Warning = Schema.Literals(["frameOnly", "headingContentLeftOut"])
 export type Warning = typeof Warning.Type
 
 /** How a result was obtained. */
@@ -156,7 +181,7 @@ export const Meta = Schema.Struct({
   warnings: Schema.optionalKey(
     described(
       Schema.Array(Warning),
-      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it"
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it; headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage"
     )
   )
 })

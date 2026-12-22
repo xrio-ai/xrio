@@ -2775,10 +2775,11 @@ interface Fetched {
    */
   readonly readAs?: "http"
   /**
-   * The page in the request's Formats, when they were rendered as it was
-   * judged, as for a complete read, so that they are not rendered again.
+   * The page in the request's Formats, with what they warn of, when they
+   * were rendered as it was judged, as for a complete read, so that they are
+   * not rendered again.
    */
-  readonly rendered?: Content.Rendered
+  readonly rendered?: Content.Formatted
 }
 
 /**
@@ -2797,7 +2798,7 @@ interface CompleteRead {
   readonly url: string
   readonly status: number
   readonly inspected: Content.Inspected
-  readonly rendered: Content.Rendered
+  readonly rendered: Content.Formatted
   readonly readAs?: "http"
   readonly shownAsText?: true
   /** A document that is no HTML page, which has no frame of its own (`Fetched.noFrame`). */
@@ -3056,7 +3057,9 @@ const requestEvents = [
  * a refused page in `Blocked` hold it: rendered from the parse its Verdict was
  * read from, so a Fetch renders only the page it ends with. Asking the
  * browser what it drew, for the region around the page's heading, ends by
- * `drawnBy` (`Content.Drawing`).
+ * `drawnBy` (`Content.Drawing`). With it, what the render warns of those
+ * Formats (`Content.Formatted`), asked of a page judged `ok` alone, for its
+ * result (`warningsOf`).
  */
 export const dataOf = Effect.fn("Fetcher.dataOf")(function*(
   request: FetchRequest,
@@ -3069,8 +3072,11 @@ export const dataOf = Effect.fn("Fetcher.dataOf")(function*(
     msLeft: Effect.map(Monotonic.now, (now) => Math.max(0, drawnBy - now))
   }
   // A PDF has no menus or other parts around its content to leave out.
-  const rendered = page.rendered ??
-    (yield* page.inspected.render({ formats: request.formats, fullPage: request.fullPage || page.pdf }, drawing))
+  const { rendered, warnings } = page.rendered ?? (yield* page.inspected.render({
+    formats: request.formats,
+    fullPage: request.fullPage || page.pdf,
+    ...(page.verdict === "ok" ? { warningsFor: request.formats } : {})
+  }, drawing))
   // `rawHtml` is Content's: in `http` Mode what the server sent, even text
   // the page shows in a `<pre>`; for a PDF, the HTML made of its text.
   const data: FetchData = {
@@ -3079,20 +3085,20 @@ export const dataOf = Effect.fn("Fetcher.dataOf")(function*(
     ...(page.screenshot === undefined ? {} : { screenshot: page.screenshot }),
     ...(page.scripts !== undefined && Arr.isReadonlyArrayNonEmpty(page.scripts) ? { scripts: page.scripts } : {})
   }
-  return data
+  return { data, warnings }
 })
 
 /**
  * What a Fetch's result warns of its page, `meta.warnings` (`Warning`): that
  * a page judged `ok` shows little but its frame (`PageSignals.frameOnly`),
- * read from the parse its Formats are rendered from. Only an HTML page has a
+ * read from the parse its Formats are rendered from, and what its render
+ * warned of its Formats, `rendered` (`dataOf`). Only an HTML page has a
  * frame, so a PDF, a document of another type in any Mode (`noFrame`), and
  * one shown as its text, warn of none.
  */
-export const warningsOf = (page: Fetched): ReadonlyArray<Warning> =>
-  page.verdict === "ok" && !page.pdf && page.noFrame === undefined && page.shownAsText === undefined &&
-    page.inspected.signals.frameOnly
-    ? ["frameOnly"]
+export const warningsOf = (page: Fetched, rendered: ReadonlyArray<Warning>): ReadonlyArray<Warning> =>
+  page.verdict === "ok" && !page.pdf && page.noFrame === undefined && page.shownAsText === undefined
+    ? [...(page.inspected.signals.frameOnly ? ["frameOnly" as const] : []), ...rendered]
     : []
 
 /**
@@ -3176,7 +3182,7 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
       ),
       Effect.flatMap(Option.match({
         onNone: () => leftOut("its Formats were not made by the time kept for them"),
-        onSome: (data) => Effect.succeed({ page: data })
+        onSome: ({ data }) => Effect.succeed({ page: data })
       })),
       // Whatever the render fails with, a defect included, the page is left out, and the block stays.
       Effect.catch((error) => leftOut(unreadRefusal(error))),
@@ -6169,17 +6175,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", [], { scriptsRan }))
       if (Option.isNone(judgedRead)) return "abandoned" as const
       const { inspected, verdict } = judgedRead.value
+      // With what the Formats the request asks for warn of, which a read returned early carries; those only the score
+      // reads warn of nothing.
       const renderedRead = yield* inTurn(inspected.render({
         formats: Arr.union(request.formats, scoredFormats),
-        fullPage: request.fullPage
+        fullPage: request.fullPage,
+        ...(verdict === "ok" ? { warningsFor: request.formats } : {})
       }, readAsServed))
       if (Option.isNone(renderedRead)) return "abandoned" as const
-      const rendered = renderedRead.value
+      const { rendered, warnings } = renderedRead.value
       const { markdown, metadata } = rendered
       if (markdown === undefined || metadata === undefined) return "notRendered" as const
       const measured = yield* inTurn(content.measureRead(source, { ...rendered, markdown, metadata }))
       if (Option.isNone(measured)) return "abandoned" as const
-      return { inspected, verdict, measured: measured.value }
+      return { inspected, verdict, measured: measured.value, warnings }
     }))
   })
 
@@ -6265,7 +6274,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // main document's, as `http` Mode reads it, or the DOM's, which the browser built.
     const complete = (
       at: "bodyEnd" | CompleteReadSchedule.ScoredMoment,
-      chosen: { readonly inspected: Content.Inspected; readonly measured: Content.MeasuredRead },
+      chosen: {
+        readonly inspected: Content.Inspected
+        readonly measured: Content.MeasuredRead
+        readonly warnings: ReadonlyArray<Warning>
+      },
       held: ReadApart<unknown>,
       of: "document" | "dom"
     ) =>
@@ -6277,7 +6290,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           url,
           status,
           inspected: chosen.inspected,
-          rendered: Struct.pick(chosen.measured.rendered, request.formats),
+          rendered: { rendered: Struct.pick(chosen.measured.rendered, request.formats), warnings: chosen.warnings },
           ...(of === "document" ? { readAs: "http" as const } : {}),
           ...(served.shownAsText ? { shownAsText: true as const } : {}),
           ...(fillsItself({ mimeType: served.mediaType }) ? {} : { noFrame: true as const })
@@ -6294,7 +6307,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       )
     const decision = yield* Effect.gen(function*() {
       if (typeof read.value === "string") return read.value
-      const { inspected, verdict, measured } = read.value
+      const { inspected, verdict, measured, warnings } = read.value
       if (verdict !== "ok") return verdict
       const { completeness, tooLong } = measured
       const documentMarkdown = measured.rendered.markdown ?? ""
@@ -6312,7 +6325,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
       if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
-        return yield* complete("bodyEnd", { inspected, measured }, read, "document")
+        return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
       }
       const inputs = { ...documentInputs }
       // The Markdown of the read the next DOM read sets itself against, none while that is the document's.
@@ -7772,8 +7785,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
           yield* settle(refused)
           return yield* refused
         }
-        const data = yield* dataOf(request, page, drawnRegionDeadline(request, loadStartedAt, endsBy))
-        const warnings = warningsOf(page)
+        const { data, warnings: rendered } = yield* dataOf(
+          request,
+          page,
+          drawnRegionDeadline(request, loadStartedAt, endsBy)
+        )
+        const warnings = warningsOf(page, rendered)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)
         const meta: Meta = {

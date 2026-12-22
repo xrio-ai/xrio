@@ -28,6 +28,7 @@ import {
   isText,
   titlesOf
 } from "./Parsing.ts"
+import { setsWordsApart } from "./Text.ts"
 
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
@@ -279,9 +280,12 @@ const frameRoles: ReadonlySet<string> = new Set(["navigation", "banner", "conten
 export const isFrame = (element: Element): boolean => frameTags.has(element.localName) || hasRoleIn(element, frameRoles)
 
 /** Whether a reader sees an element: neither it nor an element around it is hidden (`isHidden`). */
-const isShownElement = (element: Element): boolean => {
+const isShownElement = (element: Element): boolean => isSeenBy(element, isHidden)
+
+/** Whether a reader sees an element, as `unseen` reads what is hidden: neither it nor an element around it is. */
+const isSeenBy = (element: Element, unseen: (node: Node) => boolean): boolean => {
   for (let node: Element | null = element; node !== null; node = node.parentElement) {
-    if (isHidden(node)) return false
+    if (unseen(node)) return false
   }
   return true
 }
@@ -503,20 +507,40 @@ const isFramePart = (element: Element, holds: (element: Element) => boolean = ho
 
 /**
  * Whether `element` holds the page's content as `holdsContent` reads it, in
- * a part a reader sees: an `<h1>`, article or main region that `unseen`
- * does not name, nor anything around it up to `element`, so that a heading
+ * a part a reader sees: an `<h1>`, article or main region, or what
+ * `isContent` names where given, that `unseen` does not name, nor anything
+ * around it up to `element`, so that a heading
  * a reader is not shown, as a closed dialog's or a `<noscript>`'s, leaves a
  * header part of the frame.
  */
-const holdsShownContent = (element: Element, unseen: (node: Node) => boolean): boolean =>
+const holdsShownContent = (
+  element: Element,
+  unseen: (node: Node) => boolean,
+  isContent: (part: Element) => boolean = (part) => part.localName === "h1" || isArticle(part) || isMainRegion(part)
+): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => {
-    if (!(part.localName === "h1" || isArticle(part) || isMainRegion(part))) return false
+    if (!isContent(part)) return false
     for (let around: Element | null = part; around !== null; around = around.parentElement) {
       if (unseen(around)) return false
       if (around === element) return true
     }
     return true
   })
+
+/**
+ * What a reader of `page` does not see, with all under it, read one way by
+ * each check that weighs what the page shows its reader against what its
+ * Formats give (`showsOnlyItsFrame`, `textBesideFrameOf`, `regionTextOf`,
+ * `ownHeadingRegionOf`): a node `isHidden` hides, but what the page marks
+ * hidden behind a modal dialog (`behindModalOf`), which the main content
+ * reads as shown; and a node `unseen` names, the caller's reading of what a
+ * browser never draws. Read for the page as it stands: whether a modal
+ * dialog is open over it looks at every element once.
+ */
+export const unseenByReaderIn = (page: Document, unseen: (node: Node) => boolean): (node: Node) => boolean => {
+  const behindModal = behindModalOf(page)
+  return (node) => isHidden(node, behindModal) || unseen(node)
+}
 
 /**
  * The most characters a page may show outside its frame's parts
@@ -531,19 +555,29 @@ const mostTextBesideFrame = 200
 const mostTextOfFrameOnly = 1_500
 
 /**
+ * The text a browser shows for `node` where it is an `<option>` with a
+ * `label` that is not empty: that label, in place of the option's own text,
+ * in a collapsed `<select>`'s box as in a list box; none for any other node.
+ */
+const shownLabelOf = (node: Node): string | undefined => {
+  if (!isHtmlElement(node) || node.localName !== "option") return undefined
+  const label = node.getAttribute("label")
+  return label === null || label === "" ? undefined : label
+}
+
+/**
  * Whether the page whose body is `body` shows little but its frame, as an
  * app that has drawn its header and menus and not yet its content does, or
  * an empty search, an error or a sign-in page: at most
  * `mostTextBesideFrame` characters of the text a reader sees outside the
  * frame's parts (`isFramePart`), and at most `mostTextOfFrameOnly` in all,
- * as Unicode code points, each text node's white space collapsed. What a
+ * as Unicode code points, each text node's white space collapsed, and an
+ * option with a label counted as its label (`shownLabelOf`). What a
  * reader sees is read one way for both, the text and the content a part of
- * the frame holds (`holdsShownContent`): no node `isHidden` hides, but what
- * the page marks hidden behind a modal dialog (`behindModalOf`), as the
- * main content reads it, nor one `unseen` names, with all under it, as the
- * caller's reading of what a browser never draws. The body and each element
- * around it are read first, so a page hidden whole by one of them, as an
- * app's until it starts, shows nothing.
+ * the frame holds (`holdsShownContent`), as `unseenByReaderIn` reads it,
+ * given `unseen`. The body and each element around it are read first, so a
+ * page hidden whole by one of them, as an app's until it starts, shows
+ * nothing.
  *
  * The walk first reads whether a modal dialog is open over the page, which
  * looks at every element once. It then keeps a stack of its own and ends
@@ -553,14 +587,13 @@ const mostTextOfFrameOnly = 1_500
  * each outermost one that text stands in, over all it holds.
  */
 export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
-  const behindModal = behindModalOf(body.ownerDocument)
-  const unseenByReader = (node: Node): boolean => isHidden(node, behindModal) || unseen(node)
+  const unseenByReader = unseenByReaderIn(body.ownerDocument, unseen)
   const holds = (element: Element) => holdsShownContent(element, unseenByReader)
   // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
   const parts = new Map<Element, boolean>()
-  const inFramePart = (text: Text): boolean => {
+  const inFramePart = (node: Node): boolean => {
     let outermost: Element | undefined
-    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+    for (let element = node.parentElement; element !== null && element !== body; element = element.parentElement) {
       if (isFrame(element)) outermost = element
     }
     if (outermost === undefined) return false
@@ -575,17 +608,24 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   for (let around: Element | null = body; around !== null; around = around.parentElement) {
     if (unseenByReader(around)) return true
   }
+  // Whether the text `node` shows passes either bound, counted.
+  const passes = (text: string, node: Node): boolean => {
+    let length = 0
+    for (const _ of collapseWhiteSpace(text)) length += 1
+    if (length === 0) return false
+    shown += length
+    if (shown > mostTextOfFrameOnly) return true
+    if (!inFramePart(node)) beside += length
+    return beside > mostTextBesideFrame
+  }
   const pending = childrenOf(body).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (unseenByReader(node)) continue
-    if (isText(node)) {
-      let length = 0
-      for (const _ of collapseWhiteSpace(node.data)) length += 1
-      if (length === 0) continue
-      shown += length
-      if (shown > mostTextOfFrameOnly) return false
-      if (!inFramePart(node)) beside += length
-      if (beside > mostTextBesideFrame) return false
+    const label = shownLabelOf(node)
+    if (label !== undefined) {
+      if (passes(label, node)) return false
+    } else if (isText(node)) {
+      if (passes(node.data, node)) return false
     } else {
       // One at a time: spread into one call, a long list of children overflows the stack.
       for (const child of childrenOf(node).toReversed()) pending.push(child)
@@ -593,6 +633,71 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   }
   return true
 }
+
+/**
+ * The text a reader sees under `root`, the page's body or a part of it,
+ * outside the page's frame, as `unseenByReader` (`unseenByReaderIn`) reads
+ * what a reader sees: none where `root` or an element around it is unseen;
+ * otherwise each text's, but what is unseen and what an element of the
+ * page's own frame holds (`isPageFrame`), a header, menu, side panel or
+ * footer wherever it stands, unless it holds the page's content a reader
+ * sees (`holdsShownContent`), as a header that holds the page's heading
+ * does; a side panel (`isSidePanel`) only where it holds the page's own
+ * heading, a shown `<h1>` that names the page by `title` (`namesThePage`),
+ * never without a title, so that a rail of related stories, each an
+ * `<article>` or under an `<h1>` of its own, stays frame.
+ * Text runs on across inline markup and is set apart where an element
+ * sets words apart (`setsWordsApart`), as a reader reads it, an option with a
+ * label read as its label (`shownLabelOf`), its white space collapsed, so that a word split by markup, as `<b>l</b>antern`, stays one.
+ * Measured on 3,982 pages a browser read, reading the frame's parts as
+ * `showsOnlyItsFrame` does, with those inside a section counted, made the
+ * warning that reads this fire on 22 more, mostly for related stories, side
+ * menus and footers kept inside an article or the main region. Walked
+ * without recursion, as `descendantsOf` walks.
+ */
+const textOutsideFrame = (
+  root: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => {
+  if (!isSeenBy(root, unseenByReader)) return ""
+  const isPageHeading = (part: Element) =>
+    title !== undefined && part.localName === "h1" && namesThePage(title, shownTextOf(part, unseenByReader))
+  const isFrameOfPage = (node: Node): boolean =>
+    isElement(node) && isPageFrame(node) &&
+    !(isSidePanel(node)
+      ? holdsShownContent(node, unseenByReader, isPageHeading)
+      : holdsShownContent(node, unseenByReader))
+  const pieces: Array<string> = []
+  // Nodes still to read, and the space owed where an element that sets words apart ends.
+  const pending: Array<Node | " "> = childrenOf(root).toReversed()
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (next === " ") {
+      pieces.push(next)
+      continue
+    }
+    if (unseenByReader(next) || isFrameOfPage(next)) continue
+    const label = shownLabelOf(next)
+    if (label !== undefined) pieces.push(" ", label, " ")
+    else if (isText(next)) pieces.push(next.data)
+    else if (isElement(next)) {
+      if (setsWordsApart(next)) {
+        pieces.push(" ")
+        pending.push(" ")
+      }
+      // One at a time: spread into one call, a long list of children overflows the stack.
+      for (const child of childrenOf(next).toReversed()) pending.push(child)
+    }
+  }
+  return collapseWhiteSpace(pieces.join(""))
+}
+
+/** The text a reader sees under `body` outside the page's frame, read as `textOutsideFrame` reads it. */
+export const textBesideFrameOf = (
+  body: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => textOutsideFrame(body, unseenByReader, title)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -1602,20 +1707,20 @@ const showsTwice = (region: Element, pickLength: number): boolean => shownTextLe
 const partsWords: ReadonlySet<string> = new Set(["br", "div", "p", "li", "section", "header", "footer", "table", "tr"])
 
 /**
- * The text a reader sees of `node`, outside what a reader does not see
- * (`isHidden`), as a reader reads it: inline text joined as it is, so that a
+ * The text a reader sees of `node`, outside what a reader does not see, as
+ * `unseen` reads it (`isHidden` unless given), as a reader reads it: inline text joined as it is, so that a
  * word in two elements, as `<strong>Harbor</strong>Fest`, or with a place to
  * break it, as `Har<wbr>bor`, stays one word, and a space where a line break
  * or a block stands, so that the words on either side stay two; its white
  * space collapsed. Walked without recursion, as `descendantsOf` walks.
  */
-const shownTextOf = (element: Element): string => {
+const shownTextOf = (element: Element, unseen: (node: Node) => boolean = isHidden): string => {
   const pieces: Array<string> = []
   // Nodes still to read, and the space owed where a block that parts words ends.
   const pending: Array<Node | " "> = [element]
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (next === " ") pieces.push(next)
-    else if (isHidden(next)) continue
+    else if (unseen(next)) continue
     else if (isText(next)) pieces.push(next.data)
     else if (isElement(next)) {
       if (partsWords.has(next.localName)) {
@@ -1694,14 +1799,19 @@ const namesThePage = (title: string, text: string): boolean => saysOfOwnName(tit
  * page's. A heading that says only the part of the title after its last
  * separator, as a site's name often is, is never it; a masthead whose name's
  * words also stand in the part before it, enough of it as `saysOfOwnName`
- * measures, wherever they stand there, can be.
+ * measures, wherever they stand there, can be. What a reader sees is read
+ * as `unseen` says (`isHidden` unless given).
  */
-const pageHeadingOf = (page: Document, title: string): Element | undefined => {
+const pageHeadingOf = (
+  page: Document,
+  title: string,
+  unseen: (node: Node) => boolean = isHidden
+): Element | undefined => {
   let best: { readonly heading: Element; readonly text: string; readonly says: number } | undefined
   let tied = false
   for (const heading of page.querySelectorAll("h1")) {
-    if (!isShownElement(heading) || hasAncestor(heading, isDialog)) continue
-    const text = shownTextOf(heading)
+    if (!isSeenBy(heading, unseen) || hasAncestor(heading, isDialog)) continue
+    const text = shownTextOf(heading, unseen)
     if (!namesThePage(title, text)) continue
     const says = saysOfOwnName(title, text)
     if (best === undefined || says > best.says) {
@@ -1983,3 +2093,70 @@ const regionBesideShortPick = (
   holder === undefined || holder.localName === "html" || (inMain !== undefined && !inMain(holder))
     ? undefined
     : holder
+
+/**
+ * The `<h1>` in a dialog a reader sees that names the page (`namesThePage`)
+ * and says the most of its own name in `title` (`saysOfOwnName`), the first
+ * where two say as much; none where there is none. The page's own heading
+ * (`pageHeadingOf`) is never in a dialog, but a page can show its title only
+ * in one, as an item opened over a list. What a reader sees is read as
+ * `unseen` says.
+ */
+const dialogHeadingOf = (page: Document, title: string, unseen: (node: Node) => boolean): Element | undefined => {
+  let best: { readonly heading: Element; readonly says: number } | undefined
+  for (const heading of page.querySelectorAll("h1")) {
+    if (!isSeenBy(heading, unseen) || !hasAncestor(heading, isDialog)) continue
+    const text = shownTextOf(heading, unseen)
+    if (!namesThePage(title, text)) continue
+    const says = saysOfOwnName(title, text)
+    if (best === undefined || says > best.says) best = { heading, says }
+  }
+  return best?.heading
+}
+
+/**
+ * The part of `page` under its own heading that its main content, `main`,
+ * Readability's pick, is read against for what it leaves out: the innermost
+ * element that holds the page's own heading (`pageHeadingOf`) and the pick's
+ * parts, placed in `page` by `places` (`markPlaces`); or, on a page with no
+ * such heading, whose `<h1>` that names it is in a dialog a reader sees
+ * (`dialogHeadingOf`), that dialog. None for a pick with no title, nor
+ * where the pick's parts have no places, or that element is the page's
+ * root, which holds all it shows. Both headings are those a reader sees as
+ * `unseenByReader` (`unseenByReaderIn`) reads it, as the region's text is
+ * read (`regionTextOf`).
+ */
+export const ownHeadingRegionOf = (
+  main: MainContent,
+  page: Document,
+  places: Places,
+  unseenByReader: (node: Node) => boolean
+): Element | undefined => {
+  if (main.title === undefined) return undefined
+  const heading = pageHeadingOf(page, main.title, unseenByReader)
+  if (heading === undefined) {
+    const inDialog = dialogHeadingOf(page, main.title, unseenByReader)
+    if (inDialog === undefined) return undefined
+    for (let around = inDialog.parentElement; around !== null; around = around.parentElement) {
+      if (isDialog(around)) return around
+    }
+    return undefined
+  }
+  const placed = [...main.element.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>
+    places[Number(element.getAttribute(placeMark))] ?? []
+  )
+  const pick = innermostHolderOf(placed)
+  const region = pick === undefined ? undefined : innermostHolderOf([pick, heading])
+  return region === undefined || region.localName === "html" ? undefined : region
+}
+
+/**
+ * The text a reader sees in `region`, a part of the page, outside the page's
+ * frame, read as `textOutsideFrame` reads it, so that a part of the page is
+ * read as the page is (`textBesideFrameOf`).
+ */
+export const regionTextOf = (
+  region: Element,
+  unseenByReader: (node: Node) => boolean,
+  title: string | undefined
+): string => textOutsideFrame(region, unseenByReader, title)

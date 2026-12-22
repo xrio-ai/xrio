@@ -786,7 +786,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
                 owner.client.Render({
                   page,
                   source,
-                  options: { ...formats, mode, ...(drawn === undefined ? {} : { drawn }) }
+                  options: { ...formats, mode, scriptsRan, ...(drawn === undefined ? {} : { drawn }) }
                 }),
                 { own: page }
               ).pipe(
