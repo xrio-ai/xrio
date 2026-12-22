@@ -15,7 +15,7 @@
 #    reads as valid, its signer by both thumbprints, its subject and issuer,
 #    and a time stamp.
 # Every listed file is checked before it fails, so that one run names every
-# file refused. Any refusal ends the script with an error.
+# file refused. Any refusal ends the script with an error; a pass exits 0.
 #
 # Usage: verify-archive.ps1 -Archive <archive> -Sums <SHA256SUMS> -Folder <folder> [-Certificate <record>]
 param(
@@ -92,3 +92,6 @@ $refused = @(foreach ($file in $names) {
   })
 if ($refused.Count -gt 0) { throw "${name}: $($refused.Count) of its $($names.Count) PE files are refused:`n$($refused -join "`n")" }
 Write-Output "${name}: each of its $($names.Count) PE files passes signtool verify /pa, signed by $($record.sha1) with a time stamp"
+# Its status, given whatever a program it ran last exited with: a step that
+# runs this in Windows PowerShell ends with the last native program's status.
+exit 0

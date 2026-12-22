@@ -107,3 +107,6 @@ if ($failures -gt 0) {
   Write-Output "$failures failed"
   exit 1
 }
+Write-Output 'every case passed'
+# Not the status of the last program a case ran, as a refused archive's tar.
+exit 0
