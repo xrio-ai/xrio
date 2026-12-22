@@ -109,13 +109,15 @@ const MetaSession = Schema.Struct({
  *   and footer, as a long list can beside one of its items opened in a
  *   dialog. Content a page keeps in an `<aside>`, inside its main region or
  *   beside it, is read as part of its frame and not counted, unless the
- *   `<aside>` holds the page's `<h1>`, so a page whose details or reviews
- *   stand in one is not flagged. Only the Markdown or text a request asks
- *   for of the main content is checked, its Markdown where it asks for
- *   both, never those of a whole page; on a read `auto` returns early,
- *   which gives the page's other text after its main content, the main
- *   content alone. What the page shows is read from its HTML, so text a
- *   stylesheet hides counts as shown.
+ *   `<aside>` holds the `<h1>` that names the page, so a page whose details
+ *   or reviews stand in one is not flagged. Where the Engine would render a
+ *   page a browser read again with what the browser drew, and could not, as
+ *   when too little time was left, the result carries no such warning. Only
+ *   the Markdown or text a request asks for of the main content is checked,
+ *   its Markdown where it asks for both, never those of a whole page; on a
+ *   read `auto` returns early, which gives the page's other text after its
+ *   main content, the main content alone. What the page shows is read from
+ *   its HTML, so text a stylesheet hides counts as shown.
  *
  * A newer Engine may give a warning this list does not name yet.
  */
@@ -179,7 +181,7 @@ export const Meta = Schema.Struct({
   warnings: Schema.optionalKey(
     described(
       Schema.Array(Warning),
-      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it; headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame, which a caller that wants the rest can fetch again with fullPage"
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it; headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage"
     )
   )
 })
