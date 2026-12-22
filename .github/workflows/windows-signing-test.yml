@@ -168,6 +168,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -File infra/ci-runner/watch-listeners.ps1 check "$env:RUNNER_TEMP\listeners"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           infra/release/windows/test-verify-archive.ps1 -Archives "$env:RUNNER_TEMP\archives" -Record "$env:RUNNER_TEMP\certificate.txt" -Other "$env:RUNNER_TEMP\other.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stop the listener watch
         if: always()
         timeout-minutes: 3

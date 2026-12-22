@@ -15,7 +15,11 @@
 #    reads as valid, its signer by both thumbprints, its subject and issuer,
 #    and a time stamp.
 # Every listed file is checked before it fails, so that one run names every
-# file refused. Any refusal ends the script with an error; a pass exits 0.
+# file refused. Each program it runs, tar and signtool, has its status read
+# where it runs. Any refusal throws, which ends the script there and, under
+# $ErrorActionPreference Stop as the release's step runs it, ends Windows
+# PowerShell with status 1, whatever ran before. A pass exits 0, so that the
+# step does not end with the status of a program it ran last.
 #
 # Usage: verify-archive.ps1 -Archive <archive> -Sums <SHA256SUMS> -Folder <folder> [-Certificate <record>]
 param(
