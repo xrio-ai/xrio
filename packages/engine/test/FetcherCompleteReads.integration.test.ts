@@ -76,18 +76,20 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * `/catalog`, the article with a picture the site holds for `heldMs`, served
  * with a catalog of about 4 MB that its script takes out of the page as it
  * loads, so that only its served document is that long;
- * `/catalog-fetching`, `/catalog` with a picture the site holds until
- * `signal` is run, a request the gate does not count, whose failure has the
- * page fetch `/released-data`, which the site answers once `releaseData` is
- * run; `/canvas-shell` and `/noscript-shell`, an app's header and menu with
- * a paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a
- * browser that runs the page's scripts does not show, whose script adds one
- * short line, with the picture `/short` has; and the IP echo endpoint.
- * `pictureEnded` says whether the held
- * picture's response has ended.
+ * `/catalog-fetching`, `/catalog` whose served document's end the site
+ * holds until the page has parsed its catalog and asked for `/parsed.png`
+ * as it does, with a picture the site holds until `signal` is run, a request
+ * the gate does not count, whose failure has the page fetch
+ * `/released-data`, which the site answers once `releaseData` is run;
+ * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
+ * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
+ * that runs the page's scripts does not show, whose script adds one short
+ * line, with the picture `/short` has; and the IP echo endpoint.
+ * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  const parsed = Promise.withResolvers<void>()
   const signalled = Promise.withResolvers<void>()
   const dataReleased = Promise.withResolvers<void>()
   const catalog = Array.from(
@@ -199,14 +201,18 @@ const completeSite = Effect.gen(function*() {
         )
       )
     } else if (pathname === "/catalog-fetching") {
-      answer(
-        page(
-          `<img src="/signal.png" alt="" onerror="fetch('/released-data')">${article}`
-            + `<ul id="catalog">${catalog}</ul><script>document.getElementById("catalog").remove()</script>`
-            + `<img src="/held.png" alt="">`,
-          "<title>Rivers of Europe</title>"
-        )
+      const whole = page(
+        `<img src="/signal.png" alt="" onerror="fetch('/released-data')">${article}<ul id="catalog">${catalog}</ul>`
+          + `<script>document.getElementById("catalog").remove(); new Image().src = "/parsed.png"</script>`
+          + `<img src="/held.png" alt="">`,
+        "<title>Rivers of Europe</title>"
       )
+      const end = whole.indexOf(`<img src="/held.png"`)
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(whole.slice(0, end))
+      void parsed.promise.then(() => response.end(whole.slice(end)))
+    } else if (pathname === "/parsed.png") {
+      parsed.resolve()
+      response.writeHead(404).end()
     } else if (pathname === "/signal.png") {
       void signalled.promise.then(() => response.writeHead(404).end())
     } else if (pathname === "/released-data") {
@@ -631,16 +637,17 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          // The browser cannot stream the page's document, so the Engine reads its body once its load has ended, and
-          // has it 600 ms after the browser's report of that end: the gate at a DOM read's moment sees the page's
-          // requests as they stood 600 ms before the read ended. The read at 1,000 ms, the fourth the schedule takes,
-          // is marked as it starts; once it has the DOM's HTML, the stand-in holds its layout snapshot, the site
-          // answers the picture it held, and the page, as the picture fails, fetches its data. The snapshot is passed
-          // on 300 ms after the browser has told the Engine of the fetch, half the time the gate looks back, so that
-          // the two clocks, the requests' and the reads', may differ by a little either way. So the fetch starts within
-          // the read, after the moment its gate sees, however long the browser took to parse the page before it, and is
-          // pending as the read ends. The site answers it once the snapshot's answer has been passed on, as the Engine
-          // still reads the page's long served document, before it decides on the DOM's read.
+          // The page's served document ends once the page has parsed it, so that the browser, however long it takes to
+          // parse, reports the end as it comes, on the clock the page's requests are timed by. It cannot stream the
+          // document, so the Engine reads its body once its load has ended, and has it 600 ms after the browser's
+          // report of that end: the gate at a DOM read's moment sees the page's requests as they stood 600 ms before
+          // the read ended. The read at 1,000 ms, the fourth the schedule takes, is marked as it starts; once it has
+          // the DOM's HTML, the stand-in holds its layout snapshot, the site answers the picture it held, and the page,
+          // as the picture fails, fetches its data. The snapshot is passed on 300 ms after the browser has told the
+          // Engine of the fetch, half the time the gate looks back. So the fetch starts within the read, after the
+          // moment its gate sees, and is pending as the read ends. The site answers it once the snapshot's answer has
+          // been passed on, as the Engine still reads the page's long served document, before it decides on the DOM's
+          // read.
           const browser = yield* browserReadingThrough(
             directory,
             [
