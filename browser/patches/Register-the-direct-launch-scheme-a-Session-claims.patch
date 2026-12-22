@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 09:22:56 +0000
+Subject: Register the direct-launch scheme a Session claims
+
+Chromium registers one scheme as the browser's own direct-launch scheme,
+whose addresses a page may not open: google-chrome: in a build with
+Chrome's branding, and chromium: in any other, as this one is. A page's
+navigation to that scheme is refused before any event fires, and
+window.open returns null for it; an address of the other scheme goes on
+as any scheme the browser does not load itself. So a page in a Session,
+whose brand lists name Google Chrome, met chromium: as Chrome meets
+google-chrome:, and the reverse.
+
+Register the scheme xrio/common's direct_launch_scheme decides, which a
+hook reads: google-chrome: in a renderer of a context that presents a
+Persona, and chromium: in any other, whose brand lists are Chromium's
+own. Both follow from the switch that every renderer of such a context
+gets, and no other. The registration stays behind the same feature and
+the same systems as before.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/DirectLaunchScheme.test.ts
+---
+ chrome/renderer/BUILD.gn                          |  1 +
+ chrome/renderer/chrome_content_renderer_client.cc | 10 ++++------
+ 2 files changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
+index 00fb18e0d1bf9ee3c1d24075472727bd3adefe01..72674ab74c5661e7a06ed39545efa313369276f4 100644
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -241,6 +241,7 @@ static_library("renderer") {
+     "//ui/gfx/geometry",
+     "//ui/webui:buildflags",
+     "//v8",
++    "//xrio/common:direct_launch_scheme",
+   ]
+ 
+   if (is_mac || is_win || is_linux || is_chromeos) {
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+index 52f120d73c45b9a7be1486e8c9c5de5cbf4e1a05..8bbccb9399ea06b71d71c86ef87f3479fa88be1e 100644
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -190,6 +190,7 @@
+ #include "ui/webui/buildflags.h"
+ #include "url/origin.h"
+ #include "v8/include/v8-isolate.h"
++#include "xrio/common/direct_launch_scheme.h"
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+     BUILDFLAG(IS_CHROMEOS)
+@@ -592,13 +593,10 @@ void ChromeContentRendererClient::RenderThreadStarted() {
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+   if (base::FeatureList::IsEnabled(features::kGoogleChromeScheme)) {
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
++    // Xrio Browser registers the scheme of the brand the renderer's context
++    // claims (xrio/common/direct_launch_scheme.h).
+     WebSecurityPolicy::RegisterURLSchemeAsDirectLaunch(
+-        WebString::FromAscii("google-chrome"));
+-#else
+-    WebSecurityPolicy::RegisterURLSchemeAsDirectLaunch(
+-        WebString::FromAscii("chromium"));
+-#endif
++        WebString::FromAscii(xrio::DirectLaunchScheme()));
+   }
+ #endif
+ 
