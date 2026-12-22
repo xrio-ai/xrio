@@ -97,8 +97,8 @@ export interface Inspected {
  * time for asking the browser ends for the render again to start: that
  * render searches for the region around the page's heading too, and took 1.6
  * times the first on a page of the content corpus and 3.1 times it on a page
- * of 240,000 elements, and a render on the Engine's own thread, with no
- * worker, cannot be stopped once it starts.
+ * of about 160,000 elements, and a render on the Engine's own thread, with
+ * no worker, cannot be stopped once it starts.
  */
 const secondRenderTimes = 4
 
