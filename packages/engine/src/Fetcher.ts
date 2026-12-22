@@ -4516,7 +4516,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * as for a frame's document that renamed itself. `actionsToRun` says the
    * request's actions are still to run on the page (`Verdict.Attempt`'s).
    * The response's media type says whether the document is an HTML page
-   * (`Verdict.Attempt`'s `htmlPage`).
+   * (`Verdict.Attempt`'s `htmlPage`). `scriptsRan` says whether the page's
+   * scripts ran where its HTML was taken (`Content.InspectOptions`).
    */
   const inspect = Effect.fn("Fetcher.inspect")(function*(
     source: Content.Source,
@@ -4524,13 +4525,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
     response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     mode: ResolvedMode,
     captchasDrawn: ReadonlyArray<Page.DrawnSize>,
-    { actionsToRun = false, judgedAt = source.url }: {
+    { actionsToRun = false, judgedAt = source.url, scriptsRan }: {
       readonly actionsToRun?: boolean
       readonly judgedAt?: string
+      readonly scriptsRan?: boolean
     } = {}
   ) {
     const refreshHeader = headerOf(response.headers, "refresh")
-    const inspected = yield* content.inspect(source, { mode })
+    const inspected = yield* content.inspect(source, scriptsRan === undefined ? { mode } : { mode, scriptsRan })
     const verdict = Verdict.judge({
       _tag: "Loaded",
       url: judgedAt,
@@ -5977,7 +5979,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Formats with the left-out text, and the lengths the completeness check
    * holds a read to. Each Content step is taken `inTurn`; none, as
    * `abandoned`, for a read no longer wanted as its turn comes. Its parse is
-   * held apart (`KeepRead.apart`), for it to be returned.
+   * held apart (`KeepRead.apart`), for it to be returned. `scriptsRan` says
+   * whether `source` is a DOM the browser built, where the page's scripts
+   * ran, rather than the document as it was served.
    */
   const measuredRead = Effect.fn("Fetcher.measuredRead")(function*(
     source: Content.Source,
@@ -5985,10 +5989,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
     response: Pick<Protocol.Network.Response, "status" | "headers" | "mimeType">,
     request: FetchRequest,
     keep: KeepRead,
-    inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
+    inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>,
+    scriptsRan: boolean
   ) {
     return yield* keep.apart(Effect.gen(function*() {
-      const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", []))
+      const judgedRead = yield* inTurn(inspect(source, askedFor, response, "http", [], { scriptsRan }))
       if (Option.isNone(judgedRead)) return "abandoned" as const
       const { inspected, verdict } = judgedRead.value
       const renderedRead = yield* inTurn(inspected.render({
@@ -6077,7 +6082,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const asked = askedForAPage(served.mediaType, request.url)
     // The response each read is judged with: the document's, its body read as its media type.
     const answered = { status, headers: response.headers, mimeType: served.mediaType }
-    const read = yield* measuredRead(source, asked, answered, request, keep, inTurn).pipe(
+    const read = yield* measuredRead(source, asked, answered, request, keep, inTurn, false).pipe(
       Effect.catch(unreadApart)
     )
     // Every parse held apart and not returned is let go once the decision is made.
@@ -6148,7 +6153,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           answered,
           request,
           keep,
-          inTurn
+          inTurn,
+          true
         ).pipe(Effect.catch(unreadApart))
         releases.push(domRead.released)
         if (typeof domRead.value === "string") {

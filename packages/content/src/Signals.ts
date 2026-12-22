@@ -344,11 +344,11 @@ export const PageSignals = Schema.Struct({
    * as not drawn: a fallback's content and what a drawing or a formula holds
    * and does not draw; and, where the page's scripts ran, `<noscript>` and a
    * `<canvas>`'s fallback, which a browser that runs them never shows, but
-   * not in `http` Mode, whose reader is shown both. Read from the HTML alone,
-   * so text a stylesheet hides counts, and a page whose content is an image,
-   * a canvas or a frame's own document, which hold no text of this one's,
-   * shows only its frame here; so does a short page whose own text is no
-   * longer than that, as a short notice is.
+   * not in `http` Mode, whose reader is shown both; and a `<datalist>`'s
+   * options. Read from the HTML alone, so text a stylesheet hides counts,
+   * and an image, a canvas or a frame's own document adds no text of this
+   * page's; a short page whose own text is within the bounds, as a short
+   * notice is, shows only its frame here too.
    */
   frameOnly: Schema.Boolean,
   /**
@@ -409,13 +409,16 @@ const unshown: ReadonlySet<string> = new Set([...notContentNames, "noscript"])
  * Whether a reader never sees `node`, with all under it, as `characters`
  * reads a page, in a page whose scripts did not run (`PageSignals.frameOnly`):
  * a script, a style or a template (`notContentNames`), a fallback's content
- * (`inAFallback`), or what a drawing or a formula holds and does not draw,
- * an HTML `<title>` outside the head among them (`notDrawnNames`).
+ * (`inAFallback`), what a drawing or a formula holds and does not draw, an
+ * HTML `<title>` outside the head among them (`notDrawnNames`), or a
+ * `<datalist>`, whose options a browser offers beside a field and never
+ * draws in place.
  */
 const isUnshown = (node: Node): boolean =>
   (isElement(node) &&
     (notContentNames.has(node.localName) ||
-      (notDrawnNames.has(node.localName) && (node.localName === "title" || !isHtmlInTree(node))))) ||
+      (notDrawnNames.has(node.localName) && (node.localName === "title" || !isHtmlInTree(node))) ||
+      (node.localName === "datalist" && isHtmlInTree(node)))) ||
   inAFallback(node)
 
 /**

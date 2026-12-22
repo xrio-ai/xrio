@@ -503,9 +503,9 @@ const isFramePart = (element: Element, holds: (element: Element) => boolean = ho
 /**
  * Whether `element` holds the page's content as `holdsContent` reads it, in
  * a part a reader sees: an `<h1>`, article or main region that `unseen`
- * names, with nothing around it up to `element` that it names either, so
- * that a heading a reader is not shown, as a closed dialog's or a
- * `<noscript>`'s, leaves a header part of the frame.
+ * does not name, nor anything around it up to `element`, so that a heading
+ * a reader is not shown, as a closed dialog's or a `<noscript>`'s, leaves a
+ * header part of the frame.
  */
 const holdsShownContent = (element: Element, unseen: (node: Node) => boolean): boolean =>
   [element, ...element.querySelectorAll("*")].some((part) => {
@@ -540,8 +540,9 @@ const mostTextOfFrameOnly = 1_500
  * the frame holds (`holdsShownContent`): no node `isHidden` hides, but what
  * the page marks hidden behind a modal dialog (`behindModalOf`), as the
  * main content reads it, nor one `unseen` names, with all under it, as the
- * caller's reading of what a browser never draws. The body itself is read
- * first, so a body hidden whole, as an app's until it starts, shows nothing.
+ * caller's reading of what a browser never draws. The body and each element
+ * around it are read first, so a page hidden whole by one of them, as an
+ * app's until it starts, shows nothing.
  *
  * The walk first reads whether a modal dialog is open over the page, which
  * looks at every element once. It then keeps a stack of its own and ends
@@ -570,7 +571,10 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
   }
   let shown = 0
   let beside = 0
-  const pending: Array<Node> = [body]
+  for (let around: Element | null = body; around !== null; around = around.parentElement) {
+    if (unseenByReader(around)) return true
+  }
+  const pending = childrenOf(body).toReversed()
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (unseenByReader(node)) continue
     if (isText(node)) {

@@ -54,6 +54,19 @@ export type { Served, ServedResponse } from "./Served.ts"
 export { captchaSelector, drawnCaptchaAtLeast, drawnCaptchaSelector, fewLinks, refreshDelayOf } from "./Signals.ts"
 export type { PageSignals } from "./Signals.ts"
 
+/** How `Content.inspect` reads a page. */
+export interface InspectOptions {
+  /** The Mode the page is read as. */
+  readonly mode: ResolvedMode
+  /**
+   * Whether the page's scripts ran where its HTML was taken, so that what a
+   * browser that runs them never shows is not counted as shown: true for a
+   * browser's DOM, though it is read as `http` Mode reads a document; by
+   * default, true in every Mode but `http`.
+   */
+  readonly scriptsRan?: boolean
+}
+
 /**
  * A page measured for its Verdict, which keeps the parse its first render
  * cleans, so that a page read once is parsed no more than its Formats need.
@@ -93,14 +106,15 @@ export class Content extends Context.Service<Content, {
   /**
    * Measures what the whole page shows, for judging its Verdict, as read in
    * `mode`, and keeps the page's parse for its render, where the render can
-   * use it (see `Inspected`), until the scope closes. It fails with
+   * use it (see `Inspected`), until the scope closes (`InspectOptions`). It
+   * fails with
    * `FormatsTooLong` for a page whose HTML is longer than Content parses
    * (`page`), or whose shown text, normalized for its Verdict as one string,
    * is longer than JavaScript holds (`verdictText`).
    */
   readonly inspect: (
     source: Source,
-    options: { readonly mode: ResolvedMode }
+    options: InspectOptions
   ) => Effect.Effect<Inspected, ReadFailure, Scope.Scope>
   /**
    * Whether a read of a page's served document is complete, as a browser's
@@ -281,8 +295,8 @@ const inTheCallingProcess = {
   readMarkInputs: Effect.fn("Content.readMarkInputs")((mark: Mark, asked: MarkInputsAsked) =>
     Effect.sync(() => markInputsRead(mark, asked))
   ),
-  inspect: (source: Source, { mode }: { readonly mode: ResolvedMode }) =>
-    Effect.andThen(refuseUnparsable(source), inspectPage(source, mode)).pipe(
+  inspect: (source: Source, { mode, scriptsRan = mode !== "http" }: InspectOptions) =>
+    Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
       Effect.map((inspected): Inspected => {
         const held = heldInThisProcess(source, mode, inspected)
         return { signals: held.signals, render: (formats) => renderedBy(held.render(formats)) }
@@ -430,13 +444,16 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
           Effect.andThen(ranIn("worker"), workers.readMarkInputs(mark, asked))
         )
       ),
-      inspect: (source, { mode }) =>
+      inspect: (source, { mode, scriptsRan = mode !== "http" }) =>
         Effect.andThen(
           refuseUnparsable(source),
           hereOrInAWorker(
             source.html.length,
-            Effect.map(inspectPage(source, mode), (inspected) => heldInThisProcess(source, mode, inspected, inTurns)),
-            workers.inspect(source, mode)
+            Effect.map(
+              inspectPage(source, mode, scriptsRan),
+              (inspected) => heldInThisProcess(source, mode, inspected, inTurns)
+            ),
+            workers.inspect(source, mode, scriptsRan)
           )
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({

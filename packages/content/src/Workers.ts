@@ -75,7 +75,8 @@ interface WorkerInspected {
 interface Workers {
   readonly inspect: (
     source: Source,
-    mode: ResolvedMode
+    mode: ResolvedMode,
+    scriptsRan: boolean
   ) => Effect.Effect<WorkerInspected, ReadFailure, Scope.Scope>
   readonly render: (
     source: Source,
@@ -746,7 +747,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const readMarkInputs = (mark: Mark, asked: MarkInputsAsked) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.ReadMarkInputs({ mark, asked })))
 
-  const inspect = (source: Source, mode: ResolvedMode) =>
+  const inspect = (source: Source, mode: ResolvedMode, scriptsRan: boolean) =>
     callOn(leastBusy, (worker, slot) =>
       Effect.gen(function*() {
         const page = pages++
@@ -767,14 +768,21 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
             )
         )
         // An inspection reads no `rawHtml`, which only a render counts.
-        const inspection = worker.client.Inspect({ page, source: { html: source.html, url: source.url }, mode })
+        const inspection = worker.client.Inspect({
+          page,
+          source: { html: source.html, url: source.url },
+          mode,
+          scriptsRan
+        })
         const { signals } = yield* read(worker, inspection, { holds: (answer) => answer.held ? page : undefined })
         const inspected: WorkerInspected = {
           signals,
           render: (formats) =>
             callOn(() => slot, (owner) =>
               read(owner, owner.client.Render({ page, source, options: { ...formats, mode } }), { own: page }).pipe(
-                Effect.tap(() => Effect.sync(() => void (rendered = true)))
+                Effect.tap(() =>
+                  Effect.sync(() => void (rendered = true))
+                )
               ))
         }
         return inspected

@@ -49,8 +49,8 @@ const take = (page: number | undefined): Document | undefined => {
 }
 
 const handlers = ContentRpcs.toLayer({
-  Inspect: ({ page, source, mode }) =>
-    inspectPage(source, mode).pipe(
+  Inspect: ({ page, source, mode, scriptsRan }) =>
+    inspectPage(source, mode, scriptsRan).pipe(
       Effect.map(({ signals, parsed }) => {
         if (parsed !== undefined) held.set(page, parsed)
         return { signals, held: parsed !== undefined }

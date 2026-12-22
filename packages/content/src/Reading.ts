@@ -755,9 +755,15 @@ interface InspectedPage {
  * so do `http` Mode's, with scripting off, for a page that `mayParseOtherwise`
  * finds would parse the same: that parse is kept for them. For any other
  * page in `http` Mode, the inspection parses it with scripting off too, as
- * its Formats read it, and keeps that parse for them.
+ * its Formats read it, and keeps that parse for them. `scriptsRan` says
+ * whether the page's scripts ran where its HTML was taken, for what a
+ * browser that runs them never shows (`PageSignals.frameOnly`).
  */
-export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: Source, mode: ResolvedMode) {
+export const inspectPage = Effect.fn("Content.inspectPage")(function*(
+  source: Source,
+  mode: ResolvedMode,
+  scriptsRan: boolean
+) {
   const pageUrl = yield* pageUrlOf(source)
   const { document, mayParseOtherwise: parsesOtherwise } = yield* parse(source.html, { scripting: true })
   // A page its Formats parse again with scripting off is parsed so here, as
@@ -781,7 +787,7 @@ export const inspectPage = Effect.fn("Content.inspectPage")(function*(source: So
     find: () => formatsParse === undefined ? undefined : mainContentFoundIn(formatsParse, pageUrl, mode)
   }
   const signals = yield* Effect.try({
-    try: () => signalsOf(document, mainContent, mode !== "http"),
+    try: () => signalsOf(document, mainContent, scriptsRan),
     catch: madeTooLong("verdictText")
   })
   const inspected: InspectedPage = { signals, parsed: formatsParse }

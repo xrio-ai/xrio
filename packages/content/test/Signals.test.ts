@@ -6,10 +6,11 @@ import * as Content from "../src/Content.ts"
 import { refreshDelayOf } from "../src/Signals.ts"
 import * as Pages from "./Pages.ts"
 
-const inspect = (html: string, mode: ResolvedMode = "headless") =>
+const inspect = (html: string, mode: ResolvedMode = "headless", options: { readonly scriptsRan?: boolean } = {}) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode }))).signals
+    return (yield* Effect.scoped(content.inspect({ html, url: "https://example.com/page" }, { mode, ...options })))
+      .signals
   }).pipe(Effect.provide(Content.layer))
 
 /** Whether a page titled `title` names signing in, as `PageSignals.titleNamesSignIn` reads it. */
@@ -1475,12 +1476,15 @@ describe("Content.inspect", () => {
       assert.isFalse((yield* inspect(noscript, "http")).frameOnly)
     }))
 
-  it.effect("reads a body hidden whole, as an app's until it starts, as showing nothing", () =>
+  it.effect("reads a page hidden whole by its body or its root, as an app's until it starts, as showing nothing", () =>
     Effect.gen(function*() {
       const page = framed(`<main><p>${paragraph}</p></main>`)
       assert.isFalse((yield* inspect(page)).frameOnly)
       for (const body of [`<body style="display: none">`, `<body hidden>`]) {
         assert.isTrue((yield* inspect(page.replace("<body>", body))).frameOnly, body)
+      }
+      for (const root of [`<html style="display: none">`, `<html hidden>`]) {
+        assert.isTrue((yield* inspect(`${root}${page}</html>`)).frameOnly, root)
       }
     }))
 
@@ -1489,6 +1493,22 @@ describe("Content.inspect", () => {
       const page = framed(`<main><canvas width="800" height="600"><p>${paragraph}</p></canvas></main>`)
       assert.isTrue((yield* inspect(page, "headless")).frameOnly)
       assert.isFalse((yield* inspect(page, "http")).frameOnly)
+      // A browser's DOM, read as `http` Mode reads a document, where the page's scripts ran.
+      assert.isTrue((yield* inspect(page, "http", { scriptsRan: true })).frameOnly)
+      const noscript = framed(`<main><noscript><p>${paragraph}</p></noscript></main>`)
+      assert.isTrue((yield* inspect(noscript, "http", { scriptsRan: true })).frameOnly)
+    }))
+
+  it.effect("reads an empty search's suggestions, a <datalist>'s, as never drawn in place", () =>
+    Effect.gen(function*() {
+      const places = Array.from({ length: 24 }, (_, index) => `<option>Harbor town ${index}</option>`).join("")
+      const page = framed(
+        `<main><form><input name="to" list="places"><datalist id="places">${places}</datalist>`
+          + `<button>Search</button></form></main>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        assert.isTrue((yield* inspect(page, mode)).frameOnly, mode)
+      }
     }))
 
   it.effect("reads what a modal dialog's page marks hidden behind it as shown", () =>

@@ -90,8 +90,9 @@ const MetaSession = Schema.Struct({
  *   content is in a frame is judged by the document read: by the frame's own
  *   where a browser reads a frame that fills the page in the page's place,
  *   and otherwise by the page's, which holds none of the frame's text, so it
- *   is flagged. A caller that expected more can fetch it again with a wait
- *   for what it expects (`waitFor`).
+ *   is flagged when the page's own text is within both bounds. A caller that
+ *   expected more can fetch it again with a wait for what it expects
+ *   (`waitFor`).
  *
  * A newer Engine may give a warning this list does not name yet.
  */
