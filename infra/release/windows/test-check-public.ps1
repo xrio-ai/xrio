@@ -83,3 +83,6 @@ Case 'public in the event, no answer from GitHub: refused' (Invoke-Check 'public
 Remove-Item -LiteralPath $folder -Recurse
 if ($failures -gt 0) { Write-Output "$failures failed"; exit 1 }
 Write-Output 'every case held'
+# Ended here, since Windows PowerShell would otherwise end with the status
+# of the last program it ran, a case's check that refused as tested.
+exit 0
