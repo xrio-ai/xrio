@@ -1175,14 +1175,18 @@ layer(NodeServices.layer, { excludeTestServices: true })("Input", (it) => {
         assert.isUndefined(yield* last("object"))
         assert.deepStrictEqual(yield* scrolledTo(page), objectInView)
         // The second pair again, in a frame of the page's own site, all of whose boxes count: the first notch,
-        // which moves nothing the world hears, ends the scroll, one notch at most reaching the second box.
+        // which moves nothing the world hears, ends the scroll. The swapped box's notches above can reach this frame,
+        // as the page moves under the pointer, and put its first box behind the second, so that notch reaches either;
+        // only this scroll's lines are read.
         yield* scroll("#hiding-frame", 0, 0)
         const hidingFrameInView = yield* scrolledTo(page)
+        const beforeHidingFrame = (yield* logged(page)).length
         yield* scroll("#hiding-frame", 0, 600)
-        assert.include(
-          ["wheel framed-a", "wheel framed-a,wheel framed-b"],
-          (yield* logged(page)).filter((line) => line.startsWith("wheel framed-")).join(",")
+        const hidingFrameWheels = (yield* logged(page)).slice(beforeHidingFrame).filter((line) =>
+          line.startsWith("wheel framed-")
         )
+        assert.strictEqual(hidingFrameWheels.length, 1, hidingFrameWheels.join(","))
+        assert.include(["wheel framed-a", "wheel framed-b"], hidingFrameWheels[0])
         assert.deepStrictEqual(yield* scrolledTo(page), hidingFrameInView)
         // A frame beside the box goes to another site at the first notch: the scroll goes on to the box's end all
         // the same, as the world ends its listener on the document it listened on.
