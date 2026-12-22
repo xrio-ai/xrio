@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { BrowserContext, type Connection, Page, Targets } from "@xrio-ai/driver"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Deferred, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { createServer } from "node:http"
 import { linuxSessionsFor } from "../persona/Sessions.ts"
 import { openRegularPage } from "../RegularPage.ts"
@@ -227,22 +227,19 @@ const clickThrough = Effect.fn("DirectLaunchScheme.clickThrough")(
   }
 )
 
-/**
- * Starts the browser with the stand-ins first on its `PATH`, opens the page
- * in `where`, tries `scheme` the way `way` names, and returns what the page
- * read and the stand-ins' record.
- */
-const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, scheme: Scheme, way: Way) {
+/** Starts the browser with the stand-ins first on its `PATH`, and gives it with the stand-ins' record. */
+const launchWithStandIns = Effect.fn("DirectLaunchScheme.launchWithStandIns")(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-direct-launch-" })
   const { path, calls } = yield* standIns(directory)
   const browser = yield* launch([], undefined, { PATH: path })
-  const origin = yield* fixture()
-  const url = `${origin}/?address=${encodeURIComponent(addressOf(scheme))}&way=${way}`
-  let target: Page.Page
-  if (where === "regular profile") {
-    target = yield* openRegularPage(browser, url)
-  } else {
+  return { browser, standInCalls: fileSystem.readFileString(calls) }
+})
+
+/** Opens `url` in a page of `where`, and waits for its load. */
+const openIn = Effect.fn("DirectLaunchScheme.openIn")(
+  function*(browser: Connection.Connection, where: Where, url: string) {
+    if (where === "regular profile") return yield* openRegularPage(browser, url)
     const { product } = yield* browser.send("Browser.getVersion", {})
     const [persona] = linuxSessionsFor(product.slice(product.indexOf("/") + 1))
     const context = yield* BrowserContext.make(
@@ -251,12 +248,65 @@ const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, 
     )
     // Every target of the Session followed, a window it opens included, as the Engine follows them.
     yield* (yield* Targets.make(browser)).follow(context)
-    target = yield* Page.open(context)
+    const target = yield* Page.open(context)
     yield* Page.navigate(target, url, { until: "load", maxWait: "10 seconds" })
+    return target
   }
+)
+
+/**
+ * Starts the browser with the stand-ins first on its `PATH`, opens the page
+ * in `where`, tries `scheme` the way `way` names, and returns what the page
+ * read and the stand-ins' record.
+ */
+const attempt = Effect.fn("DirectLaunchScheme.attempt")(function*(where: Where, scheme: Scheme, way: Way) {
+  const { browser, standInCalls } = yield* launchWithStandIns()
+  const origin = yield* fixture()
+  const target = yield* openIn(browser, where, `${origin}/?address=${encodeURIComponent(addressOf(scheme))}&way=${way}`)
   if (way.endsWith("-trusted")) yield* clickThrough(browser, target)
   const reading = yield* reportOf(target, Reading, { attribute: "data-reading" })
-  return { reading, calls: yield* fileSystem.readFileString(calls) }
+  return { reading, calls: yield* standInCalls }
+})
+
+/**
+ * A page that, once loaded, goes to `/redirect`, which its server answers
+ * with a redirect to the address, and a second later, if it is still there,
+ * asks its server for `/stayed`.
+ */
+const redirectedPage = String.raw`<!doctype html><script>
+addEventListener("load", () => setTimeout(() => {
+  setTimeout(() => fetch("/stayed"), 1000)
+  location.href = "/redirect"
+}, 200))
+</script>`
+
+/**
+ * Opens `redirectedPage` in `where` with its server redirecting to an
+ * address of `scheme`, and returns whether the page was still there to ask
+ * for `/stayed` within three seconds, and the stand-ins' record. A redirect
+ * reaches the browser's check of an address of its scheme with the page's
+ * own document as the navigation's initiator, as an address the page sent
+ * would: where the scheme is the one the page's renderer refuses, the
+ * browser ends that renderer, the page with it, and the tab shows the
+ * navigation's error.
+ */
+const redirect = Effect.fn("DirectLaunchScheme.redirect")(function*(where: Where, scheme: Scheme) {
+  const { browser, standInCalls } = yield* launchWithStandIns()
+  const stayed = yield* Deferred.make<void>()
+  const server = createServer((request, response) => {
+    const { pathname } = new URL(request.url ?? "/", "http://127.0.0.1")
+    if (pathname === "/redirect") {
+      response.writeHead(302, { location: addressOf(scheme), "cache-control": "no-store" }).end()
+    } else if (pathname === "/stayed") {
+      Deferred.doneUnsafe(stayed, Exit.void)
+      response.writeHead(204).end()
+    } else {
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(redirectedPage)
+    }
+  })
+  yield* openIn(browser, where, `http://127.0.0.1:${yield* listen(server)}/`)
+  const pageStayed = Option.isSome(yield* Deferred.await(stayed).pipe(Effect.timeoutOption("3 seconds")))
+  return { pageStayed, calls: yield* standInCalls }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("The browser's own direct-launch scheme", (it) => {
@@ -297,6 +347,38 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
             }).pipe(Effect.scoped)
         )
       }
+    }
+  }
+
+  // A server's redirect of a page's own navigation reaches the browser's
+  // check as an address the page sent would. The page whose renderer refuses
+  // the address's scheme loses its renderer, as in a browser whose own scheme
+  // that is; for the other scheme the page stays, as it does for any address
+  // the browser hands on.
+  for (
+    const [where, registered] of [
+      ["Session with a Persona", "google-chrome"],
+      ["Session without a Persona", "chromium"]
+    ] as const
+  ) {
+    for (const scheme of schemes) {
+      const ends = scheme === registered
+      it.effect(
+        `a server's redirect of a page's navigation to a ${scheme}: address ${
+          ends ? "ends the page's renderer" : "leaves the page where it was"
+        }, in a ${where}`,
+        (test) =>
+          Effect.gen(function*() {
+            if (where === "Session with a Persona") {
+              const skip = yield* buildPersonaSkip
+              test.skip(skip !== undefined, skip)
+              test.skip(!personasHere, withoutPersonas)
+            }
+            const { pageStayed, calls } = yield* redirect(where, scheme)
+            assert.strictEqual(pageStayed, !ends)
+            assert.strictEqual(calls, "")
+          }).pipe(Effect.scoped)
+      )
     }
   }
 })
