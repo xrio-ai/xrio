@@ -196,11 +196,12 @@ const takesAClick = Effect.fn("ExternalProtocols.takesAClick")(
 
 layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another program", (it) => {
   // A page's address of a scheme the browser does not load itself, and does
-  // not refuse outright, would go to a program of the system: one allowed by
-  // default, as `mailto:` is, with no prompt; any other after a prompt that
-  // no person is there to answer and that keeps the tab from taking input
-  // while it stands. The browser now starts no program and shows no prompt,
-  // whatever started the request.
+  // not refuse outright, would go to a program of the system: with no prompt
+  // when the scheme is allowed, by default as `mailto:` is, by policy or by a
+  // remembered choice, or when an administrator's allowlist names the
+  // address; otherwise after a prompt that no person is there to answer and
+  // that keeps the tab from taking input while it stands. The browser now
+  // starts no program and shows no prompt, whatever started the request.
   for (const headless of [true, false]) {
     for (const where of ["Session", "regular"] as const) {
       for (const [address, what] of [[mail, "a mail address"], [unknown, "an unknown scheme's address"]] as const) {

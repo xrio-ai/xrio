@@ -3,36 +3,38 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 00:59:53 +0000
 Subject: Hand no address to the system's programs
 
-A page's address of a scheme the browser does not load itself, and did
-not refuse outright, went to the system. On Linux the browser first asked
-xdg-settings which program handles the scheme. Then it started that
-program at once for a scheme allowed by default, as mailto: is, by policy
-or by a remembered choice, and for any other such scheme it showed a
-prompt. In a browser that an agent drives, nobody answers that prompt,
-and while it stands its tab ignores input, so any page could stop the tab
-from taking clicks or keys by naming such a scheme. A page's script
-needed no click for its first request, and after any trusted click it got
-every one.
+A page's address of a scheme the browser does not load itself, and did not
+refuse outright, went to the system. An address an administrator's
+allowlist names went straight to the scheme's program. For any other, the
+browser on Linux first asked xdg-settings which program handles the
+scheme, then started that program at once for a scheme allowed by default,
+as mailto: is, by policy or by a remembered choice, and for any other such
+scheme showed a prompt. In a browser that an agent drives, nobody answers
+that prompt, and while it stands its tab ignores input, so any page could
+stop the tab from taking clicks or keys by naming such a scheme. A page's
+script needed no click for its first request, and after any trusted click
+it got every one.
 
-Start no program and ask the system nothing. LaunchUrlWithoutSecurityCheck,
-the one place that started the program, which an allowlisted address, an
-accepted prompt and an allowed scheme reach, no longer calls
-platform_util::OpenExternal. It still closes a tab opened for the address
-alone, so that window still ends closed, as after a launch, though sooner,
-since no question to the system comes first. LaunchUrl keeps the block
-state and the anti-flood guard, sends an allowed scheme there without
-asking the system, and refuses any other with no prompt. The three
-helpers only the system's step used are removed rather than returned
-early from, since the build treats unreachable code as an error.
+Start no program and ask the system nothing.
+LaunchUrlWithoutSecurityCheck, the one place that started the program,
+which an allowlisted address, an accepted prompt and an allowed scheme
+reach, no longer calls platform_util::OpenExternal. It still closes a tab
+opened for the address alone, so that window still ends closed, as after a
+launch, though sooner, since no question to the system comes first.
+LaunchUrl keeps the block state and the anti-flood guard, sends an allowed
+scheme there without asking the system, and refuses any other with no
+prompt. The three helpers only the system's step used are removed rather
+than returned early from, since the build treats unreachable code as an
+error.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/ExternalProtocols.test.ts
 ---
- .../external_protocol_handler.cc              | 191 ++----------------
- 1 file changed, 22 insertions(+), 169 deletions(-)
+ .../external_protocol_handler.cc              | 192 +++---------------
+ 1 file changed, 23 insertions(+), 169 deletions(-)
 
 diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
-index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..b9126bf77035cd90a67e12a34f45483b83952ea6 100644
+index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..20d335e5c827a3d5d97c8e031a2747a5ec32e40a 100644
 --- a/chrome/browser/external_protocol/external_protocol_handler.cc
 +++ b/chrome/browser/external_protocol/external_protocol_handler.cc
 @@ -28,7 +28,6 @@
@@ -108,15 +110,16 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..b9126bf77035cd90a67e12a34f45483b
  void LaunchUrlWithoutSecurityCheckWithDelegate(
      const GURL& url,
      content::WebContents* web_contents,
-@@ -189,15 +137,14 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+@@ -189,15 +137,15 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
    if (!web_contents)
      return;
  
 +  // The system's program for the scheme is not started: a browser that an
 +  // agent drives starts no program of the system for a page, whether the
 +  // scheme is allowed by default, by policy, by a remembered choice or by
-+  // the prompt Chromium no longer shows. What the launch does for the page
-+  // stays.
++  // the prompt Chromium no longer shows. The deferred close of a tab opened
++  // for the address alone stays, so that window still ends closed, though
++  // sooner, since no question to the system comes first.
    AddMessageToConsole(
 -      initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
 -      "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
@@ -131,7 +134,7 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..b9126bf77035cd90a67e12a34f45483b
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
    // If the protocol navigation occurs in a new tab, close it.
-@@ -219,87 +166,6 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+@@ -219,87 +167,6 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
  #endif
  }
  
@@ -219,7 +222,7 @@ index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..b9126bf77035cd90a67e12a34f45483b
  bool IsSchemeOriginPairAllowedByPolicy(const std::string& scheme,
                                         const url::Origin* initiating_origin,
                                         PrefService* prefs) {
-@@ -584,35 +450,22 @@ void ExternalProtocolHandler::LaunchUrl(
+@@ -584,35 +451,22 @@ void ExternalProtocolHandler::LaunchUrl(
    }
    return;
  #else
