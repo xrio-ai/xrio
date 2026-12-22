@@ -1480,9 +1480,6 @@ const regionCopyOf = (
   for (const [element, mark, value] of pagesOwn) element.setAttribute(mark, value)
   if (!isElement(copied)) return undefined
   recoverNoscriptImages(copied)
-  // What is or holds the heading or a part of the pick, by its marks.
-  const holdsKeptByMark = (element: Element): boolean =>
-    element.hasAttribute(regionKeptMark) || element.querySelector(`[${regionKeptMark}]`) !== null
   // What shows only text the pick shows, as text Readability moved into an element of its own, which carries no mark.
   const pickShows = (shown: string): boolean => shown !== "" && pickText.includes(shown)
   const showsPickText = (node: Node): boolean =>
@@ -1493,7 +1490,7 @@ const regionCopyOf = (
     if (part.hasAttribute(undrawnMark)) {
       if (isInsideKept(part)) continue
       if (!holdsKeptByMark(part)) part.remove()
-      else if (!part.hasAttribute(regionKeptMark)) keepOnlyKept(part, holdsKeptByMark, showsPickText)
+      else if (!part.hasAttribute(regionKeptMark)) keepOnlyKept(part, showsPickText)
       continue
     }
     const frame = isPageFrame(part) && (!isSidePanel(part) || isBoxOfLinks(part))
@@ -1506,7 +1503,7 @@ const regionCopyOf = (
     // Each text's runs cut from its end first, so that where the others stand does not move.
     const found = (undrawnRunsIn(part, runs) ?? [])
       .filter(({ text, at, length }) => !pickShows(collapseWhiteSpace(text.data.slice(at, at + length))))
-      .sort((one, other) => other.at - one.at)
+      .toSorted((one, other) => other.at - one.at)
     for (const { text, at, length } of found) text.data = text.data.slice(0, at) + text.data.slice(at + length)
     for (const { text } of found) if (text.parentNode !== null && text.data.trim() === "") text.remove()
   }
@@ -1520,6 +1517,10 @@ const regionCopyOf = (
   loadLazyImages(copied)
   return copied
 }
+
+/** Whether `element` is or holds the heading or a part of the pick, by its marks in the region's copy. */
+const holdsKeptByMark = (element: Element): boolean =>
+  element.hasAttribute(regionKeptMark) || element.querySelector(`[${regionKeptMark}]`) !== null
 
 /** Whether `element` is, or is inside, the heading or a part of the pick, by its mark in the region's copy. */
 const isInsideKept = (element: Element): boolean => {
@@ -1535,14 +1536,10 @@ const isInsideKept = (element: Element): boolean => {
  * their marks (`holdsKeptByMark`), and the runs of text the pick shows
  * (`showsPickText`); what holds them only is taken through the same way.
  */
-const keepOnlyKept = (
-  element: Element,
-  holdsKeptByMark: (element: Element) => boolean,
-  showsPickText: (node: Node) => boolean
-): void => {
+const keepOnlyKept = (element: Element, showsPickText: (node: Node) => boolean): void => {
   const pending: Array<Element> = [element]
   for (let holder = pending.pop(); holder !== undefined; holder = pending.pop()) {
-    for (const child of [...holder.childNodes]) {
+    for (const child of childrenOf(holder)) {
       if (isElement(child)) {
         if (!holdsKeptByMark(child)) child.remove()
         else if (!child.hasAttribute(regionKeptMark)) pending.push(child)
