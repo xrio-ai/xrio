@@ -1,6 +1,6 @@
 {
   "name": "xrio-ai",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The xrio command: `xrio serve`, the Engine with its listener; `xrio fetch`, with the Engine running inside it; and `xrio config`",
   "repository": {
     "type": "git",
