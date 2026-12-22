@@ -75,7 +75,10 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * holds until the page has parsed its catalog and asked for `/parsed.png`
  * as it does, with a picture the site holds until `signal` is run, a request
  * the gate does not count, whose failure has the page fetch
- * `/released-data`, which the site answers once `releaseData` is run;
+ * `/released-data`, which the site answers once `releaseData` is run, and a
+ * picture it holds for twice `heldMs`, so that the browser's read of the
+ * page waits for the page's load until well after the complete read has
+ * decided, which it has done 8 to 13 s after the Fetch began;
  * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
  * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
  * that runs the page's scripts does not show, whose script adds one short
@@ -199,10 +202,10 @@ const completeSite = Effect.gen(function*() {
       const whole = page(
         `<img src="/signal.png" alt="" onerror="fetch('/released-data')">${article}<ul id="catalog">${catalog}</ul>`
           + `<script>document.getElementById("catalog").remove(); new Image().src = "/parsed.png"</script>`
-          + `<img src="/held.png" alt="">`,
+          + `<img src="/long-held.png" alt="">`,
         "<title>Rivers of Europe</title>"
       )
-      const end = whole.indexOf(`<img src="/held.png"`)
+      const end = whole.indexOf(`<img src="/long-held.png"`)
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(whole.slice(0, end))
       void parsed.promise.then(() => response.end(whole.slice(end)))
     } else if (pathname === "/parsed.png") {
@@ -220,6 +223,9 @@ const completeSite = Effect.gen(function*() {
       response.on("close", () => clearTimeout(timer))
     } else if (pathname === "/briefly-held.png") {
       const timer = setTimeout(() => response.writeHead(404).end(), brieflyHeldMs)
+      response.on("close", () => clearTimeout(timer))
+    } else if (pathname === "/long-held.png") {
+      const timer = setTimeout(() => response.writeHead(404).end(), heldMs * 2)
       response.on("close", () => clearTimeout(timer))
     } else if (pathname === "/held.png") {
       const timer = setTimeout(() => {
