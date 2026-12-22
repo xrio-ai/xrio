@@ -744,7 +744,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       () =>
         Effect.gen(function*() {
           // Every event before the read seems 3 s late, the fetch's events during it on time: the clocks set as the
-          // reads began would put the read 3 s early on the requests' clock, before the fetch, and return it.
+          // reads began would put the read 3 s early on the requests' clock, before the fetch, and let it through the
+          // gate, which withholds it here only when it reads them as they stand once the read has ended.
           const { answered, read, result, returned } = yield* fetchingDuringRead(3)
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
