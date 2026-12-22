@@ -1,0 +1,274 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:59:53 +0000
+Subject: Hand no address to the system's programs
+
+A page's address of a scheme the browser does not load itself went to the
+system: mailto: to the mail program at once, any other scheme after a
+prompt. In a browser that an agent drives, nobody answers that prompt, and
+while it stands its tab ignores input, so any page could stop the tab from
+taking clicks or keys by naming an unknown scheme. A page's script needed
+no click for its first request, and after any trusted click it got every
+one.
+
+Stop at Chromium's decision in ExternalProtocolHandler::LaunchUrl. Keep
+the block state, the anti-flood guard and the refusal of a blocked scheme,
+but ask the system nothing, show no prompt and start no program, for every
+scheme. For a scheme the browser would have launched, still close a tab
+opened for the address alone, as after a launch, so the page reads that
+window as Chrome shows it. Remove the three helpers only the system's step
+used.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/ExternalProtocols.test.ts
+---
+ .../external_protocol_handler.cc              | 209 +++---------------
+ 1 file changed, 36 insertions(+), 173 deletions(-)
+
+diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
+index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..107776954e88fe2135e8d355c03c8a11f5dc1cce 100644
+--- a/chrome/browser/external_protocol/external_protocol_handler.cc
++++ b/chrome/browser/external_protocol/external_protocol_handler.cc
+@@ -112,19 +112,6 @@ void AddMessageToConsole(const content::WeakDocumentPtr& document,
+     rfh->AddMessageToConsole(level, message);
+ }
+ 
+-#if !BUILDFLAG(IS_ANDROID)
+-// Functions enabling unit testing. Using a NULL delegate will use the default
+-// behavior; if a delegate is provided it will be used instead.
+-scoped_refptr<shell_integration::DefaultSchemeClientWorker> CreateShellWorker(
+-    const GURL& url,
+-    ExternalProtocolHandler::Delegate* delegate) {
+-  if (delegate)
+-    return delegate->CreateShellWorker(url);
+-  return base::MakeRefCounted<shell_integration::DefaultSchemeClientWorker>(
+-      url);
+-}
+-#endif
+-
+ ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
+     const std::string& scheme,
+     const url::Origin* initiating_origin,
+@@ -136,43 +123,26 @@ ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
+                                                 profile);
+ }
+ 
+-#if !BUILDFLAG(IS_ANDROID)
+-void RunExternalProtocolDialogWithDelegate(
+-    const GURL& url,
+-    content::WebContents* web_contents,
+-    ui::PageTransition page_transition,
+-    bool has_user_gesture,
+-    bool is_in_fenced_frame_tree,
+-    const std::optional<url::Origin>& initiating_origin,
+-    content::WeakDocumentPtr initiator_document,
+-    const std::u16string& program_name,
+-    ExternalProtocolHandler::Delegate* delegate) {
+-  CHECK(web_contents, base::NotFatalUntil::M161);
+-  if (delegate) {
+-    delegate->RunExternalProtocolDialog(url, web_contents, page_transition,
+-                                        has_user_gesture, initiating_origin,
+-                                        program_name);
+-    return;
+-  }
+-
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-  // If the Shell does not have a registered name for the protocol,
+-  // attempting to invoke the protocol will fail.
+-  if (program_name.empty()) {
+-    AddMessageToConsole(
+-        initiator_document, blink::mojom::ConsoleMessageLevel::kError,
+-        "Failed to launch '" + ElideUrlForConsole(url) +
+-            "' because the scheme does not have a registered handler.");
+-    return;
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
++// If the protocol navigation occurs in a new tab, close it.
++// Avoid calling CloseContents if the tab is not in this browser's tab strip
++// model; this can happen if the protocol was initiated by something
++// internal to Chrome.
++void CloseTabOpenedForUrl(content::WebContents* web_contents) {
++  BrowserWindowInterface* browser =
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
++  if (browser && web_contents->GetController().IsInitialNavigation() &&
++      browser->GetTabStripModel()->count() > 1 &&
++      browser->GetTabStripModel()->GetIndexOfWebContents(web_contents) !=
++          TabStripModel::kNoTab) {
++    // Defer destruction of `WebContents` to avoid synchronously destroying
++    // NavigationURLLoader(Impl) here. See https://issues.chromium.org/361600654
++    content::GetUIThreadTaskRunner({})->PostTask(
++        FROM_HERE, base::BindOnce(&content::WebContents::Close,
++                                  web_contents->GetWeakPtr()));
+   }
+-#endif
+-
+-  ExternalProtocolHandler::RunExternalProtocolDialog(
+-      url, web_contents, page_transition, has_user_gesture,
+-      is_in_fenced_frame_tree, initiating_origin, std::move(initiator_document),
+-      program_name);
+ }
+-#endif  // !BUILDFLAG(IS_ANDROID)
++#endif
+ 
+ void LaunchUrlWithoutSecurityCheckWithDelegate(
+     const GURL& url,
+@@ -200,106 +170,10 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+       url);
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+-  // If the protocol navigation occurs in a new tab, close it.
+-  // Avoid calling CloseContents if the tab is not in this browser's tab strip
+-  // model; this can happen if the protocol was initiated by something
+-  // internal to Chrome.
+-  BrowserWindowInterface* browser =
+-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+-  if (browser && web_contents->GetController().IsInitialNavigation() &&
+-      browser->GetTabStripModel()->count() > 1 &&
+-      browser->GetTabStripModel()->GetIndexOfWebContents(web_contents) !=
+-          TabStripModel::kNoTab) {
+-    // Defer destruction of `WebContents` to avoid synchronously destroying
+-    // NavigationURLLoader(Impl) here. See https://issues.chromium.org/361600654
+-    content::GetUIThreadTaskRunner({})->PostTask(
+-        FROM_HERE, base::BindOnce(&content::WebContents::Close,
+-                                  web_contents->GetWeakPtr()));
+-  }
++  CloseTabOpenedForUrl(web_contents);
+ #endif
+ }
+ 
+-#if !BUILDFLAG(IS_ANDROID)
+-// When we are about to launch a URL with the default OS level application, we
+-// check if the external application will be us. If it is we just ignore the
+-// request.
+-void OnDefaultSchemeClientWorkerFinished(
+-    const GURL& escaped_url,
+-    content::WebContents::Getter web_contents_getter,
+-    bool prompt_user,
+-    ui::PageTransition page_transition,
+-    bool has_user_gesture,
+-    bool is_in_fenced_frame_tree,
+-    const std::optional<url::Origin>& initiating_origin,
+-    content::WeakDocumentPtr initiator_document,
+-    ExternalProtocolHandler::Delegate* delegate,
+-    shell_integration::DefaultWebClientState state,
+-    const std::u16string& program_name) {
+-  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+-
+-  if (delegate)
+-    delegate->FinishedProcessingCheck();
+-
+-  content::WebContents* web_contents = web_contents_getter.Run();
+-
+-  // The default handler is hidden if it is Chrome itself, as nothing will
+-  // happen if it is selected (since this is invoked by the external protocol
+-  // handling flow).
+-  bool chrome_is_default_handler = state == shell_integration::IS_DEFAULT;
+-
+-  if (chrome_is_default_handler) {
+-    if (delegate)
+-      delegate->BlockRequest();
+-    return;
+-  }
+-
+-  // If we get here, either we are not the default or we cannot work out
+-  // what the default is, so we proceed.
+-  if (prompt_user) {
+-    // Never prompt the user without a web_contents.
+-    if (!web_contents) {
+-      return;
+-    }
+-
+-    // Anchor to the outermost WebContents, for e.g. embedded <webview>s.
+-    web_contents = web_contents->GetOutermostWebContents();
+-    CHECK(web_contents);
+-
+-    // Skip if the WebContents instance is not prepared to show a dialog.
+-    if (!web_modal::WebContentsModalDialogManager::FromWebContents(
+-            web_contents)) {
+-      // Only dump if this WebContents was expected to have a modal dialog
+-      // manager (i.e. it is an active tab in a browser window). Background
+-      // WebContents used for tasks like PWA installation do not have one.
+-      if (GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+-              web_contents)) {
+-        LOG(ERROR) << "Skipping ExternalProtocolDialog"
+-                   << ", escaped_url=" << escaped_url.possibly_invalid_spec()
+-                   << ", initiating_origin="
+-                   << url_formatter::FormatOriginForSecurityDisplay(
+-                          initiating_origin.value_or(url::Origin()))
+-                   << ", web_contents?" << !!web_contents << ", browser?"
+-                   << true;
+-        base::debug::DumpWithoutCrashing();
+-      }
+-      return;
+-    }
+-
+-    // Ask the user if they want to allow the protocol. This will call
+-    // LaunchUrlWithoutSecurityCheck if the user decides to accept the
+-    // protocol.
+-    RunExternalProtocolDialogWithDelegate(
+-        escaped_url, web_contents, page_transition, has_user_gesture,
+-        is_in_fenced_frame_tree, initiating_origin,
+-        std::move(initiator_document), program_name, delegate);
+-    return;
+-  }
+-
+-  LaunchUrlWithoutSecurityCheckWithDelegate(
+-      escaped_url, web_contents, std::move(initiator_document), delegate);
+-}
+-#endif  // !BUILDFLAG(IS_ANDROID)
+-
+ bool IsSchemeOriginPairAllowedByPolicy(const std::string& scheme,
+                                        const url::Origin* initiating_origin,
+                                        PrefService* prefs) {
+@@ -584,35 +458,24 @@ void ExternalProtocolHandler::LaunchUrl(
+   }
+   return;
+ #else
+-  std::optional<url::Origin> initiating_origin_or_precursor;
+-  if (initiating_origin) {
+-    // Transform the initiating origin to its precursor origin if it is
+-    // opaque. |initiating_origin| is shown in the UI to attribute the external
+-    // protocol request to a particular site, and showing an opaque origin isn't
+-    // useful.
+-    if (initiating_origin->opaque()) {
+-      initiating_origin_or_precursor = url::Origin::Create(
+-          initiating_origin->GetTupleOrPrecursorTupleIfOpaque().GetURL());
+-    } else {
+-      initiating_origin_or_precursor = initiating_origin;
+-    }
++  // A browser that an agent drives has nobody to answer a prompt, and a page
++  // has no reason to start a program of the system, so the address goes no
++  // further than Chromium's decision above, for a scheme allowed by default,
++  // by policy or by a remembered choice as for one that would prompt: the
++  // system is asked nothing, no prompt stands in the tab and stops its input,
++  // and no program starts. What a launch does for the page stays: a tab opened
++  // for the address alone closes, as after one.
++  AddMessageToConsole(
++      initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++      "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++#if !BUILDFLAG(IS_CHROMEOS)
++  if (block_state == DONT_BLOCK && web_contents) {
++    CloseTabOpenedForUrl(web_contents);
++  }
++#endif
++  if (g_external_protocol_handler_delegate) {
++    g_external_protocol_handler_delegate->BlockRequest();
+   }
+-
+-  // The worker creates tasks with references to itself and puts them into
+-  // message loops.
+-  shell_integration::DefaultSchemeHandlerWorkerCallback callback =
+-      base::BindOnce(&OnDefaultSchemeClientWorkerFinished, escaped_url,
+-                     std::move(web_contents_getter), block_state == UNKNOWN,
+-                     page_transition, has_user_gesture, is_in_fenced_frame_tree,
+-                     initiating_origin_or_precursor,
+-                     std::move(initiator_document),
+-                     g_external_protocol_handler_delegate);
+-
+-  // Start the check process running. This will send tasks to a worker task
+-  // runner and when the answer is known will send the result back to
+-  // OnDefaultSchemeClientWorkerFinished().
+-  CreateShellWorker(escaped_url, g_external_protocol_handler_delegate)
+-      ->StartCheckIsDefaultAndGetDefaultClientName(std::move(callback));
+ #endif
+ }
+ 

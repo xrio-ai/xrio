@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Browser, type Connection, Page } from "@xrio-ai/driver"
+import { Effect, FileSystem, Option } from "effect"
+import { createServer } from "node:http"
+import { openRegularPage } from "../RegularPage.ts"
+import { openSessionPage } from "../SessionPage.ts"
+import { browserEventBound, closeBrowser, launch, launchScreen } from "./Launch.ts"
+import { attributeOf } from "./Report.ts"
+import { listen } from "./Server.ts"
+import { onLinux } from "./Skips.ts"
+
+/**
+ * The programs Chromium on Linux runs for an address it hands to the
+ * system: `xdg-settings` to ask which program handles the scheme, then
+ * `xdg-email` for `mailto:` and `xdg-open` for any other. Stand-ins of the
+ * same names go first on the browser's `PATH`. Each records that it ran;
+ * `xdg-settings` answers as a desktop with a handler for every scheme does,
+ * so that nothing but the browser's own decision stops the hand-off.
+ */
+const programs = ["xdg-open", "xdg-email", "xdg-mime", "gio", "gnome-open", "kde-open", "kde-open5", "exo-open"]
+
+const standIns = Effect.fn("ExternalProtocols.standIns")(function*(directory: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const calls = `${directory}/calls.log`
+  yield* fileSystem.writeFileString(calls, "")
+  const record = (name: string) => `echo "${name} $*" >> '${calls}'\n`
+  const write = (name: string, body: string) =>
+    fileSystem.writeFileString(`${directory}/${name}`, `#!/bin/sh\n${record(name)}${body}exit 0\n`).pipe(
+      Effect.andThen(fileSystem.chmod(`${directory}/${name}`, 0o755))
+    )
+  yield* write("xdg-settings", `case "$1" in check) echo no ;; get) echo mail-reader.desktop ;; esac\n`)
+  yield* Effect.forEach(programs, (name) => write(name, ""))
+  return { path: `${directory}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, calls }
+})
+
+/**
+ * A page that sends itself to the address in its query: at once from its
+ * own script when the query names `script`, otherwise when its first button
+ * is clicked. Its second button opens the address in a new window and, a
+ * second later, writes whether that window has closed to `#report`'s
+ * `data-closed`.
+ */
+const fixture = Effect.fn("ExternalProtocols.fixture")(function*() {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(`<!doctype html>
+      <button id="go" style="position:fixed;left:20px;top:20px;width:200px;height:80px">Go</button>
+      <button id="open" style="position:fixed;left:20px;top:120px;width:200px;height:80px">Open</button>
+      <pre id="report"></pre><script>
+        const query = new URLSearchParams(location.search);
+        const address = query.get('address');
+        document.querySelector('#go').onclick = () => { location.href = address; };
+        document.querySelector('#open').onclick = () => {
+          const opened = window.open(address);
+          setTimeout(() => {
+            document.querySelector('#report').setAttribute('data-closed', String(opened === null ? null : opened.closed));
+          }, 1000);
+        };
+        if (query.has('script')) addEventListener('load', () => { location.href = address; });
+      </script>`)
+  })
+  return `http://127.0.0.1:${yield* listen(server)}`
+})
+
+/** How many addresses the browser has been asked to hand to the system, as its own count of them has it. */
+const requests = Effect.fn("ExternalProtocols.requests")(function*(connection: Connection.Connection) {
+  const name = "BrowserDialogs.ExternalProtocol.Scheme"
+  const { histograms } = yield* connection.send("Browser.getHistograms", { query: name, delta: false })
+  return histograms.find((value) => value.name === name)?.count ?? 0
+})
+
+/** Activates `page` and clicks it at (80, `y`): the first button at 60, the second at 160. */
+const click = Effect.fn("ExternalProtocols.click")(
+  function*(connection: Connection.Connection, page: Page.Page, y: number) {
+    yield* connection.send("Target.activateTarget", { targetId: page.targetId })
+    for (const type of ["mousePressed", "mouseReleased"] as const) {
+      yield* page.send("Input.dispatchMouseEvent", { type, x: 80, y, button: "left", clickCount: 1 })
+    }
+  }
+)
+
+const mail = "mailto:someone@example.com"
+const unknown = "example-app:open?item=1"
+
+interface Attempt {
+  readonly address: string
+  readonly how: "script" | "click" | "new window"
+  readonly where: "Session" | "regular"
+  readonly headless: boolean
+  /** For a regular profile: the scheme its person chose to always open from the page's origin. */
+  readonly remembered?: string
+}
+
+/**
+ * Starts the browser with the stand-ins first on its `PATH`, opens the
+ * page, tries `attempt.address` the way it names, waits until the browser's
+ * count shows the address reached its decision, and returns the stand-ins'
+ * record and the page.
+ */
+const attempt = Effect.fn("ExternalProtocols.attempt")(function*(options: Attempt) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-parity-protocols-" })
+  const { path, calls } = yield* standIns(directory)
+  const origin = yield* fixture()
+  let userDataDir: string | undefined
+  if (options.remembered !== undefined) {
+    // The profile's preferences as Chromium writes them when a person ticks
+    // "Always allow" on the prompt for this origin and scheme.
+    userDataDir = `${directory}/user-data`
+    yield* fileSystem.makeDirectory(`${userDataDir}/Default`, { recursive: true })
+    yield* fileSystem.writeFileString(
+      `${userDataDir}/Default/Preferences`,
+      JSON.stringify({
+        protocol_handler: { allowed_origin_protocol_pairs: { [origin]: { [options.remembered]: true } } }
+      })
+    )
+  }
+  const display = options.headless
+    ? undefined
+    : yield* Browser.virtualDisplay(launchScreen, directory, Browser.environmentFrom(process.env))
+  const browser = yield* launch(
+    display?.switches ?? [],
+    userDataDir,
+    { ...display?.environment, PATH: path },
+    Browser.requestSettings,
+    process.env["XRIO_BROWSER_PATH"],
+    options.headless
+  )
+  const url = `${origin}/?address=${encodeURIComponent(options.address)}${options.how === "script" ? "&script" : ""}`
+  const page = options.where === "Session" ? yield* openSessionPage(browser, url) : yield* openRegularPage(browser, url)
+  // The browser was asked: without that, an empty record would show nothing.
+  const asked = Effect.gen(function*() {
+    while ((yield* requests(browser)) === 0) yield* Effect.sleep("20 millis")
+  })
+  if (options.how === "script") {
+    yield* asked.pipe(Effect.timeout(browserEventBound))
+  } else {
+    // A page with a window drops input until its first frame is shown, which
+    // its load does not wait for: the click is sent again each second until
+    // the browser has been asked.
+    yield* Effect.gen(function*() {
+      while (true) {
+        yield* click(browser, page, options.how === "click" ? 60 : 160)
+        if (Option.isSome(yield* asked.pipe(Effect.timeoutOption("1 second")))) return
+      }
+    }).pipe(Effect.timeout(browserEventBound))
+  }
+  // Asking the system starts a program within milliseconds; a second leaves room for a loaded runner.
+  yield* Effect.sleep("1 second")
+  return { browser, page, calls: yield* fileSystem.readFileString(calls) }
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another program", (it) => {
+  // A page's address of any scheme the browser does not load itself would go
+  // to a program of the system: `mailto:` with no prompt, any other after a
+  // prompt that no person is there to answer and that keeps the tab from
+  // taking input while it stands. The browser refuses each before asking the
+  // system anything, whatever started it.
+  for (const headless of [true, false]) {
+    for (const where of ["Session", "regular"] as const) {
+      for (const [address, what] of [[mail, "a mail address"], [unknown, "an unknown scheme's address"]] as const) {
+        for (const how of ["script", "click"] as const) {
+          const from = how === "script" ? "the page's own script" : "a click"
+          it.effect.skipIf(!onLinux)(
+            `${what} from ${from} reaches no program, in a ${where} page, ${headless ? "headless" : "with a window"}`,
+            () =>
+              Effect.gen(function*() {
+                const { browser, calls } = yield* attempt({ address, how, where, headless })
+                assert.strictEqual(calls, "")
+                yield* closeBrowser(browser)
+              }).pipe(Effect.scoped)
+          )
+        }
+      }
+    }
+  }
+
+  // A choice a person made to always open the scheme from the page's origin
+  // is refused as well: nobody is there to have made it for this page.
+  for (const how of ["script", "click"] as const) {
+    it.effect.skipIf(!onLinux)(
+      `an address the profile always opens from the page's origin, from ${
+        how === "script" ? "the page's own script" : "a click"
+      }, reaches no program`,
+      () =>
+        Effect.gen(function*() {
+          const { browser, calls } = yield* attempt({
+            address: unknown,
+            how,
+            where: "regular",
+            headless: true,
+            remembered: "example-app"
+          })
+          assert.strictEqual(calls, "")
+          yield* closeBrowser(browser)
+        }).pipe(Effect.scoped)
+    )
+  }
+
+  // What the page reads of a new window opened for the address stays as in
+  // Chrome: closed after a mail address, as after a launch, and open after
+  // an unknown scheme's, as while its prompt would stand.
+  for (const [address, closed] of [[mail, "true"], [unknown, "false"]] as const) {
+    it.effect.skipIf(!onLinux)(
+      `a new window opened for ${address === mail ? "a mail address" : "an unknown scheme's address"} reads ${
+        closed === "true" ? "closed" : "open"
+      }, and no program starts`,
+      () =>
+        Effect.gen(function*() {
+          const { browser, page, calls } = yield* attempt({
+            address,
+            how: "new window",
+            where: "Session",
+            headless: true
+          })
+          assert.strictEqual(yield* attributeOf(page, { attribute: "data-closed" }), closed)
+          assert.strictEqual(calls, "")
+          yield* closeBrowser(browser)
+        }).pipe(Effect.scoped)
+    )
+  }
+})
