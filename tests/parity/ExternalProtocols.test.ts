@@ -13,8 +13,9 @@ import { onLinux } from "./Skips.ts"
 
 /**
  * The programs Chromium on Linux runs for an address it hands to the
- * system: `xdg-settings` to ask which program handles the scheme, then
- * `xdg-email` for `mailto:` and `xdg-open` for any other. Stand-ins of the
+ * system: `xdg-settings` to ask which program handles the scheme, which an
+ * address an administrator's allowlist names skips, then `xdg-email` for
+ * `mailto:` and `xdg-open` for any other. Stand-ins of the
  * same names go first on the browser's `PATH`. Each records that it ran;
  * `xdg-settings` answers as a desktop with a handler for every scheme does,
  * so that nothing but the browser's own decision stops the hand-off.
@@ -196,7 +197,8 @@ const takesAClick = Effect.fn("ExternalProtocols.takesAClick")(
 
 layer(NodeServices.layer, { excludeTestServices: true })("Addresses for another program", (it) => {
   // A page's address of a scheme the browser does not load itself, and does
-  // not refuse outright, would go to a program of the system: with no prompt
+  // not refuse outright, would go to a program of the system, unless the
+  // system named the browser itself as the scheme's program: with no prompt
   // when the scheme is allowed, by default as `mailto:` is, by policy or by a
   // remembered choice, or when an administrator's allowlist names the
   // address; otherwise after a prompt that no person is there to answer and

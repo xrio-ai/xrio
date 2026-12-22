@@ -7,8 +7,9 @@ A page's address of a scheme the browser does not load itself, and did not
 refuse outright, went to the system. An address an administrator's
 allowlist names went straight to the scheme's program. For any other, the
 browser on Linux first asked xdg-settings which program handles the
-scheme, then started that program at once for a scheme allowed by default,
-as mailto: is, by policy or by a remembered choice, and for any other such
+scheme. Where that was the browser itself, it went no further. Otherwise
+it started that program at once for a scheme allowed by default, as
+mailto: is, by policy or by a remembered choice, and for any other such
 scheme showed a prompt. In a browser that an agent drives, nobody answers
 that prompt, and while it stands its tab ignores input, so any page could
 stop the tab from taking clicks or keys by naming such a scheme. A page's
@@ -24,7 +25,8 @@ one place that started the program, which an allowlisted address, an
 accepted prompt and an allowed scheme reach, no longer calls
 platform_util::OpenExternal. Chromium's close of a tab opened for the
 address alone stays as it is, so that window still ends closed, as after a
-launch, though sooner, since no question to the system comes first.
+launch. For an allowed scheme that the allowlist does not name, it closes
+sooner, since it no longer waits for the system's answer.
 Chromium's code for the system's step stays in place, unreached.
 
 License: AGPL-3.0-only
