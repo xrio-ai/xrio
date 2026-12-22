@@ -124,14 +124,14 @@ const secondRenderTimes = 4
  * render with what it drew fails, as where its Formats are too long, where no
  * more than `secondRenderTimes` what the first render took is left of
  * `drawing.msLeft` once it has, and where that time runs out first, which
- * stops the ask and a render in a worker. What the first render took is
- * counted without its check for what its Formats warn of
- * (`RenderedPage.warningsMs`), which the second render makes again: the
- * check could take as long as the render, and asking for it would then cost
- * a page its region. Each ask is logged, and each page whose region is then
- * not given, with why, so that how often each happens can be read.
+ * stops the ask and a render in a worker. A first render that wants what the
+ * browser drew makes no check for what its Formats warn of, so that the
+ * check spends none of that time: the render with what the browser drew
+ * makes it, and a first render given in its place warns of nothing. Each ask
+ * is logged, and each page whose region is then not given, with why, so that
+ * how often each happens can be read.
  */
-export const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
+const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
 ) {
@@ -139,7 +139,7 @@ export const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const startedAt = yield* Clock.currentTimeMillis
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
-  const firstMs = (yield* Clock.currentTimeMillis) - startedAt - (first.warningsMs ?? 0)
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
   const notGiven = (why: string) =>
     Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))

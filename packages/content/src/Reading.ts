@@ -171,8 +171,8 @@ export const RenderedPage = Schema.Struct({
   warnings: Schema.Array(Warning),
   /**
    * How many milliseconds of the render that check took, where it was made,
-   * so that what the render itself took can be read without it: the time a
-   * second render takes is judged by the first render's own.
+   * so that the render's span records it apart from what the render itself
+   * took. A render that wants what the browser drew makes no check.
    */
   warningsMs: Schema.optionalKey(Schema.Number)
 })
@@ -788,13 +788,15 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered
   )
   // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
+  // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
+  // render given, after the time for asking the browser, so that it spends none of that time.
   const warnedOf = options.warningsFor?.includes("markdown") === true
     ? "markdown"
     : options.warningsFor?.includes("text") === true
     ? "text"
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
-  const checked = given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+  const checked = !wantsDrawn && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
       outcome.outcome === "found"
     ? yield* Effect.timed(leavesOutHeadingContent(
       { format: warnedOf, made: given },

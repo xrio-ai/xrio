@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, type Layer, Schema } from "effect"
-import { TestClock } from "effect/testing"
+import { Effect, type Layer, Schema, Tracer } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxFormatsLength, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { mostElementsForDrawing, type RenderedPage, renderPage } from "../src/Reading.ts"
+import { mostElementsForDrawing, renderPage } from "../src/Reading.ts"
 import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -2297,28 +2296,35 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.strictEqual(asked, 2)
     }))
 
-  it.effect("judges the time left for a second render by the first render's own, without its check for warnings", () =>
+  it.effect("spends none of the time for asking the browser on its check for warnings, so a deadline gives the same Markdown with them asked", () =>
     Effect.gen(function*() {
-      const pick: RenderedPage = { rendered: { text: "The pick" }, parsed: true, warnings: [], wantsDrawn: true }
-      const region: RenderedPage = { rendered: { text: "The region" }, parsed: true, warnings: [] }
+      // A clock that moves on 1,000 ms each time the check starts, read against a deadline 600 ms off.
+      const spans: Array<Tracer.Span> = []
+      const tracer = Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options)
+          spans.push(span)
+          return span
+        }
+      })
+      const checks = () => spans.filter((span) => span.name === "Content.leavesOutHeadingContent").length
       const drawing: Content.Drawing = {
         _tag: "Browser",
         drawn: Effect.succeed(drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })),
-        msLeft: Effect.succeed(90)
+        msLeft: Effect.sync(() => 600 - 1_000 * checks())
       }
-      // A first render of 100 ms leaves too little of 90 ms for a second; one of 100 ms of which its check took 80 does
-      // not, as the same render without the check would not.
-      for (const [warningsMs, given] of [[undefined, "The pick"], [80, "The region"]] as const) {
-        const first = warningsMs === undefined ? pick : { ...pick, warningsMs }
-        const page = yield* Content.renderedAsDrawn(
-          (drawn) =>
-            drawn === "unknown"
-              ? TestClock.adjust(Duration.millis(100)).pipe(Effect.as(first))
-              : Effect.succeed(region),
-          drawing
-        )
-        assert.strictEqual(page.rendered.text, given, String(warningsMs))
-      }
+      const renderedWith = (warningsFor: ReadonlyArray<Format>) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html: eventWithHeldNotice, url: pageUrl }, { mode: "headless" })
+          return (yield* inspected.render({ formats: ["markdown"], fullPage: false, warningsFor }, drawing)).rendered
+        }).pipe(Effect.scoped, Effect.provide(Content.layer), Effect.provideService(Tracer.Tracer, tracer))
+      const without = yield* renderedWith([])
+      assert.include(without.markdown, "12 Pier Street, Fernvale")
+      const asked = yield* renderedWith(["markdown"])
+      assert.strictEqual(asked.markdown, without.markdown)
+      // The render with what the browser drew made the check.
+      assert.strictEqual(checks(), 1)
     }))
 
   it.effect("reads no mark of its own in a page's attributes of the same name", () =>
