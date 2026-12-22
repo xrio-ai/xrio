@@ -76,9 +76,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * as it does, with a picture the site holds until `signal` is run, a request
  * the gate does not count, whose failure has the page fetch
  * `/released-data`, which the site answers once `releaseData` is run, and a
- * picture it holds for twice `heldMs`, so that the browser's read of the
- * page waits for the page's load until well after the complete read has
- * decided, which it has done 8 to 13 s after the Fetch began;
+ * picture it answers once `releasePicture` is run, so that the page's load,
+ * and with it the browser's read of the page, waits for what the test waits
+ * on, as the complete read's decision;
  * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
  * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
  * that runs the page's scripts does not show, whose script adds one short
@@ -90,6 +90,7 @@ const completeSite = Effect.gen(function*() {
   const parsed = Promise.withResolvers<void>()
   const signalled = Promise.withResolvers<void>()
   const dataReleased = Promise.withResolvers<void>()
+  const pictureReleased = Promise.withResolvers<void>()
   const catalog = Array.from(
     { length: 40_000 },
     (_, index) =>
@@ -202,10 +203,10 @@ const completeSite = Effect.gen(function*() {
       const whole = page(
         `<img src="/signal.png" alt="" onerror="fetch('/released-data')">${article}<ul id="catalog">${catalog}</ul>`
           + `<script>document.getElementById("catalog").remove(); new Image().src = "/parsed.png"</script>`
-          + `<img src="/long-held.png" alt="">`,
+          + `<img src="/released.png" alt="">`,
         "<title>Rivers of Europe</title>"
       )
-      const end = whole.indexOf(`<img src="/long-held.png"`)
+      const end = whole.indexOf(`<img src="/released.png"`)
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(whole.slice(0, end))
       void parsed.promise.then(() => response.end(whole.slice(end)))
     } else if (pathname === "/parsed.png") {
@@ -224,9 +225,8 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/briefly-held.png") {
       const timer = setTimeout(() => response.writeHead(404).end(), brieflyHeldMs)
       response.on("close", () => clearTimeout(timer))
-    } else if (pathname === "/long-held.png") {
-      const timer = setTimeout(() => response.writeHead(404).end(), heldMs * 2)
-      response.on("close", () => clearTimeout(timer))
+    } else if (pathname === "/released.png") {
+      void pictureReleased.promise.then(() => response.writeHead(404).end())
     } else if (pathname === "/held.png") {
       const timer = setTimeout(() => {
         pictureEnded = true
@@ -240,12 +240,22 @@ const completeSite = Effect.gen(function*() {
     origin,
     pictureEnded: () => pictureEnded,
     signal: () => signalled.resolve(),
-    releaseData: () => dataReleased.resolve()
+    releaseData: () => dataReleased.resolve(),
+    releasePicture: () => pictureReleased.resolve()
   }
 })
 
-/** A Fetch of `path` on `origin` with the request's other `fields`, and the annotations of the log lines it wrote. */
-const fetchLogged = (origin: string, path: string, fields: Readonly<Record<string, unknown>> = {}) =>
+/**
+ * A Fetch of `path` on `origin` with the request's other `fields`, and the
+ * annotations of the log lines it wrote; each line's message is also given to
+ * `onLine` as it is written.
+ */
+const fetchLogged = (
+  origin: string,
+  path: string,
+  fields: Readonly<Record<string, unknown>> = {},
+  onLine: (message: string) => void = () => {}
+) =>
   Effect.gen(function*() {
     const lines: Array<{ readonly message: string; readonly annotations: Readonly<Record<string, unknown>> }> = []
     const logger = Logger.make((options) => {
@@ -253,6 +263,7 @@ const fetchLogged = (origin: string, path: string, fields: Readonly<Record<strin
         message: String(options.message),
         annotations: options.fiber.getRef(References.CurrentLogAnnotations)
       })
+      onLine(String(options.message))
     })
     const fetcher = yield* Fetcher.Fetcher
     const result = yield* fetcher.fetch(yield* request({ url: `${origin}${path}`, ...fields })).pipe(
@@ -396,7 +407,7 @@ const fetchingDuringRead = (earlierS: number) =>
         return Tracer.nativeTracer.span(options)
       }
     })
-    const { engine, origin, signal, releaseData } = yield* engineBeside(true, {
+    const { engine, origin, signal, releaseData, releasePicture } = yield* engineBeside(true, {
       browser,
       score: scoreReturningAt("1000")
     })
@@ -411,7 +422,12 @@ const fetchingDuringRead = (earlierS: number) =>
       yield* Effect.sleep("100 millis")
       releaseData()
     }))
-    const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
+    // The page's picture, and so its load and the browser's read, is held until the complete read has decided, so
+    // that the browser's read cannot end first and leave the decision abandoned, however slow the machine.
+    const decided = (message: string) => {
+      if (message === "The page's main document was read at its body's end") releasePicture()
+    }
+    const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching", {}, decided).pipe(
       Effect.provide(engine),
       Effect.provideService(Tracer.Tracer, tracer)
     )
