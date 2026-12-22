@@ -18,7 +18,9 @@ import { buildPersonaSkip, onLinux, personasHere, withoutPersonas } from "./Skip
  * branding registers `chromium:`. A page in a Session that presents a Persona,
  * whose brand lists name Google Chrome, meets the two schemes as a page in
  * Chrome does; a page anywhere else, whose brand lists are Chromium's own,
- * meets them as a page in Chromium does.
+ * meets them as a page in Chromium does. Both but for the focus a prompt
+ * takes where a browser on Linux shows one for an address it hands on, which
+ * this browser does not (`expected`).
  */
 const schemes = ["google-chrome", "chromium"] as const
 type Scheme = typeof schemes[number]
@@ -188,6 +190,14 @@ const expected = (scheme: Scheme, way: Way, registered: Scheme, where: Where) =>
   }
 }
 
+/**
+ * What a case's name says of the focus readings: for a scheme the browser
+ * hands on, they are this browser's, which shows no prompt, and not those of
+ * a browser on Linux that does.
+ */
+const focusExceptFor = (scheme: Scheme, registered: Scheme) =>
+  scheme === registered ? "" : ", but for the focus a prompt on Linux takes"
+
 const fixture = Effect.fn("DirectLaunchScheme.fixture")(function*() {
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" }).end(page)
@@ -253,7 +263,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
   for (const scheme of schemes) {
     for (const way of ways) {
       it.effect(
-        `a ${scheme}: address by ${way} reads as in Chrome, in a Session that presents a Persona`,
+        `a ${scheme}: address by ${way} reads as in Chrome${
+          focusExceptFor(scheme, "google-chrome")
+        }, in a Session that presents a Persona`,
         (test) =>
           Effect.gen(function*() {
             const skip = yield* buildPersonaSkip
@@ -276,7 +288,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
     for (const scheme of schemes) {
       for (const way of ["location-href-script", "window-open-trusted"] as const) {
         it.effect.skipIf(!onLinux)(
-          `a ${scheme}: address by ${way} reads as in Chromium, in a ${where}`,
+          `a ${scheme}: address by ${way} reads as in Chromium${focusExceptFor(scheme, "chromium")}, in a ${where}`,
           () =>
             Effect.gen(function*() {
               const { reading, calls } = yield* attempt(where, scheme, way)
