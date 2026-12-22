@@ -91,7 +91,7 @@ const command = Command.make("write-release-list", {
     )
   ),
   security: Flag.Literals("security", ["yes", "no"]).pipe(
-    Flag.withDescription("Whether the build fixes a security issue, as each weekly Chromium update does")
+    Flag.withDescription("Whether the build fixes a security issue")
   ),
   locationDatabase: Flag.File("location-database", { mustExist: true }).pipe(
     Flag.withDescription("The location database the build's release is tested with, DB-IP Lite City's .mmdb.gz")
