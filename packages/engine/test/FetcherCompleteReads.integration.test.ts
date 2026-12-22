@@ -639,16 +639,16 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const marker = `${directory}/marker`
           // The page's served document ends once the page has parsed it, so that the browser, however long it takes to
           // parse, reports the end as it comes, on the clock the page's requests are timed by. It cannot stream the
-          // document, so the Engine reads its body once its load has ended, and has it 600 ms after the browser's
-          // report of that end: the gate at a DOM read's moment sees the page's requests as they stood 600 ms before
-          // the read ended. The read at 1,000 ms, the fourth the schedule takes, is marked as it starts. The stand-in
-          // holds the browser's answer to its layout snapshot, the read's last step, so that the browser's own work on
-          // the read is done; then the site answers the picture it held, and the page, as the picture fails, fetches
-          // its data, which the site answers 100 ms after the browser has told the Engine of the fetch. The answer is
-          // passed on once the browser's report of the fetch's end has been, and the Engine reads the two in that
-          // order. So the fetch starts during the read, after the moment its gate sees, however long the browser takes
-          // over the read, is pending in it, and has ended, as the Engine sees it, before the read ends, and so before
-          // the read is decided.
+          // document, so the Engine reads its body once its load has ended, and has it 2,000 ms after the browser's
+          // report of that end: the gate at a DOM read's moment sees the page's requests as they stood 2,000 ms before
+          // the read ended, which leaves the fetch below that long to start, be answered and end. The read at 1,000 ms,
+          // the fourth the schedule takes, is marked as it starts. The stand-in holds the browser's answer to its
+          // layout snapshot, the read's last step, so that the browser's own work on the read is done; then the site
+          // answers the picture it held, and the page, as the picture fails, fetches its data, which the site answers
+          // 100 ms after the browser has told the Engine of the fetch. The answer is passed on once the browser's
+          // report of the fetch's end has been, and the Engine reads the two in that order. So the fetch starts during
+          // the read, after the moment its gate sees, however long the browser takes over the read, is pending in it,
+          // and has ended, as the Engine sees it, before the read ends, and so before the read is decided.
           const browser = yield* browserReadingThrough(
             directory,
             [
@@ -659,7 +659,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
                 .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
               String.raw`  if (!$delayed && $message =~ /"method":"Network\.getResponseBody"/) {`,
               "    $delayed = 1;",
-              "    select(undef, undef, undef, 0.6);",
+              "    select(undef, undef, undef, 2);",
               "  }",
               String
                 .raw`  if (!$asked && -e "$ARGV[0].moment" && $message =~ /"method":"DOMSnapshot\.captureSnapshot"/) {`,
