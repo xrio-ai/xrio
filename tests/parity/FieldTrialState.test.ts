@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
 import { Browser, BrowserContext, type Connection, Page } from "@xrio-ai/driver"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { createServer } from "node:http"
 import { unloadDenied } from "../persona/FieldTrials.ts"
 import { windowsSession } from "../persona/Sessions.ts"
@@ -174,10 +174,13 @@ const pickerSuppressed =
   "File chooser dialog was suppressed because the top-level window size is smaller than the minimum required size (400x300)."
 
 /**
- * How each file picker ended in a page, and the warnings the browser wrote
- * to its console.
+ * How each file picker ended in a page: the `<input type=file>`'s event, and
+ * the name and message of the error `showOpenFilePicker` rejected with.
  */
-const FilePickers = Schema.Struct({ fileInput: Schema.String, showOpenFilePicker: Schema.String })
+const FilePickers = Schema.Struct({
+  fileInput: Schema.String,
+  showOpenFilePicker: Schema.Struct({ name: Schema.String, message: Schema.String })
+})
 
 /**
  * Opens a page on 127.0.0.1 in a browser started with `settings`, makes its
@@ -190,8 +193,9 @@ const FilePickers = Schema.Struct({ fileInput: Schema.String, showOpenFilePicker
  * to the page's console only when it suppresses one, which the Log domain
  * reports. DevTools' own file chooser interception cannot: the renderer
  * applies it before it asks the browser for a picker, so before the browser
- * checks the window's size. Gives how each picker ended, and the console
- * warnings written while they ran and up to two seconds after.
+ * checks the window's size. Gives how each picker ended, with the warnings
+ * the browser writes: `warned(count)` gives them once `count` have come, and
+ * `warnedWithin` those that came within two seconds of the pickers' end.
  */
 const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(settings?: Browser.RequestSettings) {
   const connection = yield* launch([], undefined, {}, settings)
@@ -205,10 +209,10 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
     bounds.width !== undefined && bounds.height !== undefined && (bounds.width < 400 || bounds.height < 300),
     `the window, ${bounds.width}x${bounds.height}, is under 400x300 on a side`
   )
-  const warnings: Array<string> = []
-  yield* page.observe(["Log.entryAdded"], ({ params: { entry } }) => {
-    if (entry.level === "warning") warnings.push(entry.text)
-  })
+  const warnings = (yield* page.listen("Log.entryAdded")).pipe(
+    Stream.filter(({ entry }) => entry.level === "warning"),
+    Stream.map(({ entry }) => entry.text)
+  )
   yield* page.send("Log.enable")
   const fileInput = yield* evaluate(
     page,
@@ -222,16 +226,29 @@ const readFilePickers = Effect.fn("FieldTrialState.readFilePickers")(function*(s
     })`,
     true
   )
+  // The renderer tells the browser of the user's activation on the frame's
+  // own channel to it, and asks for `showOpenFilePicker`'s picker on another,
+  // which the browser can read first and refuse, as `NotAllowedError`, for an
+  // activation it has not been told of yet. An alert is a call on the frame's
+  // channel, which the browser takes only after what came before it there,
+  // the activation included, and the driver answers it once the browser has
+  // opened it: the picker is asked for once the browser has the activation.
   const showOpenFilePicker = yield* evaluate(
     page,
-    `showOpenFilePicker().then(() => "picked", (error) => error.name)`,
+    `(alert("Activated"), showOpenFilePicker()).then(
+      () => ({ name: "picked", message: "" }),
+      (error) => ({ name: error.name, message: error.message })
+    )`,
     true
   )
+  const pickers = yield* Schema.decodeUnknownEffect(FilePickers)({ fileInput, showOpenFilePicker })
   // The browser writes a picker's warning before it ends the picker, but on
   // another channel to the renderer, so the page can learn the picker ended
-  // first: give both warnings time to come.
-  for (let waited = 0; warnings.length < 2 && waited < 2000; waited += 50) yield* Effect.sleep("50 millis")
-  return { ...(yield* Schema.decodeUnknownEffect(FilePickers)({ fileInput, showOpenFilePicker })), warnings }
+  // first: a warning is waited for as it comes, and the absence of one read
+  // after the time one written before the end takes to come.
+  const warned = (count: number) => Stream.runCollect(Stream.take(warnings, count))
+  const warnedWithin = Stream.runCollect(Stream.interruptWhen(warnings, Effect.sleep("2 seconds")))
+  return { ...pickers, warned, warnedWithin }
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (it) => {
@@ -325,9 +342,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
   it.effect("a file picker opens in a window smaller than 400x300, with no warning that it was suppressed", () =>
     Effect.gen(function*() {
       const pickers = yield* readFilePickers()
-      assert.deepStrictEqual(pickers.warnings, [])
       assert.strictEqual(pickers.fileInput, "cancel")
-      assert.strictEqual(pickers.showOpenFilePicker, "AbortError")
+      assert.strictEqual(pickers.showOpenFilePicker.name, "AbortError", pickers.showOpenFilePicker.message)
+      assert.deepStrictEqual(yield* pickers.warnedWithin, [])
     }))
 
   // Patch "Present Chrome stable's field-trial state". The control: the
@@ -335,8 +352,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("Field-trial state", (i
   it.effect("both file pickers are suppressed, with a warning each, when the launch restores the minimum size", () =>
     Effect.gen(function*() {
       const pickers = yield* readFilePickers(withFeatures(["FileChooserMinWindowSize"]))
-      assert.deepStrictEqual(pickers.warnings, [pickerSuppressed, pickerSuppressed])
       assert.strictEqual(pickers.fileInput, "cancel")
-      assert.strictEqual(pickers.showOpenFilePicker, "AbortError")
+      assert.strictEqual(pickers.showOpenFilePicker.name, "AbortError", pickers.showOpenFilePicker.message)
+      assert.deepStrictEqual(yield* pickers.warned(2), [pickerSuppressed, pickerSuppressed])
     }))
 })
