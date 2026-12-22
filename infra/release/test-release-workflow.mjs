@@ -35,7 +35,7 @@
 //    rule 20 keeps the job from reaching it unless the repository is
 //    public, where alone GitHub asks that approval. No
 //    other step, job or the workflow names a secret; and of the steps that
-//    name the job's token, the six that call GitHub's API alone do, as
+//    name the job's token, the seven that call GitHub's API alone do, as
 //    GITHUB_TOKEN in their env, never in a command's text or the workflow's
 //    or a job's env. The actions get it through their own inputs, which
 //    default to it: no test of this file can see that, and
@@ -249,12 +249,13 @@
 //    an environment's required reviewers, on the organization's plan, only
 //    in a public repository, and windows-signing's reviewer is what keeps a
 //    signing to a run Abed approved: windows's first step after its
-//    checkout, and before every other, the sign-in's among them, runs
-//    check-public.ps1, with no condition, given the event's visibility as
-//    EVENT_VISIBILITY and the token as GITHUB_TOKEN and nothing else, and
-//    nothing that lets the job go on past it, so that, unless the repository
-//    is public both in the run's event, which "Re-run all jobs" keeps as it
-//    was, and as GitHub's API gives it when the job runs, the steps after it
+//    checkout, and before every other, and again the step right before the
+//    sign-in, run check-public.ps1, with no condition, given the event's
+//    visibility as EVENT_VISIBILITY and the token as GITHUB_TOKEN and
+//    nothing else, and nothing that lets the job go on past either, so that,
+//    unless the repository is public both in the run's event, which "Re-run
+//    all jobs" keeps as it was, and as GitHub's API gives it at each, the
+//    steps after it
 //    run only to show the desktop's texts and sign out, and list, which
 //    needs windows passed, makes no draft. test-check-public.ps1, run by
 //    windows-signing-test.yml, holds what the script refuses;
@@ -325,6 +326,18 @@ const windowsGateStep = "      - name: Refuse to sign unless the repository is p
   + "        env:\n          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}\n"
   + "          GITHUB_TOKEN: ${{ github.token }}\n"
   + `        run: ${windowsGateRun}\n`
+const windowsGateAgainComment = "      # Again right before the sign-in, since the steps before it can take\n"
+  + "      # minutes, in which the repository's visibility can change.\n"
+const windowsGateAgainStep =
+  "      - name: Refuse to sign unless the repository is still public\n        timeout-minutes: 1\n"
+  + "        env:\n          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}\n"
+  + "          GITHUB_TOKEN: ${{ github.token }}\n"
+  + `        run: ${windowsGateRun}\n`
+// Whether <step> is the check that the repository is public, as rule 20 holds it.
+const isGate = (step) =>
+  (step?.run ?? "").trim() === windowsGateRun
+  && JSON.stringify(Object.keys(step).toSorted()) === JSON.stringify(["env", "name", "run", "timeout-minutes"])
+  && JSON.stringify(step.env) === JSON.stringify(windowsGateEnv)
 const windowsSignInStep = "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
   + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
   + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
@@ -336,6 +349,7 @@ const windowsRuns = [
     starts: "$ErrorActionPreference = 'Stop'\nif ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$')"
   },
   { name: "install-client.ps1", is: "infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"" },
+  { name: "check-public.ps1 again", is: windowsGateRun },
   { name: "sign-in.ps1", is: "infra/release/windows/sign-in.ps1" },
   {
     name: "sign-files.ps1",
@@ -1267,6 +1281,7 @@ const problems = (text, script = removeScript) => {
     JSON.stringify(callers.toSorted((a, b) => a.localeCompare(b)))
       !== JSON.stringify([
         "check-public",
+        "check-public",
         "earlier-list",
         "remove-artifacts",
         "upload-draft",
@@ -1274,7 +1289,7 @@ const problems = (text, script = removeScript) => {
         "windows-approval"
       ])
   ) {
-    found.push(`5: the token reaches other steps than the six that call GitHub's API: ${callers.join(" | ")}`)
+    found.push(`5: the token reaches other steps than the seven that call GitHub's API: ${callers.join(" | ")}`)
   }
 
   // 6. What is gathered, and what is uploaded.
@@ -1716,15 +1731,14 @@ const problems = (text, script = removeScript) => {
   }
 
   // 20. No signing unless the repository is public.
-  const gateAt = windowsSteps.findIndex((step) => (step.run ?? "").trim() === windowsGateRun)
-  const gate = windowsSteps[gateAt] ?? {}
+  const signInAt = windowsSteps.findIndex((step) => (step.run ?? "").trim() === "infra/release/windows/sign-in.ps1")
   if (
-    gateAt !== 1 || !windowsSteps[0].uses?.startsWith("actions/checkout@")
-    || JSON.stringify(Object.keys(gate).toSorted()) !== JSON.stringify(["env", "name", "run", "timeout-minutes"])
-    || JSON.stringify(gate.env) !== JSON.stringify(windowsGateEnv) || "continue-on-error" in windows
+    !windowsSteps[0]?.uses?.startsWith("actions/checkout@") || !isGate(windowsSteps[1])
+    || signInAt < 1 || !isGate(windowsSteps[signInAt - 1]) || "continue-on-error" in windows
   ) {
     found.push(
-      "20: windows does not run check-public.ps1, as it alone, at its first step after the checkout"
+      "20: windows does not run check-public.ps1, as it alone, at its first step after the checkout and right before "
+        + "the sign-in"
     )
   }
 
@@ -2475,13 +2489,17 @@ const edits = [
     "15",
     "      - name: Install the signing client\n        timeout-minutes: 15\n"
     + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
+    + windowsGateAgainComment
+    + windowsGateAgainStep
     + "      # The one step given the account's sign-in and one-time-code link, each\n"
     + "      # by its own name.\n"
     + "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
     + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
     + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
     + "        run: infra/release/windows/sign-in.ps1\n",
-    "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
+    windowsGateAgainComment
+    + windowsGateAgainStep
+    + "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
     + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
     + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
     + "        run: infra/release/windows/sign-in.ps1\n"
@@ -2503,6 +2521,23 @@ const edits = [
   // made to run something else, made not to stop the job, given a secret, or
   // the job made to go on past it.
   ["20", windowsGateStep, ""],
+  ["20", windowsGateAgainStep, ""],
+  [
+    "20",
+    "      - name: Refuse to sign unless the repository is still public\n",
+    "      - name: Refuse to sign unless the repository is still public\n        if: ${{ github.event.repository.visibility != 'public' }}\n"
+  ],
+  [
+    "20",
+    "      - name: Refuse to sign unless the repository is still public\n",
+    "      - name: Refuse to sign unless the repository is still public\n        continue-on-error: true\n"
+  ],
+  // A step between the check again and the sign-in.
+  [
+    "20",
+    windowsGateAgainStep,
+    windowsGateAgainStep + "      - name: Something more\n        timeout-minutes: 1\n        run: Write-Output more\n"
+  ],
   [
     "20",
     "      - name: Refuse to sign unless the repository is public\n",

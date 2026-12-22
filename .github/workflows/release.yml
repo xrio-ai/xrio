@@ -53,8 +53,9 @@ name: Release
 # repository is public, both in the run's event and as GitHub's API gives it
 # when the job starts, windows fails at its first step after the checkout,
 # check-public.ps1, saying why, before it takes the files or anything is
-# given the sign-in, so that nothing is signed without the approval and no
-# release that holds a Windows archive is completed. No pull request starts this
+# given the sign-in, and the same check runs again right before the
+# sign-in, so that nothing is signed without the approval and no release
+# that holds a Windows archive is completed. No pull request starts this
 # workflow. Two walls keep
 # the signing to release tags. This workflow's own tag patterns above alone
 # decide which tags start it, and so check a version's form. The
@@ -344,8 +345,9 @@ jobs:
   # one-time-code link and gives them to a job only on a tag its rule takes,
   # once its reviewer has approved the run, which GitHub asks only while the
   # repository is public: unless it is, in the run's event and as GitHub
-  # gives it now, the job's first step after the checkout, check-public.ps1,
-  # fails, before any other runs. The job names them in one step,
+  # gives it now, check-public.ps1 fails, at the job's first step after the
+  # checkout and again right before the sign-in, and after it only the
+  # desktop's texts and the sign-out run. The job names them in one step,
   # the sign-in's, and sign-in.ps1 removes both from its environment before
   # it starts any program. It takes the files from the run's artifact,
   # checks their manifest against the SHA-256 files gave, and runs nothing of
@@ -356,8 +358,8 @@ jobs:
   # as it was handed over, time stamps them and checks each signature;
   # show-windows.ps1, on a failure alone; and sign-out.ps1, which ends the
   # client's session whatever happened before it. The job's token reads the
-  # repository, to check out those scripts and, in check-public.ps1's step
-  # alone, to read its visibility, and writes nothing.
+  # repository, to check out those scripts and, in check-public.ps1's two
+  # steps alone, to read its visibility, and writes nothing.
   windows:
     name: the Windows files, signed
     needs: files
@@ -401,7 +403,7 @@ jobs:
           name: windows-unsigned
           path: ${{ runner.temp }}/unsigned
       - name: Check the files' manifest against the SHA-256 files gave
-        timeout-minutes: 3
+        timeout-minutes: 2
         env:
           SHA256: ${{ needs.files.outputs.windows-manifest }}
         run: |
@@ -415,6 +417,14 @@ jobs:
       - name: Install the signing client
         timeout-minutes: 15
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
+      # Again right before the sign-in, since the steps before it can take
+      # minutes, in which the repository's visibility can change.
+      - name: Refuse to sign unless the repository is still public
+        timeout-minutes: 1
+        env:
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: infra/release/windows/check-public.ps1
       # The one step given the account's sign-in and one-time-code link, each
       # by its own name.
       - name: Sign the account in
@@ -455,9 +465,11 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # The wait for windows' approval, bounded: windows starts only once the
-  # environment's reviewer approves it, while the artifacts files uploaded,
-  # and the macOS ones, wait for it, downloadable, and expire after a day.
+  # The wait for windows' approval, bounded: while the repository is
+  # public, windows starts only once the environment's reviewer approves it
+  # (while it is not, windows starts at once and refuses to sign), while the
+  # artifacts files uploaded, and the macOS ones, wait for it, downloadable,
+  # and expire after a day.
   # This job reads the run's jobs at its start and once a minute after,
   # each read cut at 20 seconds, until the window's end: a deadline on the
   # clock, the window's minutes after files ended, when GitHub asks the
