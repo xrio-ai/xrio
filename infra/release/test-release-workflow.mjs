@@ -1658,10 +1658,14 @@ const problems = (text, script = removeScript) => {
     found.push("15: windows has no time limit")
   }
   const installStep = windowsRunSteps.find((step) => step.run.trim() === windowsRuns[1].is)
-  if (installStep?.["timeout-minutes"] !== 15) found.push("15: install-client.ps1's step has another limit than 15 minutes")
+  if (installStep?.["timeout-minutes"] !== 15) {
+    found.push("15: install-client.ps1's step has another limit than 15 minutes")
+  }
   const stepLimits = windowsRunSteps.reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
   if (stepLimits > windows["timeout-minutes"]) {
-    found.push(`15: windows's steps' limits come to ${stepLimits} minutes, more than the job's ${windows["timeout-minutes"]}`)
+    found.push(
+      `15: windows's steps' limits come to ${stepLimits} minutes, more than the job's ${windows["timeout-minutes"]}`
+    )
   }
 
   // 17. The Windows files' hand-off.
@@ -2374,7 +2378,11 @@ const edits = [
     "        env:\n          WINDOWS_SIGNING_LOGIN"
   ],
   ["15", "    environment: windows-signing\n    timeout-minutes: 60\n", "    environment: windows-signing\n"],
-  ["15", "    environment: windows-signing\n    timeout-minutes: 60\n", "    environment: windows-signing\n    timeout-minutes: 45\n"],
+  [
+    "15",
+    "    environment: windows-signing\n    timeout-minutes: 60\n",
+    "    environment: windows-signing\n    timeout-minutes: 45\n"
+  ],
   [
     "15",
     "      - name: Install the signing client\n        timeout-minutes: 15\n",
@@ -2389,19 +2397,19 @@ const edits = [
   [
     "15",
     "      - name: Install the signing client\n        timeout-minutes: 15\n"
-      + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
-      + "      # The one step given the account's sign-in and one-time-code link, each\n"
-      + "      # by its own name.\n"
-      + "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
-      + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
-      + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
-      + "        run: infra/release/windows/sign-in.ps1\n",
+    + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
+    + "      # The one step given the account's sign-in and one-time-code link, each\n"
+    + "      # by its own name.\n"
+    + "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
+    + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+    + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+    + "        run: infra/release/windows/sign-in.ps1\n",
     "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
-      + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
-      + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
-      + "        run: infra/release/windows/sign-in.ps1\n"
-      + "      - name: Install the signing client\n        timeout-minutes: 15\n"
-      + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
+    + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+    + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+    + "        run: infra/release/windows/sign-in.ps1\n"
+    + "      - name: Install the signing client\n        timeout-minutes: 15\n"
+    + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
   ],
   [
     "15",
