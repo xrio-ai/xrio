@@ -60,11 +60,11 @@ name: Release
 # GitHub decides whether to hold the job for the approval, and GitHub gives
 # no record that ties an approval to a run's attempt: a re-run started
 # while the repository was not public, of a tag pushed while it was public,
-# keeps that push's event, which reads public, so with the repository made
-# public within the seconds before the first check it would pass both
-# without an approval. A tag pushed while the repository is not public fails
-# the first check by its event. And a change after the second check,
-# during the sign-in or the signing, is not checked again. Only an
+# would pass both without an approval if its event still read public, as
+# check-public.ps1 takes it a re-run's may, and the repository were public
+# again when each check reads it. A tag pushed while the repository is not
+# public fails the first check by its event. And a change after the second
+# check, during the sign-in or the signing, is not checked again. Only an
 # organization owner can change the repository's visibility. No pull
 # request starts this workflow. Two walls keep
 # the signing to release tags. This workflow's own tag patterns above alone
