@@ -64,14 +64,17 @@ source_set("component_update_source") {
   ]
 }
 
-# Whether a page has the build's own direct-launch scheme, read by
-# //chrome/browser. Nothing in //content depends on it, so it may depend on
-# //content/public/browser.
+# Whether a page has the build's own direct-launch scheme, and whether an
+# address a page sent is one its renderer should have refused, read by
+# //chrome/browser. Nothing in //content but content_unittests depends on it,
+# so it may depend on //content/public/browser.
 source_set("direct_launch_scheme") {
   sources = [ "direct_launch_scheme.h" ]
   public_deps = [
     ":session_settings",
     "//content/public/browser",
+    "//url",
+    "//xrio/common:direct_launch_scheme",
   ]
 }
 
