@@ -6,7 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { Connection } from "@xrio-ai/driver"
 import { Context, Effect, FileSystem, Layer, Logger, References, Tracer } from "effect"
-import { existsSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import * as Cache from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
@@ -631,7 +631,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "returns no DOM's read when a fetch the page started during the read was pending as it ended, though it has ended since",
+      "returns no DOM's read when a fetch the page made during the read was pending in it, though it ended before the read did",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
@@ -644,11 +644,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           // the read ended. The read at 1,000 ms, the fourth the schedule takes, is marked as it starts. The stand-in
           // holds the browser's answer to its layout snapshot, the read's last step, so that the browser's own work on
           // the read is done; then the site answers the picture it held, and the page, as the picture fails, fetches
-          // its data. The answer is passed on 300 ms after the browser has told the Engine of the fetch, half the time
-          // the gate looks back. So the fetch starts during the read, after the moment its gate sees, however long the
-          // browser takes over the read, and is pending as the read ends. The site answers it once the read's answer
-          // has been passed on, as the Engine still reads the page's long served document, before it decides on the
-          // DOM's read.
+          // its data, which the site answers 100 ms after the browser has told the Engine of the fetch. The answer is
+          // passed on once the browser's report of the fetch's end has been, and the Engine reads the two in that
+          // order. So the fetch starts during the read, after the moment its gate sees, however long the browser takes
+          // over the read, is pending in it, and has ended, as the Engine sees it, before the read ends, and so before
+          // the read is decided.
           const browser = yield* browserReadingThrough(
             directory,
             [
@@ -675,10 +675,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             ],
             marker,
             undefined,
-            // The browser's answer to the read's layout snapshot, by its command's id, held until 300 ms after the
-            // browser's report of the page's fetch has been passed on; and the fetch's end, marked once passed on.
+            // The browser's answer to the read's layout snapshot, by its command's id, held until the browser's report
+            // of the end of the page's fetch has been passed on; the report of the fetch marked once passed on.
             [
-              "my ($id, $held, $fetch, $ended);",
+              "my ($id, $held, $fetch, $answered);",
               "while (my $message = <STDIN>) {",
               "  if (!defined $id && -e \"$ARGV[0].snapshot\") {",
               "    open(my $file, '<', \"$ARGV[0].snapshot\");",
@@ -694,31 +694,23 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
               String
                 .raw`  if (defined $held && !defined $fetch && $message =~ /"method":"Network\.requestWillBeSent"/ && $message =~ /\/released-data"/) {`,
               String.raw`    ($fetch) = $message =~ /"requestId":"([^"]+)"/;`,
-              "    select(undef, undef, undef, 0.3);",
-              "    print $held;",
-              "    mark(\"$ARGV[0].answered\");",
+              "    mark(\"$ARGV[0].fetched\");",
               "  }",
               String
-                .raw`  if (defined $fetch && !$ended && $message =~ /"method":"Network\.loadingFinished"/ && $message =~ /"requestId":"\Q$fetch\E"/) {`,
-              "    $ended = 1;",
-              "    mark(\"$ARGV[0].ended\");",
+                .raw`  if (defined $fetch && !$answered && $message =~ /"method":"Network\.loadingFinished"/ && $message =~ /"requestId":"\Q$fetch\E"/) {`,
+              "    $answered = 1;",
+              "    print $held;",
+              "    mark(\"$ARGV[0].answered\");",
               "  }",
               "}"
             ]
           )
           // Each read the schedule takes starts a span, the moments in order: the fourth's start is marked at once,
-          // before the read asks the browser for anything, since other reads of the page ask for its document too. The
-          // second read the decision measures, after the document's, is the DOM's at 1,000 ms: whether the browser's
-          // report of the fetch's end had been passed on as it starts, before the Engine takes the page's requests.
+          // before the read asks the browser for anything, since other reads of the page ask for its document too.
           let reads = 0
-          let measured = 0
-          let endedBeforeDecision = false
           const tracer = Tracer.make({
             span(options) {
               if (options.name === "CompleteReadSchedule.readAt" && ++reads === 4) writeFileSync(`${marker}.moment`, "")
-              if (options.name === "Fetcher.measuredRead" && ++measured === 2) {
-                endedBeforeDecision = existsSync(`${marker}.ended`)
-              }
               return Tracer.nativeTracer.span(options)
             }
           })
@@ -733,7 +725,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           yield* Effect.forkScoped(Effect.gen(function*() {
             yield* marked("read")
             signal()
-            yield* marked("answered")
+            yield* marked("fetched")
+            yield* Effect.sleep("100 millis")
             releaseData()
           }))
           const { read, result, returned } = yield* fetchLogged(origin, "/catalog-fetching").pipe(
@@ -743,9 +736,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "pending"])
           assert.isUndefined(returned)
-          // The fetch had ended, as the Engine saw it, before it decided: only the gate read over the whole of the read
-          // refuses the read, not the gate read again as a read is served.
-          assert.isTrue(endedBeforeDecision)
+          // The read's answer was passed on after the fetch's end, as the order above needs.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.answered`))
         }),
       90_000 * timeScale
     )
