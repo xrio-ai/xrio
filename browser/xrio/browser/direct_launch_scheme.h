@@ -3,7 +3,9 @@
 #define XRIO_BROWSER_DIRECT_LAUNCH_SCHEME_H_
 
 #include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
 #include "xrio/browser/session_settings.h"
+#include "xrio/common/direct_launch_scheme.h"
 
 namespace xrio {
 
@@ -24,6 +26,20 @@ namespace xrio {
 inline bool HasBuildDirectLaunchScheme(content::WebContents* web_contents) {
   return !web_contents || !SessionSettings::GetPresentedPersona(
                               *web_contents->GetBrowserContext());
+}
+
+// Whether `url`, sent by a document of a page of `web_contents`, is an
+// address of the direct-launch scheme that page's renderer registers in place
+// of the build's: google-chrome:, for a page of a context that presents a
+// Persona. That renderer refuses such an address before it sends anything,
+// so one that arrives comes from a compromised renderer, which the browser
+// ends, as Chromium ends one that sends the build's own scheme and as Chrome
+// ends one that sends google-chrome:. The renderer registers the scheme only
+// while Chrome's feature for it is on, so the caller checks that feature too.
+inline bool IsRefusedByPageRenderer(content::WebContents* web_contents,
+                                    const GURL& url) {
+  return !HasBuildDirectLaunchScheme(web_contents) &&
+         url.SchemeIs(kGoogleChromeDirectLaunchScheme);
 }
 
 }  // namespace xrio

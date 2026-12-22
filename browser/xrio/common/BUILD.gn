@@ -72,7 +72,8 @@ source_set("session_platform") {
   public_deps = [ "//base" ]
 }
 
-# The direct-launch scheme a renderer registers, read by //chrome/renderer.
+# The direct-launch scheme a renderer registers, read by //chrome/renderer and
+# by the browser's check of an address a page sends (//xrio/browser).
 source_set("direct_launch_scheme") {
   sources = [ "direct_launch_scheme.h" ]
   public_deps = [ ":session_platform" ]
