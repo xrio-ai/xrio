@@ -31,7 +31,9 @@
 //    signing account in, given its two secrets, WINDOWS_SIGNING_LOGIN and
 //    WINDOWS_SIGNING_OTP_SECRET, each in its env by its own name, which runs
 //    sign-in.ps1 alone, with no condition of its own: the environment's tag
-//    rule and its reviewer's approval are what release its secrets. No
+//    rule and its reviewer's approval are what release its secrets, and
+//    rule 20 keeps the job from reaching it while the repository is not
+//    public, where GitHub does not ask that approval. No
 //    other step, job or the workflow names a secret; and of the steps that
 //    name the job's token, the five that call GitHub's API alone do, as
 //    GITHUB_TOKEN in their env, never in a command's text or the workflow's
@@ -143,7 +145,8 @@
 //    workflow names one; in Windows PowerShell with no profile and never
 //    waiting for input; uses no action but checkout, of
 //    infra/release/windows/ alone, and the two that move artifacts; and
-//    runs, in this order and nothing else: the check of the files' manifest,
+//    runs, in this order and nothing else: rule 20's refusal while the
+//    repository is not public, the check of the files' manifest,
 //    install-client.ps1, sign-in.ps1, sign-files.ps1, show-windows.ps1 on a
 //    failure alone, sign-out.ps1 whatever happened before it, and the step
 //    that gives the signed files on; each step, the actions' among them,
@@ -175,7 +178,7 @@
 //    gives the archive's name and the SHA-256 of the files' manifest as its
 //    outputs windows and windows-manifest, uploading the artifact only then;
 //    windows takes the artifact, checks the manifest against that SHA-256
-//    before anything else runs, signs the files it took, by that manifest,
+//    before anything else runs but its checkout and rule 20's refusal, signs the files it took, by that manifest,
 //    and gives them to list as the artifact windows-signed, a tar file with
 //    its SHA-256 as windows's output sha256; and list takes windows-signed
 //    only when files names a Windows archive, checks it against windows's
@@ -218,7 +221,8 @@
 //    after that deletion, or approved but still queued at the read at the
 //    window's end, finds no files: it downloads windows-unsigned by
 //    its name, which fails when the artifact is gone, before every other
-//    step but its checkout, with no condition and no other input but its
+//    step but its checkout and rule 20's refusal, which runs only while the
+//    repository is not public, with no condition and no other input but its
 //    path, and each step that signs or gives files on runs only when every
 //    step before it passed, so it signs nothing. remove-artifacts runs
 //    whatever the run's end, a cancel's among them, by its always(), rule
@@ -241,7 +245,16 @@
 //    step that installs anything or runs Node comes before verify-archive.ps1,
 //    so that no code installed can make a refused archive pass; each step
 //    that runs something has a time limit;
-// Rules 1 to 9, 11 to 18 and 19 each fail here when an edit below breaks them,
+// 20. windows signs only while the repository is public, since GitHub holds
+//    an environment's required reviewers, on the organization's plan, only
+//    in a public repository, and windows-signing's reviewer is what keeps a
+//    signing to a run Abed approved: windows's first step after its
+//    checkout, and before every other, the sign-in's among them, runs while
+//    the repository is not public alone, and then says why and fails, with
+//    no input, no other shell and nothing that lets the job go on past it,
+//    so that the steps after it run only to show the desktop's texts and
+//    sign out, and list, which needs windows passed, makes no draft;
+// Rules 1 to 9 and 11 to 20 each fail here when an edit below breaks them,
 // and rule 10 when a slip below is written into a workflow.
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -296,7 +309,23 @@ const hasMacos = "needs.files.outputs.macos != ''"
 const windowsSecrets = ["WINDOWS_SIGNING_LOGIN", "WINDOWS_SIGNING_OTP_SECRET"]
 const hasWindows = "needs.files.outputs.windows != ''"
 const windowsShell = "powershell -NoLogo -NoProfile -NonInteractive -Command \". '{0}'\""
+// What windows's first step after its checkout runs while the repository is
+// not public: the reason, then a failure.
+const windowsGateRun = "Write-Output \"::error::The repository is not public, and GitHub holds the environment "
+  + "windows-signing's required reviewer only in a public repository on this organization's plan, so this run "
+  + "would sign without the approval: nothing is signed, and the release cannot be completed while the "
+  + "repository is not public.\"\nexit 1"
+// That step as the workflow writes it, and the sign-in's, which it must come before.
+const windowsGateStep = "      # After the checkout, so that the sign-out and the desktop's texts,\n"
+  + "      # which run after a failure, find their scripts.\n"
+  + "      - name: Refuse to sign while the repository is not public\n        timeout-minutes: 1\n"
+  + `        if: ${isPrivate}\n        run: |\n          ${windowsGateRun.replace("\n", "\n          ")}\n`
+const windowsSignInStep = "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
+  + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+  + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+  + "        run: infra/release/windows/sign-in.ps1\n"
 const windowsRuns = [
+  { name: "the refusal while the repository is not public", is: windowsGateRun, if: isPrivate },
   {
     name: "the manifest's check",
     starts: "$ErrorActionPreference = 'Stop'\nif ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$')"
@@ -1657,7 +1686,7 @@ const problems = (text, script = removeScript) => {
   if (!(Number.isInteger(windows["timeout-minutes"]) && windows["timeout-minutes"] > 0)) {
     found.push("15: windows has no time limit")
   }
-  const installStep = windowsRunSteps.find((step) => step.run.trim() === windowsRuns[1].is)
+  const installStep = windowsRunSteps.find((step) => step.run.trim() === windowsRuns[2].is)
   if (installStep?.["timeout-minutes"] !== 15) {
     found.push("15: install-client.ps1's step has another limit than 15 minutes")
   }
@@ -1668,6 +1697,19 @@ const problems = (text, script = removeScript) => {
     found.push(
       `15: windows's steps' limits come to ${stepLimits} minutes, which with ${runnerMinutes} for the runner `
         + `pass the job's ${windows["timeout-minutes"]}`
+    )
+  }
+
+  // 20. No signing while the repository is not public.
+  const gateAt = windowsSteps.findIndex((step) => (step.run ?? "").trim() === windowsGateRun)
+  const gate = windowsSteps[gateAt] ?? {}
+  if (
+    gateAt !== 1 || !windowsSteps[0].uses?.startsWith("actions/checkout@") || gate.if !== isPrivate
+    || JSON.stringify(Object.keys(gate).toSorted()) !== JSON.stringify(["if", "name", "run", "timeout-minutes"])
+    || "continue-on-error" in windows
+  ) {
+    found.push(
+      "20: windows does not refuse, at its first step after the checkout, to sign while the repository is not public"
     )
   }
 
@@ -1692,10 +1734,10 @@ const problems = (text, script = removeScript) => {
   }
   found.push(...windowsTakeProblems(takeRun))
   const takenFiles = artifact(windows, "download", "windows-unsigned")
-  const manifestCheck = windowsRunSteps[0] ?? {}
+  const manifestCheck = windowsRunSteps[1] ?? {}
   if (
     takenFiles.length !== 1 || takenFiles[0].with.path !== "${{ runner.temp }}/unsigned"
-    || windowsSteps.indexOf(takenFiles[0]) !== 1 || windowsSteps.indexOf(manifestCheck) !== 2
+    || windowsSteps.indexOf(takenFiles[0]) !== 2 || windowsSteps.indexOf(manifestCheck) !== 3
     || manifestCheck.env?.SHA256 !== "${{ needs.files.outputs.windows-manifest }}"
     || !(manifestCheck.run ?? "").includes(
       "$sum = (Get-FileHash -Algorithm SHA256 -LiteralPath \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\").Hash.ToLowerInvariant()\n"
@@ -1768,7 +1810,7 @@ const problems = (text, script = removeScript) => {
     step.uses?.startsWith("actions/upload-artifact@") || /sign-in\.ps1|sign-files\.ps1|tar\.exe/u.test(step.run ?? "")
   )
   if (
-    windowsSteps.indexOf(download) !== 1 || "if" in download
+    windowsSteps.indexOf(download) !== 2 || "if" in download
     || JSON.stringify(Object.keys(download.with ?? {})) !== JSON.stringify(["name", "path"])
     || signsOrGives.length !== 4 || signsOrGives.some((step) => "if" in step)
   ) {
@@ -2322,8 +2364,8 @@ const edits = [
   ],
   [
     "5",
-    "        timeout-minutes: 3\n        if: failure()\n",
-    "        timeout-minutes: 3\n        if: failure()\n        env:\n          LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+    "        timeout-minutes: 2\n        if: failure()\n",
+    "        timeout-minutes: 2\n        if: failure()\n        env:\n          LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
   ],
   ["8", "      - name: Sign the account in\n", "      - name: Sign the account in\n        continue-on-error: true\n"],
   ["8", "  windows:\n", "  windows:\n    continue-on-error: true\n"],
@@ -2442,6 +2484,28 @@ const edits = [
     "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\"\n",
     "-Manifest \"$env:RUNNER_TEMP\\unsigned\\manifest.txt\" -Certificate \"$env:RUNNER_TEMP\\certificate.txt\"\n"
   ],
+  // The refusal gone, made to run while the repository is public, made to
+  // pass, made not to stop the job, given a secret, or the job made to go on
+  // past it.
+  ["20", windowsGateStep, ""],
+  ["20", `        if: ${isPrivate}\n        run: |\n          Write-Output`, "        run: |\n          Write-Output"],
+  [
+    "20",
+    `        if: ${isPrivate}\n        run: |\n          Write-Output`,
+    `        if: ${isPublic}\n        run: |\n          Write-Output`
+  ],
+  ["20", "repository is not public.\"\n          exit 1\n", "repository is not public.\"\n          exit 0\n"],
+  [
+    "20",
+    `        if: ${isPrivate}\n        run: |\n          Write-Output`,
+    `        if: ${isPrivate}\n        continue-on-error: true\n        run: |\n          Write-Output`
+  ],
+  [
+    "20",
+    `        if: ${isPrivate}\n        run: |\n          Write-Output`,
+    `        if: ${isPrivate}\n        env:\n          WINDOWS_SIGNING_LOGIN: \${{ secrets.WINDOWS_SIGNING_LOGIN }}\n        run: |\n          Write-Output`
+  ],
+  ["20", "    environment: windows-signing\n", "    environment: windows-signing\n    continue-on-error: true\n"],
   ["16", "    tags:\n", "    tags:\n      - \"release-[0-9]+.[0-9]+.[0-9]+.[0-9]+\"\n"],
   [
     "16",
@@ -2483,13 +2547,13 @@ const edits = [
   ["18", "                sleep 30\n", ""],
   [
     "18",
-    "asks for the approval again.\"\n                  exit 1\n",
-    "asks for the approval again.\"\n                  exit 0\n"
+    "are not signed.\"\n                  exit 1\n",
+    "are not signed.\"\n                  exit 0\n"
   ],
   [
     "18",
-    "asks for the approval again.\"\n              exit 1\n",
-    "asks for the approval again.\"\n              exit 0\n"
+    "are not signed.\"\n              exit 1\n",
+    "are not signed.\"\n              exit 0\n"
   ],
   ["18", "jobs=$(timeout 20 gh api", "jobs=$(gh api"],
   ["18", "jobs=$(timeout 20 gh api", "jobs=$(timeout 200 gh api"],
@@ -2853,6 +2917,15 @@ for (const [index, [rule, from, to]] of edits.entries()) {
     failures.push(`${named}: it passes, though it breaks the rule`)
   }
 }
+// 20. The refusal moved after the sign-in.
+if (!source.includes(windowsGateStep) || !source.includes(windowsSignInStep)) {
+  failures.push("20: the refusal's or the sign-in's step is no longer in the workflow as written here")
+} else if (
+  !problems(source.replace(windowsGateStep, "").replace(windowsSignInStep, windowsSignInStep + windowsGateStep))
+    .some((problem) => problem.startsWith("20:"))
+) {
+  failures.push("20: the refusal moved after the sign-in passes")
+}
 for (const [index, [rule, from, to]] of scriptEdits.entries()) {
   const named = `remove-artifacts.sh's edit ${index + 1}, for rule ${rule}, of ${JSON.stringify(from)}`
   if (!removeScript.includes(from)) {
@@ -2938,7 +3011,7 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.stdout.write(
-  `release.yml holds its nineteen rules, and each of ${edits.length} edits of it and ${scriptEdits.length} of `
+  `release.yml holds its twenty rules, and each of ${edits.length} edits of it and ${scriptEdits.length} of `
     + "remove-artifacts.sh breaks the one it is written to; "
     + `no other of ${others.length} workflows reaches one of its eight secrets or the environment windows-signing, `
     + `and each of ${slips.length} slips is found\n`

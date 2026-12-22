@@ -48,7 +48,13 @@ name: Release
 # job windows signs them on a runner GitHub hosts, in the environment
 # windows-signing, which gives it the signing account's sign-in and
 # one-time-code link only on a tag of its rule and once its reviewer has
-# approved the run. No pull request starts this workflow. Two walls keep
+# approved the run. GitHub holds an environment's required reviewers, on
+# the organization's plan, only in a public repository: while the
+# repository is not public, windows fails at its first step after the
+# checkout, saying why, before it takes the files or anything is given the
+# sign-in, so that nothing is signed without the approval and no release
+# that holds a Windows archive is completed. No pull request starts this
+# workflow. Two walls keep
 # the signing to release tags. This workflow's own tag patterns above alone
 # decide which tags start it, and so check a version's form. The
 # environment's rule, browser-[0-9]*.[0-9]*.[0-9]*.[0-9]*, is a wildcard
@@ -66,7 +72,8 @@ name: Release
 # nothing; and remove-artifacts deletes the artifacts again however the
 # run ends. The release is then run again for the same
 # tag, with "Re-run all jobs", which gathers the same build from its folder,
-# builds nothing, and asks for the approval again. A stated limit: while the
+# builds nothing, and asks for the approval again while the repository is
+# public; while it is not, windows refuses to sign. A stated limit: while the
 # approval waits, for up to that window, the unsigned Windows files and the
 # signed macOS app of a release in progress, which is about to be
 # published, can be downloaded by any signed-in GitHub user. Two cases are
@@ -334,7 +341,9 @@ jobs:
   # job, never on our own runners. The job is in the environment
   # windows-signing, which holds the signing account's sign-in and its
   # one-time-code link and gives them to a job only on a tag its rule takes,
-  # once its reviewer has approved the run; the job names them in one step,
+  # once its reviewer has approved the run, which GitHub asks only while the
+  # repository is public: while it is not, the job's first step after the
+  # checkout fails, before any other runs. The job names them in one step,
   # the sign-in's, and sign-in.ps1 removes both from its environment before
   # it starts any program. It takes the files from the run's artifact,
   # checks their manifest against the SHA-256 files gave, and runs nothing of
@@ -373,6 +382,14 @@ jobs:
           persist-credentials: false
           sparse-checkout: infra/release/windows
           sparse-checkout-cone-mode: false
+      # After the checkout, so that the sign-out and the desktop's texts,
+      # which run after a failure, find their scripts.
+      - name: Refuse to sign while the repository is not public
+        timeout-minutes: 1
+        if: github.event.repository.visibility != 'public'
+        run: |
+          Write-Output "::error::The repository is not public, and GitHub holds the environment windows-signing's required reviewer only in a public repository on this organization's plan, so this run would sign without the approval: nothing is signed, and the release cannot be completed while the repository is not public."
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 3
         with:
@@ -407,7 +424,7 @@ jobs:
       # The texts of the desktop's windows, never a field's, so that a
       # sign-in the client refused says why.
       - name: Show the desktop's windows
-        timeout-minutes: 3
+        timeout-minutes: 2
         if: failure()
         run: infra/release/windows/show-windows.ps1
       - name: Sign out and uninstall the client
@@ -531,12 +548,12 @@ jobs:
               # of its API, every 30 seconds, ten times in all.
               for _ in $(seq 10); do
                 if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"; then
-                  echo "::error::GitHub took the cancel of the run. Run the release again with Re-run all jobs, which asks for the approval again."
+                  echo "::error::GitHub took the cancel of the run. Run the release again with Re-run all jobs, which asks for the approval again while the repository is public; while it is not, the Windows files are not signed."
                   exit 1
                 fi
                 sleep 30
               done
-              echo "::error::GitHub refused the cancel of the run ten times, so the run is not cancelled. Cancel it by hand now, so that remove-artifacts runs. An artifact uploaded after the deletion above, as macos-signed by a macos still signing, stays downloadable until then: if remove-artifacts does not run, delete by hand each of macos-unsigned, macos-signed, windows-unsigned, windows-signed and release-files still listed among the run's artifacts. Then run the release again with Re-run all jobs, which asks for the approval again."
+              echo "::error::GitHub refused the cancel of the run ten times, so the run is not cancelled. Cancel it by hand now, so that remove-artifacts runs. An artifact uploaded after the deletion above, as macos-signed by a macos still signing, stays downloadable until then: if remove-artifacts does not run, delete by hand each of macos-unsigned, macos-signed, windows-unsigned, windows-signed and release-files still listed among the run's artifacts. Then run the release again with Re-run all jobs, which asks for the approval again while the repository is public; while it is not, the Windows files are not signed."
               exit 1
             fi
             sleep 60
