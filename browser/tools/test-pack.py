@@ -3793,6 +3793,16 @@ def authenticode_signed(data, signer=SIGNER, *, key=None, of=None, stamped=True,
     return bytes(file)
 
 
+# The release's certificate record, and its thumbprints as its own lines
+# give them, read here apart from pack.py's reader, so that the tests hold
+# whichever certificate the record names, a renewed one too.
+RELEASE_RECORD = REPOSITORY / "infra/release/windows/certificate.txt"
+RELEASE_THUMBPRINTS = tuple(
+    next(line.split("=", 1)[1].lower() for line in RELEASE_RECORD.read_text().splitlines() if line.startswith(f"{key}="))
+    for key in ("sha1", "sha256")
+)
+
+
 class AuthenticodeTest(unittest.TestCase):
     """The parts of the Authenticode reader that the signed packing's tests
     below do not reach through its interface."""
@@ -3809,12 +3819,16 @@ class AuthenticodeTest(unittest.TestCase):
     def test_reads_a_certificate_record_as_certificate_txt_gives_one(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "certificate.txt"
-            self.assertEqual(pack.read_certificate_record(REPOSITORY / "infra/release/windows/certificate.txt"),
-                             pack.Thumbprints("ea2cbad1e171c939f51866385993e47cc400e1e3",
-                                              "8831757570a22c56e37b9b5495492736231dd0ec38c9f1ff343ebede69353454"))
+            path.write_text(
+                "# A certificate's record.\nsha1=0123456789ABCDEF0123456789ABCDEF01234567\n"
+                f"sha256={'89ABCDEF' * 8}\nsubject=CN=Someone\ntimestamp=http://time.example\n"
+            )
+            self.assertEqual(pack.read_certificate_record(path),
+                             pack.Thumbprints("0123456789abcdef0123456789abcdef01234567", "89abcdef" * 8))
+            self.assertEqual(pack.read_certificate_record(RELEASE_RECORD), pack.Thumbprints(*RELEASE_THUMBPRINTS))
             for text, refusal in (
                 ("# a comment\n", "gives no SHA-1 and SHA-256 thumbprint"),
-                ("sha1=EA2CBAD1E171C939F51866385993E47CC400E1E3\nsha256=88\n", "gives no SHA-1 and SHA-256 thumbprint"),
+                ("sha1=0123456789ABCDEF0123456789ABCDEF01234567\nsha256=88\n", "gives no SHA-1 and SHA-256 thumbprint"),
                 ("sha1=a\nsha1=b\n", "a key=value given once: sha1=b"),
                 ("thumbprint\n", "a key=value given once: thumbprint"),
             ):
@@ -3889,9 +3903,8 @@ class AuthenticodePropertyTest(unittest.TestCase):
             element, end = pack.der_element(data, 0)
             self.assertEqual((end, element.whole), (len(data), data))
             self.assertEqual(read_tree(element), written_tree(data))
-            if len(data) > 2:
-                with self.assertRaises(pack.PackError):
-                    pack.der_element(data[: generator.randrange(2, len(data))], 0)
+            with self.assertRaises(pack.PackError):
+                pack.der_element(data[: generator.randrange(len(data))], 0)
 
     def test_refuses_every_change_to_what_the_signer_signs_and_fails_with_a_pack_error_alone(self):
         parts = {}
@@ -4139,11 +4152,11 @@ class WindowsSignedTest(SignedWindows, unittest.TestCase):
         build = json.loads(tarfile.open(archive, "r:xz").extractfile(pack.BUILD_FILE).read())["build"]
         self.assertIn(f"archive {archive}: build {build}, ", packed.stdout)
         archive.unlink()
-        command[5] = str(REPOSITORY / "infra/release/windows/certificate.txt")
+        command[5] = str(RELEASE_RECORD)
         refused = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(refused.returncode, 1)
         self.assertIn(f"it is signed by the certificate {hashlib.sha1(SIGNER.der).hexdigest()}, "
-                      "not ea2cbad1e171c939f51866385993e47cc400e1e3", refused.stderr)
+                      f"not {RELEASE_THUMBPRINTS[0]}", refused.stderr)
         self.assertFalse(archive.exists())
 
 
@@ -4220,11 +4233,11 @@ class PlaceSignedWindowsTest(SignedWindows, unittest.TestCase):
         self.assertEqual(sums, [[sha256(b"linux"), LINUX_ARCHIVE], [sha256(expected.read_bytes()), WINDOWS_ARCHIVE]])
 
     def test_refuses_files_signed_by_a_test_certificate_by_the_releases_own_record_and_changes_nothing(self):
-        shutil.copy(REPOSITORY / "infra/release/windows/certificate.txt", self.certificate)
+        shutil.copy(RELEASE_RECORD, self.certificate)
         for files, refusal in (
-            (None, f"it is signed by the certificate {hashlib.sha1(SIGNER.der).hexdigest()}, not ea2cbad1e171c939f51866385993e47cc400e1e3"),
+            (None, f"it is signed by the certificate {hashlib.sha1(SIGNER.der).hexdigest()}, not {RELEASE_THUMBPRINTS[0]}"),
             ({name: authenticode_signed(data, OTHER) for name, data in self.built.items()},
-             f"it is signed by the certificate {hashlib.sha1(OTHER.der).hexdigest()}, not ea2cbad1e171c939f51866385993e47cc400e1e3"),
+             f"it is signed by the certificate {hashlib.sha1(OTHER.der).hexdigest()}, not {RELEASE_THUMBPRINTS[0]}"),
             (self.built, "chrome.exe is not signed"),
         ):
             with self.subTest(refusal=refusal):

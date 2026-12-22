@@ -9,8 +9,8 @@ name: Windows signing test
 # window, and the signing with a certificate made in the job and trusted on
 # this runner alone, against the vendor's real time stamp server. A job of
 # its own packs a Windows archive again from files signtool signed so, with
-# browser/tools/pack.py --signed, as the release's list job does, and checks
-# which signer it takes. It holds no secret and names no environment, so a
+# the function of browser/tools/pack.py that the release's list job runs
+# through pack.py --signed, and checks which signer it takes. It holds no secret and names no environment, so a
 # fork's pull request may run it.
 on:
   pull_request:

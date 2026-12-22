@@ -2795,8 +2795,10 @@ def der_element(data, at):
     neither of which DER writes; and one of a tag number past 30, which DER
     writes in a form of more octets that no part of an Authenticode
     signature uses, so this reader takes none."""
-    if len(data) - at < 2 or data[at] & 0x1F == 0x1F:
-        raise PackError("its signature holds what DER does not write")
+    if len(data) - at < 2:
+        raise PackError("its signature holds an element cut short")
+    if data[at] & 0x1F == 0x1F:
+        raise PackError("its signature holds a tag number past 30, which this reader does not take")
     length, head = data[at + 1], 2
     if length & 0x80:
         count = length & 0x7F
