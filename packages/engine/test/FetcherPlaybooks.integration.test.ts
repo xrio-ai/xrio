@@ -408,7 +408,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         const playbooks = yield* Playbooks
         const { received } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
-        // The requests of one Fetch, the Exit IP check's among them.
+        // The requests of one Fetch.
         const sentFor = (path: string) =>
           Effect.gen(function*() {
             const before = received.length
@@ -416,6 +416,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             yield* fetchPath(path, { httpInAuto: true })
             return received.slice(before)
           })
+        // A Fetch before the two compared, so that the Engine has learned the Exit IP of its Direct Sessions, which it
+        // reuses for an hour: neither compared Fetch makes the check, whether or not an earlier case made it.
+        yield* fetchPath("/article")
         yield* playbooks.reset(local)
         const empty = yield* sentFor("/playbook-empty")
         for (const known of [local, ...knownOnlyToPlaybooks.map((name) => Site.Site.make(name))]) {
