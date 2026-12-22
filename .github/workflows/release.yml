@@ -364,14 +364,17 @@ jobs:
       run:
         shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
     # Each step has a time limit, so that one that waits on a window ends as
-    # a failure of its own, and the sign-out still runs.
+    # a failure of its own, and the sign-out still runs. The limits come to
+    # 55 minutes, which leaves 5 of the job's 60 for the runner's own steps.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           persist-credentials: false
           sparse-checkout: infra/release/windows
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 3
         with:
           name: windows-unsigned
           path: ${{ runner.temp }}/unsigned
@@ -384,8 +387,11 @@ jobs:
           if ($env:SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "The files job gave no SHA-256 of the Windows files' manifest." }
           $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\unsigned\manifest.txt").Hash.ToLowerInvariant()
           if ($sum -cne $env:SHA256) { throw "The Windows files' manifest has the SHA-256 $sum, not the $env:SHA256 the files job gave." }
+      # The vendor's download took 65 to 123 s on these runners on
+      # 2026-12-22, and install-client.ps1 tries it up to four times; this
+      # limit is the hard stop of all of them.
       - name: Install the signing client
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: infra/release/windows/install-client.ps1 "$env:RUNNER_TEMP\client"
       # The one step given the account's sign-in and one-time-code link, each
       # by its own name.
@@ -419,6 +425,7 @@ jobs:
           $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP\windows-signed.tar").Hash.ToLowerInvariant()
           [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sha256=$sum`n")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 3
         with:
           name: windows-signed
           path: ${{ runner.temp }}/windows-signed.tar

@@ -146,9 +146,12 @@
 //    runs, in this order and nothing else: the check of the files' manifest,
 //    install-client.ps1, sign-in.ps1, sign-files.ps1, show-windows.ps1 on a
 //    failure alone, sign-out.ps1 whatever happened before it, and the step
-//    that gives the signed files on; each step that runs something has a
-//    time limit, so that one that waits on a window fails on its own and the
-//    sign-out still runs;
+//    that gives the signed files on; each step, the actions' among them,
+//    has a time limit, so that one that waits on a window fails on its own
+//    and the sign-out still runs; install-client.ps1's has 15 minutes, for a
+//    download tried up to four times; and every step's limits together, with
+//    5 minutes more for the runner's own steps, fit in the job's limit, so
+//    that the sign-out runs inside it however long each step before it took;
 // 16. two walls keep the signing to release tags, each tested for what it
 //    alone refuses. The first is the workflow's own tag patterns, rule 1,
 //    which decide which tags start signing: a browser version of four
@@ -1646,13 +1649,26 @@ const problems = (text, script = removeScript) => {
   if (!runsAsHeld) {
     found.push(`15: windows runs other than ${windowsRuns.map((held) => held.name).join(", ")}, in this order`)
   }
-  for (const step of windowsRunSteps) {
+  for (const step of windowsSteps) {
     if (!(Number.isInteger(step["timeout-minutes"]) && step["timeout-minutes"] > 0)) {
-      found.push(`15: windows's step "${step.name ?? step.run}" has no time limit`)
+      found.push(`15: windows's step "${step.name ?? step.run ?? step.uses}" has no time limit`)
     }
   }
   if (!(Number.isInteger(windows["timeout-minutes"]) && windows["timeout-minutes"] > 0)) {
     found.push("15: windows has no time limit")
+  }
+  const installStep = windowsRunSteps.find((step) => step.run.trim() === windowsRuns[1].is)
+  if (installStep?.["timeout-minutes"] !== 15) {
+    found.push("15: install-client.ps1's step has another limit than 15 minutes")
+  }
+  // The runner's own steps, its set-up and the actions' posts, have no limit of their own.
+  const runnerMinutes = 5
+  const stepLimits = windowsSteps.reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+  if (stepLimits + runnerMinutes > windows["timeout-minutes"]) {
+    found.push(
+      `15: windows's steps' limits come to ${stepLimits} minutes, which with ${runnerMinutes} for the runner `
+        + `pass the job's ${windows["timeout-minutes"]}`
+    )
   }
 
   // 17. The Windows files' hand-off.
@@ -2367,6 +2383,56 @@ const edits = [
   ["15", "    environment: windows-signing\n    timeout-minutes: 60\n", "    environment: windows-signing\n"],
   [
     "15",
+    "    environment: windows-signing\n    timeout-minutes: 60\n",
+    "    environment: windows-signing\n    timeout-minutes: 45\n"
+  ],
+  // A download that could take the time the sign-out needs, and one with no limit.
+  [
+    "15",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        timeout-minutes: 3\n",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        timeout-minutes: 45\n"
+  ],
+  [
+    "15",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        timeout-minutes: 3\n",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+  ],
+  // The limits at the job's 60 minutes exactly, with nothing left for the runner.
+  [
+    "15",
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        timeout-minutes: 3\n",
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        timeout-minutes: 8\n"
+  ],
+  [
+    "15",
+    "      - name: Install the signing client\n        timeout-minutes: 15\n",
+    "      - name: Install the signing client\n        timeout-minutes: 5\n"
+  ],
+  [
+    "15",
+    "      - name: Install the signing client\n        timeout-minutes: 15\n",
+    "      - name: Install the signing client\n"
+  ],
+  // The client installed after the sign-in, which would then run with no client to sign in.
+  [
+    "15",
+    "      - name: Install the signing client\n        timeout-minutes: 15\n"
+    + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
+    + "      # The one step given the account's sign-in and one-time-code link, each\n"
+    + "      # by its own name.\n"
+    + "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
+    + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+    + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+    + "        run: infra/release/windows/sign-in.ps1\n",
+    "      - name: Sign the account in\n        timeout-minutes: 3\n        env:\n"
+    + "          WINDOWS_SIGNING_LOGIN: ${{ secrets.WINDOWS_SIGNING_LOGIN }}\n"
+    + "          WINDOWS_SIGNING_OTP_SECRET: ${{ secrets.WINDOWS_SIGNING_OTP_SECRET }}\n"
+    + "        run: infra/release/windows/sign-in.ps1\n"
+    + "      - name: Install the signing client\n        timeout-minutes: 15\n"
+    + "        run: infra/release/windows/install-client.ps1 \"$env:RUNNER_TEMP\\client\"\n"
+  ],
+  [
+    "15",
     "      - name: Sign, time stamp and check the files\n",
     "      - name: Something more\n        timeout-minutes: 3\n        run: infra/release/windows/make-stand-ins.ps1\n      - name: Sign, time stamp and check the files\n"
   ],
@@ -2478,13 +2544,13 @@ const edits = [
   ],
   [
     "18",
-    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: windows-unsigned\n",
-    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        if: always()\n        with:\n          name: windows-unsigned\n"
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        timeout-minutes: 3\n        with:\n          name: windows-unsigned\n",
+    "      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        timeout-minutes: 3\n        if: always()\n        with:\n          name: windows-unsigned\n"
   ],
   [
     "18",
-    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: windows-signed\n",
-    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        if: always()\n        with:\n          name: windows-signed\n"
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        timeout-minutes: 3\n        with:\n          name: windows-signed\n",
+    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        timeout-minutes: 3\n        if: always()\n        with:\n          name: windows-signed\n"
   ],
   ["17", "      windows: ${{ steps.windows.outputs.name }}\n", ""],
   ["17", "      windows-manifest: ${{ steps.windows.outputs.manifest }}\n", ""],
