@@ -1457,12 +1457,18 @@ describe("Content.inspect", () => {
       }
     }))
 
-  it.effect("reads a header with a closed dialog of its own heading as part of the frame, and what a modal dialog hides as shown", () =>
+  it.effect("reads a header with a closed dialog of its own heading as part of the frame", () =>
     Effect.gen(function*() {
       const closedDialog = `<body><header><a href="/">Shop</a><nav>${
-        Array.from({ length: 20 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join("")
-      }</nav><dialog><h1>Country and language</h1></dialog></header><div id="app"></div></body>`
+        // A menu longer than the 200 characters a page may show beside its frame.
+        Array.from({ length: 30 }, (_, index) => `<a href="/section-${index}">Section ${index}</a>`).join(
+          ""
+        )}</nav><dialog><h1>Country and language</h1></dialog></header><div id="app"></div></body>`
       assert.isTrue((yield* inspect(closedDialog)).frameOnly)
+    }))
+
+  it.effect("reads what a modal dialog's page marks hidden behind it as shown", () =>
+    Effect.gen(function*() {
       // An article a newsletter's modal dialog covers, which the page marks hidden while it is open, is still the
       // page's content, as the main content reads it.
       const behindModal = framed(
