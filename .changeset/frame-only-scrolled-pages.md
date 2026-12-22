@@ -3,4 +3,4 @@
 "xrio-contract": patch
 ---
 
-The `frameOnly` warning's description now says it reads what the page shows when it is read, so a page that draws its content only once it is scrolled into view is flagged even when its text is in the result.
+The `frameOnly` warning's description now says it reads what the page shows when it is read, so a page that draws its content only once it is scrolled into view can be flagged even when its text is in the result.
