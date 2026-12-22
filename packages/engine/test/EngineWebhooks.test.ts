@@ -105,14 +105,18 @@ const longestStep = Duration.seconds(15)
  * longer than 30 seconds. The wait is a condition for starting the step,
  * not a hold on it: a try may begin within the step, and has more than 15
  * seconds left as the step ends; the wait lets it end before the next step
- * moves the clock again.
+ * moves the clock again. Once `done` holds, the wait ends and the clock
+ * stays: a try the last step began may reach the receiver only after that
+ * step, and one the receiver holds keeps the sender busy until the test
+ * answers it, which the test does only once `done` sees it arrive.
  */
 const step = Effect.fn("EngineWebhooks.step")(
-  function*(sender: Sender, by: Duration.Input) {
+  function*(sender: Sender, by: Duration.Input, done: () => boolean = () => false) {
     if (Duration.isGreaterThan(Duration.fromInputUnsafe(by), longestStep)) {
       return yield* Effect.die(new Error("a step of the test clock longer than 15 seconds"))
     }
     for (let waited = 0; sender.busy(); waited++) {
+      if (done()) return undefined
       if (waited === 3_000) return yield* Effect.die(new Error("the webhook sender still busy after 3,000 polls"))
       yield* realPause
     }
@@ -124,13 +128,14 @@ const step = Effect.fn("EngineWebhooks.step")(
 /**
  * Moves the test clock on `by` at a time, a second unless given, each step
  * once the sender is neither looking nor sending, until `done` holds, for at
- * most `most` steps.
+ * most `most` steps; `done` is also read while a step waits for the sender,
+ * which a try held open at the receiver keeps busy.
  */
 const until = Effect.fn("EngineWebhooks.until")(
   function*(sender: Sender, done: () => boolean, most: number, by: Duration.Input = "1 second") {
     for (let count = 0; !done(); count++) {
       if (count === most) return yield* Effect.die(new Error(`not done within ${most} steps`))
-      yield* step(sender, by)
+      yield* step(sender, by, done)
     }
     return undefined
   }
