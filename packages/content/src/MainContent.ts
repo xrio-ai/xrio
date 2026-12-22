@@ -555,7 +555,21 @@ const mostTextOfFrameOnly = 1_500
 export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean): boolean => {
   const behindModal = behindModalOf(body.ownerDocument)
   const unseenByReader = (node: Node): boolean => isHidden(node, behindModal) || unseen(node)
-  const inFramePart = inFramePartOf(body, unseenByReader)
+  const holds = (element: Element) => holdsShownContent(element, unseenByReader)
+  // Whether each outermost element of the frame that text stands in is one of its parts, read once each.
+  const parts = new Map<Element, boolean>()
+  const inFramePart = (text: Text): boolean => {
+    let outermost: Element | undefined
+    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
+      if (isFrame(element)) outermost = element
+    }
+    if (outermost === undefined) return false
+    const known = parts.get(outermost)
+    if (known !== undefined) return known
+    const part = isFramePart(outermost, holds)
+    parts.set(outermost, part)
+    return part
+  }
   let shown = 0
   let beside = 0
   for (let around: Element | null = body; around !== null; around = around.parentElement) {
@@ -581,56 +595,32 @@ export const showsOnlyItsFrame = (body: Element, unseen: (node: Node) => boolean
 }
 
 /**
- * Whether a text node under `body` stands in a part of the page's frame
- * (`isFramePart`), an element of the frame holding the page's content only
- * where a reader sees it, as `unseen` says (`holdsShownContent`). Whether
- * each outermost element of the frame that text stands in is one of its
- * parts is read once for each.
- */
-const inFramePartOf = (body: Element, unseen: (node: Node) => boolean): (text: Text) => boolean => {
-  const holds = (element: Element) => holdsShownContent(element, unseen)
-  const parts = new Map<Element, boolean>()
-  return (text) => {
-    let outermost: Element | undefined
-    for (let element = text.parentElement; element !== null && element !== body; element = element.parentElement) {
-      if (isFrame(element)) outermost = element
-    }
-    if (outermost === undefined) return false
-    const known = parts.get(outermost)
-    if (known !== undefined) return known
-    const part = isFramePart(outermost, holds)
-    parts.set(outermost, part)
-    return part
-  }
-}
-
-/**
  * The text a reader sees under `root`, the page's body or a part of it,
- * outside the parts of the page's frame (`isFramePart`), read for the page
- * whose body is `body` as `showsOnlyItsFrame` reads them: each text node's,
- * its white space collapsed, a space between them, but what `isHidden` hides
- * and what `unseen` names, with all under it, as the caller's reading of
- * what a browser never draws; an element of the frame holds the page's
- * content only where a reader sees it.
+ * outside the page's frame: each text node's, its white space collapsed, a
+ * space between them, but what `isHidden` hides and what `unseen` names, the
+ * caller's reading of what a browser never draws, and what an element of the
+ * page's own frame holds (`isPageFrame`), a header, menu, side panel or
+ * footer wherever it stands, unless it holds the page's content a reader
+ * sees (`holdsShownContent`), as a header that holds the page's heading
+ * does. Measured on 3,982 pages a browser read, reading the frame's parts as
+ * `showsOnlyItsFrame` does, with those inside a section counted, made the
+ * warning that reads this fire on 22 more, mostly for related stories, side
+ * menus and footers kept inside an article or the main region.
  */
-const textBesideFrame = (root: Node, body: Element, unseen: (node: Node) => boolean): string => {
+const textOutsideFrame = (root: Node, unseen: (node: Node) => boolean): string => {
   const unseenByReader = (node: Node): boolean => isHidden(node) || unseen(node)
-  const inFramePart = inFramePartOf(body, unseenByReader)
-  return descendantsOf(root, unseenByReader)
+  const isFrameOfPage = (node: Node): boolean =>
+    isElement(node) && isPageFrame(node) && !holdsShownContent(node, unseenByReader)
+  return descendantsOf(root, (node) => unseenByReader(node) || isFrameOfPage(node))
     .filter(isText)
-    .filter((text) => !inFramePart(text))
     .map((text) => collapseWhiteSpace(text.data))
     .filter((text) => text !== "")
     .join(" ")
 }
 
-/**
- * The text a reader sees under `body` outside the parts of the page's frame,
- * what `showsOnlyItsFrame` counts beside them, read as `textBesideFrame`
- * reads it.
- */
+/** The text a reader sees under `body` outside the page's frame, read as `textOutsideFrame` reads it. */
 export const textBesideFrameOf = (body: Element, unseen: (node: Node) => boolean): string =>
-  textBesideFrame(body, body, unseen)
+  textOutsideFrame(body, unseen)
 
 /**
  * Whether an inline style hides an element, read as the style finally gives
@@ -2071,9 +2061,9 @@ export const ownHeadingRegionOf = (main: MainContent, page: Document, places: Pl
 }
 
 /**
- * The text a reader sees in `region`, a part of the page whose body is
- * `body`, outside the parts of the page's frame, read as `textBesideFrame`
- * reads it, so that a part of the page is read as the page is (`textBesideFrameOf`).
+ * The text a reader sees in `region`, a part of the page, outside the page's
+ * frame, read as `textOutsideFrame` reads it, so that a part of the page is
+ * read as the page is (`textBesideFrameOf`).
  */
-export const regionTextOf = (region: Element, body: Element, unseen: (node: Node) => boolean): string =>
-  textBesideFrame(region, body, unseen)
+export const regionTextOf = (region: Element, unseen: (node: Node) => boolean): string =>
+  textOutsideFrame(region, unseen)

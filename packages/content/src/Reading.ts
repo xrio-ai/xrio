@@ -947,7 +947,7 @@ const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
       const main = mainContentOf(copy, base, { scriptsRan, listings: true })
       if (main === undefined || notContentBecause(main) !== undefined) return false
       const region = ownHeadingRegionOf(main, page, places)
-      return region !== undefined && leavesOut(given, regionTextOf(region, bodyOf(page), unseen))
+      return region !== undefined && leavesOut(given, regionTextOf(region, unseen))
     },
     catch: unreadable
   })

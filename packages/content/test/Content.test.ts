@@ -3148,24 +3148,28 @@ describe("Content.render, a main content that leaves out what stands under the p
       }
     }))
 
-  for (const place of ["aside", "header"] as const) {
-    it.effect(
-      `warns where what is left out stands in ${
-        place === "aside" ? "an aside inside the main region" : "the header that holds the page's heading"
-      }`,
-      () =>
-        Effect.gen(function*() {
-          for (const mode of ["http", "headless"] as const) {
-            const { rendered, warnings } = yield* inspectThenRender(Pages.productWithDetailsIn(place), ["markdown"], {
-              mode
-            })
-            assert.include(rendered.markdown ?? "", "hand-blown glass", mode)
-            assert.notInclude(rendered.markdown ?? "", "henhouse", mode)
-            assert.deepStrictEqual(warnings, ["headingContentLeftOut"], mode)
-          }
+  it.effect("warns where what is left out stands in the header that holds the page's heading", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { rendered, warnings } = yield* inspectThenRender(Pages.productWithDetailsIn("header"), ["markdown"], {
+          mode
         })
-    )
-  }
+        assert.include(rendered.markdown ?? "", "hand-blown glass", mode)
+        assert.notInclude(rendered.markdown ?? "", "henhouse", mode)
+        assert.deepStrictEqual(warnings, ["headingContentLeftOut"], mode)
+      }
+    }))
+
+  it.effect("reads an aside inside the main region as the page's frame both where it gates and where it reads the heading's part", () =>
+    Effect.gen(function*() {
+      // A stated limit: a side panel's text is the page's frame wherever it stands, so details kept in one are not
+      // counted, and the page is not searched a second time for them.
+      const page = Pages.productWithDetailsIn("aside")
+      for (const mode of ["http", "headless"] as const) {
+        assert.deepStrictEqual((yield* inspectThenRender(page, ["markdown"], { mode })).warnings, [], mode)
+      }
+      assert.strictEqual(yield* secondSearches(page), 0)
+    }))
 
   it.effect("warns of nothing for a datalist's options, which a browser never draws in place, in http and headless Mode", () =>
     Effect.gen(function*() {
