@@ -324,11 +324,33 @@ describe("the read's window on the requests' clock", () => {
     assert.strictEqual(requestsAheadMs(5_900, new RequestLog(), 5_802), 98)
   })
 
-  it("withholds a read during which a fetch was pending that had ended by its receipt's window", () => {
+  it("withholds a read during which a fetch was pending, which a window from the report's receipt places after it", () => {
     // The fetch was pending from 450 to 600 ms on the requests' clock, during the read from 0 to 100 ms after the
     // Engine had the body, which on that clock is 398 to 498 ms.
     assert.isFalse(widestGateOpenThroughRead(log.records(), { startedMs: 0, endedMs: 100 }, ahead))
     assert.isTrue(widestGateOpenThroughRead(log.records(), { startedMs: 0, endedMs: 100 }, 98))
+  })
+})
+
+describe("the clocks set again as events come", () => {
+  it("moves a read's window with a quicker event received after the schedule was set", () => {
+    // Every event up to the body's end reached the Engine 100 ms after its time, and the Engine had the body at once.
+    const log = new RequestLog()
+    log.add(sent("doc", 10, "https://orchard.example/", "Document"), 5_100)
+    log.add(finished("doc", 10.5, 5000), 5_600)
+    const atSchedule = requestsAheadMs(5_600, log, 5_600)
+    assert.strictEqual(atSchedule, 0)
+    // During the read, 1,100 to 1,200 ms after the body on the Engine's clock, which is 1,200 to 1,300 ms on the
+    // requests', a fetch the page made at 1,220 ms there reached the Engine 2 ms after its time, and ended at 1,270.
+    log.add(sent("api", 11.72, "https://orchard.example/items.json", "Fetch"), 6_722)
+    log.add(finished("api", 11.77, 900), 6_772)
+    const atRead = requestsAheadMs(5_600, log, 5_600)
+    assert.strictEqual(atRead, 98)
+    const read = { startedMs: 1_100, endedMs: 1_200 }
+    // Set by the clocks as they stood at the schedule, the window is 1,100 to 1,200 ms on the requests' clock, which
+    // misses the fetch; set as the events stand once the read has ended, it is 1,198 to 1,298 ms, and holds it.
+    assert.isTrue(widestGateOpenThroughRead(log.records(), read, atSchedule))
+    assert.isFalse(widestGateOpenThroughRead(log.records(), read, atRead))
   })
 })
 
