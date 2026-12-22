@@ -26,7 +26,6 @@ import {
 import { isNamed, type MacBrowser, macBrowser } from "./MacBrowser.ts"
 import {
   connectedAmong,
-  descendants,
   listeningAmong,
   macMemberships,
   macProcessesOfType,
@@ -53,7 +52,7 @@ import {
 } from "./Sockets.ts"
 import { type DownloadSession, type Lookup, streamSystemLog } from "./SystemLog.ts"
 import { type AuditedConnection, auditsConnections, connectionsSince, isProgram, newestRecord } from "./WindowsAudit.ts"
-import { windowsMemberships, windowsProcesses, windowsSockets } from "./WindowsSockets.ts"
+import { windowsDescendants, windowsMemberships, windowsProcesses, windowsSockets } from "./WindowsSockets.ts"
 
 /** How a witness fails to read what it reads: a command, a fixture or a file. */
 export type WitnessError = CommandError | LeakSetupError | PlatformError.PlatformError
@@ -681,7 +680,7 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
    * list has been recorded.
    */
   const browserSockets = Effect.fn("Machine.browserSockets")(function*(root: number) {
-    const processes = descendants(yield* windowsProcesses(), root)
+    const processes = windowsDescendants(yield* windowsProcesses(), root)
     const names = new Map(processes.map((process) => [process.pid, process.name]))
     const sockets = (yield* windowsSockets()).flatMap((socket) => {
       const name = names.get(socket.pid)
@@ -795,7 +794,9 @@ const windows = Effect.fn("Machine.windows")(function*(executablePath: string) {
       return udpOffLoopback(yield* browserSockets(root))
     }),
     processesOfType: Effect.fn("Machine.processesOfType")(function*(root: number, type: string) {
-      return descendants(yield* windowsProcesses(), root).filter(({ commandLine }) => processType(commandLine) === type)
+      return windowsDescendants(yield* windowsProcesses(), root).filter(({ commandLine }) =>
+        processType(commandLine) === type
+      )
         .map(({ pid }) => pid)
     }),
     seesEveryJoin: false,
