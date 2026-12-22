@@ -705,7 +705,8 @@ class Meta(_Result):
 
     ``headingContentLeftOut``: the main content given holds under half of the words the page shows under its own
     heading, as when only one block of a listing, a thread or an article was taken, though about three such pages in
-    ten are whole; fetch it again with ``full_page`` for the rest.
+    ten are whole; content in an ``<aside>`` is read as the page's frame and not counted. Fetch it again with
+    ``full_page`` for the rest.
     """
 
 
