@@ -2582,23 +2582,16 @@ export const pageDeadlineBy = (request: Pick<FetchRequest, "screenshot" | "timeo
   Monotonic.at(endsBy - (request.timeoutMs - pageTimeMs(request)))
 
 /**
- * When a refused page's Formats must be made by, for `Blocked`: the end of
- * `timeoutMs` past `startedAt`, or `endsBy` when that comes first, less a
- * quarter of what reading and rendering keep. The page's last read, which the
- * browser can hold, ends half way through that time at the latest
- * (`settleBounds`, `holdByOf`), so the quarter after it is the Formats', and
- * the last quarter is left for the Sessions to close. A page whose Formats
- * take longer is left out of `Blocked` (`refusedPageOf`).
+ * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
+ * past `startedAt`, less a quarter of what reading and rendering keep. The
+ * page's last read, which the browser can hold, ends half way through that
+ * time at the latest (`settleBounds`, `holdByOf`), so the quarter after it is
+ * the Formats', and the last quarter is left for the Sessions to close. A page
+ * whose Formats take longer is left out of `Blocked` (`refusedPageOf`), as is
+ * one the Fetch's `endsBy`, when it comes first, cuts off.
  */
-const refusedPageDeadline = (
-  request: FetchRequest,
-  startedAt: Monotonic.Moment,
-  endsBy: Monotonic.Moment | undefined
-) => {
-  const closing = request.timeoutMs * renderShare / 4
-  const own = Monotonic.after(startedAt, request.timeoutMs - closing)
-  return endsBy === undefined ? own : Monotonic.at(Math.min(own, endsBy - closing))
-}
+const refusedPageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
+  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare / 4))
 
 /** Logs why a Fetch ends with the refusal it settled on, and fails with it. */
 const asSettled = (refusal: Blocked, reason: string) =>
@@ -3190,11 +3183,12 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
         Effect.annotateLogs({ reason }),
         Effect.as(none)
       )
-    // The ask of the browser for what it drew ends before the Formats must be made, and before the Fetch's `endsBy`
-    // leaves as little, so that the render without it is given in time.
-    const drawnBy = Monotonic.at(
-      Math.min(renderBy, endsBy ?? Number.POSITIVE_INFINITY) - request.timeoutMs * renderShare / 4
-    )
+    // The ask of the browser for what it drew ends half of what reading and rendering keep before the Formats must be
+    // made, and a quarter of it before the Fetch's `endsBy`, so that the render without it is given in time.
+    const drawnBy = Monotonic.at(Math.min(
+      renderBy - request.timeoutMs * renderShare / 2,
+      (endsBy ?? Number.POSITIVE_INFINITY) - request.timeoutMs * renderShare / 4
+    ))
     return yield* madeBy(renderBy, dataOf(request, page, drawnBy)).pipe(
       // Interrupted when the request's time runs out, or when the Fetch is
       // cancelled: the log names neither, since the work cannot tell them apart.
@@ -8094,7 +8088,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           if (!request.blockedPage) return yield* blocked
           const refused = new Blocked({
             ...refusal,
-            ...(yield* refusedPageOf(request, page, refusedPageDeadline(request, loadStartedAt, endsBy), endsBy))
+            ...(yield* refusedPageOf(request, page, refusedPageDeadline(request, loadStartedAt), endsBy))
           })
           yield* settle(refused)
           return yield* refused
