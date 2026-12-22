@@ -2042,6 +2042,17 @@ class NotReady extends Schema.TaggedError<NotReady>()("NotReady", {
 }) {}
 
 /**
+ * The page at `url` went on to another document during the wait on its
+ * network, and no read of the document it is on ended by the time the
+ * request gives its page: a Fetch that ends with it reports `Timeout`, with
+ * no other attempt, since that time has run out, and never the document the
+ * page left.
+ */
+export class NotRead extends Schema.TaggedError<NotRead>()("NotRead", {
+  url: Schema.String
+}) {}
+
+/**
  * An attempt that could not begin because no time was left for its page once
  * its Session was ready. Nothing was sent for it, so a Fetch ends with the
  * attempt before it, or, when it was the first, with `Timeout`. An attempt
@@ -3787,10 +3798,10 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
  * After `awaitNetworkIdle` ended with `ended` at `waitEnded`, within
  * `bounds`: what ended it, as `idleRead` logs it, the bound it reached named
  * `cap` when that bound is `capBy`, `idleWaitMs` from its start, and
- * `deadline` when it is a share of the page's time left; and when a page the
- * wait's page went on to is given until to settle: the bound that governed
- * the wait, `dataBy` once the page's data kept it past `idleBy`, and
- * `idleBy` otherwise.
+ * `deadline` when it is a share of the page's time left; and until when the
+ * document read after it is given to settle, or, for a document the page
+ * went on to, given at the least: the bound that governed the wait, `dataBy`
+ * once the page's data kept it past `idleBy`, and `idleBy` otherwise.
  */
 export const afterIdleWait = (
   ended: IdleWaitEnd,
@@ -3805,6 +3816,31 @@ export const afterIdleWait = (
     : "deadline",
   settleBy: ended === "idleBy" || waitEnded <= bounds.idleBy ? bounds.idleBy : bounds.dataBy
 })
+
+/**
+ * The bounds of `idleRead`'s wait on a document, set at `now` for a page
+ * whose deadline is `deadline`: `idleBy` at `idleWaitMs` from `now` or
+ * `idleShare` of the time left, whichever comes first, and `dataBy` at
+ * `idleWaitMs` or `dataShare` of it, with `capBy`, `idleWaitMs` from `now`,
+ * which names the bound reached `cap` (`afterIdleWait`). A document the page
+ * went on to during a wait is given bounds of its own so, and `notBefore`,
+ * the ones it would have had otherwise, keeps each from ending sooner.
+ */
+export const idleBoundsFrom = (
+  now: Monotonic.Moment,
+  deadline: Monotonic.Moment,
+  notBefore?: IdleBounds
+): { readonly bounds: IdleBounds; readonly capBy: number } => {
+  const left = Math.max(0, deadline - now)
+  const capBy = now + idleWaitMs
+  return {
+    bounds: {
+      idleBy: Monotonic.at(Math.max(notBefore?.idleBy ?? 0, Math.min(capBy, now + left * idleShare))),
+      dataBy: Monotonic.at(Math.max(notBefore?.dataBy ?? 0, Math.min(capBy, now + left * dataShare)))
+    },
+    capBy
+  }
+}
 
 /**
  * How long at most a page with no wait condition and no actions, judged
@@ -3873,7 +3909,7 @@ const settleLookMs = 1_000
 const actionsSettleShare = 0.5
 
 /** How long `settledUnlessBlock` waits for a page to settle, and by when its read once that time has run out ends. */
-interface SettleBounds {
+export interface SettleBounds {
   readonly settleBy: Monotonic.Moment
   readonly readBy: Monotonic.Moment
 }
@@ -3881,6 +3917,308 @@ interface SettleBounds {
 /** Whether a document was read once it had loaded and its network had gone quiet, as a navigation waits for. */
 const isSettledRead = (read: { readonly navigation: { readonly loaded: boolean; readonly networkQuiet: boolean } }) =>
   read.navigation.loaded && read.navigation.networkQuiet
+
+/** What `settledUnlessBlock` reads of a document an attempt judged. */
+interface SettlingRead {
+  readonly verdict: unknown
+  readonly navigation: {
+    readonly revision: number
+    readonly loaded: boolean
+    readonly networkQuiet: boolean
+    readonly errorPage: boolean
+  }
+}
+
+/**
+ * `effect`, ended at the moment `end` gives, which is read as it starts and
+ * every `idlePollMs` while it runs, so that an end set again meanwhile, as
+ * for a document the page commits while the browser holds a read of it, is
+ * the one that ends it; none when it has not ended by then.
+ */
+export const boundedBy = Effect.fn("Fetcher.boundedBy")(function*<A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  end: Effect.Effect<Monotonic.Moment>
+) {
+  return yield* Effect.raceFirst(
+    Effect.map(effect, Option.some),
+    Effect.gen(function*() {
+      while (true) {
+        const now = yield* Monotonic.now
+        const by = yield* end
+        if (now >= by) return Option.none<A>()
+        yield* Effect.sleep(Duration.millis(Math.min(idlePollMs, by - now)))
+      }
+    })
+  )
+})
+
+/**
+ * `read` as the attempt goes on with it: a document that is no block, read
+ * before it had loaded and its network gone quiet, as one whose CAPTCHA went
+ * while it went on loading, or one a wait reached at its end, is waited for
+ * until it has, as a navigation waits for its page, and judged again by
+ * `judge`, so that no page is taken as it is before then. While it is
+ * waited for, it is judged every `settleLookMs`, so that a page that turns
+ * out a block, as one that draws its own CAPTCHA as it loads, is given as
+ * that block at once; and it is waited for until the `settleBy` of `bounds`
+ * at most, each step of it, the browser's reads included, ending by then;
+ * ended so, the page is read once more, by `readBy`, and is otherwise the
+ * last judgement that ended. `bounds` is read at each look, while each step
+ * runs (`boundedBy`) and after that last read, so that bounds set again
+ * meanwhile, as for a document the page commits while the browser holds its
+ * read, are the ones that end it, and a document that last read finds the
+ * page has committed is given its time to settle in turn, by its own. Any
+ * other reading is given as it is. `snapshot` reads the document the page
+ * holds.
+ */
+export const settledUnlessBlock = Effect.fn("Fetcher.settledUnlessBlock")(function*<
+  D extends SettlingRead,
+  E,
+  R,
+  S extends {
+    readonly loaderId: string
+    readonly revision: number
+    readonly loaded: boolean
+    readonly networkQuiet: boolean
+  },
+  SE extends { readonly _tag: string },
+  SR
+>(
+  judge: Effect.Effect<D, E, R>,
+  snapshot: () => Effect.Effect<S, SE, SR>,
+  read: D,
+  bounds: Effect.Effect<SettleBounds>
+) {
+  let current = read
+  while (true) {
+    // Whether the settling ended by its time, the page still loading.
+    let cut = false
+    while (!isBlock(current.verdict) && !current.navigation.errorPage && !isSettledRead(current)) {
+      const now = yield* Monotonic.now
+      const { settleBy } = yield* bounds
+      if (now >= settleBy) {
+        cut = true
+        break
+      }
+      // Each step, the browser's reads included, which it can hold while the page goes on to another document,
+      // ends by `settleBy`; one cut off leaves the page as the last judgement that ended read it.
+      const step = Effect.gen(function*() {
+        yield* awaitOwnNavigation(
+          snapshot,
+          undefined,
+          "networkQuiet",
+          Monotonic.at(Math.min(Monotonic.after(now, settleLookMs), settleBy)),
+          true
+        )
+        return yield* judge
+      })
+      const stepped = yield* boundedBy(step, Effect.map(bounds, (renewed) => renewed.settleBy))
+      if (Option.isNone(stepped)) {
+        cut = true
+        break
+      }
+      current = stepped.value
+    }
+    // Ended by its time, the page is read once more, by `readBy`, as a navigation reads its page once its time
+    // has run out, so that what the page showed by then is read, though the last step was cut off before its read.
+    if (!cut || (yield* bounds).readBy <= (yield* Monotonic.now)) return current
+    const last = yield* boundedBy(judge, Effect.map(bounds, (renewed) => renewed.readBy))
+    if (Option.isNone(last)) return current
+    current = last.value
+    // A document the page committed meanwhile, which that read found, settles in turn by bounds of its own; with
+    // none set again, its time has run out, as the last one's had.
+    if ((yield* bounds).settleBy <= (yield* Monotonic.now)) return current
+  }
+})
+
+/**
+ * The bounds of `idleRead`'s wait on the document the page is on (`wait`),
+ * set at `start` for a page whose deadline is `deadline` (`idleBoundsFrom`),
+ * and of that document's reads and its time to settle (`renewed`), set again
+ * for each document the page commits, at the first look after the commit
+ * that reads `committed`, the page's revision, which needs no command and so
+ * comes though the browser holds a read of the page: at each read and each
+ * step of settling, every `idlePollMs` while one runs (`boundedBy`), and as
+ * a wait on the network ends (`waitEnded`), which is the first look for a
+ * document committed during that wait. From then, never ending before the
+ * last ones, its time to settle runs until its own `idleBy`, and its reads,
+ * as each read after a wait ends, by `readByAfter`. The Engine's log records
+ * each document so given bounds, with how long from then each gives, so that
+ * a Fetch's renewed waits can be read from it as it ran. `boundFor` is the
+ * revision of the document `start` sets them for. `rulesCanFollow` says
+ * whether an action of the Retry Rules could follow a Verdict other than
+ * `ok`, which a read after the wait may give: a read then ends after half
+ * the time left after `idleBy`, or after the wait should it have gone past
+ * it, so that the rest is left to the rules' waits and actions; otherwise by
+ * the page's deadline.
+ */
+export const documentBounds = (
+  start: Monotonic.Moment,
+  deadline: Monotonic.Moment,
+  committed: () => number,
+  boundFor: number,
+  rulesCanFollow: boolean
+) => {
+  let wait = idleBoundsFrom(start, deadline)
+  // What the next document's bounds never end before: the last ones, or, once a wait has ended, the bound that
+  // governed it (`afterIdleWait`).
+  let floor = wait.bounds
+  const readByAfter = (waitEnded: number) => {
+    const from = Math.max(wait.bounds.idleBy, waitEnded)
+    return rulesCanFollow
+      ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
+      : deadline
+  }
+  let settle: SettleBounds = { settleBy: wait.bounds.idleBy, readBy: readByAfter(start) }
+  // Bounds of its own for the document of revision `revision`, from `at`, recorded in the Engine's log.
+  const renewFrom = (at: Monotonic.Moment, revision: number) => {
+    boundFor = revision
+    wait = idleBoundsFrom(at, deadline, floor)
+    floor = wait.bounds
+    settle = { settleBy: wait.bounds.idleBy, readBy: readByAfter(at) }
+    return logRecord("The page committed another document, so the attempt gives it bounds of its own", {
+      settleMs: Math.round(settle.settleBy - at),
+      readMs: Math.round(settle.readBy - at)
+    })
+  }
+  // The revision of the document of the last read taken (`committedRead`), and whether the read of the document the
+  // page is on has gone on past its read bound, as no read of it was taken by then.
+  let taken = boundFor
+  let readOn = false
+  // The bounds of the reads and time to settle of the document the page is on now, set again should it have
+  // committed another. While no read of it has been taken, its reads go on to the page's deadline: there is no read
+  // of the page to fall back on, as a read of the document it left is not taken. Its read going past its own bound so
+  // is recorded in the Engine's log, once for each document.
+  const renewed = Effect.gen(function*() {
+    const now = yield* Monotonic.now
+    const revision = committed()
+    if (revision !== boundFor) {
+      readOn = false
+      yield* renewFrom(now, revision)
+    }
+    if (taken === boundFor) return settle
+    if (now >= settle.readBy && !readOn) {
+      readOn = true
+      yield* logRecord("No read of the document the page is on has ended by its bound, so the attempt reads it on", {
+        readMs: Math.round(deadline - now)
+      })
+    }
+    return { settleBy: settle.settleBy, readBy: deadline }
+  })
+  return {
+    /** The bounds of the wait on the network of the document the page is on. */
+    get wait() {
+      return wait
+    },
+    /**
+     * The bounds of the reads and time to settle of the document the page is
+     * on now, set again should it have committed another; while no read of it
+     * has been taken, its reads end by the page's deadline.
+     */
+    renewed,
+    /**
+     * `judge`, made again until the document it read is the one the page has
+     * committed as the read ends, as `committed` tells: a document the page
+     * left while the browser answered the read, or while its content was
+     * inspected, is never taken, and the one the page is on is read in its
+     * place, by bounds of its own, as often as the page goes on. The bounds
+     * are looked at after every read (`renewed`), so that each document a
+     * read finds is given its own and recorded. Whoever runs it bounds it
+     * (`boundedBy`), so that a page that never stops replacing itself is
+     * ended by the Fetch's time limit.
+     */
+    committedRead: Effect.fn("Fetcher.committedRead")(function*<
+      D extends { readonly navigation: { readonly revision: number } },
+      E,
+      R
+    >(judge: Effect.Effect<D, E, R>) {
+      while (true) {
+        const read = yield* judge
+        yield* renewed
+        if (read.navigation.revision === boundFor) {
+          taken = boundFor
+          return read
+        }
+      }
+    }),
+    /**
+     * `read` as the attempt takes it once its reads have ended: once the
+     * page's deadline has passed, a document the page has left is never
+     * taken, and the attempt fails with `NotRead`, as no read of the one it
+     * is on ended by then.
+     */
+    taken: Effect.fn("Fetcher.takenRead")(function*<
+      D extends { readonly navigation: { readonly revision: number; readonly url: string } }
+    >(read: D) {
+      if (read.navigation.revision !== committed() && (yield* Monotonic.now) >= deadline) {
+        return yield* new NotRead({ url: read.navigation.url })
+      }
+      return read
+    }),
+    /**
+     * Takes the end of a wait on the document's network, by `ended` at
+     * `waitEnded`, on the document of revision `revision` as the wait last
+     * read it: a document the page went on to has bounds of its own from
+     * then, never ending before the bound that governed the wait, recorded as
+     * any other's are; the one waited on is read by `readByAfter` and settles
+     * by that bound. Gives what ended the wait (`afterIdleWait`).
+     */
+    waitEnded: Effect.fn("Fetcher.waitEnded")(
+      function*(ended: IdleWaitEnd, revision: number, waitEnded: Monotonic.Moment) {
+        const after = afterIdleWait(ended, waitEnded, wait.bounds, wait.capBy)
+        floor = { idleBy: after.settleBy, dataBy: after.settleBy }
+        if (ended === "navigation") yield* renewFrom(waitEnded, revision)
+        else settle = { settleBy: after.settleBy, readBy: readByAfter(waitEnded) }
+        return after.endedBy
+      }
+    ),
+    /** Sets the bounds of a wait on the network of a document that has settled, from `at`, never ending before the last ones. */
+    waitAgain: (at: Monotonic.Moment) => {
+      wait = idleBoundsFrom(at, deadline, wait.bounds)
+      floor = wait.bounds
+    }
+  }
+}
+
+/** The bounds of `idleRead`'s waits on the page's documents, as `documentBounds` keeps them. */
+export type DocumentBounds = ReturnType<typeof documentBounds>
+
+/**
+ * The page judged again by `judge` once `idleRead`'s wait on its network
+ * ended, as `bounds` has taken that end: its read ends by the read bound of
+ * the document the page is on, set as the wait ended, or set again should
+ * the page commit another document meanwhile, though the browser holds the
+ * read (`DocumentBounds`' `renewed`); `seen` is told of it; and it is then
+ * given its time to settle by the bounds of the document it is on, set again
+ * so too (`settledUnlessBlock`). Each of its reads is of the document the
+ * page has committed as the read ends, made again should the page have left
+ * the one it read (`DocumentBounds`' `committedRead`). None when the read did
+ * not end by then.
+ */
+export const judgedAfterWait = Effect.fn("Fetcher.judgedAfterWait")(function*<
+  D extends SettlingRead,
+  E,
+  R,
+  S extends {
+    readonly loaderId: string
+    readonly revision: number
+    readonly loaded: boolean
+    readonly networkQuiet: boolean
+  },
+  SE extends { readonly _tag: string },
+  SR
+>(
+  judge: Effect.Effect<D, E, R>,
+  snapshot: () => Effect.Effect<S, SE, SR>,
+  bounds: DocumentBounds,
+  seen: (read: D) => Effect.Effect<void>
+) {
+  const committed = bounds.committedRead(judge)
+  const again = yield* boundedBy(committed, Effect.map(bounds.renewed, (renewed) => renewed.readBy))
+  if (Option.isNone(again)) return again
+  yield* seen(again.value)
+  return Option.some(yield* settledUnlessBlock(committed, snapshot, again.value, bounds.renewed))
+})
 
 /**
  * The page's document, as a navigation gives it, once the page draws a
@@ -4845,61 +5183,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
   )
 
   /**
-   * `read` as the attempt goes on with it: a document that is no block, read
-   * before it had loaded and its network gone quiet, as one whose CAPTCHA went
-   * while it went on loading, or one a wait reached at its end, is waited for
-   * until it has, as a navigation waits for its page, and judged again, so
-   * that no page is taken as it is before then. While it is waited for, it is
-   * judged every `settleLookMs`, so that a page that turns out a block, as one
-   * that draws its own CAPTCHA as it loads, is given as that block at once;
-   * and it is waited for until `bounds`' `settleBy` at most, each step of it,
-   * the browser's reads included, ending by then; ended so, the page is read
-   * once more, by `readBy`, and is otherwise the last judgement that ended.
-   * Any other reading is given as it is.
-   */
-  const settledUnlessBlock = Effect.fn("Fetcher.settledUnlessBlock")(
-    function*(request: FetchRequest, opened: OpenedPage, keep: KeepRead, read: Read, bounds: SettleBounds) {
-      const { readBy, settleBy } = bounds
-      let current = read
-      // Whether the settling ended by its time, the page still loading.
-      let cut = false
-      while (!isBlock(current.verdict) && !current.navigation.errorPage && !isSettledRead(current)) {
-        const now = yield* Monotonic.now
-        if (now >= settleBy) {
-          cut = true
-          break
-        }
-        // Each step, the browser's reads included, which it can hold while the page goes on to another document,
-        // ends by `settleBy`; one cut off leaves the page as the last judgement that ended read it.
-        const step = Effect.gen(function*() {
-          yield* awaitOwnNavigation(
-            opened.snapshot,
-            undefined,
-            "networkQuiet",
-            Monotonic.at(Math.min(Monotonic.after(now, settleLookMs), settleBy)),
-            true
-          )
-          return yield* judged(request, opened, keep)
-        })
-        const stepped = yield* step.pipe(Effect.timeoutOption(Duration.millis(settleBy - now)))
-        if (Option.isNone(stepped)) {
-          cut = true
-          break
-        }
-        current = stepped.value
-      }
-      // Ended by its time, the page is read once more, by `readBy`, as a navigation reads its page once its time
-      // has run out, so that what the page showed by then is read, though the last step was cut off before its read.
-      const now = yield* Monotonic.now
-      if (cut && readBy > now) {
-        const last = yield* judged(request, opened, keep).pipe(Effect.timeoutOption(Duration.millis(readBy - now)))
-        if (Option.isSome(last)) current = last.value
-      }
-      return current
-    }
-  )
-
-  /**
    * The Retry Rules' wait on `read`, a document the Verdict read as a block:
    * each document the page replaces itself with is judged, until one is no
    * block, or is Chrome's own error page, which runs nothing of the site's,
@@ -4933,7 +5216,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.timeoutOption(Duration.millis(Math.max(0, by - (yield* Monotonic.now))))
           )
           if (Option.isNone(judgedRead)) return Option.none<Read>()
-          const settledRead = yield* settledUnlessBlock(request, opened, keep, judgedRead.value, yield* settleBounds)
+          const settledRead = yield* settledUnlessBlock(
+            Effect.suspend(() => judged(request, opened, keep)),
+            opened.snapshot,
+            judgedRead.value,
+            Effect.succeed(yield* settleBounds)
+          )
           yield* seen(settledRead)
           return Option.some(settledRead)
         })
@@ -6726,18 +7014,27 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // `idleBy`, `idleWaitMs` or `idleShare` of the page's time left, whichever comes first, unless a request of the
     // page's that can bring the data the app draws, any but a beacon or a preflight, is under way then; then at
     // `dataBy`, `idleWaitMs` or `dataShare` of that time, so that the share cuts no such request while the page's
-    // time allows it. A document the page went on to meanwhile is given its time to settle (`settledUnlessBlock`)
-    // until the end its wait had, `idleBy`, or `dataBy` should such a request have kept it past `idleBy`, and waited
-    // on in turn, should it be judged `ok` too and not idle; one of another Verdict is left to the Retry Rules'
-    // waits, as any page judged so is. The reads after the waits end by `readBy`: while an action of the
-    // Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give, after half the time
-    // left after `idleBy`, or after the wait should it have gone past it, so that the rest is left to the rules'
-    // waits and actions; otherwise by the page's deadline. A read that does not end by then leaves the page as the
-    // last judgement that ended. A page the Retry Rules' wait for content went on to (`replaced`), or has just read
-    // with words in the document it read blank (`drawn`), judged `ok` before it had loaded and its network gone
-    // quiet (`settlesFirst`), as an app that asks for its data after its load, is first given its time to settle
-    // (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it not be idle, even blank, as
-    // an app that clears its frame at its load while it asks for its data (`blanksOnSettling`). A page that
+    // time allows it. A document the page went on to meanwhile, as a check page's script that loads the same address
+    // again leads to, is given bounds of its own (`documentBounds`), its read's included, from the first look after
+    // its commit: as the wait ends on it, or, should the page commit it during the read after the wait or while a
+    // document settles, at the next read or step of settling, or within `idlePollMs` while one runs, though the
+    // browser holds the read; never ending before the end the wait it replaced had, `idleBy`, or `dataBy` should
+    // such a request have kept it past `idleBy`. No read of a document the page has left by the read's end is taken:
+    // the one it is on is read in its place (`committedRead`). It is given its time to settle (`settledUnlessBlock`)
+    // until its own `idleBy`, as is each document it goes on to meanwhile, the last read's included, and waited on in
+    // turn, should it be judged `ok` too and not idle, by bounds set again once it has settled, so that a document
+    // that answers late in its first one's wait is not read before it has loaded, nor read at once once it has, nor
+    // left unread for the bounds of the one before it; one of another Verdict is left to the Retry Rules' waits, as
+    // any page judged so is. The reads after the waits end by `readBy`: while an
+    // action of the Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give,
+    // after half the time left after `idleBy`, or after the wait should it have gone past it, so that the rest is
+    // left to the rules' waits and actions; otherwise by the page's deadline. A read that does not end by then
+    // leaves the page as the last judgement that ended. A page the Retry Rules' wait for content went on to
+    // (`replaced`), or has just read with words in the document it read blank (`drawn`), judged `ok` before it had
+    // loaded and its network gone quiet (`settlesFirst`), as an app that asks for its data after its load, is first
+    // given its time to settle (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it
+    // not be idle, even blank, as an app that clears its frame at its load while it asks for its data
+    // (`blanksOnSettling`). A page that
     // wait has just read with words that had settled when it was read is waited on though it reads as idle, and its
     // first wait takes no reading of it as idle for its end until `drawnQuietMs` after it began, so that a request
     // for the data it draws, sent a moment after its frame, keeps that wait until its data has come; the same
@@ -6747,25 +7044,21 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const settles = actions === undefined && ready === undefined && settlesFirst(read, replaced, drawn)
         if (!settles && !waitsOnNetwork(read, drawn)) return read
         const now = yield* Monotonic.now
-        const left = Math.max(0, deadline - now)
-        const capBy = now + idleWaitMs
-        const bounds: IdleBounds = {
-          idleBy: Monotonic.at(Math.min(capBy, now + left * idleShare)),
-          dataBy: Monotonic.at(Math.min(capBy, now + left * dataShare))
-        }
-        const { idleBy } = bounds
-        const readByAfter = (waitEnded: number) => {
-          const from = Math.max(idleBy, waitEnded)
-          return retriedVerdicts.some(plan.retryActionCanFollow)
-            ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
-            : deadline
-        }
+        // The bounds of the wait on the document the page is on, and of its reads and its time to settle, set again
+        // for each document the page commits, as soon as its commit is seen.
+        const bounds = documentBounds(
+          now,
+          deadline,
+          opened.snapshot.revision,
+          read.navigation.revision,
+          retriedVerdicts.some(plan.retryActionCanFollow)
+        )
+        const judgedAgain = Effect.suspend(() => judged(request, opened, keep))
         let current = read
         if (settles) {
-          current = yield* settledUnlessBlock(request, opened, keep, read, {
-            settleBy: idleBy,
-            readBy: readByAfter(now)
-          })
+          current = yield* bounds.taken(
+            yield* settledUnlessBlock(bounds.committedRead(judgedAgain), opened.snapshot, read, bounds.renewed)
+          )
           yield* seen(current)
         }
         // Until when a page just drawn reading as idle does not end its first wait; none for a later one, nor for a
@@ -6780,25 +7073,29 @@ export const make = Effect.fn("Fetcher.make")(function*(
           idledOn.add(shown.loaderId)
           const took = yield* Stopwatch.start
           const awaitingData = () => opened.snapshot.awaitingData(shown.loaderId)
-          const { endedBy: ended } = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData, idleFrom)
+          const { document, endedBy: ended } = yield* awaitNetworkIdle(
+            opened.snapshot,
+            shown,
+            bounds.wait.bounds,
+            awaitingData,
+            idleFrom
+          )
           idleFrom = undefined
           const waitedMs = Math.round(yield* took)
-          const waitEnded = yield* Monotonic.now
-          const idle = ended === "idle"
-          const readBy = readByAfter(waitEnded)
-          const again = yield* judged(request, opened, keep).pipe(
-            Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
-          )
           // What ended the wait, as the wait said, and the bound that governed it.
-          const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, bounds, capBy)
+          const endedBy = yield* bounds.waitEnded(ended, document.revision, yield* Monotonic.now)
           yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
-            idle,
+            idle: ended === "idle",
             waitedMs,
             endedBy
           })
-          if (Option.isNone(again)) return current
-          yield* seen(again.value)
-          current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
+          const again = yield* judgedAfterWait(judgedAgain, opened.snapshot, bounds, seen)
+          if (Option.isNone(again)) return yield* bounds.taken(current)
+          current = yield* bounds.taken(again.value)
+          // Its own wait on its network, by bounds set again once it has settled.
+          if (current.navigation.loaderId !== shown.loaderId && waitsOnNetwork(current)) {
+            bounds.waitAgain(yield* Monotonic.now)
+          }
         }
         return current
       }
@@ -6910,7 +7207,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
             yield* awaitOwnNavigation(opened.snapshot, undefined, "networkQuiet", deadline, true)
             first = yield* judged(request, opened, keep)
           } else {
-            first = yield* settledUnlessBlock(request, opened, keep, first, yield* settleBounds)
+            first = yield* settledUnlessBlock(
+              Effect.suspend(() => judged(request, opened, keep)),
+              opened.snapshot,
+              first,
+              Effect.succeed(yield* settleBounds)
+            )
           }
         }
         pausedOn = pauseCreditedTo(paused, first)
@@ -7857,6 +8159,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
           Effect.fail(
             new Timeout({
               message: `${UrlNaming.named(url)}: ${error.action} did not end within the page's time`,
+              timeoutMs
+            })
+          ),
+        NotRead: (error) =>
+          Effect.fail(
+            new Timeout({
+              message: `${
+                UrlNaming.named(error.url)
+              } went on to another document, and no read of it ended within the page's time`,
               timeoutMs
             })
           ),
