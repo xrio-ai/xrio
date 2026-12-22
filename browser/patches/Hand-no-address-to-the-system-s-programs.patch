@@ -15,261 +15,103 @@ stop the tab from taking clicks or keys by naming such a scheme. A page's
 script needed no click for its first request, and after any trusted click
 it got every one.
 
-Start no program and ask the system nothing.
-LaunchUrlWithoutSecurityCheck, the one place that started the program,
-which an allowlisted address, an accepted prompt and an allowed scheme
-reach, no longer calls platform_util::OpenExternal. It still closes a tab
-opened for the address alone, so that window still ends closed, as after a
+Start no program and ask the system nothing, as xrio/browser's
+external_protocol decides, which two hooks read. LaunchUrl keeps the block
+state and the anti-flood guard, and then, before the system is asked
+anything, sends an allowed scheme on to the launch without the question,
+and refuses any other with no prompt. LaunchUrlWithoutSecurityCheck, the
+one place that started the program, which an allowlisted address, an
+accepted prompt and an allowed scheme reach, no longer calls
+platform_util::OpenExternal. Chromium's close of a tab opened for the
+address alone stays as it is, so that window still ends closed, as after a
 launch, though sooner, since no question to the system comes first.
-LaunchUrl keeps the block state and the anti-flood guard, sends an allowed
-scheme there without asking the system, and refuses any other with no
-prompt. The three helpers only the system's step used are removed rather
-than returned early from, since the build treats unreachable code as an
-error.
+Chromium's code for the system's step stays in place, unreached.
 
 License: AGPL-3.0-only
 Verified-By: tests/parity/ExternalProtocols.test.ts
 ---
- .../external_protocol_handler.cc              | 192 +++---------------
- 1 file changed, 23 insertions(+), 169 deletions(-)
+ chrome/browser/external_protocol/BUILD.gn     |  1 +
+ .../external_protocol_handler.cc              | 41 ++++++++++++++++---
+ 2 files changed, 36 insertions(+), 6 deletions(-)
 
+diff --git a/chrome/browser/external_protocol/BUILD.gn b/chrome/browser/external_protocol/BUILD.gn
+index 88d2b58bbb4aea0e59d95a837ea03c320fabdd74..107117bba2c945d7e7bbecf739d35a429f52986d 100644
+--- a/chrome/browser/external_protocol/BUILD.gn
++++ b/chrome/browser/external_protocol/BUILD.gn
+@@ -46,6 +46,7 @@ source_set("impl") {
+     "//services/network/public/cpp",
+     "//third_party/blink/public/common",
+     "//url",
++    "//xrio/browser:external_protocol",
+   ]
+ 
+   if (is_android) {
 diff --git a/chrome/browser/external_protocol/external_protocol_handler.cc b/chrome/browser/external_protocol/external_protocol_handler.cc
-index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..20d335e5c827a3d5d97c8e031a2747a5ec32e40a 100644
+index 289b835cd7c5dc8f5b6729d6f474fff6425dd1a2..35dc76b33d375ae319797532d8f9865e8bfaa1f6 100644
 --- a/chrome/browser/external_protocol/external_protocol_handler.cc
 +++ b/chrome/browser/external_protocol/external_protocol_handler.cc
-@@ -28,7 +28,6 @@
- #include "chrome/browser/external_protocol/auto_launch_protocols_policy_handler.h"
- #include "chrome/browser/external_protocol/constants.h"
- #include "chrome/browser/external_protocol/features.h"
--#include "chrome/browser/platform_util.h"
- #include "chrome/browser/profiles/profile.h"
- #include "chrome/common/pref_names.h"
- #include "components/prefs/pref_registry_simple.h"
-@@ -112,19 +111,6 @@ void AddMessageToConsole(const content::WeakDocumentPtr& document,
-     rfh->AddMessageToConsole(level, message);
- }
+@@ -45,6 +45,7 @@
+ #include "ui/base/page_transition_types.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/external_protocol.h"
  
--#if !BUILDFLAG(IS_ANDROID)
--// Functions enabling unit testing. Using a NULL delegate will use the default
--// behavior; if a delegate is provided it will be used instead.
--scoped_refptr<shell_integration::DefaultSchemeClientWorker> CreateShellWorker(
--    const GURL& url,
--    ExternalProtocolHandler::Delegate* delegate) {
--  if (delegate)
--    return delegate->CreateShellWorker(url);
--  return base::MakeRefCounted<shell_integration::DefaultSchemeClientWorker>(
--      url);
--}
--#endif
--
- ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
-     const std::string& scheme,
-     const url::Origin* initiating_origin,
-@@ -136,44 +122,6 @@ ExternalProtocolHandler::BlockState GetBlockStateWithDelegate(
-                                                 profile);
- }
- 
--#if !BUILDFLAG(IS_ANDROID)
--void RunExternalProtocolDialogWithDelegate(
--    const GURL& url,
--    content::WebContents* web_contents,
--    ui::PageTransition page_transition,
--    bool has_user_gesture,
--    bool is_in_fenced_frame_tree,
--    const std::optional<url::Origin>& initiating_origin,
--    content::WeakDocumentPtr initiator_document,
--    const std::u16string& program_name,
--    ExternalProtocolHandler::Delegate* delegate) {
--  CHECK(web_contents, base::NotFatalUntil::M161);
--  if (delegate) {
--    delegate->RunExternalProtocolDialog(url, web_contents, page_transition,
--                                        has_user_gesture, initiating_origin,
--                                        program_name);
--    return;
--  }
--
--#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
--  // If the Shell does not have a registered name for the protocol,
--  // attempting to invoke the protocol will fail.
--  if (program_name.empty()) {
--    AddMessageToConsole(
--        initiator_document, blink::mojom::ConsoleMessageLevel::kError,
--        "Failed to launch '" + ElideUrlForConsole(url) +
--            "' because the scheme does not have a registered handler.");
--    return;
--  }
--#endif
--
--  ExternalProtocolHandler::RunExternalProtocolDialog(
--      url, web_contents, page_transition, has_user_gesture,
--      is_in_fenced_frame_tree, initiating_origin, std::move(initiator_document),
--      program_name);
--}
--#endif  // !BUILDFLAG(IS_ANDROID)
--
- void LaunchUrlWithoutSecurityCheckWithDelegate(
-     const GURL& url,
-     content::WebContents* web_contents,
-@@ -189,15 +137,15 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
+ #if BUILDFLAG(IS_ANDROID)
+ #include "components/navigation_interception/intercept_navigation_delegate.h"
+@@ -189,15 +190,23 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
    if (!web_contents)
      return;
  
-+  // The system's program for the scheme is not started: a browser that an
-+  // agent drives starts no program of the system for a page, whether the
-+  // scheme is allowed by default, by policy, by a remembered choice or by
-+  // the prompt Chromium no longer shows. The deferred close of a tab opened
-+  // for the address alone stays, so that window still ends closed, though
-+  // sooner, since no question to the system comes first.
-   AddMessageToConsole(
+-  AddMessageToConsole(
 -      initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
 -      "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
--
++  // Xrio Browser starts no program of the system for the address; the tab's
++  // close below stays (xrio/browser/external_protocol.h).
++  if (xrio::HandsAddressToSystem()) {
++    AddMessageToConsole(
++        initiator_document, blink::mojom::ConsoleMessageLevel::kInfo,
++        "Launched external handler for '" + ElideUrlForConsole(url) + "'.");
+ 
 -  platform_util::OpenExternal(
--#if BUILDFLAG(IS_CHROMEOS)
++    platform_util::OpenExternal(
+ #if BUILDFLAG(IS_CHROMEOS)
 -      Profile::FromBrowserContext(web_contents->GetBrowserContext()),
--#endif
++        Profile::FromBrowserContext(web_contents->GetBrowserContext()),
+ #endif
 -      url);
-+      initiator_document, blink::mojom::ConsoleMessageLevel::kError,
-+      "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++        url);
++  } else {
++    AddMessageToConsole(
++        initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++        "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++  }
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
    // If the protocol navigation occurs in a new tab, close it.
-@@ -219,87 +167,6 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
- #endif
- }
- 
--#if !BUILDFLAG(IS_ANDROID)
--// When we are about to launch a URL with the default OS level application, we
--// check if the external application will be us. If it is we just ignore the
--// request.
--void OnDefaultSchemeClientWorkerFinished(
--    const GURL& escaped_url,
--    content::WebContents::Getter web_contents_getter,
--    bool prompt_user,
--    ui::PageTransition page_transition,
--    bool has_user_gesture,
--    bool is_in_fenced_frame_tree,
--    const std::optional<url::Origin>& initiating_origin,
--    content::WeakDocumentPtr initiator_document,
--    ExternalProtocolHandler::Delegate* delegate,
--    shell_integration::DefaultWebClientState state,
--    const std::u16string& program_name) {
--  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
--
--  if (delegate)
--    delegate->FinishedProcessingCheck();
--
--  content::WebContents* web_contents = web_contents_getter.Run();
--
--  // The default handler is hidden if it is Chrome itself, as nothing will
--  // happen if it is selected (since this is invoked by the external protocol
--  // handling flow).
--  bool chrome_is_default_handler = state == shell_integration::IS_DEFAULT;
--
--  if (chrome_is_default_handler) {
--    if (delegate)
--      delegate->BlockRequest();
--    return;
--  }
--
--  // If we get here, either we are not the default or we cannot work out
--  // what the default is, so we proceed.
--  if (prompt_user) {
--    // Never prompt the user without a web_contents.
--    if (!web_contents) {
--      return;
--    }
--
--    // Anchor to the outermost WebContents, for e.g. embedded <webview>s.
--    web_contents = web_contents->GetOutermostWebContents();
--    CHECK(web_contents);
--
--    // Skip if the WebContents instance is not prepared to show a dialog.
--    if (!web_modal::WebContentsModalDialogManager::FromWebContents(
--            web_contents)) {
--      // Only dump if this WebContents was expected to have a modal dialog
--      // manager (i.e. it is an active tab in a browser window). Background
--      // WebContents used for tasks like PWA installation do not have one.
--      if (GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
--              web_contents)) {
--        LOG(ERROR) << "Skipping ExternalProtocolDialog"
--                   << ", escaped_url=" << escaped_url.possibly_invalid_spec()
--                   << ", initiating_origin="
--                   << url_formatter::FormatOriginForSecurityDisplay(
--                          initiating_origin.value_or(url::Origin()))
--                   << ", web_contents?" << !!web_contents << ", browser?"
--                   << true;
--        base::debug::DumpWithoutCrashing();
--      }
--      return;
--    }
--
--    // Ask the user if they want to allow the protocol. This will call
--    // LaunchUrlWithoutSecurityCheck if the user decides to accept the
--    // protocol.
--    RunExternalProtocolDialogWithDelegate(
--        escaped_url, web_contents, page_transition, has_user_gesture,
--        is_in_fenced_frame_tree, initiating_origin,
--        std::move(initiator_document), program_name, delegate);
--    return;
--  }
--
--  LaunchUrlWithoutSecurityCheckWithDelegate(
--      escaped_url, web_contents, std::move(initiator_document), delegate);
--}
--#endif  // !BUILDFLAG(IS_ANDROID)
--
- bool IsSchemeOriginPairAllowedByPolicy(const std::string& scheme,
-                                        const url::Origin* initiating_origin,
-                                        PrefService* prefs) {
-@@ -584,35 +451,22 @@ void ExternalProtocolHandler::LaunchUrl(
+@@ -584,6 +593,26 @@ void ExternalProtocolHandler::LaunchUrl(
    }
    return;
  #else
--  std::optional<url::Origin> initiating_origin_or_precursor;
--  if (initiating_origin) {
--    // Transform the initiating origin to its precursor origin if it is
--    // opaque. |initiating_origin| is shown in the UI to attribute the external
--    // protocol request to a particular site, and showing an opaque origin isn't
--    // useful.
--    if (initiating_origin->opaque()) {
--      initiating_origin_or_precursor = url::Origin::Create(
--          initiating_origin->GetTupleOrPrecursorTupleIfOpaque().GetURL());
--    } else {
--      initiating_origin_or_precursor = initiating_origin;
--    }
-+  // The system is asked nothing about the scheme and no prompt is shown:
-+  // nobody is there to answer one, and while it stood its tab would take no
-+  // input. An allowed scheme goes on as a launch that starts no program; any
-+  // other is refused.
-+  if (block_state == DONT_BLOCK) {
-+    LaunchUrlWithoutSecurityCheckWithDelegate(
-+        escaped_url, web_contents, std::move(initiator_document),
-+        g_external_protocol_handler_delegate);
-+    return;
++  // Xrio Browser asks the system nothing and shows no prompt
++  // (xrio/browser/external_protocol.h).
++  switch (xrio::NextExternalAddressStep(block_state == DONT_BLOCK)) {
++    case xrio::ExternalAddressStep::kLaunch:
++      LaunchUrlWithoutSecurityCheckWithDelegate(
++          escaped_url, web_contents, std::move(initiator_document),
++          g_external_protocol_handler_delegate);
++      return;
++    case xrio::ExternalAddressStep::kRefuse:
++      AddMessageToConsole(
++          initiator_document, blink::mojom::ConsoleMessageLevel::kError,
++          "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
++      if (g_external_protocol_handler_delegate) {
++        g_external_protocol_handler_delegate->BlockRequest();
++      }
++      return;
++    case xrio::ExternalAddressStep::kAskSystem:
++      break;
 +  }
-+  AddMessageToConsole(
-+      initiator_document, blink::mojom::ConsoleMessageLevel::kError,
-+      "Not allowed to launch '" + ElideUrlForConsole(url) + "'.");
-+  if (g_external_protocol_handler_delegate) {
-+    g_external_protocol_handler_delegate->BlockRequest();
-   }
--
--  // The worker creates tasks with references to itself and puts them into
--  // message loops.
--  shell_integration::DefaultSchemeHandlerWorkerCallback callback =
--      base::BindOnce(&OnDefaultSchemeClientWorkerFinished, escaped_url,
--                     std::move(web_contents_getter), block_state == UNKNOWN,
--                     page_transition, has_user_gesture, is_in_fenced_frame_tree,
--                     initiating_origin_or_precursor,
--                     std::move(initiator_document),
--                     g_external_protocol_handler_delegate);
--
--  // Start the check process running. This will send tasks to a worker task
--  // runner and when the answer is known will send the result back to
--  // OnDefaultSchemeClientWorkerFinished().
--  CreateShellWorker(escaped_url, g_external_protocol_handler_delegate)
--      ->StartCheckIsDefaultAndGetDefaultClientName(std::move(callback));
- #endif
- }
- 
++
+   std::optional<url::Origin> initiating_origin_or_precursor;
+   if (initiating_origin) {
+     // Transform the initiating origin to its precursor origin if it is

@@ -64,6 +64,15 @@ source_set("component_update_source") {
   ]
 }
 
+# Whether a page's address for another program, such as a mailto: address,
+# goes to the system, read by //chrome/browser/external_protocol.
+source_set("external_protocol") {
+  sources = [
+    "external_protocol.cc",
+    "external_protocol.h",
+  ]
+}
+
 source_set("field_trial_state") {
   sources = [
     "field_trial_state.cc",
