@@ -70,6 +70,12 @@ const eventWithHeldNotice = Pages.eventBesideItsHeader(Pages.seatMapNote)
       `<span aria-hidden="true">Members save more</span><span style="display: none">Gift cards here</span>`
   )
 
+/** `eventWithHeldNotice` made up to `elements` elements with empty ones beside its heading's region. */
+const eventWithHeldNoticeOf = (elements: number) => {
+  const own = parseHTML(eventWithHeldNotice).document.querySelectorAll("*").length
+  return eventWithHeldNotice.replace("</body>", `<div>${"<i></i>".repeat(elements - own - 1)}</div></body>`)
+}
+
 /** Measures what a page shows, read in `mode`, with the Content service that runs in this process. */
 const inspect = (html: string, mode: ResolvedMode = "headless") =>
   Effect.gen(function*() {
@@ -2290,15 +2296,10 @@ describe("Content.render, the region of the page's own heading", () => {
     "asks the browser what it drew only of a page of no more elements than the bound on that",
     () =>
       Effect.gen(function*() {
-        // The event's page made up to a number of elements with empty ones beside its heading's region.
-        const eventWith = (elements: number) => {
-          const own = parseHTML(eventWithHeldNotice).document.querySelectorAll("*").length
-          return eventWithHeldNotice.replace("</body>", `<div>${"<i></i>".repeat(elements - own - 1)}</div></body>`)
-        }
         for (
           const [elements, asks] of [[mostElementsForDrawing - 100, 1], [mostElementsForDrawing + 100, 0]] as const
         ) {
-          const html = eventWith(elements)
+          const html = eventWithHeldNoticeOf(elements)
           let asked = 0
           const drawing: Content.Drawing = {
             _tag: "Browser",
