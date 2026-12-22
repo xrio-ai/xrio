@@ -330,9 +330,10 @@ describe.skipIf(executablePath === undefined)("Batcher with a browser", () => {
       }))
   })
 
-  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts. It keeps
-  // no free space on its disk: the job queue holds a page back, until one running ends, while the disk's room above
-  // that floor lacks what each page running may write, and the temporary folder its state directory is in, which
+  // The per-Site limits as they are by default: none. The Engine's fibers record their requests' starts. The Engine
+  // keeps no floor of free space, so that the job queue's room for each page running cannot hold the four pages back
+  // one after another: it holds a page back, until one running ends, while the disk's room above the floor lacks
+  // what each page running may write, and the temporary folder its state directory is in, which
   // other tests write to as well, can be small, as CI's 2 GiB in memory is: with 700 MB of that taken, the floor of
   // 1 GiB let one page run at a time. The floor's holds are the job queue's own tests'.
   const batchStarts = recordStarts()
