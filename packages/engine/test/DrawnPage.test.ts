@@ -128,7 +128,7 @@ describe("drawnPageOf", () => {
     })
   })
 
-  it("gives each run of text right inside an element that the browser did not draw, beside those it drew, as a slot's", () => {
+  it("gives each run of text right inside an element that the browser did not draw, beside those it drew, as a slot's, and no `<noscript>`'s", () => {
     const snapshot = snapshotOf([
       /* 0 */ { parent: -1, type: 9, name: "#document" },
       /* 1 */ { parent: 0, type: 1, name: "HTML", layout: "visible" },
@@ -145,13 +145,16 @@ describe("drawnPageOf", () => {
       /* 9 */ { parent: 2, type: 1, name: "P", layout: "hidden" },
       /* 10 */ { parent: 9, type: 3, name: "#text", value: "Members only", layout: "hidden" },
       /* 11 */ { parent: 9, type: 1, name: "::before", layout: "visible", pseudo: true },
-      /* 12 */ { parent: 11, type: 3, name: "#text", value: "Note", layout: "visible" }
+      /* 12 */ { parent: 11, type: 3, name: "#text", value: "Note", layout: "visible" },
+      // A `<noscript>`, whose content the browser holds as text, which Content's parse can hold as elements.
+      /* 13 */ { parent: 2, type: 1, name: "NOSCRIPT" },
+      /* 14 */ { parent: 13, type: 3, name: "#text", value: "<p>Turn on scripts</p>" }
     ])
-    const names = ["HTML", "BODY", "TICKET-BOX", "P"]
+    const names = ["HTML", "BODY", "TICKET-BOX", "P", "NOSCRIPT"]
     assert.deepStrictEqual(drawnPageOf(snapshot), {
       elements: names.length,
       names: Content.namesHashOf(names),
-      undrawn: [{ at: 3, text: Content.textsHashOf(["Members only"]) }],
+      undrawn: [{ at: 3, text: Content.textsHashOf(["Members only"]) }, { at: 4, text: 0 }],
       undrawnText: [{ at: 2, texts: ["Presale access only"] }]
     })
   })

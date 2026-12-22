@@ -138,13 +138,13 @@ const holdsNothingWalked = (element: Element): boolean =>
   isHtmlElement(element) && (element.localName === "template" || element.localName === "noscript")
 
 /**
- * The runs of text that show something right inside `element`, trimmed:
- * those `DrawnPage.undrawnText` names, and none of a `<template>`'s.
+ * The runs of text that show something right inside `element`, trimmed, as
+ * `DrawnPage.undrawn` hashes them: none of a `<template>`'s or a
+ * `<noscript>`'s, whose content a browser running scripts holds as one run
+ * of text and Content's parse can hold as elements (`holdsNothingWalked`).
  */
 const ownTextsOf = (element: Element): Array<string> =>
-  element.localName === "template" && isHtmlElement(element)
-    ? []
-    : ownTextOf(element).map((text) => (text.textContent ?? "").trim())
+  holdsNothingWalked(element) ? [] : ownTextOf(element).map((text) => (text.textContent ?? "").trim())
 
 /** The runs of text right inside `element` and inside each element in it a browser walks (`drawnOrderOf`), trimmed. */
 export const walkedTextsOf = (element: Element): Array<string> => drawnOrderOf(element).flatMap(ownTextsOf)

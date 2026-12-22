@@ -18,13 +18,15 @@ const textNode = 3
  * the snapshot walks them: the page as the browser shows it, each shadow
  * root's content in its host, each slot filled with what it is given, and no
  * template's content. A pseudo-element, and the text it shows, are not the
- * page's own, and the slots, `<base>`s and `<title>`s of a shadow root are
- * not walked, as Content puts shadow roots in place without them, so a run
- * of text a slot holds is its host's. A node is drawn when it has a layout
+ * page's own, nor is a `<noscript>`'s text, which Content's parse can hold as
+ * elements; and the slots, `<base>`s and `<title>`s of a shadow root are not
+ * walked, as Content puts shadow roots in place without them, so a run of
+ * text a slot holds is its host's. A node is drawn when it has a layout
  * object whose `visibility` is `visible`, so that what `display: none` hides
  * on it or an element around it, which makes none, and what `visibility:
  * hidden` hides, are not. Each run of text is read trimmed, as Content reads
- * its own. Undefined for a snapshot with no document.
+ * its own, and an element's text is hashed however it is split into runs
+ * (`Content.textsHashOf`). Undefined for a snapshot with no document.
  */
 export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult): Content.DrawnPage | undefined => {
   const document = snapshot.documents[0]
@@ -70,7 +72,8 @@ export const drawnPageOf = (snapshot: Protocol.DOMSnapshot.CaptureSnapshotResult
     if (types[node] !== textNode) continue
     const run = (strings[values[node] ?? -1] ?? "").trim()
     const element = holder[node] ?? -1
-    if (run === "" || element < 0) continue
+    // A `<noscript>`'s content, which the browser holds as text and Content's parse can hold as elements, is neither's.
+    if (run === "" || element < 0 || nameOf(parents[node] ?? -1) === "NOSCRIPT") continue
     textHash[element] = ((textHash[element] ?? 0) + Content.textsHashOf([run])) >>> 0
     if (!drawn[node]) undrawnRuns.set(element, [...undrawnRuns.get(element) ?? [], run])
   }
