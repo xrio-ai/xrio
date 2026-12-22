@@ -101,7 +101,7 @@ function Invoke-Step([string]$Plan) {
   }
   $out = (Read-Shared $stdout) + "`n" + (Read-Shared $stderr)
   $log = @([System.IO.File]::ReadAllLines((Join-Path $record 'log')))
-  Write-Host "     the proxy's log: $($log -join '; '); curl's first note of a try made again printed after $connectionsAtNote of its connections"
+  Write-Host "     the proxy's log: $($log -join '; '); curl's first note of a try made again printed $(if ($null -eq $connectionsAtNote) { 'only after the step ended' } else { "after $connectionsAtNote of its connections" })"
   [pscustomobject]@{ Status = $status; Output = $out; Log = $log; ConnectionsAtNote = $connectionsAtNote }
 }
 
@@ -128,6 +128,7 @@ $problem = if ($ran.Status -eq 0) { 'it exited 0' }
 elseif (-not (Test-Holds $ran.Output "the download of $($pinned.url) failed with status 28")) { "it exited $($ran.Status) with another reason" }
 elseif (-not (Test-Holds $ran.Output 'curl: (28)')) { "it exited $($ran.Status), without curl's reason" }
 elseif (-not (Test-Holds $ran.Output 'in 10 seconds. 3 retries left')) { "it exited $($ran.Status), without curl's note of a try made again" }
+elseif ($null -eq $ran.ConnectionsAtNote) { "curl's note of its first try made again was not printed while the step ran" }
 elseif ($ran.ConnectionsAtNote -ne 1) { "curl's note of its first try made again was printed after $($ran.ConnectionsAtNote) connections, not 1, before the second connected" }
 elseif ((Get-Tries $ran) -cne 'hold,hold,hold,stall') { "it made the tries $(Get-Tries $ran), not hold,hold,hold,stall" }
 elseif (-not ($ran.Log -ccontains "4 stalled after $(4MB) bytes")) { "its last try did not stop after 4 MiB of TLS" }
@@ -140,6 +141,7 @@ $ran.Output | Write-Output
 $installer = Join-Path $download 'SimplySignDesktop.msi'
 $last = @($ran.Output.Split("`n") | Where-Object { $_.Trim() })[-1].Trim()
 $problem = if ($ran.Status -ne 0) { "it exited $($ran.Status)" }
+elseif ($null -eq $ran.ConnectionsAtNote) { "curl's note of the try made again was not printed while the step ran" }
 elseif ($ran.ConnectionsAtNote -ne 1) { "curl's note of the try made again was printed after $($ran.ConnectionsAtNote) connections, not 1, before the second connected" }
 elseif ((Get-Tries $ran) -cne 'stall,pass') { "it made the tries $(Get-Tries $ran), not stall,pass" }
 elseif (-not ($ran.Log -ccontains "1 stalled after $(4MB) bytes")) { 'its first try did not stop after 4 MiB of TLS' }
