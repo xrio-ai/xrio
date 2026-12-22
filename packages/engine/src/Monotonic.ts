@@ -34,6 +34,9 @@ export const now: Effect.Effect<Moment> = Effect.map(
   (nanos) => at(Number(nanos / 1_000_000n))
 )
 
+/** The clock's nanoseconds as milliseconds and their fraction, the two converted apart, as `nowExact` says. */
+const exactly = (nanos: bigint): Moment => at(Number(nanos / 1_000_000n) + Number(nanos % 1_000_000n) / 1_000_000)
+
 /**
  * Now on the monotonic clock, in milliseconds and their fraction, not
  * rounded: for a deadline that must neither come early nor late by `now`'s
@@ -42,13 +45,13 @@ export const now: Effect.Effect<Moment> = Effect.map(
  * apart, so that the clock's nanoseconds reach the fraction whole however
  * long the machine has run, as far as a number holds them.
  */
-export const nowExact: Effect.Effect<Moment> = Effect.map(
-  Clock.monotonicTimeNanos,
-  (nanos) => at(Number(nanos / 1_000_000n) + Number(nanos % 1_000_000n) / 1_000_000)
-)
+export const nowExact: Effect.Effect<Moment> = Effect.map(Clock.monotonicTimeNanos, (nanos) => exactly(nanos))
 
 /** `now`, read from `clock` in a plain step, so that it can be read in one step with what it decides. */
 export const nowOf = (clock: Clock.Clock): Moment => at(Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
+
+/** `nowExact`, read from `clock` in a plain step: for a moment set against another clock's to within a millisecond. */
+export const nowExactOf = (clock: Clock.Clock): Moment => exactly(clock.monotonicTimeNanosUnsafe())
 
 /** Both clocks, read at one moment: `now` on the monotonic clock, and `wallNow` on the wall clock. */
 export interface Readings {

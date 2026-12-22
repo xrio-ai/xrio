@@ -19,6 +19,7 @@ import {
   type RequestEvent,
   RequestLog,
   type RequestRecord,
+  requestsAheadMs,
   safeGateOpen,
   widestGateOpen,
   widestGateOpenThroughRead
@@ -272,6 +273,22 @@ describe("RequestLog", () => {
     ])
   })
 
+  it("times the body end by the browser's report, on the Engine's clock, by the quickest receipt it saw", () => {
+    const log = new RequestLog()
+    // The document's request reached the Engine 2 ms after its timestamp, and its end 300 ms after its own, as when
+    // the renderer is still parsing a long document as its body ends.
+    log.add(sent("doc", 10, "https://orchard.example/", "Document"), 5_002)
+    log.add(finished("doc", 10.5, 5000), 5_802)
+    assert.strictEqual(log.bodyEndedAt(), 5_502)
+  })
+
+  it("gives no such moment without the receipts' times", () => {
+    const log = new RequestLog()
+    log.add(sent("doc", 10, "https://orchard.example/", "Document"))
+    log.add(finished("doc", 10.5, 5000))
+    assert.isUndefined(log.bodyEndedAt())
+  })
+
   it("counts from the first request when no body end was seen", () => {
     const log = new RequestLog()
     log.add(sent("doc", 3, "https://orchard.example/", "Document"))
@@ -290,6 +307,51 @@ const request = (more: Partial<RequestRecord> & Pick<RequestRecord, "startMs">):
   method: "GET",
   frameMain: true,
   ...more
+})
+
+describe("the read's window on the requests' clock", () => {
+  // The body's end reached the Engine 300 ms after the time the browser gives it, and the Engine had the body 98 ms
+  // after that report: the requests' clock runs 398 ms ahead of the schedule's, not 98.
+  const log = new RequestLog()
+  log.add(sent("doc", 10, "https://orchard.example/", "Document"), 5_002)
+  log.add(finished("doc", 10.5, 5000), 5_802)
+  log.add(sent("api", 10.95, "https://orchard.example/items.json", "Fetch"), 5_952)
+  log.add(finished("api", 11.1, 900), 6_102)
+  const ahead = requestsAheadMs(5_900, log, 5_802)
+
+  it("runs ahead from the body end the browser timed, not from its receipt", () => {
+    assert.strictEqual(ahead, 398)
+    assert.strictEqual(requestsAheadMs(5_900, new RequestLog(), 5_802), 98)
+  })
+
+  it("withholds a read during which a fetch was pending, which a window from the report's receipt places after it", () => {
+    // The fetch was pending from 450 to 600 ms on the requests' clock, during the read from 0 to 100 ms after the
+    // Engine had the body, which on that clock is 398 to 498 ms.
+    assert.isFalse(widestGateOpenThroughRead(log.records(), { startedMs: 0, endedMs: 100 }, ahead))
+    assert.isTrue(widestGateOpenThroughRead(log.records(), { startedMs: 0, endedMs: 100 }, 98))
+  })
+})
+
+describe("the clocks set again as events come", () => {
+  it("moves a read's window with a quicker event received after the schedule was set", () => {
+    // Every event up to the body's end reached the Engine 100 ms after its time, and the Engine had the body at once.
+    const log = new RequestLog()
+    log.add(sent("doc", 10, "https://orchard.example/", "Document"), 5_100)
+    log.add(finished("doc", 10.5, 5000), 5_600)
+    const atSchedule = requestsAheadMs(5_600, log, 5_600)
+    assert.strictEqual(atSchedule, 0)
+    // During the read, 1,100 to 1,200 ms after the body on the Engine's clock, which is 1,200 to 1,300 ms on the
+    // requests', a fetch the page made at 1,220 ms there reached the Engine 2 ms after its time, and ended at 1,270.
+    log.add(sent("api", 11.72, "https://orchard.example/items.json", "Fetch"), 6_722)
+    log.add(finished("api", 11.77, 900), 6_772)
+    const atRead = requestsAheadMs(5_600, log, 5_600)
+    assert.strictEqual(atRead, 98)
+    const read = { startedMs: 1_100, endedMs: 1_200 }
+    // Set by the clocks as they stood at the schedule, the window is 1,100 to 1,200 ms on the requests' clock, which
+    // misses the fetch; set as the events stand once the read has ended, it is 1,198 to 1,298 ms, and holds it.
+    assert.isTrue(widestGateOpenThroughRead(log.records(), read, atSchedule))
+    assert.isFalse(widestGateOpenThroughRead(log.records(), read, atRead))
+  })
 })
 
 describe("the gates", () => {

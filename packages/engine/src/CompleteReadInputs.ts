@@ -134,6 +134,7 @@ export class RequestLog {
   private mainFrame: string | undefined
   private pageSite: string | undefined
   private bodyEnd: number | undefined
+  private receiptAhead: number | undefined
   private readonly endListeners: Array<() => void> = []
 
   /** Tells `listener`, from now on, after each request's end, finished or failed, is recorded. */
@@ -153,9 +154,18 @@ export class RequestLog {
     return count
   }
 
-  /** Records one event. */
-  add(event: RequestEvent): void {
+  /**
+   * Records one event, which the Engine received at `receivedAt`, in
+   * milliseconds on its monotonic clock, when it says so.
+   */
+  add(event: RequestEvent, receivedAt?: number): void {
     const { requestId, timestamp } = event.params
+    // The browser's clock is not the Engine's, and an event reaches the Engine some time after the moment it gives,
+    // more when the renderer is busy: the least that gap was over every event is the nearest the two clocks are seen.
+    if (receivedAt !== undefined) {
+      const ahead = receivedAt - timestamp * 1000
+      if (this.receiptAhead === undefined || ahead < this.receiptAhead) this.receiptAhead = ahead
+    }
     switch (event.method) {
       case "Network.requestWillBeSent": {
         const { request, type, frameId, redirectResponse } = event.params
@@ -205,6 +215,19 @@ export class RequestLog {
         for (const listener of this.endListeners) listener()
       }
     }
+  }
+
+  /**
+   * When the body's load ended by the browser's own report, in milliseconds
+   * on the Engine's monotonic clock: the report's time, and the least gap
+   * seen between an event's time and its receipt. So it never comes after
+   * the Engine received the report, as it does when the renderer is busy as
+   * the body ends. None without a body end, or without the receipts' times.
+   */
+  bodyEndedAt(): number | undefined {
+    return this.bodyEnd === undefined || this.receiptAhead === undefined
+      ? undefined
+      : this.bodyEnd * 1000 + this.receiptAhead
   }
 
   /**
@@ -586,6 +609,17 @@ export const widestGateOpen = (records: ReadonlyArray<RequestRecord>, t: number)
 /** Whether the widest gate counts `record` when it is pending. */
 const countedByWidestGate = (record: RequestRecord): boolean =>
   contentTypes.has(record.type ?? "") && !(beaconTypes.has(record.type ?? "") && isBeacon(record.url))
+
+/**
+ * How far the requests' clock runs ahead of a DOM read's, in milliseconds:
+ * from the body's end as the browser timed it, on the Engine's clock
+ * (`RequestLog.bodyEndedAt`), to `bodyEndedAt`, when the Engine had the body
+ * and the reads' schedule starts. Without the receipts' times it counts from
+ * `reportReceivedAt`, when the Engine received the report of the body's end,
+ * later by however long that report took.
+ */
+export const requestsAheadMs = (bodyEndedAt: number, log: RequestLog, reportReceivedAt: number): number =>
+  bodyEndedAt - (log.bodyEndedAt() ?? reportReceivedAt)
 
 /**
  * Whether a DOM read taken from `read.startedMs` to `read.endedMs` after the

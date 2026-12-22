@@ -14,6 +14,7 @@ import {
 import {
   Array as Arr,
   Cause,
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -6043,10 +6044,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
     loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
+    const clock = yield* Clock.Clock
     const requests = new CompleteReadInputs.RequestLog()
     // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
-    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own.
-    yield* page.observe(requestEvents, (event) => requests.add(event))
+    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own. Each with when
+    // it was received, which sets the browser's clock against the Engine's.
+    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
     const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
     if (Option.isNone(streaming)) {
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})
@@ -6104,10 +6107,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
           requests: () => requests.records(),
           scheduled: schedule.at,
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
-          // The requests' times count from the browser's report that the body's load ended, which the page's
-          // connection read at `document.endedAt`, and the schedule's from when the Engine had the body, later by
-          // the time it took to read a body the stream did not carry.
-          bodyReadAfterEndMs: bodyEndedAt - document.endedAt
+          // The requests' times count from the body's end as the browser timed it, which the Engine may receive
+          // hundreds of milliseconds later, and the schedule's from when the Engine had the body, later still by the
+          // time it took to read a body the stream did not carry. Read with the records the gate reads, so that it
+          // sets the two clocks by every event they hold.
+          requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
         }).pipe(Effect.ensuring(stopReads))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
@@ -6196,8 +6200,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * `requests` as they stood as each read ended. A read that would be
    * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a
    * request that gate counts was pending as the DOM's read ended, on the
-   * requests' clock, which counts from the browser's report that the body's
-   * load ended, `bodyReadAfterEndMs` before the schedule's, though it may have
+   * requests' clock, which counts from the body's end as the browser timed
+   * it, `requestsAheadMs` before the schedule's, read with the requests the
+   * gate reads, though it may have
    * ended since: the gate, at its moment as the score was measured, can leave
    * out a request that started after that moment and before the DOM was read
    * when the body was read only after its load ended, and whose answer the
@@ -6220,7 +6225,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     request: FetchRequest,
     keep: KeepRead,
     score: CompleteReadScore,
-    { bodyAfterFetchMs, bodyReadAfterEndMs, inTurn, requests, scheduled, serving }: {
+    { bodyAfterFetchMs, inTurn, requests, requestsAheadMs, scheduled, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
@@ -6228,7 +6233,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         CompleteReadSchedule.ScheduledRead | undefined
       >
       readonly bodyAfterFetchMs: number
-      readonly bodyReadAfterEndMs: number
+      readonly requestsAheadMs: () => number
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -6331,6 +6336,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           continue
         }
         const records = requests()
+        const ahead = requestsAheadMs()
         const mark = moment === 1_000 ? "1000" : "2000"
         const markdown = domRead.value.measured.rendered.markdown ?? ""
         const markText = yield* textInputs(content.readMarkInputs(mark, {
@@ -6365,7 +6371,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         // since or not. One still pending then had not ended by the read's end either. A request that starts and
         // ends while the inputs are read, after `records` was taken, is seen by neither this check nor the one as
         // the read is served; it started after the DOM's HTML was read.
-        if (!CompleteReadInputs.widestGateOpenThroughRead(records, dom, bodyReadAfterEndMs)) return "pending" as const
+        if (!CompleteReadInputs.widestGateOpenThroughRead(records, dom, ahead)) return "pending" as const
         return yield* complete(moment, returned.value, returned, domLonger ? "dom" : "document")
       }
       return "notConfident" as const
