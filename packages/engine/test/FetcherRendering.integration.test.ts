@@ -221,6 +221,23 @@ const silentTimeoutMs = 30_000 * timeScale
  */
 const silentDataMs = 3_000
 
+/**
+ * How long after its load `/checks-then-reloads`'s check page loads its own
+ * address again: within the wait on its network, which the request it holds
+ * open keeps until 5 seconds after it began, half a second or more after the
+ * load, and late in it, so that the app that answers the second time has
+ * less of that wait left than it takes to load.
+ */
+const reloadMs = 4_000
+
+/**
+ * How long the site takes to answer the picture that holds the load of the
+ * app `/checks-then-reloads` answers the second time: past what was left of
+ * the check page's wait, and within the 5 seconds from the app's own first
+ * read, with time to spare for its load and its network's going quiet.
+ */
+const reloadPictureMs = 3_000
+
 /** The line the Engine logs once it has waited on a page until its network went idle, or its wait's time ran out. */
 const idleMessage = "The page's network went idle, or its wait ended, so the attempt judges it again"
 
@@ -229,6 +246,12 @@ const sideBox = `<aside><h2>Trending</h2><ol>${
   ["Winter tides", "Harbour lights", "Mountain passes", "River ferries", "Old stone bridges"]
     .map((topic) => `<li>${topic}</li>`).join("")
 }</ol><p>Privacy, Terms and Help</p></aside>`
+
+/** A site's menu of ten links, as its header shows on every page, so that a page that holds it leads on into the site. */
+const siteMenu = `<nav><ul>${
+  ["Rivers", "Lakes", "Coasts", "Harbours", "Bridges", "Ferries", "Mountains", "Passes", "Towns", "Maps"]
+    .map((topic) => `<li><a href="/${topic.toLowerCase()}">${topic}</a></li>`).join("")
+}</ul></nav>`
 
 /** In a page's script, its site's origin as localhost, another Site than 127.0.0.1, which the site is served as. */
 const otherSite = `location.origin.replace("127.0.0.1", "localhost")`
@@ -319,6 +342,12 @@ const frameLater = (then: string) =>
  * and `/head-frame-app` is titled, and its script puts a hidden frame into
  * its head before the title at once, as some sites' scripts do, and draws
  * its article `goMs` after its load, blank until then.
+ * `/checks-then-reloads` is, the first time, a check page answered with
+ * status 498, with the site's menu and a paragraph of its own, that holds a
+ * request the site never answers and loads its own
+ * address again `reloadMs` after its load; then `/shell-app`'s frame, its
+ * load held by a picture answered `reloadPictureMs` later, which then asks
+ * for `/app`'s data and draws its main content from it.
  */
 const makeAppSite = Effect.gen(function*() {
   const connections = new Set<Socket>()
@@ -414,6 +443,23 @@ const makeAppSite = Effect.gen(function*() {
         } })</script>`,
         "<title>Loading</title>"
       )
+    } else if (pathname === "/checks-then-reloads" && times === 1) {
+      answer(
+        `${siteMenu}<h1>Harbours of the North</h1><p>${
+          paragraph.repeat(8)
+        }</p><script>fetch("/never"); addEventListener("load", () => setTimeout(() => location.reload(), ${reloadMs}))</script>`,
+        "<title>Harbours of the North</title>",
+        498
+      )
+    } else if (pathname === "/checks-then-reloads") {
+      answer(
+        `${sideBox}<main id="main"></main><img src="/reload-picture" alt=""><script>addEventListener("load", () => { ${
+          appScript("/data")
+        } })</script>`,
+        "<title>Loading</title>"
+      )
+    } else if (pathname === "/reload-picture") {
+      setTimeout(() => response.writeHead(404).end(), reloadPictureMs)
     } else if (pathname === "/slow-picture") {
       setTimeout(() => response.writeHead(404).end(), pictureMs)
     } else if (pathname === "/limited-then-blank-shell") {
@@ -777,7 +823,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
       )
 
       it.effect(
-        "settles a page the idle wait goes on to by the wait's own end, leaving the rest to the Retry Rules",
+        "settles a page the idle wait goes on to for a bounded time of its own, leaving the rest to the Retry Rules",
         () =>
           Effect.gen(function*() {
             const origin = yield* makeAppSite
@@ -786,8 +832,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               retryRules: { empty: ["new-session"] },
               timeoutMs
             })
-            // The blank page, which never loads, was settled until the end of the 5 s wait, then read by its read's
-            // own deadline and judged empty, and the rules' new Session then got the page.
+            // The blank page, which never loads, was settled for 5 s of its own from its first read, then read by
+            // its read's own deadline and judged empty, and the rules' new Session then got the page.
             assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 2])
             assert.include(data.markdown ?? "", "Rivers of Europe")
             assert.deepStrictEqual(idleWaits.map(({ idle }) => idle), [false])
@@ -1162,6 +1208,25 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             // The page it went on to is read once it has loaded and drawn its content.
             assert.strictEqual(data.metadata?.title, "Harbours of the North", JSON.stringify(idleWaits))
             assert.include(data.markdown ?? "", "Harbours of the North")
+          }),
+        { timeout: 60_000 * timeScale }
+      )
+
+      it.effect(
+        "gives a page that loads its own address again during the wait on its network a wait of its own",
+        () =>
+          Effect.gen(function*() {
+            const origin = yield* makeAppSite
+            // The check page's wait ends as it loads its address again; the app that answers then loads only after
+            // the end that wait had, and asks for its data once it has.
+            const { idleWaits, result: { data, meta } } = yield* fetchTimed(`${origin}/checks-then-reloads`, {
+              timeoutMs: 30_000 * timeScale
+            })
+            const waits = JSON.stringify(idleWaits)
+            assert.deepStrictEqual([meta.verdict, meta.attempts, meta.status], ["ok", 1, 200], waits)
+            assert.strictEqual(data.metadata?.title, "Rivers of Europe", waits)
+            assert.include(data.markdown ?? "", "old stone bridges. The river runs")
+            assert.deepStrictEqual(idleWaits.map(({ endedBy }) => endedBy), ["navigation", "idle"], waits)
           }),
         { timeout: 60_000 * timeScale }
       )
