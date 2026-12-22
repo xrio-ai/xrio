@@ -26,7 +26,8 @@ const textNode = 3
  * object whose `visibility` is `visible`, so that what `display: none` hides
  * on it or an element around it, which makes none, and what `visibility:
  * hidden` hides, are not. Each run of text is read trimmed, as Content reads
- * its own, and an element's text is hashed however it is split into runs
+ * its own, and the text an element holds is hashed element by element in
+ * the order the snapshot walks them, however each is split into runs
  * (`Content.textsHashOf`). Undefined for no document.
  */
 export const drawnPageOf = (
@@ -68,45 +69,47 @@ export const drawnPageOf = (
     const parent = parents[node] ?? -1
     if (parent >= 0 && drawsSomething[node] && !pseudo.has(node)) drawsSomething[parent] = true
   }
-  // The runs of text right inside each walked element, in order, and whether it drew each; and the hash of them.
+  // The runs of text right inside each walked element, in order, and whether it drew each.
   const ownRuns = new Map<number, Array<{ text: string; drawn: boolean }>>()
   const holdsUndrawnRun = new Set<number>()
-  const textHash = Array.from({ length: count }, (): number => 0)
   for (let node = 0; node < count; node++) {
     if (types[node] !== textNode) continue
     const run = (strings[values[node] ?? -1] ?? "").trim()
     const element = holder[node] ?? -1
     // A `<noscript>`'s content, which the browser holds as text and Content's parse can hold as elements, is neither's.
     if (run === "" || element < 0 || nameOf(parents[node] ?? -1) === "NOSCRIPT") continue
-    textHash[element] = ((textHash[element] ?? 0) + Content.textsHashOf([run])) >>> 0
     const runs = ownRuns.get(element) ?? []
     runs.push({ text: run, drawn: drawn[node] === true })
     ownRuns.set(element, runs)
     if (!drawn[node]) holdsUndrawnRun.add(element)
   }
-  // The hash of the runs of text inside each walked element, its own and those of the elements it holds.
-  for (let node = count - 1; node > 0; node--) {
-    const around = holder[node] ?? -1
-    if (around >= 0 && walked(node)) textHash[around] = ((textHash[around] ?? 0) + (textHash[node] ?? 0)) >>> 0
-  }
   const walkedNames: Array<string> = []
-  const undrawn: Array<{ at: number; text: number }> = []
+  const undrawnAt: Array<{ at: number; node: number }> = []
   const undrawnText: Array<{ at: number; runs: Array<{ text: string; drawn: boolean }> }> = []
+  // For each walked element drawn nothing of, the outermost such element around it or itself, and the runs of each
+  // walked element inside such an outermost one, element by element in walk order, for the hash of its text.
+  const undrawnRoot = new Map<number, number>()
+  const textsIn = new Map<number, Array<ReadonlyArray<string>>>()
   for (let node = 0; node < count; node++) {
     if (!walked(node)) continue
     const at = walkedNames.length
     walkedNames.push(nameOf(node))
-    const around = holder[node] ?? -1
-    const aroundUndrawn = around >= 0 && !drawsSomething[around]
     const runs = ownRuns.get(node)
     if (!drawsSomething[node]) {
-      if (!aroundUndrawn) undrawn.push({ at, text: textHash[node] ?? 0 })
+      const around = undrawnRoot.get(holder[node] ?? -1)
+      const root = around ?? node
+      undrawnRoot.set(node, root)
+      if (around === undefined) {
+        undrawnAt.push({ at, node })
+        textsIn.set(node, [])
+      }
+      textsIn.get(root)?.push(runs?.map((run) => run.text) ?? [])
     } else if (runs !== undefined && holdsUndrawnRun.has(node)) undrawnText.push({ at, runs })
   }
   return {
     elements: walkedNames.length,
     names: Content.namesHashOf(walkedNames),
-    undrawn,
+    undrawn: undrawnAt.map(({ at, node }) => ({ at, text: Content.textsHashOf(textsIn.get(node) ?? []) })),
     undrawnText
   }
 }

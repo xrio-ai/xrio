@@ -11,8 +11,8 @@ export type Run = typeof Run.Type
  * page's elements in the order `drawnOrderOf` walks them: the elements it
  * drew nothing of, neither of themselves nor of anything inside them, as
  * those that `display: none` or `visibility: hidden` hides, on the element or
- * an element around it, each with the hash of the text it holds
- * (`walkedTextsOf`, `textsHashOf`); and the elements it drew something inside
+ * an element around it, each with the hash of the text it holds, element by
+ * element in order (`walkedTextsOf`, `textsHashOf`); and the elements it drew something inside
  * of but not all of their own text, as an element hidden by `visibility:
  * hidden` around one shown, or a shadow root's host whose slot a class hides
  * beside text it shows, each with every run of text right inside it, in the
@@ -86,32 +86,34 @@ export const namesHashOf = (names: Iterable<string>): number => {
 }
 
 /**
- * A hash of runs of text however they are ordered, split into runs or
- * spaced: the sum of a hash of each of their words, what white space parts.
- * A browser's walk and Content's of the same element meet its text in orders
- * that can differ, as where a shadow root's text stands beside what its
- * host's slots hold, and in runs split otherwise, as Content's parse, once it
- * has put shadow roots in place, joins two runs that stand side by side.
- * Each word is hashed in its own order, so that two items that hold the same
- * characters, as "Gate 12" and "Gate 21", hash apart. Additive, so that the
- * hash of an element's text is the sum of its runs'.
+ * A hash of the text of elements in the order a browser walks them
+ * (`drawnOrderOf`), each given as the runs of text right inside it, in
+ * their order: each element's characters in order, white space set aside,
+ * so that a run split or joined otherwise hashes the same, as Content's
+ * parse, once it has put shadow roots in place, joins two runs that stand
+ * side by side; and the elements in their order, each closed by a step of
+ * its own. So two items that hold the same words in another order, as
+ * "from Harbor to Central" and "from Central to Harbor", hash apart, and a
+ * walk the browser makes in another order than Content's hashes apart too.
  */
-export const textsHashOf = (texts: Iterable<string>): number => {
-  let sum = 0
-  for (const text of texts) {
-    for (const word of text.split(whiteSpaces)) {
-      if (word === "") continue
-      let hash = fnvOffset
-      for (let at = 0; at < word.length; at++) hash = Math.imul(hash ^ word.charCodeAt(at), fnvPrime) >>> 0
-      sum = (sum + hash) >>> 0
+export const textsHashOf = (elements: Iterable<Iterable<string>>): number => {
+  let hash = fnvOffset
+  for (const runs of elements) {
+    for (const run of runs) {
+      const characters = run.replace(whiteSpacesEverywhere, "")
+      for (let at = 0; at < characters.length; at++) {
+        hash = Math.imul(hash ^ characters.charCodeAt(at), fnvPrime) >>> 0
+      }
     }
+    // A step for each element, so that text moved from one element to the next hashes apart.
+    hash = Math.imul(hash, fnvPrime) >>> 0
   }
-  return sum
+  return hash
 }
 
-/** White space, as `String.prototype.trim` takes it off a run of text: one character of it, and a stretch of it. */
+/** White space, as `String.prototype.trim` takes it off a run of text: one character of it, and any of it anywhere. */
 const whiteSpace = /\s/u
-const whiteSpaces = /\s+/u
+const whiteSpacesEverywhere = /\s+/gu
 
 /**
  * A page's elements, or an element's and those inside it, in the order a
@@ -152,8 +154,12 @@ const holdsNothingWalked = (element: Element): boolean =>
 const ownTextsOf = (element: Element): Array<string> =>
   holdsNothingWalked(element) ? [] : ownTextOf(element).map((text) => (text.textContent ?? "").trim())
 
-/** The runs of text right inside `element` and inside each element in it a browser walks (`drawnOrderOf`), trimmed. */
-export const walkedTextsOf = (element: Element): Array<string> => drawnOrderOf(element).flatMap(ownTextsOf)
+/**
+ * The runs of text right inside `element` and inside each element in it a
+ * browser walks, trimmed, element by element in the order it walks them
+ * (`drawnOrderOf`), as `textsHashOf` hashes them.
+ */
+export const walkedTextsOf = (element: Element): Array<Array<string>> => drawnOrderOf(element).map(ownTextsOf)
 
 /**
  * The elements of a page that a browser drew nothing of, and those it drew
@@ -248,9 +254,6 @@ export const undrawnRunsIn = (element: Element, runs: ReadonlyArray<Run>): Array
   }
   return found
 }
-
-/** White space anywhere in a run of text. */
-const whiteSpacesEverywhere = /\s+/gu
 
 /** Whether a browser drew nothing of `element`, as `parts` say: of it, or of an element around it. */
 export const isUndrawnIn = (parts: DrawnParts, element: Element): boolean => {

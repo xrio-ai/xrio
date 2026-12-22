@@ -115,13 +115,13 @@ describe("drawnPageOf", () => {
       elements: names.length,
       names: Content.namesHashOf(names),
       // The head, not the title inside it; the notice; the paragraph; the shadow root's style; the SVG's title. Each
-      // with the hash of the text inside it.
+      // with the hash of the text inside it, element by element.
       undrawn: [
-        { at: 1, text: Content.textsHashOf(["Tides"]) },
-        { at: 5, text: Content.textsHashOf(["Sold out"]) },
-        { at: 8, text: Content.textsHashOf(["Members only"]) },
-        { at: 11, text: 0 },
-        { at: 13, text: 0 }
+        { at: 1, text: Content.textsHashOf([[], ["Tides"]]) },
+        { at: 5, text: Content.textsHashOf([["Sold out"]]) },
+        { at: 8, text: Content.textsHashOf([["Members only"]]) },
+        { at: 11, text: Content.textsHashOf([[]]) },
+        { at: 13, text: Content.textsHashOf([[]]) }
       ],
       // The element hidden around the one shown, with its own text, which is not drawn, as its only run.
       undrawnText: [{ at: 6, runs: [{ text: "Last seats", drawn: false }] }]
@@ -154,7 +154,7 @@ describe("drawnPageOf", () => {
     assert.deepStrictEqual(drawnPageOf(snapshot), {
       elements: names.length,
       names: Content.namesHashOf(names),
-      undrawn: [{ at: 3, text: Content.textsHashOf(["Members only"]) }, { at: 4, text: 0 }],
+      undrawn: [{ at: 3, text: Content.textsHashOf([["Members only"]]) }, { at: 4, text: Content.textsHashOf([[]]) }],
       undrawnText: [{
         at: 2,
         runs: [{ text: "Tickets at the door", drawn: true }, { text: "Presale access only", drawn: false }]

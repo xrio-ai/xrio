@@ -2188,8 +2188,10 @@ describe("Content.render, the region of the page's own heading", () => {
       for (
         const [hidden, shown] of [
           ["Sold out", "Box office opens at noon"],
-          // Two items of the same characters.
-          ["Gate 12 opens at 8:00 PM", "Gate 21 opens at 8:00 PM"]
+          // Two items of the same characters, and two of the same words in another order.
+          ["Gate 12 opens at 8:00 PM", "Gate 21 opens at 8:00 PM"],
+          ["Shuttle from Harbor to Central", "Shuttle from Central to Harbor"],
+          ["Adults $20 Children $10", "Adults $10 Children $20"]
         ]
       ) {
         const html = eventWithHeldNotice.replace(
