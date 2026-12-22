@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { CdpProtocolError, type Page } from "@xrio-ai/driver"
+import { CdpProtocolError, CdpTimeout, type Page } from "@xrio-ai/driver"
 import { Clock, Deferred, Effect, Exit, Fiber, Latch, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { CountryCode } from "xrio-contract"
@@ -483,18 +483,64 @@ describe("SearchSessions.poolLender", () => {
       assert.deepStrictEqual(yield* Effect.forEach(counted, (usage) => usage.browserMs), [50])
     }))
 
-  it.effect("lends a kept Session again once the browser has closed its last Search's page, and closes one whose page the browser refuses to close", () =>
+  it.effect("fails a readying whose close of the last Search's page goes unanswered, whether or not the browser still lists the page", () =>
+    Effect.gen(function*() {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const page = { send: () => Effect.void } as unknown as Page.Page
+      // The page the Session's targets hold, and whether the browser lists it.
+      const timedOut = new CdpTimeout({ method: "Target.closeTarget", timeoutMs: 30_000 })
+      const readying = (listed: boolean) => {
+        const session = {
+          id: "S1",
+          xrioBrowser: true,
+          browserRetired: Effect.never,
+          browserIsRetired: Effect.succeed(false),
+          transferred: Effect.succeed(0),
+          browserMs: Effect.succeed(0),
+          targets: Effect.succeed([{ targetId: "P1", type: "page" }]),
+          browserContext: {
+            connection: {
+              send: (method: string) =>
+                method === "Target.getTargets"
+                  ? Effect.succeed({ targetInfos: listed ? [{ targetId: "P1", type: "page" }] : [] })
+                  : Effect.fail(timedOut)
+            }
+          },
+          openPage: Effect.succeed(page)
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        const kept = session as unknown as Session
+        return Effect.scoped(
+          SearchSessions.poolLender(() => "https://results.example").refresh(kept, "bing", () => Effect.void)
+        )
+      }
+      // Neither is the browser's answer that it will not close the page, so neither is read as one: the readying
+      // fails as the close did, and the Search takes a Fresh Session.
+      assert.deepStrictEqual(yield* Effect.flip(readying(false)), timedOut)
+      assert.deepStrictEqual(yield* Effect.flip(readying(true)), timedOut)
+    }))
+
+  it.effect("lends a kept Session again once the browser has closed its last Search's page, or no longer has it, and closes one whose page the browser refuses to close", () =>
     Effect.gen(function*() {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       const page = { send: () => Effect.void } as unknown as Page.Page
       // How the stand-in browser closes a Search's page: at once as the page's scope closes, as it usually does;
       // later, the close still under way as the next Search asks for the Session, though it closes the page when
-      // asked again; or never, refusing every close.
-      const browser: { closes: "atOnce" | "later" | "never" } = { closes: "atOnce" }
-      // Each stand-in Session, by id, with the pages it holds open and whether it was closed.
-      const made: Array<{ readonly id: string; readonly open: Set<string>; closed: boolean }> = []
+      // asked again; gone, closed at once, though the Session's targets still hold it, as they do until the driver
+      // has read the page's detachment; or never, refusing every close.
+      const browser: { closes: "atOnce" | "later" | "gone" | "never" } = { closes: "atOnce" }
+      // Each stand-in Session, by id, with the pages its targets hold, those the browser has, and whether it was
+      // closed.
+      const made: Array<
+        { readonly id: string; readonly open: Set<string>; readonly inBrowser: Set<string>; closed: boolean }
+      > = []
       const makeSession = Effect.gen(function*() {
-        const record = { id: `S${made.length + 1}`, open: new Set<string>(), closed: false }
+        const record = {
+          id: `S${made.length + 1}`,
+          open: new Set<string>(),
+          inBrowser: new Set<string>(),
+          closed: false
+        }
         made.push(record)
         let pages = 0
         const scope = yield* Scope.make()
@@ -515,10 +561,22 @@ describe("SearchSessions.poolLender", () => {
           targets: Effect.sync(() => [...record.open].map((targetId) => ({ targetId, type: "page" }))),
           browserContext: {
             connection: {
+              // As Chromium answers: a close of a page it no longer has, and one it refuses, with the same code.
               send: (method: string, params: { readonly targetId: string }) =>
-                method === "Target.closeTarget" && browser.closes === "never"
-                  ? Effect.fail(new CdpProtocolError({ method, code: -32000, message: "Failed to close target" }))
+                method === "Target.getTargets"
+                  ? Effect.succeed({
+                    targetInfos: [...record.inBrowser].map((targetId) => ({ targetId, type: "page" }))
+                  })
+                  : !record.inBrowser.has(params.targetId)
+                  ? Effect.fail(
+                    new CdpProtocolError({ method, code: -32602, message: "No target with given id found" })
+                  )
+                  : browser.closes === "never"
+                  ? Effect.fail(
+                    new CdpProtocolError({ method, code: -32602, message: "Specified target doesn't support closing" })
+                  )
                   : Effect.sync(() => {
+                    record.inBrowser.delete(params.targetId)
                     record.open.delete(params.targetId)
                     return { success: true }
                   })
@@ -527,8 +585,10 @@ describe("SearchSessions.poolLender", () => {
           openPage: Effect.gen(function*() {
             const targetId = `${record.id}-P${++pages}`
             record.open.add(targetId)
+            record.inBrowser.add(targetId)
             yield* Effect.addFinalizer(() =>
               Effect.sync(() => {
+                if (browser.closes === "atOnce" || browser.closes === "gone") record.inBrowser.delete(targetId)
                 if (browser.closes === "atOnce") record.open.delete(targetId)
               })
             )
@@ -567,6 +627,18 @@ describe("SearchSessions.poolLender", () => {
       browser.closes = "atOnce"
       assert.strictEqual(yield* search, "S1")
       assert.deepStrictEqual(made[0]?.open, new Set())
+      // This Search's page has gone as the next Search comes, though the Session's targets still hold it: the
+      // browser answers its close that it has no such page, which counts as closed.
+      browser.closes = "gone"
+      assert.strictEqual(yield* search, "S1")
+      assert.strictEqual(yield* search, "S1")
+      // The driver reads the pages' detachment.
+      const first = made[0]
+      assert.isDefined(first)
+      for (const targetId of first.open) if (!first.inBrowser.has(targetId)) first.open.delete(targetId)
+      browser.closes = "atOnce"
+      assert.strictEqual(yield* search, "S1")
+      assert.deepStrictEqual(first.open, new Set())
       // The browser refuses to close this Search's page, and refuses again as the next Search asks it to: that
       // Search takes a Fresh Session, and the kept one is closed.
       browser.closes = "never"
