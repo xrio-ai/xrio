@@ -3781,10 +3781,10 @@ export const awaitNetworkIdle = Effect.fn("Fetcher.awaitNetworkIdle")(function*<
  * After `awaitNetworkIdle` ended with `ended` at `waitEnded`, within
  * `bounds`: what ended it, as `idleRead` logs it, the bound it reached named
  * `cap` when that bound is `capBy`, `idleWaitMs` from its start, and
- * `deadline` when it is a share of the page's time left; and when a page the
- * wait's page went on to is given until to settle: the bound that governed
- * the wait, `dataBy` once the page's data kept it past `idleBy`, and
- * `idleBy` otherwise.
+ * `deadline` when it is a share of the page's time left; and until when the
+ * document read after it is given to settle, or, for a document the page
+ * went on to, given at the least: the bound that governed the wait, `dataBy`
+ * once the page's data kept it past `idleBy`, and `idleBy` otherwise.
  */
 export const afterIdleWait = (
   ended: IdleWaitEnd,
@@ -3799,6 +3799,31 @@ export const afterIdleWait = (
     : "deadline",
   settleBy: ended === "idleBy" || waitEnded <= bounds.idleBy ? bounds.idleBy : bounds.dataBy
 })
+
+/**
+ * The bounds of `idleRead`'s wait on a document, set at `now` for a page
+ * whose deadline is `deadline`: `idleBy` at `idleWaitMs` from `now` or
+ * `idleShare` of the time left, whichever comes first, and `dataBy` at
+ * `idleWaitMs` or `dataShare` of it, with `capBy`, `idleWaitMs` from `now`,
+ * which names the bound reached `cap` (`afterIdleWait`). A document the page
+ * went on to during a wait is given bounds of its own so, and `notBefore`,
+ * the ones it would have had otherwise, keeps each from ending sooner.
+ */
+export const idleBoundsFrom = (
+  now: Monotonic.Moment,
+  deadline: Monotonic.Moment,
+  notBefore?: IdleBounds
+): { readonly bounds: IdleBounds; readonly capBy: number } => {
+  const left = Math.max(0, deadline - now)
+  const capBy = now + idleWaitMs
+  return {
+    bounds: {
+      idleBy: Monotonic.at(Math.max(notBefore?.idleBy ?? 0, Math.min(capBy, now + left * idleShare))),
+      dataBy: Monotonic.at(Math.max(notBefore?.dataBy ?? 0, Math.min(capBy, now + left * dataShare)))
+    },
+    capBy
+  }
+}
 
 /**
  * How long at most a page with no wait condition and no actions, judged
@@ -6713,18 +6738,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // `idleBy`, `idleWaitMs` or `idleShare` of the page's time left, whichever comes first, unless a request of the
     // page's that can bring the data the app draws, any but a beacon or a preflight, is under way then; then at
     // `dataBy`, `idleWaitMs` or `dataShare` of that time, so that the share cuts no such request while the page's
-    // time allows it. A document the page went on to meanwhile is given its time to settle (`settledUnlessBlock`)
-    // until the end its wait had, `idleBy`, or `dataBy` should such a request have kept it past `idleBy`, and waited
-    // on in turn, should it be judged `ok` too and not idle; one of another Verdict is left to the Retry Rules'
-    // waits, as any page judged so is. The reads after the waits end by `readBy`: while an action of the
-    // Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give, after half the time
-    // left after `idleBy`, or after the wait should it have gone past it, so that the rest is left to the rules'
-    // waits and actions; otherwise by the page's deadline. A read that does not end by then leaves the page as the
-    // last judgement that ended. A page the Retry Rules' wait for content went on to (`replaced`), or has just read
-    // with words in the document it read blank (`drawn`), judged `ok` before it had loaded and its network gone
-    // quiet (`settlesFirst`), as an app that asks for its data after its load, is first given its time to settle
-    // (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it not be idle, even blank, as
-    // an app that clears its frame at its load while it asks for its data (`blanksOnSettling`). A page that
+    // time allows it. A document the page went on to meanwhile, as a check page's script that loads the same address
+    // again leads to, is given bounds of its own, set as it is read (`idleBoundsFrom`), and never ending before the
+    // end the wait it replaced had, `idleBy`, or `dataBy` should such a request have kept it past `idleBy`: it is
+    // given its time to settle (`settledUnlessBlock`) until its own `idleBy`, and waited on in turn, should it be
+    // judged `ok` too and not idle, by bounds set again once it has settled, so that a document that answers late
+    // in its first one's wait is not read before it has loaded, nor read at once once it has; one of another Verdict
+    // is left to the Retry Rules' waits, as any page judged so is. The reads after the waits end by `readBy`: while
+    // an action of the Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give,
+    // after half the time left after `idleBy`, or after the wait should it have gone past it, so that the rest is
+    // left to the rules' waits and actions; otherwise by the page's deadline. A read that does not end by then
+    // leaves the page as the last judgement that ended. A page the Retry Rules' wait for content went on to
+    // (`replaced`), or has just read with words in the document it read blank (`drawn`), judged `ok` before it had
+    // loaded and its network gone quiet (`settlesFirst`), as an app that asks for its data after its load, is first
+    // given its time to settle (`settledUnlessBlock`), by the same end, `idleBy`, and then waited on so should it
+    // not be idle, even blank, as an app that clears its frame at its load while it asks for its data
+    // (`blanksOnSettling`). A page that
     // wait has just read with words that had settled when it was read is waited on though it reads as idle, and its
     // first wait takes no reading of it as idle for its end until `drawnQuietMs` after it began, so that a request
     // for the data it draws, sent a moment after its frame, keeps that wait until its data has come; the same
@@ -6734,15 +6763,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
         const settles = actions === undefined && ready === undefined && settlesFirst(read, replaced, drawn)
         if (!settles && !waitsOnNetwork(read, drawn)) return read
         const now = yield* Monotonic.now
-        const left = Math.max(0, deadline - now)
-        const capBy = now + idleWaitMs
-        const bounds: IdleBounds = {
-          idleBy: Monotonic.at(Math.min(capBy, now + left * idleShare)),
-          dataBy: Monotonic.at(Math.min(capBy, now + left * dataShare))
-        }
-        const { idleBy } = bounds
+        // The bounds of the wait on the document waited on now, set again for a document the page goes on to.
+        let wait = idleBoundsFrom(now, deadline)
         const readByAfter = (waitEnded: number) => {
-          const from = Math.max(idleBy, waitEnded)
+          const from = Math.max(wait.bounds.idleBy, waitEnded)
           return retriedVerdicts.some(plan.retryActionCanFollow)
             ? Monotonic.at(Math.min(deadline, from + Math.max(0, deadline - from) * answerShare))
             : deadline
@@ -6750,7 +6774,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         let current = read
         if (settles) {
           current = yield* settledUnlessBlock(request, opened, keep, read, {
-            settleBy: idleBy,
+            settleBy: wait.bounds.idleBy,
             readBy: readByAfter(now)
           })
           yield* seen(current)
@@ -6767,7 +6791,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
           idledOn.add(shown.loaderId)
           const took = yield* Stopwatch.start
           const awaitingData = () => opened.snapshot.awaitingData(shown.loaderId)
-          const { endedBy: ended } = yield* awaitNetworkIdle(opened.snapshot, shown, bounds, awaitingData, idleFrom)
+          const { endedBy: ended } = yield* awaitNetworkIdle(
+            opened.snapshot,
+            shown,
+            wait.bounds,
+            awaitingData,
+            idleFrom
+          )
           idleFrom = undefined
           const waitedMs = Math.round(yield* took)
           const waitEnded = yield* Monotonic.now
@@ -6777,7 +6807,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
             Effect.timeoutOption(Duration.millis(Math.max(0, readBy - (yield* Monotonic.now))))
           )
           // What ended the wait, as the wait said, and the bound that governed it.
-          const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, bounds, capBy)
+          const { endedBy, settleBy } = afterIdleWait(ended, waitEnded, wait.bounds, wait.capBy)
           yield* logRecord("The page's network went idle, or its wait ended, so the attempt judges it again", {
             idle,
             waitedMs,
@@ -6785,7 +6815,19 @@ export const make = Effect.fn("Fetcher.make")(function*(
           })
           if (Option.isNone(again)) return current
           yield* seen(again.value)
-          current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
+          // A document the page went on to, as a check page's script that loads the same address again leads to, has
+          // its own time: it is settled, and then waited on, by bounds set from when it is read, as the first
+          // document's were, and never ending before the ones it would have had.
+          if (again.value.navigation.loaderId === shown.loaderId) {
+            current = yield* settledUnlessBlock(request, opened, keep, again.value, { settleBy, readBy })
+          } else {
+            wait = idleBoundsFrom(yield* Monotonic.now, deadline, { idleBy: settleBy, dataBy: settleBy })
+            current = yield* settledUnlessBlock(request, opened, keep, again.value, {
+              settleBy: wait.bounds.idleBy,
+              readBy: readByAfter(yield* Monotonic.now)
+            })
+            if (waitsOnNetwork(current)) wait = idleBoundsFrom(yield* Monotonic.now, deadline, wait.bounds)
+          }
         }
         return current
       }

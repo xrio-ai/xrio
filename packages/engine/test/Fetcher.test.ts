@@ -76,6 +76,7 @@ import {
   firstRead,
   heldOrLost,
   heldOrNoTurn,
+  idleBoundsFrom,
   InvalidMaxBodyBytes,
   judgingInTurn,
   judgingTime,
@@ -1837,7 +1838,7 @@ describe("afterIdleWait", () => {
     assert.strictEqual(afterIdleWait("navigation", 3_000, bounds, 5_000).endedBy, "navigation")
   })
 
-  it("settles a page the wait's page went on to by the bound that governed the wait", () => {
+  it("settles a page the wait's page went on to by the bound that governed the wait at the least", () => {
     // Ended at its first bound, though a moment past it: that bound, not the last.
     assert.strictEqual(afterIdleWait("idleBy", 2_550, bounds, 5_000).settleBy, bounds.idleBy)
     // Kept past its first bound by the page's data, and gone on to another document meanwhile: the last.
@@ -1845,6 +1846,40 @@ describe("afterIdleWait", () => {
     assert.strictEqual(afterIdleWait("idle", 3_200, bounds, 5_000).settleBy, bounds.dataBy)
     // Ended before its first bound: that bound.
     assert.strictEqual(afterIdleWait("navigation", 1_200, bounds, 5_000).settleBy, bounds.idleBy)
+  })
+})
+
+describe("idleBoundsFrom", () => {
+  it("ends a wait at the cap or a share of the page's time left, whichever comes first", () => {
+    // 40 s left: a quarter and a half of it are past the 5 s cap.
+    assert.deepStrictEqual(idleBoundsFrom(Monotonic.at(1_000), Monotonic.at(41_000)), {
+      bounds: { idleBy: Monotonic.at(6_000), dataBy: Monotonic.at(6_000) },
+      capBy: 6_000
+    })
+    // 8 s left: a quarter, 2 s, and a half, 4 s, come before it.
+    assert.deepStrictEqual(idleBoundsFrom(Monotonic.at(1_000), Monotonic.at(9_000)), {
+      bounds: { idleBy: Monotonic.at(3_000), dataBy: Monotonic.at(5_000) },
+      capBy: 6_000
+    })
+    // Past the deadline: the wait ends at once.
+    assert.deepStrictEqual(idleBoundsFrom(Monotonic.at(10_000), Monotonic.at(9_000)).bounds, {
+      idleBy: Monotonic.at(10_000),
+      dataBy: Monotonic.at(10_000)
+    })
+  })
+
+  it("gives a document the page went on to bounds of its own, never ending before the ones it would have had", () => {
+    // Gone on to late in the first document's wait, which would have ended at 6 s: its own 5 s from 4.5 s.
+    const before = { idleBy: Monotonic.at(6_000), dataBy: Monotonic.at(6_000) }
+    assert.deepStrictEqual(idleBoundsFrom(Monotonic.at(4_500), Monotonic.at(41_000), before).bounds, {
+      idleBy: Monotonic.at(9_500),
+      dataBy: Monotonic.at(9_500)
+    })
+    // With little time left, its own share comes before what it would have had: that, then.
+    assert.deepStrictEqual(idleBoundsFrom(Monotonic.at(4_500), Monotonic.at(8_500), before).bounds, {
+      idleBy: Monotonic.at(6_000),
+      dataBy: Monotonic.at(6_500)
+    })
   })
 })
 
