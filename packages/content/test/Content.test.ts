@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
-import { drawnOrderOf, type DrawnPage, namesHashOf } from "../src/Drawn.ts"
+import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { parseDocument } from "../src/Parsing.ts"
 import { renderPage } from "../src/Reading.ts"
+import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -54,24 +54,6 @@ const browserGiving = (drawn: DrawnPage | undefined): Content.Drawing => ({
   _tag: "Browser",
   drawn: Effect.succeed(drawn)
 })
-
-/**
- * What a browser would say it drew of `html`, a page with no shadow roots,
- * as it would walk it: nothing of the elements `undrawn` selects, and none
- * of the text right inside those `undrawnText` selects.
- */
-const drawnAs = (html: string, selectors: { readonly undrawn?: string; readonly undrawnText?: string }): DrawnPage => {
-  const document = Result.getOrThrow(parseDocument(html, { scripting: true }))
-  const order = drawnOrderOf(document)
-  const at = (selector: string | undefined) =>
-    selector === undefined ? [] : [...document.querySelectorAll(selector)].map((element) => order.indexOf(element))
-  return {
-    elements: order.length,
-    names: namesHashOf(order.map((element) => element.localName)),
-    undrawn: at(selectors.undrawn),
-    undrawnText: at(selectors.undrawnText)
-  }
-}
 
 /**
  * `Pages.eventBesideItsHeader`, whose header also holds a notice its
