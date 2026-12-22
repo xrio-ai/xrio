@@ -447,18 +447,23 @@ export const poolLender = (originOf: (backend: SearchBackendName) => string) => 
       // unload and its detachment still to come, so the page is waited for
       // until it has, as the driver's own close of a page waits, within the
       // time the Search's Fetch gives the readying, after which the Session
-      // is closed. A close the browser does not carry out is settled by what
-      // the browser still has, not by what its refusal says: a page it no
-      // longer has went before it was asked, so it counts as closed, though
-      // the Session's targets may still hold it until the driver has read its
-      // detachment, which the browser sent first. One it still has keeps the
+      // is closed. A close the browser answers it does not carry out is
+      // settled by what the browser lists after it, not by what its answer
+      // says, since Chromium gives a page it no longer has and a page it will
+      // not close the same code: a page no longer listed has gone, so it
+      // counts as closed, though the Session's targets may still hold it until
+      // the driver has read its detachment. One still listed keeps the
       // Session from being lent again: the Search takes a Fresh Session, and
-      // this one is closed, its pages with it.
+      // this one is closed, its pages with it. A close that fails otherwise,
+      // unanswered or with the connection gone, fails the readying as it is.
       const pages = (yield* session.targets).filter((target) => target.type === "page")
       for (const { targetId } of pages) {
         const open = Effect.map(session.targets, (targets) => targets.some((target) => target.targetId === targetId))
-        const closed = yield* Effect.exit(session.browserContext.connection.send("Target.closeTarget", { targetId }))
-        if (Exit.isFailure(closed)) {
+        const refused = yield* session.browserContext.connection.send("Target.closeTarget", { targetId }).pipe(
+          Effect.as(false),
+          Effect.catchTag("CdpProtocolError", () => Effect.succeed(true))
+        )
+        if (refused) {
           if (yield* browserHas(session, targetId)) {
             return yield* new PageLeftOpen({
               message: "The browser did not close a page of the kept Session's last Search, so it is not lent again"
