@@ -126,12 +126,14 @@ const readingOf = (reading: {
   ...reading
 })
 
+type Where = "Session with a Persona" | "Session without a Persona" | "regular profile"
+
 /**
- * What a page's script reads of a try, as a page in Chrome reads it for
- * `google-chrome:` and `chromium:`, and as a page in Chromium reads it with
+ * What a page's script reads of a try in `where`, as a page in Chrome reads it
+ * for `google-chrome:` and `chromium:`, and as a page in Chromium reads it with
  * the two swapped (`registered` is the scheme the browser registers).
  */
-const expected = (scheme: Scheme, way: Way, registered: Scheme) => {
+const expected = (scheme: Scheme, way: Way, registered: Scheme, where: Where) => {
   const refused = scheme === registered
   const window = way === "window-open-trusted" || way === "window-open-script"
   const frame = way === "iframe-src-set" || way === "iframe-created-with-src"
@@ -153,8 +155,15 @@ const expected = (scheme: Scheme, way: Way, registered: Scheme) => {
       // The new tab opens and takes the focus.
       return readingOf({ hidden: true, blur: true, hasFocus: false })
     case "window-open-trusted":
-      // The new window opens, stays open and takes the focus.
-      return readingOf({ opened: "window", closedAfter2s: false, hasFocus: false })
+      // The new window opens, stays open and takes the focus. A Session's
+      // window is one of its own; the regular profile's opens as a tab of the
+      // page's own window, which hides the page.
+      return readingOf({
+        opened: "window",
+        closedAfter2s: false,
+        hasFocus: false,
+        ...(where === "regular profile" ? { hidden: true, blur: true } : {})
+      })
     case "window-open-script":
       // No window without a click, whatever the scheme.
       return readingOf({ opened: "null" })
@@ -197,8 +206,6 @@ const clickThrough = Effect.fn("DirectLaunchScheme.clickThrough")(
     }).pipe(Effect.timeout(browserEventBound))
   }
 )
-
-type Where = "Session with a Persona" | "Session without a Persona" | "regular profile"
 
 /**
  * Starts the browser with the stand-ins first on its `PATH`, opens the page
@@ -245,7 +252,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
             test.skip(skip !== undefined, skip)
             test.skip(!personasHere, withoutPersonas)
             const { reading, calls } = yield* attempt("Session with a Persona", scheme, way)
-            assert.deepStrictEqual(reading, expected(scheme, way, "google-chrome"))
+            assert.deepStrictEqual(reading, expected(scheme, way, "google-chrome", "Session with a Persona"))
             // Neither scheme reaches a program of the system, whichever the browser registers.
             assert.strictEqual(calls, "")
           }).pipe(Effect.scoped)
@@ -265,7 +272,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("The browser's own dire
           () =>
             Effect.gen(function*() {
               const { reading, calls } = yield* attempt(where, scheme, way)
-              assert.deepStrictEqual(reading, expected(scheme, way, "chromium"))
+              assert.deepStrictEqual(reading, expected(scheme, way, "chromium", where))
               assert.strictEqual(calls, "")
             }).pipe(Effect.scoped)
         )
