@@ -4,6 +4,9 @@ import type { Connection } from "@xrio-ai/driver"
 import { Effect } from "effect"
 import { browserEventBound } from "./Launch.ts"
 
+/** Chromium's answer to an evaluation whose document was replaced while it ran. */
+const contextDestroyed = "Execution context was destroyed."
+
 /**
  * Opens the browser's own settings page `url` in the regular profile, waits
  * for its private settings API `api` (such as `settingsPrivate`), and returns
@@ -20,11 +23,20 @@ export const callSettings = Effect.fn("SettingsPage.callSettings")(
     const { sessionId } = yield* connection.send("Target.attachToTarget", { targetId, flatten: true })
     const page = connection.attached(sessionId)
     while (true) {
-      const { result } = yield* page.send("Runtime.evaluate", {
+      const ready = yield* page.send("Runtime.evaluate", {
         expression: `typeof chrome === "object" && chrome.${api} !== undefined`,
         returnByValue: true
-      })
-      if (result.value === true) break
+      }).pipe(
+        Effect.map(({ result }) => result.value === true),
+        // The target starts on about:blank, and the settings page's commit
+        // replaces that document: a read the commit cuts short is answered
+        // with this error, and the page is not ready yet.
+        Effect.catchIf(
+          (error) => error._tag === "CdpProtocolError" && error.message === contextDestroyed,
+          () => Effect.succeed(false)
+        )
+      )
+      if (ready) break
       yield* Effect.sleep("50 millis")
     }
     const { result, exceptionDetails } = yield* page.send("Runtime.evaluate", {

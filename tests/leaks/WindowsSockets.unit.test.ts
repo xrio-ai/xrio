@@ -2,7 +2,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { connectedAmong, listeningAmong } from "./MacSockets.ts"
-import { listedJoins, listedWindowsProcesses, netstatSockets } from "./WindowsSockets.ts"
+import { listedJoins, listedWindowsProcesses, netstatSockets, windowsDescendants } from "./WindowsSockets.ts"
 
 const Pid = Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 99999 }))
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))
@@ -116,21 +116,23 @@ describe("listedWindowsProcesses", () => {
   it.effect("reads each process, with an empty command line where Windows withholds it", () =>
     Effect.gen(function*() {
       const json = JSON.stringify([
-        { ProcessId: 4, ParentProcessId: 0, Name: "System", CommandLine: null },
+        { ProcessId: 4, ParentProcessId: 0, Name: "System", CommandLine: null, Started: 0 },
         {
           ProcessId: 4321,
           ParentProcessId: 1000,
           Name: "chrome.exe",
-          CommandLine: "\"D:\\a\\chrome.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService"
+          CommandLine: "\"D:\\a\\chrome.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService",
+          Started: 13442435526029
         }
       ])
       assert.deepStrictEqual(yield* listedWindowsProcesses(json), [
-        { pid: 4, parent: 0, name: "System", commandLine: "" },
+        { pid: 4, parent: 0, name: "System", commandLine: "", started: 0 },
         {
           pid: 4321,
           parent: 1000,
           name: "chrome.exe",
-          commandLine: "\"D:\\a\\chrome.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService"
+          commandLine: "\"D:\\a\\chrome.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService",
+          started: 13442435526029
         }
       ])
     }))
@@ -140,4 +142,32 @@ describe("listedWindowsProcesses", () => {
       const failure = yield* Effect.flip(listedWindowsProcesses("{\"ProcessId\": 4}"))
       assert.include(failure.message, "PowerShell's list of processes")
     }))
+})
+
+/** A process as `listedWindowsProcesses` gives one, with no command line. */
+const processOf = (pid: number, parent: number, started: number, name = "chrome.exe") => ({
+  pid,
+  parent,
+  name,
+  commandLine: "",
+  started
+})
+
+describe("windowsDescendants", () => {
+  it("takes the browser's children and theirs, started with or after their parents", () => {
+    const listed = [
+      processOf(2368, 900, 5_000),
+      processOf(2400, 2368, 5_000),
+      processOf(2500, 2400, 6_000),
+      processOf(77, 1, 10)
+    ]
+    assert.deepStrictEqual(windowsDescendants(listed, 2368).map(({ pid }) => pid), [2368, 2400, 2500])
+  })
+
+  // A program a job started and left running names its ended parent's ID,
+  // which Windows then gave to the browser.
+  it("leaves out a process whose parent ID was reused by a process started after it", () => {
+    const listed = [processOf(6908, 2368, 4_000, "pwsh.exe"), processOf(2368, 900, 5_000), processOf(2400, 2368, 5_100)]
+    assert.deepStrictEqual(windowsDescendants(listed, 2368).map(({ pid }) => pid), [2368, 2400])
+  })
 })
