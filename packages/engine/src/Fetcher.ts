@@ -4047,10 +4047,22 @@ export const documentBounds = (
     get wait() {
       return wait
     },
-    /** The bounds of the reads and time to settle of the document the page is on now, set again should it have committed another. */
-    renewed: Effect.map(Monotonic.now, (now): SettleBounds => {
+    /**
+     * The bounds of the reads and time to settle of the document the page is
+     * on now, set again should it have committed another, which the Engine's
+     * log records, with how long from then each gives, so that a Fetch's
+     * renewed waits can be read from it as it ran.
+     */
+    renewed: Effect.gen(function*() {
+      const now = yield* Monotonic.now
       const revision = committed()
-      if (revision !== boundFor) renewFrom(now, revision)
+      if (revision !== boundFor) {
+        renewFrom(now, revision)
+        yield* logRecord("The page committed another document, so the attempt gives it bounds of its own", {
+          settleMs: Math.round(settle.settleBy - now),
+          readMs: Math.round(settle.readBy - now)
+        })
+      }
       return settle
     }),
     /**
@@ -6900,13 +6912,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // page's that can bring the data the app draws, any but a beacon or a preflight, is under way then; then at
     // `dataBy`, `idleWaitMs` or `dataShare` of that time, so that the share cuts no such request while the page's
     // time allows it. A document the page went on to meanwhile, as a check page's script that loads the same address
-    // again leads to, is given bounds of its own, set as the wait ends on it (`idleBoundsFrom`), its read's included,
-    // and never ending before the end the wait it replaced had, `idleBy`, or `dataBy` should such a request have kept
-    // it past `idleBy`: it is given its time to settle (`settledUnlessBlock`) until its own `idleBy`, as is each
-    // document it goes on to meanwhile, by bounds set as that one is read, and waited on in turn, should it be judged
-    // `ok` too and not idle, by bounds set again once it has settled, so that a document that answers late in its
-    // first one's wait is not read before it has loaded, nor read at once once it has; one of another Verdict is left
-    // to the Retry Rules' waits, as any page judged so is. The reads after the waits end by `readBy`: while an
+    // again leads to, is given bounds of its own (`documentBounds`), its read's included, set as the wait ends on it,
+    // or, should the page commit it during the read after the wait or while a document settles, as soon as the
+    // browser reports the commit, though it holds the read; never ending before the end the wait it replaced had,
+    // `idleBy`, or `dataBy` should such a request have kept it past `idleBy`: it is given its time to settle
+    // (`settledUnlessBlock`) until its own `idleBy`, as is each document it goes on to meanwhile, and waited on in
+    // turn, should it be judged `ok` too and not idle, by bounds set again once it has settled, so that a document
+    // that answers late in its first one's wait is not read before it has loaded, nor read at once once it has, nor
+    // left unread for the bounds of the one before it; one of another Verdict is left to the Retry Rules' waits, as
+    // any page judged so is. The reads after the waits end by `readBy`: while an
     // action of the Retry Rules could follow a Verdict other than `ok`, which a read after the wait may give,
     // after half the time left after `idleBy`, or after the wait should it have gone past it, so that the rest is
     // left to the rules' waits and actions; otherwise by the page's deadline. A read that does not end by then
