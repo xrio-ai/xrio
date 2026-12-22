@@ -706,8 +706,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         yield* fileSystem.remove(wrapper)
         yield* crashBrowser(connection, directory)
         const failure = yield* Effect.flip(pool.fresh({ os: machine }))
-        assert.strictEqual(failure._tag, "CdpConnectionClosed")
-        if (failure._tag === "CdpConnectionClosed") {
+        assert.strictEqual(failure._tag, "BrowserNotStarted")
+        if (failure._tag === "BrowserNotStarted") {
           assert.include(failure.reason, "Could not start a browser for the Session")
         }
         yield* writeWrapper

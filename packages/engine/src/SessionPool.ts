@@ -380,6 +380,18 @@ export class OsUnavailable extends Schema.TaggedError<OsUnavailable>()("OsUnavai
 }) {}
 
 /**
+ * No browser could be started for a Session: its launch failed, or its build
+ * could not be used, as when its Persona library does not fit it, so that
+ * another launch would most likely fail the same way. `reason` says why, as
+ * "Could not start a browser for the Session: ...". A browser that answered
+ * its launch and then closed its connection, as one that exits soon after
+ * its start does, started: it fails the Session with `CdpConnectionClosed`.
+ */
+export class BrowserNotStarted extends Schema.TaggedError<BrowserNotStarted>()("BrowserNotStarted", {
+  reason: Schema.String
+}) {}
+
+/**
  * No headed Session can start here: on Linux, a headed browser runs on an X
  * server of its own, Xvfb, and the browser's `PATH` holds none this
  * process's user may run.
@@ -540,9 +552,11 @@ export class SessionPool extends Context.Service<SessionPool, {
    * of its kind starts a replacement browser, and concurrent requests wait
    * for that launch. The launch belongs to the first of them: should that
    * Session give up, as when its Fetch runs out of time, the launch is
-   * stopped, and the next request waiting starts another. A failed
-   * replacement reports a connection error and the next request may try
-   * again. Releasing a browser removes its user data
+   * stopped, and the next request waiting starts another. A replacement
+   * that cannot be started fails with `BrowserNotStarted`, and one that
+   * closes its connection once it has answered its launch, with
+   * `CdpConnectionClosed`; either way the next request may try again.
+   * Releasing a browser removes its user data
    * directory, with whatever its Sessions left there. A headed Session on
    * Linux without Xvfb fails with `HeadedUnavailable` before any browser
    * starts for it, and then one asking for macOS on Linux with
@@ -558,6 +572,7 @@ export class SessionPool extends Context.Service<SessionPool, {
     | InvalidProxySource
     | RelayUnavailable
     | PersonaUnavailable
+    | BrowserNotStarted
     | CdpError,
     Scope.Scope
   >
@@ -840,6 +855,27 @@ export const libraryRefusal = (error: PersonaLibrary.PersonaLibraryError): strin
  * error's own words. An error a launch gains fails to compile here until it
  * has its words.
  */
+/**
+ * A probe's failure once the browser has answered its launch: the browser's
+ * own closed connection, as `knowsCommand` carries it, when it is that, since
+ * the browser had started, as one that exits soon after its start has; any
+ * other failure as it is.
+ */
+const startedThenClosed = <E>(error: E): E | CdpConnectionClosed =>
+  error instanceof Browser.BrowserLaunchError && error.cause instanceof CdpConnectionClosed &&
+    error.cause.defect !== true
+    ? error.cause
+    : error
+
+/**
+ * The pool's first browser's start, which fails the pool as a launch does,
+ * a closed connection after it answered its launch included.
+ */
+const asLaunch = <E>(error: E | CdpConnectionClosed): E | Browser.BrowserLaunchError =>
+  error instanceof CdpConnectionClosed
+    ? new Browser.BrowserLaunchError({ message: error.reason, stderr: "", cause: error })
+    : error
+
 const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
   Match.valueTags(error, { BrowserLaunchError: (launch) => launch.message, PersonaLibraryError: libraryRefusal })
 
@@ -1044,8 +1080,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       headless: !headed,
       webRtcPolicy: "disable_non_proxied_udp"
     })
-    const xrioBrowser = yield* isXrioBrowser(connection)
-    const navigatesThrough = xrioBrowser && (yield* knowsNavigateThrough(connection))
+    const xrioBrowser = yield* isXrioBrowser(connection).pipe(Effect.mapError(startedThenClosed))
+    const navigatesThrough = xrioBrowser &&
+      (yield* knowsNavigateThrough(connection).pipe(Effect.mapError(startedThenClosed)))
     // Its product, such as `HeadlessChrome/156.0.8078.80`, without the name before the slash.
     const browserVersion = Browser.versionOfProduct(version.product)
     // Xrio Browser applies Personas on Linux, from the library its build
@@ -1160,14 +1197,27 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * Closes `browser`, its open Sessions failing, in a fiber of the pool's:
    * closing its scope interrupts its own fibers, such as its checks', and a
    * browser that hangs takes seconds to stop, which no Session waits for.
+   * Whether this call closed it: false for one closing already, which its
+   * first close marked in the same step as it checked.
    */
   const close = Effect.fn("SessionPool.close")(function*(browser: Running) {
-    if (browser.closing) return
+    if (browser.closing) return false
     browser.closing = true
     yield* Deferred.succeed(browser.retiredSignal, undefined)
     if (browser.slot.current === browser) browser.slot.current = undefined
     browser.slot.running.delete(browser)
     yield* Scope.close(browser.scope, Exit.void).pipe(inPool, Effect.forkIn(owner))
+    return true
+  })
+
+  /**
+   * Closes `browser`, whose connection has ended, with a warning, unless it
+   * is closing already, as when it was closed for another reason first or
+   * the other of the two that discard it has: so it is closed, and the
+   * warning logged, once.
+   */
+  const discardClosed = Effect.fn("SessionPool.discardClosed")(function*(browser: Running) {
+    if (yield* close(browser)) yield* Effect.logWarning("The browser connection closed; discarding its Sessions")
   })
 
   /** Gives `browser` no new Sessions, and closes it once its open ones have ended. */
@@ -1358,7 +1408,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     }
     return Effect.gen(function*() {
       if (owner.state._tag === "Closed") return yield* Effect.interrupt
-      if (slot.current !== undefined) return counted(slot.current)
+      const current = slot.current
+      if (current !== undefined) {
+        if (!current.connection.hasEnded()) return counted(current)
+        // Its connection has ended, but the fiber that follows it has not
+        // run yet: a Session that failed on that connection can ask again
+        // before then. It is discarded here, as that fiber would discard it,
+        // and a new browser launched in its place. Whichever of the two
+        // comes first closes it, and the other finds it closing.
+        yield* inPool(discardClosed(current))
+      }
       const scope = yield* Scope.fork(owner)
       // In a fiber of the pool's, so that a Session that gives up waiting, as
       // when its Fetch runs out of time, does not also wait for the launch to
@@ -1402,14 +1461,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // Owned by the pool, so that closing the browser's scope never
       // interrupts the fiber doing its cleanup.
       yield* browser.connection.closed.pipe(
-        Effect.andThen(Effect.suspend(() =>
-          browser.closing
-            ? Effect.void
-            : Effect.andThen(
-              Effect.logWarning("The browser connection closed; discarding its Sessions"),
-              close(browser)
-            )
-        )),
+        Effect.andThen(discardClosed(browser)),
         inPool,
         Effect.forkIn(owner)
       )
@@ -1451,6 +1503,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     .withPermits(1)(
       Effect.uninterruptibleMask((restore) => running(slots.headless, restore, false))
     )
+    .pipe(Effect.mapError(asLaunch))
   yield* initialLibrary === undefined
     ? Effect.logInfo("Sessions present this machine: the browser applies no Persona")
     : Effect.logInfo(`Sessions present Personas from a library of ${initialLibrary.length} devices`)
@@ -1493,7 +1546,9 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       // may start another browser than the pool's first.
       const entered = yield* enter(freshOptions.headed ? slots.headed : slots.headless).pipe(
         Effect.mapError((error) =>
-          new CdpConnectionClosed({ reason: `Could not start a browser for the Session: ${launchProblem(error)}` })
+          error._tag === "CdpConnectionClosed"
+            ? error
+            : new BrowserNotStarted({ reason: `Could not start a browser for the Session: ${launchProblem(error)}` })
         )
       )
       const { connection, library, targets } = entered

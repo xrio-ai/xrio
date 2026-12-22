@@ -894,6 +894,10 @@ const skippedWaitMessage =
 /** The end of an attempt the browser failed, which a new Session follows. */
 const browserFailedMessage = "The browser failed the attempt's page, so the Fetch tries again in a new Session"
 
+/** The end of an attempt the browser failed while its Session was prepared, which a new Session follows. */
+const browserFailedInPreparationMessage =
+  "The browser failed while the attempt's Session was prepared, so the Fetch tries again in a new Session"
+
 /** What `effect` gives, with the messages it logged. */
 export const logging = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
@@ -954,7 +958,9 @@ export const waitsOf = <A, E, R>(
       if (message === "The request's last attempt ended") {
         attempts.push({ attempt, mode, requestId, tookMs, verdict, ...(reason === undefined ? {} : { reason }) })
       }
-      if (message === browserFailedMessage) attempts.push({ action, attempt, mode, reason, tookMs, verdict })
+      if (message === browserFailedMessage || message === browserFailedInPreparationMessage) {
+        attempts.push({ action, attempt, mode, reason, tookMs, verdict })
+      }
       if (message === "The request's attempt did not begin") {
         notBegun.push({ attempt, mode, reason, ...(verdict === undefined ? {} : { verdict }) })
       }

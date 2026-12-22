@@ -504,6 +504,66 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         })
     )
 
+    it.effect.skipIf(!crashingTakesHeapLimit || process.platform === "win32")(
+      "tries a page again on a new browser when its browser exits as the Session after a renderer's crash is prepared",
+      () =>
+        Effect.gen(function*() {
+          const { origin } = yield* site
+          const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+          const crashed = `${directory}/crashed`
+          // A page that crashes its renderer the first time it is loaded, which marks that it was served, and is an
+          // article after.
+          let served = 0
+          const crashing = createServer((incoming, response) => {
+            if (incoming.url !== "/crashes-once") {
+              response.writeHead(404).end()
+              return
+            }
+            served++
+            if (served === 1) writeFileSync(crashed, "")
+            response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+              page(
+                served === 1
+                  ? `<script>${outOfMemory}</script>`
+                  : `<article><h1>Rivers of Europe</h1><p>${paragraph}</p></article>`
+              )
+            )
+          })
+          const crashingOrigin = `http://127.0.0.1:${yield* listen(crashing, new Set())}`
+          // The browser is killed as it is asked for the first BrowserContext once the crashing page was served:
+          // the check's of the Session after the crash, in the same browser. Once only, so that the browser launched
+          // in its place runs on.
+          const wrapper = yield* browserReadingThrough(
+            directory,
+            [
+              "while (my $message = <STDIN>) {",
+              `  if (-e $ARGV[0] && !-e "$ARGV[0].killed" && $message =~ ${creatingAContext}) {`,
+              "    mark(\"$ARGV[0].killed\");",
+              "    kill 'KILL', $ARGV[1] if getppid() == $ARGV[1];",
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ],
+            crashed,
+            yield* browserWith(crashingPath ?? "", ["--js-flags=--max-old-space-size=32"])
+          )
+          // Every Session checks its Exit IP, so that each makes its check's BrowserContext first.
+          const engine = yield* Layer.build(
+            engineLayer({ browser: wrapper, echoEndpoint: `${origin}/trace`, directExitIpMaxAgeMs: 0 })
+          )
+          const { meta } = yield* Context.get(engine, Fetcher.Fetcher).fetch(
+            yield* request({ url: `${crashingOrigin}/crashes-once`, retryRules: { error: [], maxAttempts: 3 } })
+          )
+          // The crash takes a new Session in the same browser, and that browser's exit, the Fetch's first, another
+          // in the browser launched in its place, where the page loads: a renderer's crash is no browser that could
+          // not be kept running.
+          assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 3])
+          assert.isTrue(existsSync(`${crashed}.killed`))
+          assert.strictEqual(served, 2)
+        })
+    )
+
     it.effect.skipIf(!crashingTakesHeapLimit)(
       "takes no viewport capture of a diagnostic attempt whose renderer crashed, and one in the Session after it",
       () =>

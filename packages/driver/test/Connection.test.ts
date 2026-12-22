@@ -22,6 +22,7 @@ import * as Connection from "../src/Connection.ts"
 import { CdpConnectionClosed, CdpTargetGone, CdpTimeout } from "../src/Errors.ts"
 import * as Frames from "../src/Frames.ts"
 import { checkedFrom, decodeMessages, type LimitOf } from "../src/Framing.ts"
+import { exportedSpans } from "./ExportedSpans.ts"
 import { attach, makeFakeBrowser, targetInfo } from "./FakeBrowser.ts"
 import { steppableWallClock } from "./SteppableClock.ts"
 
@@ -612,6 +613,56 @@ describe("Connection", () => {
         [error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""],
         ["CdpConnectionClosed", "The browser crashed"]
       )
+    }))
+
+  it.effect("closes with its transport's reason once the transport refuses a command as closed, though the browser's messages still come", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser()
+      // As when the browser's command pipe has closed before its event pipe: writes are refused, reading goes on.
+      let refused = 0
+      const connection = yield* Connection.make({
+        ...browser.transport,
+        send: (message, deadline) =>
+          refused === 0 && message.includes(`"Browser.getVersion"`)
+            ? browser.transport.send(message, deadline)
+            : Effect.suspend(() => {
+              refused += 1
+              return Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
+            })
+      })
+      const waiting = yield* Effect.forkChild(Effect.flip(connection.send("Browser.getVersion")))
+      yield* browser.nextSent
+      const first = yield* Effect.flip(connection.send("SystemInfo.getInfo"))
+      // In the step the write was refused, so that whatever decides next takes the connection for ended.
+      assert.isTrue(connection.hasEnded())
+      yield* connection.closed
+      const later = yield* Effect.flip(connection.send("Browser.getVersion"))
+      for (const error of [first, yield* Fiber.join(waiting), later]) {
+        assert.deepStrictEqual(
+          [error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""],
+          ["CdpConnectionClosed", "The browser pipe is closed"]
+        )
+      }
+      // The later command was refused by the connection, not handed to the transport.
+      assert.strictEqual(refused, 1)
+    }))
+
+  it.effect("traces the close on a write its transport refuses, and nothing more for a write it takes", () =>
+    Effect.gen(function*() {
+      const browser = yield* makeFakeBrowser(() => ({ result: {} }))
+      let refusing = false
+      const connection = yield* Connection.make({
+        ...browser.transport,
+        send: (message, deadline) =>
+          refusing
+            ? Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
+            : browser.transport.send(message, deadline)
+      })
+      const taken = yield* exportedSpans(connection.send("SystemInfo.getInfo"))
+      assert.notInclude(taken.texts.split("\n"), "Connection.closeOnRefusedWrite")
+      refusing = true
+      const refused = yield* exportedSpans(connection.send("SystemInfo.getInfo"))
+      assert.include(refused.texts.split("\n"), "Connection.closeOnRefusedWrite")
     }))
 
   it.effect("ends event streams when the connection closes", () =>
@@ -1390,6 +1441,27 @@ describe("Connection.forward", () => {
       yield* connection.closed
       const refused = yield* Effect.flip(connection.forward({ method: "Runtime.evaluate" }, client.answered("late")))
       assert.strictEqual(refused._tag, "CdpConnectionClosed")
+      assert.deepStrictEqual(client.seen, [])
+    }))
+
+  it.effect("closes the connection with the transport's reason once the transport refuses the command as closed", () =>
+    Effect.gen(function*() {
+      const browser = yield* browserAnswering()
+      const connection = yield* Connection.make({
+        ...browser.transport,
+        send: () => Effect.fail(new CdpConnectionClosed({ reason: "The browser pipe is closed" }))
+      })
+      const client = recorded()
+      const refused = yield* Effect.flip(connection.forward({ method: "Runtime.evaluate" }, client.answered("refused")))
+      assert.isTrue(connection.hasEnded())
+      yield* connection.closed
+      const later = yield* Effect.flip(connection.send("Browser.getVersion"))
+      for (const error of [refused, later]) {
+        assert.deepStrictEqual(
+          [error._tag, error._tag === "CdpConnectionClosed" ? error.reason : ""],
+          ["CdpConnectionClosed", "The browser pipe is closed"]
+        )
+      }
       assert.deepStrictEqual(client.seen, [])
     }))
 

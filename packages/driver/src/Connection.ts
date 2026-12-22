@@ -174,7 +174,8 @@ export interface Transport {
   /**
    * Sends one message. With `deadline`, in milliseconds since the epoch by
    * the effect's clock, a transport that holds messages before it writes
-   * them drops one whose deadline has passed by then.
+   * them drops one whose deadline has passed by then. Fails once it takes no
+   * more messages, which closes the connection.
    */
   readonly send: (message: string, deadline?: number) => Effect.Effect<void, CdpConnectionClosed>
 }
@@ -463,7 +464,10 @@ interface Listener {
 /**
  * Opens a CDP connection over a transport. The connection lives as long as the
  * scope: closing the scope stops reading, and every command still waiting for
- * an answer fails with `CdpConnectionClosed`.
+ * an answer fails with `CdpConnectionClosed`. It closes too, with the
+ * transport's reason, once the transport refuses a message as closed, though
+ * the browser's messages may still come, since no command can reach the
+ * browser after.
  *
  * No more of a message from the browser is kept than
  * `connectionOptions.maxMessageBytes`, or the limit its command asks for
@@ -781,6 +785,16 @@ export const make = Effect.fn("Connection.make")(function*(
   )
   yield* Effect.addFinalizer(() => shutDown("The connection was closed"))
 
+  // A transport that refuses a write as closed takes none after it, though the browser's messages may still come, as
+  // when its command pipe closed before its event pipe: the connection closes with that reason in the same step, so
+  // that `hasEnded` holds at once and no later command waits for an answer to one never written.
+  // Traced on a refusal only, so that a write the transport takes starts no span of its own.
+  const closeOnRefusedWrite = Effect.fn("Connection.closeOnRefusedWrite")(function*(closing: CdpConnectionClosed) {
+    yield* shutDown(closing.reason)
+  })
+  const write = (message: string, deadline?: number) =>
+    transport.send(message, deadline).pipe(Effect.tapError(closeOnRefusedWrite))
+
   // Sends a command on the browser's channel or a target's. `waiting` makes
   // its entry and its deferred, which fails only as that channel's commands can.
   const request = <Failure extends CdpError>(
@@ -816,7 +830,7 @@ export const make = Effect.fn("Connection.make")(function*(
         const wait = deadline === undefined
           ? Duration.fromInputUnsafe(timeout)
           : Duration.min(Duration.fromInputUnsafe(timeout), Duration.millis(deadline - now))
-        const taken = transport.send(message, deadline)
+        const taken = write(message, deadline)
         // Checked in the step the transport takes the command in, should the caller give a reason for it to go.
         const sent: Effect.Effect<void, CdpConnectionClosed | CdpTimeout> = sendIf === undefined ?
           taken :
@@ -1019,7 +1033,7 @@ export const make = Effect.fn("Connection.make")(function*(
       ...(cdpSessionId === undefined ? {} : { sessionId: cdpSessionId })
     })
     // Not waited for, should the transport not take it, or the caller stop before it does.
-    return yield* transport.send(message).pipe(Effect.onError(() => Effect.sync(() => pending.delete(id))))
+    return yield* write(message).pipe(Effect.onError(() => Effect.sync(() => pending.delete(id))))
   })
 
   const observeEvery = Effect.fn("Connection.observeEvery")(function*(
