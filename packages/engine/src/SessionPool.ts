@@ -31,18 +31,17 @@ import {
   Semaphore
 } from "effect"
 import { randomBytes } from "node:crypto"
-import { availableParallelism, totalmem } from "node:os"
 import { type CountryCode, type PersonaId, type PersonaOs } from "xrio-contract"
 import * as BrowserHealth from "./BrowserHealth.ts"
 import { countryCodeOf } from "./Country.ts"
 import { defaultDirectExitIpMaxAgeMs } from "./EngineSettings.ts"
 import * as ExitIp from "./ExitIp.ts"
 import { type Location, LocationDatabase } from "./LocationDatabase.ts"
+import { Machine, thisMachine } from "./Machine.ts"
 import * as Monotonic from "./Monotonic.ts"
 import {
   buildIdentifierOf,
   buildLibrary,
-  buildLibraryFolder,
   type BuildReads,
   isXrioBrowser,
   knowsCommand,
@@ -50,11 +49,11 @@ import {
 } from "./PersonaBuilds.ts"
 import * as PersonaLibrary from "./PersonaLibrary.ts"
 import {
+  defaultOs,
   drawDevice,
   type DrawnDevice,
   type Host,
   machineWarning,
-  memoryBucket,
   personaOf,
   PersonaUnavailable,
   sessionDevices
@@ -148,7 +147,7 @@ export interface SessionPoolOptions {
   readonly memory?: Effect.Effect<BrowserMemory.Reader, ProcessMemory.MemoryUnreadable, FileSystem.FileSystem>
   /**
    * What the machine running the browser can back, which Personas are drawn
-   * for: `Machine` if not given. Another is for tests that need a machine no
+   * for: `Machine.Machine` if not given. Another is for tests that need a machine no
    * device fits, which the machine they run on is not.
    */
   readonly host?: Host
@@ -751,7 +750,7 @@ export const presentation = (
   machine: PersonaOs,
   personas: ReadonlyArray<PersonaOs>
 ): Effect.Effect<Presentation, OsUnavailable> => {
-  const os = asked ?? (personas.includes("windows") ? "windows" : machine)
+  const os = asked ?? defaultOs(personas, machine)
   const refused = refusalOn(machine, os)
   if (refused !== undefined) return Effect.fail(new OsUnavailable({ os, reason: refused }))
   if (personas.includes(os)) return Effect.succeed({ os, persona: true })
@@ -882,49 +881,8 @@ const asLaunch = <E>(error: E | CdpConnectionClosed): E | Browser.BrowserLaunchE
 const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.PersonaLibraryError): string =>
   Match.valueTags(error, { BrowserLaunchError: (launch) => launch.message, PersonaLibraryError: libraryRefusal })
 
-/**
- * The machine the browser runs on, which a Session's device never outclasses,
- * as the browser admits it: Node's processor count applies the CPU affinity
- * mask the browser's does, and a container's CPU limit besides, which the
- * browser's does not, so a device claims no more threads than either; and
- * Node's total memory is the physical memory the browser buckets, which a
- * container's memory limit does not lower.
- */
-export const host: Host = {
-  threads: availableParallelism(),
-  architecture: process.arch === "arm64" ? "arm" : "x86",
-  memory: memoryBucket(totalmem())
-}
-
-/**
- * The machine Personas are drawn for, `host` unless a test gives another, as
- * one too small for every Windows device, which the machine it runs on is
- * not: the pool's where its options name none, and `machineWarningFor`'s.
- */
-export const Machine = Context.Reference<Host>("xrio/engine/SessionPool/Machine", { defaultValue: () => host })
-
-/**
- * What Sessions present with the build of Xrio Browser at `executablePath`
- * on this machine (`Machine`), where its Persona library's default does not
- * fit it (`PersonaSelection.machineWarning`): so that a command
- * can say, before the first Session, that they present Linux rather than
- * Windows, or that none can start, and why. None where the default fits, on
- * a `platform` whose browser presents no Persona (`presentsPersonasOn`), and
- * for a browser with no library that can be read, as Chrome, whose Sessions
- * present the machine, or a build the Engine refuses as it starts. The
- * library is read as files alone, so that a browser of any version is told.
- */
-export const machineWarningFor = Effect.fn("SessionPool.machineWarningFor")(function*(
-  executablePath: string,
-  platform: NodeJS.Platform = process.platform
-) {
-  if (!presentsPersonasOn(platform)) return undefined
-  const machine = yield* Machine
-  const library = yield* buildLibraryFolder(executablePath).pipe(Effect.flatMap(PersonaLibrary.read), Effect.option)
-  return Option.isNone(library) || library.value.length === 0
-    ? undefined
-    : machineWarning(library.value.map(([, entry]) => entry), machine)
-})
+/** The machine the browser runs on, as this module read it as it loaded (`Machine.thisMachine`). */
+export const host: Host = thisMachine()
 
 /**
  * Whether Xrio Browser knows `Xrio.navigateThrough`, with which the Engine's
@@ -1567,21 +1525,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
    * is refused as one the Session cannot present, and a machine no device fits
    * fails the Session.
    */
-  const devicesFor = (
+  const devicesFor = Effect.fn("SessionPool.devicesFor")(function*(
     library: ReadonlyArray<PersonaLibrary.Entry>,
     os: PersonaOs,
     asked: boolean
-  ): Effect.Effect<
-    { readonly os: PersonaOs; readonly entries: ReadonlyArray<PersonaLibrary.Entry> },
-    OsUnavailable | PersonaUnavailable
-  > => {
+  ) {
     const devices = sessionDevices(library, os, asked, browserHost)
-    return devices._tag === "Fits"
-      ? Effect.succeed(devices)
-      : devices._tag === "OsTooLarge"
-      ? Effect.fail(new OsUnavailable({ os, reason: devices.reason }))
-      : Effect.fail(new PersonaUnavailable({ reason: devices.reason }))
-  }
+    if (devices._tag === "OsTooLarge") return yield* new OsUnavailable({ os, reason: devices.reason })
+    if (devices._tag === "NothingFits") return yield* new PersonaUnavailable({ reason: devices.reason })
+    return devices
+  })
 
   // As `fresh` would find it, from the library the pool found as its browser started.
   const initialOses = osesOf(initialLibrary)

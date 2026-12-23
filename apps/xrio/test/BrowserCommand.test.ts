@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { afterAll, assert, beforeEach, describe, it } from "@effect/vitest"
 import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-ai/engine"
+import { Machine } from "@xrio-ai/engine/Machine"
 import {
   type EntryJson,
   forVersion,
@@ -2909,18 +2910,37 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
         const archive = yield* buildOf(library)
         const { list } = yield* releasesHere([{ version: library, archive, build: pinnedBuild }])
         const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
-        const { directory } = yield* setUp
+        const { browser, directory } = yield* setUp
         // Too small for every Windows device of the build's library, which asks 8 threads at least.
-        const ran = yield* install(directory, list, pin).pipe(
-          Effect.provideService(SessionPool.Machine, { threads: 4, architecture: "x86", memory: 16 })
-        )
+        const small = Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 })
+        const ran = yield* install(directory, list, pin).pipe(small)
         assert.strictEqual(ran.code, 0, ran.stderr)
+        const installed = printableLine(installedAt(directory, library))
         assert.strictEqual(
           ran.stdout,
-          `Installed Xrio Browser ${library}, the build this release pins, at `
-            + `${printableLine(installedAt(directory, library))}; xrio runs it from the next Engine that starts\n`
-            + "Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits "
-            + "this machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than 6 GiB of memory.\n"
+          `Installed Xrio Browser ${library}, the build this release pins, at ${installed}; xrio runs it from the next `
+            + "Engine that starts\nSessions present Linux rather than Windows, the default: no Windows device in the "
+            + "Persona library fits this machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than "
+            + "6 GiB of memory.\n"
+        )
+        // A warning that cannot be written, as to an output closed after the line before it, ends nothing: the
+        // database's step still runs, and says that the pin names no database.
+        const refused = yield* xrio(["browser", "install", "--release-list", list, "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined },
+          pinFile: pin,
+          failingStdoutWith: "Sessions present Linux"
+        }).pipe(small)
+        assert.strictEqual(refused.code, 0, refused.stderr)
+        assert.notInclude(refused.stdout, "Sessions present Linux")
+        assert.include(refused.stderr, `this release of xrio pins no location database for Xrio Browser ${library}`)
+        // A browser a setting names, which wins over the build installed, is the one told of: one with no Persona
+        // library beside it, as Chrome, presents the machine, so nothing is said of the machine's size.
+        const named = yield* install(directory, list, pin, "--browser", browser).pipe(small)
+        assert.strictEqual(named.code, 0, named.stderr)
+        assert.strictEqual(
+          named.stdout,
+          `Xrio Browser ${library}, the build this release pins, is installed already, at ${installed}; --browser `
+            + "still names the browser xrio runs, which wins over it\n"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

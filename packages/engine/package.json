@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./AccessList": "./src/AccessList.ts",
     "./Files": "./src/Files.ts",
+    "./Machine": "./src/Machine.ts",
     "./Scripts": "./src/Scripts.ts",
     "./Settings": "./src/Settings.ts",
     "./test/ArticleSite": "./test/ArticleSite.ts",

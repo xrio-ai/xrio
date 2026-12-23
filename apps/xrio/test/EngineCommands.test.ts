@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-ai/engine"
+import { Machine } from "@xrio-ai/engine/Machine"
 import { executableOfBuildCarrying } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
@@ -12,7 +13,7 @@ import { execFile, spawn } from "node:child_process"
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { EngineOutdated, type EngineSettings, toErrorBody } from "xrio-contract"
@@ -359,17 +360,28 @@ describe("xrio status and xrio stop", () => {
       Effect.gen(function*() {
         const directory = yield* stateDirectory
         const browser = yield* executableOfBuildCarrying()
-        const status = (machine: { readonly threads: number; readonly architecture: "x86"; readonly memory: number }) =>
-          xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser } }).pipe(
-            Effect.provideService(SessionPool.Machine, machine)
+        const status = (
+          machine: { readonly threads: number; readonly architecture: "x86"; readonly memory: number },
+          named = browser
+        ) =>
+          xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: named } }).pipe(
+            Effect.provideService(Machine, machine)
           )
+        const warned = "For an Engine started with these settings: Sessions present Linux rather than Windows, the "
+          + "default: no Windows device in the Persona library fits this machine's 4 CPU threads, and Windows needs at "
+          + "least 8 CPU threads and more than 6 GiB of memory.\n"
         const small = yield* status({ threads: 4, architecture: "x86", memory: 16 })
         assert.strictEqual(small.code, engineNotRunning, small.stderr)
-        assert.strictEqual(
-          small.stdout,
-          "Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits this "
-            + "machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than 6 GiB of memory.\n"
+        assert.strictEqual(small.stdout, warned)
+        // A browser named alone is the file PATH holds of it, as the Engine launches it, whose library is beside it.
+        // The command runs in this process, whose own PATH the browser's look reads, so it is set here and put back.
+        yield* (yield* FileSystem.FileSystem).writeFileString(browser, "", { mode: 0o755 })
+        const onPath = yield* withVariable(
+          "PATH",
+          `${dirname(browser)}:${process.env["PATH"] ?? ""}`,
+          status({ threads: 4, architecture: "x86", memory: 16 }, basename(browser))
         )
+        assert.strictEqual(onPath.stdout, warned)
         const tiny = yield* status({ threads: 2, architecture: "x86", memory: 16 })
         assert.strictEqual(tiny.code, engineNotRunning, tiny.stderr)
         assert.match(

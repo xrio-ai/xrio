@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { SessionPool } from "@xrio-ai/engine"
+import { presentsPersonasOn } from "@xrio-ai/engine/Machine"
 import { Storage } from "@xrio-ai/engine/Settings"
 import { Duration, Effect, Option, Path, Schema } from "effect"
 import { Command } from "effect/cli"
@@ -224,18 +224,23 @@ const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDir
 })
 
 /**
- * Says what Sessions present with the browser the settings name, or the
- * build `xrio browser install` or `update` made the default, where this
- * machine is too small for its Persona library's default
- * (`sayMachineWarning`), on Linux, the one system whose browser presents
- * Personas. Settings that cannot be read, or that name no browser, say
- * nothing here: the look on the state directory says what is wrong with
- * them, and the Engine as it starts.
+ * Says what Sessions of an Engine started with these settings on this
+ * machine present, with the browser the settings name, or the build `xrio
+ * browser install` or `update` made the default, where this machine is too
+ * small for its Persona library's default (`sayMachineWarning`), on Linux,
+ * the one system whose browser presents Personas: of such an Engine, and not
+ * of one found running, which may have been started with another browser or
+ * on fewer processors, and logged its own as its browsers started. Settings
+ * that cannot be read, or that name no browser, say nothing here: the look
+ * on the state directory says what is wrong with them, and the Engine as it
+ * starts.
  */
 const writeMachineWarning = Effect.fn("EngineCommands.writeMachineWarning")(function*(input: EngineInput) {
-  if (!SessionPool.presentsPersonasOn(process.platform)) return
+  if (!presentsPersonasOn(process.platform)) return
   const { reads } = yield* readSettings(input.config, input.settings)
-  if (Option.isSome(reads.browser.value)) yield* sayMachineWarning(reads.browser.value.value)
+  if (Option.isSome(reads.browser.value)) {
+    yield* sayMachineWarning(reads.browser.value.value, "For an Engine started with these settings: ")
+  }
 })
 
 /**

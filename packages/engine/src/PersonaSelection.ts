@@ -181,15 +181,23 @@ export const sessionDevices = (
 }
 
 /**
+ * The operating system a Session presents where none is asked for, on a
+ * `machine` whose browser presents Personas of `oses`: Windows where there
+ * are Windows Personas, and otherwise the machine's own.
+ */
+export const defaultOs = (oses: ReadonlyArray<PersonaOs>, machine: PersonaOs): PersonaOs =>
+  oses.includes("windows") ? "windows" : machine
+
+/**
  * The warning a person running Sessions on `host` from `library` needs
  * before the first: that Sessions without an operating system asked for
- * present Linux rather than Windows, the default, or that no Session can
- * start, and why; none where the default fits. The default is Windows where
- * the library has Windows devices, as on Linux, the one system whose browser
- * presents Personas, and otherwise Linux.
+ * present Linux rather than Windows, the default (`defaultOs`), or that no
+ * Session can start, and why; none where the default fits. Linux is the one
+ * system whose browser presents Personas.
  */
 export const machineWarning = (library: ReadonlyArray<Entry>, host: Host): string | undefined => {
-  const devices = sessionDevices(library, ofOs(library, "windows").length > 0 ? "windows" : "linux", false, host)
+  const oses = library.map((entry) => entry.device.operatingSystem.name)
+  const devices = sessionDevices(library, defaultOs(oses, "linux"), false, host)
   return devices._tag === "Fits"
     ? devices.fallback
     : `No Session can start: ${devices.reason}.`

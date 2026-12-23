@@ -479,11 +479,12 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
   /**
    * Says `line`, what the browser's step did, then what Sessions present
-   * with the build at `executablePath` where this machine is too small for
-   * its default (`SessionPool.machineWarningFor`), a warning that changes
-   * nothing of the install; then takes the database's step for the build
-   * this release pins, now the default, from the list `release` gives where
-   * it needs one, and says what that did.
+   * with the browser `xrio` runs, the one a setting names or else the build
+   * at `executablePath`, where this machine is too small for its default
+   * (`sayMachineWarning`), a warning that changes nothing of the install;
+   * then takes the database's step for the build this release pins, now the
+   * default, from the list `release` gives where it needs one, and says what
+   * that did.
    */
   const thenDatabase = <R>(
     line: OwnLine,
@@ -491,7 +492,14 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     release: Effect.Effect<LocationDatabaseStep.Release, LocationDatabaseStep.ReleaseListNotRead, R>
   ) =>
     Effect.andThen(
-      Effect.andThen(writeOwnOutput(line), sayMachineWarning(executablePath)),
+      Effect.andThen(
+        writeOwnOutput(line),
+        sayMachineWarning(
+          reads.browser.source._tag === "Default"
+            ? executablePath
+            : Option.getOrElse(reads.browser.value, () => executablePath)
+        )
+      ),
       LocationDatabaseStep.take({
         setting: reads.locationDatabase,
         directory,
