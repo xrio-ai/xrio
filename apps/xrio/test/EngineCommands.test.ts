@@ -406,7 +406,9 @@ describe("xrio status and xrio stop", () => {
         const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
         assert.strictEqual(fits.code, engineNotRunning, fits.stderr)
         assert.strictEqual(fits.stdout, "")
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // The stalled look alone takes its whole wait, past Vitest's 5 s for a case.
+    60_000
   )
 
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>
