@@ -28,7 +28,7 @@ import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, realpathSync, rmdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
+import { mkdirSync, readdirSync, realpathSync, rmdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -215,33 +215,32 @@ const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
 // there.
 const readsUpByText = process.platform === "win32"
 
+/** The folders in `folder`, by their full paths; none where it cannot be read. */
+const foldersIn = (folder: string): Array<string> => {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) =>
+      join(folder, entry.name)
+    )
+  } catch {
+    return []
+  }
+}
+
 /**
- * A folder, as the system resolves it, on a read-only file system Linux
- * lists in its mounts, such as a container's `/sys` or a snap's, where a
- * plain `mkdir` is refused with `EROFS`; none elsewhere, where Linux lists
- * none or its mounts cannot be read. A mount whose name the list escapes,
- * one with a space, a tab, a newline or a backslash in it, is passed over,
- * and a folder a probe made, where a writable mount covers a listed one, is
- * removed.
+ * A folder, as the system resolves it, on a read-only file system, where a
+ * plain `mkdir` is refused with `EROFS`: a container's `/sys`, or a snap's
+ * own folder, `/snap/<name>/<revision>`, on a Linux machine with snaps; none
+ * elsewhere. A folder a probe did make is removed.
  */
 const readOnlyFolder = ((): string | undefined => {
   if (process.platform !== "linux") return undefined
-  let mounts: string
-  try {
-    mounts = readFileSync("/proc/self/mounts", "utf8")
-  } catch {
-    return undefined
-  }
-  for (const line of mounts.split("\n")) {
-    const [, target, , options] = line.split(" ")
-    if (target === undefined || options === undefined || target.includes("\\")) continue
-    if (!options.split(",").includes("ro")) continue
-    const probe = join(target, `xrio-probe-${randomUUID()}`)
+  for (const folder of ["/sys", ...foldersIn("/snap").flatMap(foldersIn)]) {
+    const probe = join(folder, `xrio-probe-${randomUUID()}`)
     try {
       mkdirSync(probe)
       rmdirSync(probe)
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(target)
+      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(folder)
     }
   }
   return undefined
@@ -719,6 +718,55 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
         assert.strictEqual(error.path, join(absent, "state"))
         assert.strictEqual(error.reason, `${absent} could not be made: its file system can only be read (EROFS)`)
       })
+  )
+
+  // The other codes a user can act on mostly cannot be had from a real `mkdir` here: `realpath` refuses a path too long,
+  // through a file or through a loop before anything is made, so these stand in for the call that makes the folder.
+  // On Windows the folder is made by its access list's call, which AccessList.test.ts holds.
+  it.effect.skipIf(process.platform === "win32")(
+    "says in words, with the code, why the system refused to make a part, and keeps Effect's message for another code",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const absent = join(folder, "absent")
+        const refusedWith = (tag: PlatformError.SystemErrorTag, code: string) =>
+          FileSystem.make({
+            ...fileSystem,
+            makeDirectory: (made) =>
+              Effect.fail(PlatformError.systemError({
+                _tag: tag,
+                module: "FileSystem",
+                method: "makeDirectory",
+                pathOrDescriptor: made,
+                cause: Object.assign(new Error(`${code}: refused, mkdir '${made}'`), { code })
+              }))
+          })
+        const cases: ReadonlyArray<readonly [PlatformError.SystemErrorTag, string, string]> = [
+          ["Unknown", "EROFS", "its file system can only be read"],
+          ["PermissionDenied", "EACCES", "this user may not make a folder there"],
+          ["PermissionDenied", "EPERM", "this user may not make a folder there"],
+          ["Unknown", "ENOSPC", "its file system, or this user's share of it, is full"],
+          ["Unknown", "EDQUOT", "its file system, or this user's share of it, is full"],
+          ["BadResource", "ENOTDIR", "a part of its path is not a folder"],
+          ["Unknown", "ENAMETOOLONG", "its name is too long"],
+          ["BadResource", "ELOOP", "its path goes through too many symbolic links"]
+        ]
+        for (const [tag, code, words] of cases) {
+          const error = yield* Effect.flip(
+            Storage.openStateDirectory(join(absent, "state")).pipe(
+              Effect.provideService(FileSystem.FileSystem, refusedWith(tag, code))
+            )
+          )
+          assert.strictEqual(error.reason, `${absent} could not be made: ${words} (${code})`, code)
+        }
+        const other = yield* Effect.flip(
+          Storage.openStateDirectory(join(absent, "state")).pipe(
+            Effect.provideService(FileSystem.FileSystem, refusedWith("Unknown", "EIO"))
+          )
+        )
+        assert.strictEqual(other.reason, `Unknown: FileSystem.makeDirectory (${absent})`)
+      }).pipe(Effect.scoped)
   )
 
   // On Windows the door refuses a link at the end of the path before anything is made: StorageWindowsPaths.test.ts.
