@@ -494,11 +494,11 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     Effect.andThen(
       Effect.andThen(
         writeOwnOutput(line),
-        sayMachineWarning(
+        sayMachineWarning(Effect.succeed(Option.some(
           reads.browser.source._tag === "Default"
             ? executablePath
             : Option.getOrElse(reads.browser.value, () => executablePath)
-        )
+        )))
       ),
       LocationDatabaseStep.take({
         setting: reads.locationDatabase,

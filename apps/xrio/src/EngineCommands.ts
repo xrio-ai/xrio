@@ -237,10 +237,11 @@ const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDir
  */
 const writeMachineWarning = Effect.fn("EngineCommands.writeMachineWarning")(function*(input: EngineInput) {
   if (!presentsPersonasOn(process.platform)) return
-  const { reads } = yield* readSettings(input.config, input.settings)
-  if (Option.isSome(reads.browser.value)) {
-    yield* sayMachineWarning(reads.browser.value.value, "For an Engine started with these settings: ")
-  }
+  // The settings' read is within the warning's wait too: it resolves the default build, reading its library.
+  yield* sayMachineWarning(
+    readSettings(input.config, input.settings).pipe(Effect.map(({ reads }) => reads.browser.value)),
+    "For an Engine started with these settings: "
+  )
 })
 
 /**
