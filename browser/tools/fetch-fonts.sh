@@ -57,9 +57,12 @@ tar_member() {
 # Prints a file of a Debian package's data archive, which needs zstd when
 # the package compresses its data with it, as Ubuntu's do.
 deb_member() {
-  local deb=$1 member data
+  local deb=$1 member listing data
   member=$(tar_member "$2")
-  data=$(ar t "$deb" | grep -m1 '^data\.tar') || return 1
+  # The listing is read whole before grep takes its line: in a pipe, grep -m1
+  # can end before ar has written all of it, and pipefail then fails the step.
+  listing=$(ar t "$deb") || return 1
+  data=$(grep -m1 '^data\.tar' <<<"$listing") || return 1
   case $data in
     data.tar.zst)
       command -v zstd >/dev/null || die "zstd not found, which $deb's data needs"

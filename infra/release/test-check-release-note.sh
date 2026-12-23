@@ -178,6 +178,7 @@ done
 # changes a hash, as when its default target becomes Windows, and passing
 # when it changes none.
 branch hasher
+# shellcheck disable=SC2016 # sed's own pattern and text, not expanded here
 sed -i 's/^target_os=\${3:-}$/target_os=${3:-win}/' "$repo/infra/ci-runner/browser-inputs.sh"
 # shellcheck disable=SC2016 # the script's own line, not expanded here
 grep -qxF 'target_os=${3:-win}' "$repo/infra/ci-runner/browser-inputs.sh" ||
