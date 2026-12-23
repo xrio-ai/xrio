@@ -540,6 +540,46 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "reads the filling frame no more once the page went on while the read waited to read it again",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // The frame goes on to its next document twice, once its HTML is read; the second time, the page goes on
+        // too, as the read is told of it, just before it waits to read the frame again.
+        const goesOn = (time: number) =>
+          Effect.gen(function*() {
+            yield* world.evaluate(`document.querySelector("#filling").src = "/framed?n=${time}"`)
+            yield* frameLoaded(page, origin, `/framed?n=${time}`)
+          })
+        let moved = false
+        let sentAfter = 0
+        const counting = (channel: Page.Page): Page.Page => {
+          const send: Page.Page["send"] = (method, ...args) =>
+            Effect.suspend(() => {
+              if (moved) sentAfter += 1
+              return channel.send(method, ...args)
+            })
+          return { ...channel, send }
+        }
+        const told: Array<Page.TakenAway["what"]> = []
+        const found = yield* fillingFrameOf(
+          page,
+          (channel) => counting(actingAfter(channel, (method) => method === "DOM.getOuterHTML", goesOn, 2)),
+          (taken) =>
+            Effect.gen(function*() {
+              told.push(taken.what)
+              if (told.length !== 2) return
+              yield* Effect.orDie(replacesDocument(page, origin)(1))
+              moved = true
+            })
+        )
+        // The frame's two documents, then the page's, told as the read ends; no command of the frame's after.
+        assert.deepStrictEqual([found._tag, told, sentAfter], ["MovedOn", ["document", "document", "document"], 0])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "reads the frame again when its own target goes as its loader is first read",
     () =>
       Effect.gen(function*() {
