@@ -2853,10 +2853,15 @@ type Found = {
  * read.
  */
 const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Channel, frameTarget: FrameTargets) {
+  // The hit tests need no node's id, and with the DOM agent enabled the browser would bind the nodes they hit,
+  // with their ancestors' children, and report each change the page makes among them as an event, which a page
+  // that changes them in task after task sends faster than they are read, holding each command after: so the
+  // agent is let go of first, and the document's node read only once something is to be read of its elements.
+  yield* Effect.ignore(page.send("DOM.disable", {}, { timeout: releaseTimeout }))
   const { frameTree } = yield* page.send("Page.getFrameTree")
   const mainId = frameTree.frame.id
-  const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-  const transparency = makeTransparency(page, root.nodeId)
+  const document = yield* Effect.cached(Effect.map(page.send("DOM.getDocument", { depth: 0 }), ({ root }) => root))
+  const transparency = makeTransparency(page, Effect.map(document, ({ nodeId }) => nodeId))
   const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
   // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit; `gone` for a
   // frame of the page's process the tree read before the hits does not hold, as one the page put in place of
@@ -2902,7 +2907,7 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
   )
   if (owner === "gone") return owner
   if (yield* transparency.covers(owner)) return undefined
-  return { frameId, owner, baseUrl: root.baseURL }
+  return { frameId, owner, baseUrl: (yield* document).baseURL }
 })
 
 /**
@@ -2975,7 +2980,7 @@ const frameLoader = Effect.fn("Page.frameLoader")(function*(
 })
 
 /**
- * Which of the elements of the document `root` the browser draws
+ * Which of the elements of the document whose node `root` reads the browser draws
  * transparent, read once, as needed: those whose computed `opacity` is 0, and
  * every element within one in the DOM, through shadow roots. Read through the
  * DOM domain alone. Each such element is read whole, with what it holds, the
@@ -2984,11 +2989,11 @@ const frameLoader = Effect.fn("Page.frameLoader")(function*(
  * a `<slot>` within a transparent element of its shadow root is drawn within
  * it, but is not within it in the DOM, and is not read so.
  */
-const makeTransparency = (page: Channel, root: DOM.NodeId) => {
+const makeTransparency = <E>(page: Channel, root: Effect.Effect<DOM.NodeId, E>) => {
   let within: Set<DOM.BackendNodeId> | undefined
   const read = Effect.gen(function*() {
     const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
-      nodeId: root,
+      nodeId: yield* root,
       computedStyles: [{ name: "opacity", value: "0" }],
       pierce: true
     })
