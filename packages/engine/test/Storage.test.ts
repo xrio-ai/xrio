@@ -28,7 +28,7 @@ import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, statfsSync, statSync, symlinkSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -214,6 +214,30 @@ const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
 // as "opens a state directory written with .. after a symbolic link" holds
 // there.
 const readsUpByText = process.platform === "win32"
+
+/** A field of Linux's mounts as written there, where a space, a tab, a newline and a backslash are three octal digits. */
+const unescaped = (field: string) =>
+  field.replace(/\\([0-7]{3})/gu, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)))
+
+/**
+ * A folder, as the system resolves it, on a read-only file system Linux
+ * lists in its mounts, such as a container's `/sys` or a snap's, where a
+ * plain `mkdir` is refused with `EROFS`; none elsewhere, or where Linux lists
+ * none.
+ */
+const readOnlyFolder = ((): string | undefined => {
+  if (process.platform !== "linux") return undefined
+  for (const line of readFileSync("/proc/self/mounts", "utf8").split("\n")) {
+    const [, target, , options] = line.split(" ")
+    if (target === undefined || options === undefined || !options.split(",").includes("ro")) continue
+    try {
+      mkdirSync(join(unescaped(target), `xrio-probe-${randomUUID()}`))
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(unescaped(target))
+    }
+  }
+  return undefined
+})()
 
 layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it) => {
   it.effect("creates the state directory and its database private to this user, as the system keeps a folder private", () =>
@@ -673,6 +697,21 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.strictEqual(error.path, file)
       assert.strictEqual(error.reason, "it is not a folder")
     }).pipe(Effect.scoped))
+
+  // Node's recursive `mkdir` gave `ENOENT` for a part a read-only file system refuses before Node 26.15, `EROFS`
+  // since, and Effect's file system names neither code as the system does.
+  it.effect.skipIf(readOnlyFolder === undefined)(
+    "names the part a read-only file system refuses to make, and why, on every Node",
+    () =>
+      Effect.gen(function*() {
+        const folder = readOnlyFolder ?? ""
+        const absent = join(folder, `xrio-absent-${randomUUID()}`)
+        const error = yield* Effect.flip(Storage.openStateDirectory(join(absent, "state")))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.strictEqual(error.path, join(absent, "state"))
+        assert.strictEqual(error.reason, `${absent} could not be made: its file system can only be read (EROFS)`)
+      })
+  )
 })
 
 /**

@@ -2264,6 +2264,53 @@ export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: 
   return yield* resolvedPath(path, named?.root)
 })
 
+/** Why the system refused to make a folder, in words, by its error code; a code not listed keeps Effect's message. */
+const unmadeReasons: Readonly<Record<string, string>> = {
+  EROFS: "its file system can only be read",
+  EACCES: "this user may not make a folder there",
+  EPERM: "this user may not make a folder there",
+  ENOSPC: "its file system, or this user's share of it, is full",
+  EDQUOT: "its file system, or this user's share of it, is full",
+  ENOTDIR: "a part of its path is not a folder",
+  ENAMETOOLONG: "its name is too long",
+  ELOOP: "its path goes through too many symbolic links"
+}
+
+/**
+ * Makes the parts of the state directory `directory` still `missing`, each
+ * in the one before it, from `from`, the folder that exists as the system
+ * resolves it, each private from the call that makes it, as a recursive
+ * `mkdir` makes them; a part another process made meanwhile is taken as
+ * made. One part at a time, so that a refusal names the part and the
+ * system's own code, in words where it is listed (`unmadeReasons`): Node's
+ * recursive `mkdir` gives `ENOENT` where a read-only file system refuses a
+ * part, before Node 26.15, and Effect's file system names the codes it does
+ * not list as unknown.
+ */
+const makeMissingParts = Effect.fn("Storage.makeMissingParts")(function*(
+  directory: string,
+  from: string,
+  missing: ReadonlyArray<string>
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  let folder = from
+  for (const part of missing) {
+    const made = join(folder, part)
+    yield* fileSystem.makeDirectory(made, { mode: privateDirectory }).pipe(
+      Effect.catchIf((error) => error.reason._tag === "AlreadyExists", () => Effect.void),
+      Effect.mapError((error) => {
+        const code = SystemErrors.codeOf(error.reason.cause)
+        const words = code === undefined ? undefined : unmadeReasons[code]
+        return new StorageUnavailable({
+          path: directory,
+          reason: words === undefined ? error.message : `${made} could not be made: ${words} (${code})`
+        })
+      })
+    )
+    folder = made
+  }
+})
+
 /**
  * Opens `directory` as the state directory and gives its path as the system
  * resolves it, each symbolic link followed and each `..` read where the path
@@ -2284,8 +2331,9 @@ export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: 
  * makes it, so that no other account can put an entry in one first; a `..`
  * among its parts still missing is refused, since it would lead back to a
  * folder that exists, perhaps another user's, after a folder had been
- * created in it, and the path can be written without it. The folder is then
- * made readable, writable and searchable by this user only
+ * created in it, and the path can be written without it. A part the system
+ * refuses to make is named, with why in words (`makeMissingParts`). The
+ * folder is then made readable, writable and searchable by this user only
  * (`restrictFolder`).
  *
  * On Windows, which keeps no mode, that is by access lists and owners, by
@@ -2337,10 +2385,8 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   let resolved = yield* realPathOf(directory)
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
-    yield* existingPart(directory, undefined)
-    yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
-      Effect.mapError(unavailable(directory))
-    )
+    const { resolved: from, missing } = yield* existingPart(directory, undefined)
+    yield* makeMissingParts(directory, from, missing)
     resolved = yield* realPathOf(directory)
     if (resolved === undefined) {
       return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
