@@ -12,12 +12,12 @@
 # usage: install-windows-tools.sh node|python...
 set -euo pipefail
 
-node_version=26.13.1
-node_sha256=e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7
+node_version=26.15.1
+node_sha256=d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e
 pnpm_version=11.22.0
-uv_version=0.13.10
-uv_sha256=297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683
-python_versions=(3.10.22 3.15.2)
+uv_version=0.13.17
+uv_sha256=36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55
+python_versions=(3.10.22 3.15.3)
 
 # Downloads $1 to $RUNNER_TEMP/$2 and fails unless its SHA-256 is $3.
 fetch() {

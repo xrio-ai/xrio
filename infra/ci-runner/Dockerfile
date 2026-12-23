@@ -6,8 +6,8 @@
 # source but Ubuntu's archive and the PPA removed below.
 FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 
-ARG NODE_VERSION=26.13.1
-ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_VERSION=26.15.1
+ARG NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
 ARG PNPM_VERSION=11.22.0
 ARG SHELLCHECK_VERSION=0.12.0
 ARG SHELLCHECK_SHA256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
@@ -131,9 +131,9 @@ RUN set -eu; \
 # finds it, and UV_PYTHON_DOWNLOADS keeps the jobs' uv from downloading
 # another. After the reference browser, so that moving these rebuilds nothing
 # as large.
-ARG UV_VERSION=0.13.10
-ARG UV_SHA256=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
-ARG PYTHON_VERSIONS="3.10.22 3.15.2"
+ARG UV_VERSION=0.13.17
+ARG UV_SHA256=aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+ARG PYTHON_VERSIONS="3.10.22 3.15.3"
 RUN set -eu; \
   cd /tmp; \
   archive="uv-x86_64-unknown-linux-gnu.tar.gz"; \

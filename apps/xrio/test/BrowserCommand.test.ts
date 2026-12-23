@@ -2575,8 +2575,11 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       const { directory, update } = yield* setUp
       const args = ["browser", "apparmor-profile", "--browser-directory", directory]
       const env = { XRIO_BROWSER_PATH: undefined }
-      // A directory not made yet, under the folder the system resolves.
-      const builds = `"${realpathSync(`${directory}/..`)}/browsers/*/chrome"`
+      // A directory not made yet, under the folder the system resolves: xrio resolves the part that exists with the
+      // system's own call and keeps the missing name as written, which gives the same path on every Node. The folder
+      // that exists is resolved here, not `browsers/..`: Node's own reading of a `..` through a missing folder was by
+      // the path's text before 26.14.0, and from it is the system's, which refuses it.
+      const builds = `"${realpathSync(dirname(directory))}/browsers/*/chrome"`
       const none = yield* xrio(args, { connection, env })
       assert.strictEqual(none.code, 0, none.stderr)
       assert.strictEqual(attachmentOf(none.stdout), builds)
@@ -4772,6 +4775,21 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const fromPath = yield* decoyTar(win32.join(parent, "path"))
         const otherRoot = win32.join(parent, "root")
         const fromRoot = yield* decoyTar(win32.join(otherRoot, "System32"))
+        // Node from 26.14.0 ends as it starts, before any script, under a SystemRoot whose System32 lacks CryptoAPI's
+        // provider, rsaenh.dll, which Windows loads by a path that starts with SystemRoot. The stand-in browser and the
+        // decoys are Node programs started under this one, so it holds a copy of the system's.
+        copyFileSync(
+          win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "rsaenh.dll"),
+          win32.join(otherRoot, "System32", "rsaenh.dll")
+        )
+        // A decoy run under this SystemRoot marks its start, so that a decoy's mark missing below means it never ran.
+        const control = yield* decoyTar(win32.join(otherRoot, "control"))
+        yield* withVariable(
+          "SystemRoot",
+          otherRoot,
+          Effect.sync(() => spawnSync(win32.join(otherRoot, "control", "tar.exe"), { windowsHide: true }))
+        )
+        assert.isTrue(control(), "a decoy started under the decoy SystemRoot did not mark its start")
         const done = yield* withVariable(
           "PATH",
           `${win32.join(parent, "path")};${process.env["PATH"] ?? ""}`,
