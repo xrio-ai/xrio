@@ -28,7 +28,7 @@ import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
+import { mkdirSync, readdirSync, realpathSync, rmdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -214,6 +214,37 @@ const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
 // as "opens a state directory written with .. after a symbolic link" holds
 // there.
 const readsUpByText = process.platform === "win32"
+
+/** The folders in `folder`, by their full paths; none where it cannot be read. */
+const foldersIn = (folder: string): Array<string> => {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) =>
+      join(folder, entry.name)
+    )
+  } catch {
+    return []
+  }
+}
+
+/**
+ * A folder, as the system resolves it, on a read-only file system, where a
+ * plain `mkdir` is refused with `EROFS`: a container's `/sys`, or a snap's
+ * own folder, `/snap/<name>/<revision>`, on a Linux machine with snaps; none
+ * elsewhere. A folder a probe did make is removed.
+ */
+const readOnlyFolder = ((): string | undefined => {
+  if (process.platform !== "linux") return undefined
+  for (const folder of ["/sys", ...foldersIn("/snap").flatMap(foldersIn)]) {
+    const probe = join(folder, `xrio-probe-${randomUUID()}`)
+    try {
+      mkdirSync(probe)
+      rmdirSync(probe)
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(folder)
+    }
+  }
+  return undefined
+})()
 
 layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it) => {
   it.effect("creates the state directory and its database private to this user, as the system keeps a folder private", () =>
@@ -673,6 +704,87 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
       assert.strictEqual(error.path, file)
       assert.strictEqual(error.reason, "it is not a folder")
     }).pipe(Effect.scoped))
+
+  // Node's recursive `mkdir` gave `ENOENT` for a part a read-only file system refuses before Node 26.15, `EROFS`
+  // since, and Effect's file system names neither code as the system does.
+  it.effect.skipIf(readOnlyFolder === undefined)(
+    "names the part a read-only file system refuses to make, and why, on every Node",
+    () =>
+      Effect.gen(function*() {
+        const folder = readOnlyFolder ?? ""
+        const absent = join(folder, `xrio-absent-${randomUUID()}`)
+        const error = yield* Effect.flip(Storage.openStateDirectory(join(absent, "state")))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.strictEqual(error.path, join(absent, "state"))
+        assert.strictEqual(error.reason, `${absent} could not be made: its file system can only be read (EROFS)`)
+      })
+  )
+
+  // The other codes a user can act on mostly cannot be had from a real `mkdir` here: `realpath` refuses a path too long,
+  // through a file or through a loop before anything is made, so these stand in for the call that makes the folder.
+  // On Windows the folder is made by its access list's call, which AccessList.test.ts holds.
+  it.effect.skipIf(process.platform === "win32")(
+    "says in words, with the code, why the system refused to make a part, and keeps Effect's message for another code",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const absent = join(folder, "absent")
+        const refusedWith = (tag: PlatformError.SystemErrorTag, code: string) =>
+          FileSystem.make({
+            ...fileSystem,
+            makeDirectory: (made) =>
+              Effect.fail(PlatformError.systemError({
+                _tag: tag,
+                module: "FileSystem",
+                method: "makeDirectory",
+                pathOrDescriptor: made,
+                cause: Object.assign(new Error(`${code}: refused, mkdir '${made}'`), { code })
+              }))
+          })
+        const cases: ReadonlyArray<readonly [PlatformError.SystemErrorTag, string, string]> = [
+          ["Unknown", "EROFS", "its file system can only be read"],
+          ["PermissionDenied", "EACCES", "this user may not make a folder there"],
+          ["PermissionDenied", "EPERM", "this user may not make a folder there"],
+          ["Unknown", "ENOSPC", "its file system, or this user's share of it, is full"],
+          ["Unknown", "EDQUOT", "its file system, or this user's share of it, is full"],
+          ["BadResource", "ENOTDIR", "a part of its path is not a folder"],
+          ["Unknown", "ENAMETOOLONG", "its name is too long"],
+          ["BadResource", "ELOOP", "its path goes through too many symbolic links"]
+        ]
+        for (const [tag, code, words] of cases) {
+          const error = yield* Effect.flip(
+            Storage.openStateDirectory(join(absent, "state")).pipe(
+              Effect.provideService(FileSystem.FileSystem, refusedWith(tag, code))
+            )
+          )
+          assert.strictEqual(error.reason, `${absent} could not be made: ${words} (${code})`, code)
+        }
+        const other = yield* Effect.flip(
+          Storage.openStateDirectory(join(absent, "state")).pipe(
+            Effect.provideService(FileSystem.FileSystem, refusedWith("Unknown", "EIO"))
+          )
+        )
+        assert.strictEqual(other.reason, `Unknown: FileSystem.makeDirectory (${absent})`)
+      }).pipe(Effect.scoped)
+  )
+
+  // On Windows the door refuses a link at the end of the path before anything is made: StorageWindowsPaths.test.ts.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a state directory that is a link to nothing, naming what it names, and makes nothing",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const link = join(folder, "state")
+        const target = join(folder, "gone")
+        symlinkSync(target, link)
+        const error = yield* Effect.flip(Storage.openStateDirectory(link))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.strictEqual(error.reason, `${link} is a link to ${target}, which leads to nothing that exists`)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), ["state"])
+      }).pipe(Effect.scoped)
+  )
 })
 
 /**

@@ -12,6 +12,7 @@ import {
   Layer,
   Option,
   Path,
+  type PlatformError,
   Ref,
   Schema,
   Scope,
@@ -2169,6 +2170,10 @@ const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string)
     : { _tag: "Resolved" } as const
 })
 
+/** Why a path that meets `link`, a link to `target` that leads to nothing that exists, is refused. */
+const danglingLink = (link: string, target: string) =>
+  `${link} is a link to ${target}, which leads to nothing that exists`
+
 /**
  * `path`, absolute, as the system reads it where it reaches (`existingPart`):
  * the part that exists with each link followed and each `..` read where the
@@ -2196,10 +2201,7 @@ const resolvedPath = Effect.fn("Storage.resolvedPath")(function*(path: string, r
       const part = yield* missingPartAt(link)
       if (part._tag === "Appeared") return yield* new RefusedAtDoor({ path, reason: linkAppeared(link) })
       if (part._tag === "Dangling") {
-        return yield* new StorageUnavailable({
-          path,
-          reason: `${link} is a link to ${part.target}, which leads to nothing that exists`
-        })
+        return yield* new StorageUnavailable({ path, reason: danglingLink(link, part.target) })
       }
       // Read again, so that the link, which resolves by now, is followed.
       if (part._tag === "Resolved") continue
@@ -2264,6 +2266,77 @@ export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: 
   return yield* resolvedPath(path, named?.root)
 })
 
+/** Why the system refused to make a folder, in words, by its error code; a code not listed keeps Effect's message. */
+const unmadeReasons: Readonly<Record<string, string>> = {
+  EROFS: "its file system can only be read",
+  EACCES: "this user may not make a folder there",
+  EPERM: "this user may not make a folder there",
+  ENOSPC: "its file system, or this user's share of it, is full",
+  EDQUOT: "its file system, or this user's share of it, is full",
+  ENOTDIR: "a part of its path is not a folder",
+  ENAMETOOLONG: "its name is too long",
+  ELOOP: "its path goes through too many symbolic links"
+}
+
+/** Why the system refused to make the folder `made`, from `error`: in words where its code is listed (`unmadeReasons`). */
+const unmadeReason = (made: string, error: PlatformError.PlatformError) => {
+  const code = error.reason._tag === "BadArgument" ? undefined : SystemErrors.codeOf(error.reason.cause)
+  const words = code === undefined ? undefined : unmadeReasons[code]
+  return words === undefined ? error.message : `${made} could not be made: ${words} (${code})`
+}
+
+/**
+ * A part of the state directory `directory`, `made`, that `mkdir` found
+ * there already: taken as made where it is a folder, or a link to one, and
+ * otherwise refused, naming what is there: a link that leads to nothing that
+ * exists, as `realpath(3)` reads it, by what it names (`danglingLink`), or
+ * an entry that is not a folder.
+ */
+const thereAlready = Effect.fn("Storage.thereAlready")(function*(directory: string, made: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const info = yield* fileSystem.stat(made).pipe(Effect.option)
+  if (Option.isSome(info) && info.value.type === "Directory") return undefined
+  const part = yield* missingPartAt(made)
+  return yield* new StorageUnavailable({
+    path: directory,
+    reason: part._tag === "Dangling"
+      ? danglingLink(made, part.target)
+      : `${made} could not be made: an entry that is not a folder is there (EEXIST)`
+  })
+})
+
+/**
+ * Makes the parts of the state directory `directory` still `missing`, each
+ * in the one before it, from `from`, the folder that exists as the system
+ * resolves it, each private from the call that makes it, as a recursive
+ * `mkdir` makes them; a part that is there already is taken as made only
+ * where it is a folder, or a link to one, as another process may have made
+ * it meanwhile (`thereAlready`). One part at a time, so that a refusal
+ * names the part and the system's own code, in words where it is listed
+ * (`unmadeReasons`): Node's recursive `mkdir` gives `ENOENT` where a
+ * read-only file system refuses a part, before Node 26.15, and Effect's file
+ * system names the codes it does not list as unknown.
+ */
+const makeMissingParts = Effect.fn("Storage.makeMissingParts")(function*(
+  directory: string,
+  from: string,
+  missing: ReadonlyArray<string>
+) {
+  const fileSystem = yield* FileSystem.FileSystem
+  let folder = from
+  for (const part of missing) {
+    const made = join(folder, part)
+    yield* fileSystem.makeDirectory(made, { mode: privateDirectory }).pipe(
+      Effect.catch((error) =>
+        error.reason._tag === "AlreadyExists"
+          ? thereAlready(directory, made)
+          : Effect.fail(new StorageUnavailable({ path: directory, reason: unmadeReason(made, error) }))
+      )
+    )
+    folder = made
+  }
+})
+
 /**
  * Opens `directory` as the state directory and gives its path as the system
  * resolves it, each symbolic link followed and each `..` read where the path
@@ -2284,8 +2357,9 @@ export const ownFolderPath = Effect.fn("Storage.ownFolderPath")(function*(path: 
  * makes it, so that no other account can put an entry in one first; a `..`
  * among its parts still missing is refused, since it would lead back to a
  * folder that exists, perhaps another user's, after a folder had been
- * created in it, and the path can be written without it. The folder is then
- * made readable, writable and searchable by this user only
+ * created in it, and the path can be written without it. A part the system
+ * refuses to make is named, with why in words (`makeMissingParts`). The
+ * folder is then made readable, writable and searchable by this user only
  * (`restrictFolder`).
  *
  * On Windows, which keeps no mode, that is by access lists and owners, by
@@ -2337,10 +2411,8 @@ export const openStateDirectory = Effect.fn("Storage.openStateDirectory")(functi
   let resolved = yield* realPathOf(directory)
   if (resolved === undefined) {
     // Refused for a `..` among the parts `mkdir` would make.
-    yield* existingPart(directory, undefined)
-    yield* fileSystem.makeDirectory(directory, { recursive: true, mode: privateDirectory }).pipe(
-      Effect.mapError(unavailable(directory))
-    )
+    const { resolved: from, missing } = yield* existingPart(directory, undefined)
+    yield* makeMissingParts(directory, from, missing)
     resolved = yield* realPathOf(directory)
     if (resolved === undefined) {
       return yield* new StorageUnavailable({ path: directory, reason: "it was gone once created" })
