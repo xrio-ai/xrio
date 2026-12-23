@@ -3839,14 +3839,16 @@ const readAgainStep = "50 millis"
  *
  * Once a try whose answers named nodes the browser bound for it
  * (`namesBoundNodes`) is done, however it ended, an interruption included,
- * with the check of a refusal it met, `DOM.disable` lets go of them. The
- * read waits for it only until the transport has taken it, so that the
- * caller's next command follows it and a renderer that holds its answer, as
- * while the page runs a long task, holds nothing of the read's: nothing in
- * the driver listens for the DOM domain's events, and a
- * page that changes a bound node's parent, then or at any time after, would
- * otherwise send one for each change, as often as tens of thousands a
- * second, for as long as the page stays open. The next read's
+ * with the check of a refusal it met, `DOM.disable` lets go of them: nothing
+ * in the driver listens for the DOM domain's events, and a page that changes
+ * a bound node's parent, then or at any time after, would otherwise send one
+ * for each change, as often as tens of thousands a second, for as long as
+ * the page stays open. The read waits for it only until the transport has
+ * taken it, so that the caller's next command follows it and a renderer that
+ * holds its answer, as while the page runs a long task, holds nothing of the
+ * read's; the events the page sent before the browser handled it may still
+ * come after the read, and have come by the answer to the next command,
+ * which the browser handles after it. The next read's
  * `DOM.getDocument` enables the domain again. Nothing else of the driver's
  * holds a node's id past one read: the actions' reads take their own ids,
  * from their own `DOM.getDocument`, after any read of this one's.

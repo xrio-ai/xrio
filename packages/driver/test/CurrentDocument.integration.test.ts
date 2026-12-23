@@ -552,8 +552,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it
         )
         // The query binds the element read and its parent's children, the list among them.
         assert.deepStrictEqual(yield* Page.drawnSizes(page, ".read"), firstDrawn)
-        events.clear()
+        // Read after the read's `DOM.disable`, which the browser handles first, as it handles a channel's commands in
+        // the order they come: the events the page sent before it, which may come after the read, have come by then.
         const before = yield* renders
+        events.clear()
         yield* Effect.sleep("500 millis")
         assert.isAbove((yield* renders) - before, 100)
         assert.deepStrictEqual([...events], [])
@@ -580,8 +582,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it
         // The query binds the element read and its parent's children, the list among them, which the page leaves
         // alone until the read has ended.
         assert.deepStrictEqual(yield* Page.drawnSizes(page, ".read"), firstDrawn)
-        events.clear()
         assert.strictEqual(yield* renders, 0)
+        events.clear()
         yield* world.evaluate(`document.dispatchEvent(new Event("start"))`)
         yield* Effect.sleep("500 millis")
         assert.isAbove(yield* renders, 100)
