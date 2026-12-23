@@ -472,6 +472,74 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "times a page that went on once its filling frame was found as the frame's owner is refused, not once the frame trees confirm it",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        // The page goes on after the last hit test, so that the frame's owner is refused and the frame trees, asked
+        // next, held for 300 ms, confirm the frame gone.
+        let hits = 0
+        const holding = holdingAfterRefusedOwner(page, 300)
+        const told: Array<Page.TakenAway> = []
+        const found = yield* fillingFrameOf(
+          holding.channel,
+          (channel) =>
+            actingAfter(
+              channel,
+              (method) => method === "DOM.getNodeForLocation" && ++hits === 9,
+              replacesDocument(page, origin),
+              1
+            ),
+          (taken) => Effect.sync(() => told.push(taken))
+        )
+        assert.strictEqual(found._tag, "MovedOn")
+        // Told once, as the page's document, the frame having gone with it.
+        assert.deepStrictEqual(told.map(({ what }) => what), ["document"])
+        assert.isBelow((told[0]?.atMs ?? Infinity) - holding.refusedAt(), 150)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "looks for the filling frame no more once the page went on as the frame's transparency was read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        // The page goes on once the elements drawn transparent have been asked for, so that the next command, which
+        // names one of them, is refused, and the finding would be made again on the document the page went on to.
+        let moved = false
+        let hitsAfter = 0
+        const counting = (channel: Page.Page): Page.Page => {
+          const send: Page.Page["send"] = (method, ...args) =>
+            Effect.suspend(() => {
+              if (moved && method === "DOM.getNodeForLocation") hitsAfter += 1
+              return channel.send(method, ...args)
+            })
+          return { ...channel, send }
+        }
+        const told: Array<Page.TakenAway["what"]> = []
+        const found = yield* fillingFrameOf(
+          page,
+          (channel) =>
+            counting(actingAfter(
+              channel,
+              (method, params) => method === "DOM.getNodesForSubtreeByStyle" && asksForStyle(params, "opacity"),
+              (n) =>
+                Effect.tap(replacesDocument(page, origin)(n), () =>
+                  Effect.sync(() => {
+                    moved = true
+                  })),
+              1
+            )),
+          (taken) =>
+            Effect.sync(() => {
+              told.push(taken.what)
+            })
+        )
+        assert.deepStrictEqual([found._tag, told, hitsAfter], ["MovedOn", ["document"], 0])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "reads the frame again when its own target goes as its loader is first read",
     () =>
       Effect.gen(function*() {
