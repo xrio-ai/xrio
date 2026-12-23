@@ -4345,9 +4345,9 @@ const drawnCaptchaFirst = Effect.fn("Fetcher.drawnCaptchaFirst")(function*(
 
 /**
  * The errors a diagnostic attempt records with `diagnosticError` instead of
- * failing with: the browser's, a document that kept changing while it was
- * read, a crashed renderer, content that could not be read, and a selector of
- * its assertion that the browser cannot read. A failed navigation, a network
+ * failing with: the browser's, an event of it that could not be read, a
+ * crashed renderer, content that could not be read, and a selector of its
+ * assertion that the browser cannot read. A failed navigation, a network
  * error and a target not set up are recorded where they are found, each with
  * its own message.
  */

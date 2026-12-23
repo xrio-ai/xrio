@@ -2165,6 +2165,40 @@ describe("Page", () => {
       ])
     }))
 
+  it.effect("lets go of the nodes a read bound when it is interrupted while it checks a refusal", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        matches: [5],
+        unanswered: ["DOM.describeNode"]
+      })
+      const reading = yield* Effect.forkChild(Page.onCurrentDocument(page, (channel) =>
+        Effect.gen(function*() {
+          yield* queryParagraphs(channel)
+          // An element the page has taken out, whose refusal is then checked, the check held.
+          return yield* channel.send("DOM.getOuterHTML", { nodeId: 1_000 })
+        })))
+      yield* browser.waitFor("DOM.describeNode")
+      yield* Fiber.interrupt(reading)
+      assert.deepStrictEqual(yield* domCommands(browser), ["DOM.disable"])
+    }))
+
+  it.effect("returns a read once its DOM.disable is sent, not once the browser answers it", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        matches: [5, 6],
+        unanswered: ["DOM.disable"]
+      })
+      yield* domCommands(browser)
+      // The browser holds the answer, as a renderer does while the page runs a long task; the test clock stands.
+      const reading = yield* Effect.forkChild(Page.onCurrentDocument(page, queryParagraphs))
+      yield* Effect.replicateEffect(Effect.yieldNow, 50)
+      assert.isDefined(reading.pollUnsafe())
+      assert.deepStrictEqual((yield* Fiber.join(reading)).nodeIds, [5, 6])
+      assert.deepStrictEqual(yield* domCommands(browser), ["DOM.getDocument", "DOM.querySelectorAll", "DOM.disable"])
+    }))
+
   it.effect("tells what the page took away each time a read on its current document is made again", () =>
     Effect.gen(function*() {
       const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
@@ -2830,6 +2864,41 @@ describe("Page", () => {
       assert.strictEqual((yield* Fiber.join(read)).html, "<p>2</p>")
       assert.deepStrictEqual(told.map(({ what }) => what), ["document"])
       assert.isAtMost(told[0]?.atMs ?? Infinity, askedMs)
+    }))
+
+  it.live("times a document left once, whose read was refused for it, at that refusal, though its next read is slow", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/1" }
+      const { browser, page, committed, responded } = yield* openPage({
+        document,
+        unanswered: ["DOM.getOuterHTML", "DOM.describeNode"]
+      })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const told: Array<Page.TakenAway> = []
+      const read = yield* Effect.forkChild(
+        Page.readDocument(page, snapshot, { readAgain: (taken) => Effect.sync(() => told.push(taken)) })
+      )
+      // The page goes on to another document once, as its HTML is read: the read is refused for the document it
+      // named, which names no node by then.
+      const first = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* committed("https://a.test/2", "L2")
+      yield* responded("https://a.test/2", 200, "L2")
+      Object.assign(document, { loaderId: "L2", url: "https://a.test/2" })
+      const gone = { code: -32000, message: "Could not find node with given id" }
+      yield* browser.reply({ id: first.id, error: gone, sessionId: "S1" })
+      const check = yield* browser.waitFor("DOM.describeNode")
+      yield* browser.reply({ id: check.id, error: gone, sessionId: "S1" })
+      // The read made again reads the new document, slowly, as while the page runs a long task.
+      const again = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* Effect.sleep("300 millis")
+      yield* browser.reply({ id: again.id, result: { outerHTML: "<p>2</p>" }, sessionId: "S1" })
+      const last = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: last.id, result: { outerHTML: "<p>2</p>" }, sessionId: "S1" })
+      assert.strictEqual((yield* Fiber.join(read)).html, "<p>2</p>")
+      // The refusal, then the change the second look found, which is the same one: both timed at the refusal.
+      assert.deepStrictEqual(told.map(({ what }) => what), ["document", "document"])
+      assert.strictEqual(told[1]?.atMs, told[0]?.atMs)
     }))
 
   it.effect("closes the page, and disposes of the BrowserContext, with their scopes", () =>

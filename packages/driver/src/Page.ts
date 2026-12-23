@@ -2594,7 +2594,10 @@ export interface ReadDocumentOptions {
   /**
    * Told what the page took away, and when, each time its HTML or its sizes
    * are read again for it, as `onCurrentDocument` reads them, and each time
-   * the document changed between the two reads of `current`, as its document.
+   * the document changed between the two reads of `current`, as its document:
+   * timed at the first time those reads were refused for the document they
+   * named, when they were, since the page had left it by then, and otherwise
+   * as the second read of `current` is asked for.
    */
   readonly readAgain?: (taken: TakenAway) => Effect.Effect<void>
 }
@@ -2631,15 +2634,24 @@ export const readDocument = Effect.fn("Page.readDocument")(
     for (let tries = 0;; tries++) {
       yield* paceTry(tries)
       const before = yield* current()
-      // The document as the page now holds it, and the moment it was asked for: a document that changed since
-      // `before` changed by then, however long the answer takes, as when it waits for the document's response.
-      const lookAgain = Effect.zip(takenNow("document"), current())
+      // The first time this try's reads were refused for the document they named, which the page had left by then.
+      let documentRefused: TakenAway | undefined
+      const told = readAgain === undefined ? undefined : (taken: TakenAway) => {
+        if (taken.what === "document") documentRefused ??= taken
+        return readAgain(taken)
+      }
+      // The document as the page now holds it, and when `before` was left by: at that first refusal, or else the
+      // moment it was asked for, however long the answer takes, as when it waits for the document's response.
+      const lookAgain = Effect.map(
+        Effect.zip(takenNow("document"), current()),
+        ([asked, now]) => [documentRefused ?? asked, now] as const
+      )
       const sitesOwn = !before.errorPage && !showsPdf(before)
       // Raced with the crash, which these reads would otherwise wait out for
       // a command's whole limit.
       const html = sitesOwn
         ? yield* Effect.raceFirst(
-          readContent(page, (channel, nodeId) => outerHtmlWithin(channel, { nodeId }, maxHtmlBytes), readAgain),
+          readContent(page, (channel, nodeId) => outerHtmlWithin(channel, { nodeId }, maxHtmlBytes), told),
           current.crashed
         ).pipe(
           // An HTML too long is this document's only when the page is still on it: one it went on from is read
@@ -2657,7 +2669,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
       let taken: TakenAway
       if (typeof html === "string") {
         const sizes = sitesOwn && drawnSelector !== undefined
-          ? yield* Effect.raceFirst(readDrawnSizes(page, drawnSelector, drawnAtLeast, readAgain), current.crashed)
+          ? yield* Effect.raceFirst(readDrawnSizes(page, drawnSelector, drawnAtLeast, told), current.crashed)
           : []
         const [asked, after] = yield* lookAgain
         // The same document only at the same revision: one the page left and came back to, as from the
@@ -2954,7 +2966,7 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
  * when the page gave its owner another `src`, timed as the second is asked;
  * and so when a command of the read is refused and the frame's loader has
  * changed since the first, timed at the refusal, or the frame's own target
- * goes: to be read again. A refusal while the loader stays is the command's
+ * goes, as early as the first read of its loader: to be read again. A refusal while the loader stays is the command's
  * own, and the read fails with it. The frame taken away for a frame in
  * neither frame tree (`frameLoader`) and with no owner left, as when the page
  * took its owner out or put another in its place, to be found again;
@@ -2979,7 +2991,12 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
       })
       : Effect.succeed(asked.target)
   )
-  const before = yield* frameLoader(page, frameId, targetOnce)
+  // The frame's own target gone as its loader is first read, as when the page put another frame in its place: read
+  // again, as for a target gone later in the read.
+  const before = yield* frameLoader(page, frameId, targetOnce).pipe(
+    Effect.catchTag("CdpTargetGone", () => againNow("document"))
+  )
+  if (isAgain(before)) return before
   // In neither frame tree: gone when it has no owner left, as when the page took its owner out or put another in
   // its place, and otherwise held where no channel of the read reaches it.
   if (before === undefined) {
@@ -3821,8 +3838,12 @@ const readAgainStep = "50 millis"
  * more only once a read has failed.
  *
  * Once a try whose answers named nodes the browser bound for it
- * (`namesBoundNodes`) is done, however it ended, `DOM.disable` lets go of
- * them: nothing in the driver listens for the DOM domain's events, and a
+ * (`namesBoundNodes`) is done, however it ended, an interruption included,
+ * with the check of a refusal it met, `DOM.disable` lets go of them. The
+ * read waits for it only until the transport has taken it, so that the
+ * caller's next command follows it and a renderer that holds its answer, as
+ * while the page runs a long task, holds nothing of the read's: nothing in
+ * the driver listens for the DOM domain's events, and a
  * page that changes a bound node's parent, then or at any time after, would
  * otherwise send one for each change, as often as tens of thousands a
  * second, for as long as the page stays open. The next read's
@@ -3857,29 +3878,41 @@ export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C
       )
     )
   const watched: C = { ...channel, send }
-  // Lets go of the nodes the try bound, if it bound any, once the try is done with them, the refusals' check among it.
+  // Lets go of the nodes the try bound, if it bound any, once the try is done with them, the refusals' check among it:
+  // `DOM.disable` waited for only until the transport has taken it, so that no command of the caller's goes before it
+  // and no answer of a renderer held by a long task holds the read's own; or until its send ends without, as on a
+  // closed connection.
   const release = Effect.suspend(() => {
     const binding = bound
     bound = false
-    return binding ? Effect.ignore(channel.send("DOM.disable", {}, { timeout: releaseTimeout })) : Effect.void
+    if (!binding) return Effect.void
+    return Effect.gen(function*() {
+      const sent = yield* Deferred.make<void>()
+      const sending = yield* Effect.forkDetach(
+        Effect.ignore(
+          channel.send("DOM.disable", {}, { timeout: releaseTimeout, onSent: Deferred.succeed(sent, undefined) })
+        )
+      )
+      yield* Effect.raceFirst(Deferred.await(sent), Fiber.await(sending))
+    })
   })
   for (let tries = 0;; tries++) {
     yield* paceTry(tries)
     documentNode = undefined
     refused.clear()
-    const exit = yield* Effect.exit(read(watched)).pipe(Effect.onInterrupt(() => release))
-    if (Exit.isSuccess(exit)) {
-      yield* release
-      return exit.value
-    }
-    const failure = Cause.findErrorOption(exit.cause)
-    const node = Option.isSome(failure) ? refused.get(failure.value) : undefined
-    const taken = node === undefined
-      ? undefined
-      : yield* takenNow("nodeId" in node && node.nodeId === documentNode ? "document" : "element")
-    const named = node === undefined ? undefined : yield* Effect.exit(namesANode(channel, node))
-    yield* release
-    if (taken === undefined || named === undefined) return yield* exit
+    // The try, and the check of the node a refusal named, let go of what they bound however they end, an
+    // interruption included.
+    const tried = yield* Effect.gen(function*() {
+      const exit = yield* Effect.exit(read(watched))
+      if (Exit.isSuccess(exit)) return { exit, taken: undefined, named: undefined }
+      const failure = Cause.findErrorOption(exit.cause)
+      const node = Option.isSome(failure) ? refused.get(failure.value) : undefined
+      if (node === undefined) return { exit, taken: undefined, named: undefined }
+      const taken = yield* takenNow("nodeId" in node && node.nodeId === documentNode ? "document" : "element")
+      return { exit, taken, named: yield* Effect.exit(namesANode(channel, node)) }
+    }).pipe(Effect.onExit(() => release))
+    const { exit, taken, named } = tried
+    if (Exit.isSuccess(exit) || taken === undefined || named === undefined) return yield* exit
     if (Exit.isFailure(named)) return yield* Effect.failCause(named.cause)
     if (named.value) return yield* exit
     if (readAgain !== undefined) yield* readAgain(taken)

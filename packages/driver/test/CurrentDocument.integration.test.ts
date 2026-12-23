@@ -7,6 +7,8 @@ import { Clock, Effect, Option, Schedule } from "effect"
 import { createServer } from "node:http"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
+import type { Channel } from "../src/Connection.ts"
+import { CdpTargetGone } from "../src/Errors.ts"
 import * as IsolatedWorld from "../src/IsolatedWorld.ts"
 import * as Page from "../src/Page.ts"
 
@@ -149,7 +151,8 @@ const firstDrawn = [{ width: 300, height: 100 }]
 const fillingFrameOf = (
   page: Page.Page,
   acting: (page: Page.Page) => Page.Page,
-  readAgain?: (taken: Page.TakenAway) => Effect.Effect<void>
+  readAgain?: (taken: Page.TakenAway) => Effect.Effect<void>,
+  frameTarget: (frameId: string) => Effect.Effect<Channel | undefined> = () => Effect.undefined
 ) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
@@ -158,7 +161,7 @@ const fillingFrameOf = (
       acting(page),
       snapshot,
       navigation,
-      () => Effect.undefined,
+      frameTarget,
       readAgain === undefined ? {} : { readAgain }
     )
   })
@@ -175,6 +178,12 @@ const frameLoaded = (page: Page.Page, origin: string, path: string) =>
 
 /** Until the page's frame holds `/framed-next`, by its frame tree. */
 const framedNextLoaded = (page: Page.Page, origin: string) => frameLoaded(page, origin, "/framed-next")
+
+/** A command of a target that has gone, as the browser refuses it then. */
+const sentToGone: Channel["send"] = (method, ..._args) => Effect.fail(new CdpTargetGone({ method }))
+
+/** A target of the page's, as a channel whose every command fails as the target goes. */
+const targetGone = (target: Page.Page): Channel => ({ ...target, send: sentToGone })
 
 /** Now, on the monotonic clock in milliseconds, as `Page.TakenAway` times what was taken away. */
 const nowMs = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
@@ -459,6 +468,40 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
         assert.strictEqual(found._tag, "Read")
         assert.deepStrictEqual(told.map(({ what }) => what), ["element"])
         assert.isBelow((told[0]?.atMs ?? Infinity) - holding.refusedAt(), 150)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the frame again when its own target goes as its loader is first read",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/shell")
+        // The first read of the frame's loader, after the hit tests found it, meets a frame tree without it, as for a
+        // frame in a process of its own, whose target then goes as it is asked, as when the page replaced the frame.
+        let trees = 0
+        const elsewhere = (channel: Page.Page): Page.Page => {
+          const send: Page.Page["send"] = (method, ...args) =>
+            Effect.tap(channel.send(method, ...args), (answer: unknown) =>
+              Effect.sync(() => {
+                if (method !== "Page.getFrameTree" || ++trees !== 2) return
+                if (typeof answer !== "object" || answer === null || !("frameTree" in answer)) return
+                if (typeof answer.frameTree === "object" && answer.frameTree !== null) {
+                  Reflect.deleteProperty(answer.frameTree, "childFrames")
+                }
+              }))
+          return { ...channel, send }
+        }
+        let asked = 0
+        const found = yield* fillingFrameOf(
+          page,
+          elsewhere,
+          undefined,
+          () => Effect.sync(() => (++asked === 1 ? targetGone(page) : undefined))
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's document")
+        assert.strictEqual(asked, 1)
       })
   )
 

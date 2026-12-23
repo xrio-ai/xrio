@@ -175,7 +175,8 @@ describe("WaitCondition", () => {
       assert.deepStrictEqual(error, new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
     }).pipe(Effect.provide(Content.layer)))
 
-  it.effect("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
+  // Live, as each check passes through the connection's fibers, which a test clock moved past them would cut short.
+  it.live("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
     Effect.gen(function*() {
       const content = yield* Content.Content
       // Each check's first match the page replaces before its box is read, and the one in its place stays hidden: so
@@ -213,9 +214,7 @@ describe("WaitCondition", () => {
         content,
         Page.BodyBytes.make(100 * 1024 * 1024)
       )
-      const waiting = yield* Effect.forkChild(watched.until(Monotonic.after(yield* Monotonic.now, 1_000)))
-      yield* TestClock.adjust(1_000)
-      assert.isFalse(yield* Fiber.join(waiting))
+      assert.isFalse(yield* watched.until(Monotonic.after(yield* Monotonic.now, 1_000)))
       assert.isAbove(replaced.size, 5)
       assert.isUndefined(watched.taken())
     }).pipe(Effect.provide(Content.layer)))
