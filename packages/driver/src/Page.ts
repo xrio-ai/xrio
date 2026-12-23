@@ -2787,14 +2787,18 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   current: CurrentDocument,
   read: { readonly loaderId: Network.LoaderId | undefined; readonly revision: number },
   frameTarget: FrameTargets,
-  { maxHtmlBytes }: { readonly maxHtmlBytes?: BodyBytes } = {}
+  { maxHtmlBytes, readAgain }: {
+    readonly maxHtmlBytes?: BodyBytes
+    /** Told what the page took away each time the frame's finding is made again, as `onCurrentDocument` makes it. */
+    readonly readAgain?: (taken: TakenAway) => Effect.Effect<void>
+  } = {}
 ) {
   const gone = { CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined } as const
   const frame = Effect.gen(function*() {
     // The frame found, until it has gone from the page, when it is found again.
     let filling: Found | undefined
     for (let reads = 0; reads < documentReads; reads++) {
-      filling ??= yield* onCurrentDocument(page, (channel) => findFillingFrame(channel, frameTarget))
+      filling ??= yield* onCurrentDocument(page, (channel) => findFillingFrame(channel, frameTarget), readAgain)
       if (filling === undefined) return undefined
       if (filling === "gone") {
         filling = undefined
@@ -2840,9 +2844,11 @@ type Found = {
 /**
  * The child of the page's main frame that fills the page, as
  * `readFillingFrame` says, read through `page`: none when no frame does;
- * `gone` when the page took the frame away between the hit tests that found
- * it and the read of its owner, which is in neither frame tree then
- * (`frameLoader`), so that it is found again.
+ * `gone` when the page took the frame away as it was found, so that it is
+ * found again: a hit names a frame the frame tree read before the hits does
+ * not hold, as one the page put in place of the frame an earlier hit named,
+ * or the frame the hits found is in neither frame tree (`frameLoader`) by
+ * the time its owner is read.
  */
 const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Channel, frameTarget: FrameTargets) {
   const { frameTree } = yield* page.send("Page.getFrameTree")
@@ -2850,11 +2856,15 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
   const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
   const transparency = makeTransparency(page, root.nodeId)
   const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
-  // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit.
+  // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit; `gone` for a
+  // frame the tree read before the hits does not hold, as one the page put in place of another since.
   const frameOf = (hit: DOM.GetNodeForLocationResult) =>
-    hit.frameId === mainId
-      ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
-      : Effect.succeed(childHolding(frameTree, hit.frameId))
+    Effect.map(
+      hit.frameId === mainId
+        ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
+        : Effect.succeed(hit.frameId),
+      (frame) => (frame === undefined || frame === mainId) ? frame : childHolding(frameTree, frame) ?? "gone" as const
+    )
   let frameId: PageDomain.FrameId | undefined
   for (const across of fillPoints) {
     for (const down of fillPoints) {
@@ -2867,6 +2877,7 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
         const beneath = yield* frameOf(under)
         if (beneath !== undefined && (yield* transparency.covers(top.backendNodeId))) shown = beneath
       }
+      if (shown === "gone") return shown
       if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
         return undefined
       }
@@ -3650,14 +3661,15 @@ export type TakenAway = "document" | "element"
  * reads its id now. The browser drops the id it gave a node once the page
  * takes the node out of its document, and every id it gave once the page
  * goes on to another document, as at each `DOM.getDocument`; it refuses a
- * command that names an id it dropped. Any other failure, as of a channel
- * that has gone, says nothing of the node, so it is taken as still named:
- * the refusal it was asked for fails as it is.
+ * command that names an id it dropped. Any other failure says nothing of the
+ * node, and is the check's own: a check the browser holds past its limit, as
+ * while the page runs a long task, fails with `CdpTimeout`, which a caller
+ * that makes a held read again (as the Engine's do) makes again.
  */
 const namesANode = Effect.fn("Page.namesANode")(function*(channel: Channel, node: NamedNode) {
-  const exit = yield* Effect.exit(channel.send("DOM.describeNode", { ...node, depth: 0 }))
-  return Exit.isSuccess(exit) || Cause.findErrorOption(exit.cause).pipe(
-    Option.match({ onNone: () => true, onSome: (error) => error._tag !== "CdpProtocolError" })
+  return yield* channel.send("DOM.describeNode", { ...node, depth: 0 }).pipe(
+    Effect.as(true),
+    Effect.catchTag("CdpProtocolError", () => Effect.succeed(false))
   )
 })
 
@@ -3711,7 +3723,8 @@ const readAgainStep = "50 millis"
  * nothing; after that, `readAgainStep` after each try. It runs again as often
  * as the page goes on so, with no bound of its own: only its caller's time
  * ends it. When the id still names its node, the refusal is the command's
- * own, as for a selector the browser cannot read, and `read` fails with it.
+ * own, as for a selector the browser cannot read, and `read` fails with it;
+ * when the check cannot be made, `read` fails with the check's failure.
  * So a page that takes nothing away is sent the same commands as without it,
  * but for one `DOM.disable` after a try that bound nodes (below), and one
  * more only once a read has failed.
@@ -3770,9 +3783,11 @@ export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C
     }
     const failure = Cause.findErrorOption(exit.cause)
     const node = Option.isSome(failure) ? refused.get(failure.value) : undefined
-    const gone = node !== undefined && !(yield* namesANode(channel, node))
+    const named = node === undefined ? undefined : yield* Effect.exit(namesANode(channel, node))
     yield* release
-    if (node === undefined || !gone) return yield* exit
+    if (node === undefined || named === undefined) return yield* exit
+    if (Exit.isFailure(named)) return yield* Effect.failCause(named.cause)
+    if (named.value) return yield* exit
     if (readAgain !== undefined) {
       yield* readAgain("nodeId" in node && node.nodeId === documentNode ? "document" : "element")
     }

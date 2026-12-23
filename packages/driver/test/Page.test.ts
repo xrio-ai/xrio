@@ -2115,6 +2115,19 @@ describe("Page", () => {
       ])
     }))
 
+  it.effect("fails with the check's own failure when the browser holds the check of a refusal past its limit", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({
+        navigate: { frameId: "F1", loaderId: "L1" },
+        staleReads: 1,
+        unanswered: ["DOM.describeNode"]
+      })
+      const reading = yield* Effect.forkChild(Effect.flip(Page.content(page)))
+      yield* TestClock.adjust("31 seconds")
+      // A held check, which a caller that makes a held read again makes again, not the refusal it was asked about.
+      assert.deepInclude(yield* Fiber.join(reading), { _tag: "CdpTimeout", method: "DOM.describeNode" })
+    }))
+
   it.effect("lets go of the nodes a read's answers named once it is done, and of none when they named none", () =>
     Effect.gen(function*() {
       const matched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })

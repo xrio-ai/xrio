@@ -3575,37 +3575,31 @@ const readJudged = (
 
 /**
  * The read `reading` makes, told what the page takes away each time the read
- * is made again for it, ended with `KeptTakingAway` once `readBy` has come
- * and the page has taken away what the read named, by then or after: so that
- * a page that takes away its document, or an element read, between any two of
- * a read's commands, as one that sends itself to itself as soon as it has
- * loaded does, is told apart from a slow one, whose read goes on past
- * `readBy` as before, until the request's time ends it.
+ * is made again for it, ended with `KeptTakingAway` the first time the page
+ * takes away what it named once `readBy` has come: so that a page still
+ * taking away its document, or an element read, between two of a read's
+ * commands at the request's deadline for its page, as one that sends itself
+ * to itself as soon as it has loaded does, is told apart from a slow one. A
+ * read the page took nothing away from since `readBy`, as one made again once
+ * before it and slow since, goes on past `readBy` as before, until the
+ * request's time ends it.
  */
-const keptTakingAwayBy = <A, E, R>(
+export const keptTakingAwayBy = Effect.fn("Fetcher.keptTakingAwayBy")(function*<A, E, R>(
   reading: (readAgain: (taken: Page.TakenAway) => Effect.Effect<void>) => Effect.Effect<A, E, R>,
   readBy: Monotonic.Moment,
   url: string
-): Effect.Effect<A, E | KeptTakingAway, R> =>
-  Effect.gen(function*() {
-    // What the page took away the first time the read was made again, and the last.
-    const first = yield* Deferred.make<Page.TakenAway>()
-    let last: Page.TakenAway | undefined
-    const readAgain = (what: Page.TakenAway) =>
-      Effect.sync(() => {
-        last = what
-        Deferred.doneUnsafe(first, Exit.succeed(what))
-      })
-    return yield* Effect.raceFirst(
-      reading(readAgain),
-      Effect.gen(function*() {
-        const left = readBy - (yield* Monotonic.now)
-        if (left > 0) yield* Effect.sleep(Duration.millis(left))
-        const taken = yield* Deferred.await(first)
-        return yield* new KeptTakingAway({ url, taken: last ?? taken })
-      })
-    )
-  })
+) {
+  // What the page took away the first time the read was made again from `readBy` on.
+  const takenAfter = yield* Deferred.make<Page.TakenAway>()
+  const readAgain = (taken: Page.TakenAway) =>
+    Effect.map(Monotonic.now, (now) => {
+      if (now >= readBy) Deferred.doneUnsafe(takenAfter, Exit.succeed(taken))
+    })
+  return yield* Effect.raceFirst(
+    reading(readAgain),
+    Effect.flatMap(Deferred.await(takenAfter), (taken) => Effect.fail(new KeptTakingAway({ url, taken })))
+  )
+})
 
 /**
  * How many times `judged` reads a page that draws only a frame and goes on
@@ -5143,9 +5137,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // The response of the document judged, which a frame that fills the page replaces with its own below.
           const ofThePage = { ...read, shownResponse: response }
           if (pdf || !read.inspected.signals.onlyAFrame) return ofThePage
-          const found = yield* HeldRead.untilAnswered(
-            Page.readFillingFrame(page, snapshot, navigation, frameTarget, { maxHtmlBytes: maxHtmlAnswerBytes })
-          )
+          const finding = (readAgain?: (taken: Page.TakenAway) => Effect.Effect<void>) =>
+            HeldRead.untilAnswered(
+              Page.readFillingFrame(page, snapshot, navigation, frameTarget, {
+                maxHtmlBytes: maxHtmlAnswerBytes,
+                ...(readAgain === undefined ? {} : { readAgain })
+              })
+            )
+          const found = yield* readBy === undefined ? finding() : keptTakingAwayBy(finding, readBy, request.url)
           if (found._tag === "MovedOn") return reads < fillingFrameReads ? undefined : ofThePage
           if (found._tag === "None") return ofThePage
           const { frame } = found

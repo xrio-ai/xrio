@@ -84,6 +84,7 @@ import {
   judgingInTurn,
   judgingTime,
   keptForAnswerMs,
+  keptTakingAwayBy,
   lateRecordingMs,
   learnedOnce,
   madeBy,
@@ -134,6 +135,41 @@ import { hour, withWallTime } from "./WallClock.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
+
+describe("keptTakingAwayBy", () => {
+  it.effect("ends a read with KeptTakingAway when the page takes away what it named once its deadline has come", () =>
+    Effect.gen(function*() {
+      const readBy = Monotonic.after(yield* Monotonic.now, 1_000)
+      const reading = yield* Effect.forkChild(Effect.flip(keptTakingAwayBy(
+        (readAgain) =>
+          Effect.gen(function*() {
+            yield* readAgain("document")
+            yield* Effect.sleep("1500 millis")
+            yield* readAgain("element")
+            return yield* Effect.never
+          }),
+        readBy,
+        "https://a.test/"
+      )))
+      yield* TestClock.adjust("1499 millis")
+      assert.isUndefined(reading.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepInclude(yield* Fiber.join(reading), { _tag: "KeptTakingAway", taken: "element" })
+    }))
+
+  it.effect("lets a read go on past its deadline when the page took nothing away from it since", () =>
+    Effect.gen(function*() {
+      const readBy = Monotonic.after(yield* Monotonic.now, 1_000)
+      // Made again once, at once, and slow after it, as a read the browser holds while the page runs a long task.
+      const reading = yield* Effect.forkChild(keptTakingAwayBy(
+        (readAgain) => Effect.andThen(readAgain("element"), Effect.as(Effect.sleep("3 seconds"), "read")),
+        readBy,
+        "https://a.test/"
+      ))
+      yield* TestClock.adjust("3 seconds")
+      assert.strictEqual(yield* Fiber.join(reading), "read")
+    }))
+})
 
 describe("recordWithin", () => {
   it.effect("does not wait for a recording, nor stop it, which lands later and logs nothing", () =>

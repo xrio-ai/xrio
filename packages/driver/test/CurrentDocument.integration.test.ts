@@ -283,6 +283,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "finds the frame the page put in place of the filling frame between the hit tests that look for it",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // After the first hit names the first frame, the next names one the frame tree read before the hits lacks.
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(
+            channel,
+            (method) => method === "DOM.getNodeForLocation",
+            replacesFrame(page, world, origin),
+            1
+          ))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "finds the frame the page put in place of the filling frame before its owner was read",
     () =>
       Effect.gen(function*() {

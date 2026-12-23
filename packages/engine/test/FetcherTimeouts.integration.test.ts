@@ -334,6 +334,18 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 type: "text/html",
                 body: "<!doctype html><script>onload = () => location.replace(location.href)</script>"
               },
+              // A page that shows only a frame, beside an element drawn transparent that it replaces in task after task,
+              // which the read of the frame that fills the page looks into.
+              "/a-frame-beside-a-replaced-element": {
+                status: 200,
+                type: "text/html",
+                body: "<!doctype html><iframe src=\"/framed\" style=\"position: fixed; inset: 0; width: 100%;"
+                  + " height: 100%; border: 0\"></iframe><div class=\"clear\" style=\"opacity: 0; position: fixed;"
+                  + " left: 0; top: 0; width: 8px; height: 8px\"></div><script>onmessage = () => {"
+                  + " const old = document.querySelector(\".clear\"); old.replaceWith(old.cloneNode(true));"
+                  + " postMessage(0) }; postMessage(0)</script>"
+              },
+              "/framed": { status: 200, type: "text/html", body: "<!doctype html><h1>The frame's document</h1>" },
               "/replaces-an-element": {
                 status: 200,
                 type: "text/html",
@@ -344,10 +356,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               }
             })
             const timeoutMs = 5_000 * timeScale
-            const cases = [["/replaces-itself", "its document"], [
-              "/replaces-an-element",
-              "the elements read in its document"
-            ]] as const
+            const cases = [
+              ["/replaces-itself", "its document"],
+              ["/replaces-an-element", "the elements read in its document"],
+              ["/a-frame-beside-a-replaced-element", "the elements read in its document"]
+            ] as const
             yield* Effect.forEach(cases, ([path, taken]) =>
               Effect.gen(function*() {
                 const startedAt = yield* Clock.currentTimeMillis
