@@ -54,6 +54,7 @@
 . services/device/battery/battery_monitor_impl.cc eae88d11379546f85c1876410fd2daf3596f8400 browser/xrio/browser/session_battery.cc
 . services/device/battery/battery_status_manager_win.cc b75b09006dfcd58d48bc42e951d658b156e638b8 browser/xrio/browser/session_battery.cc
 . chrome/browser/chrome_content_browser_client.cc 1289aceab092fc63029505440315fb241c4f5c1c browser/xrio/browser/session_context_handler.cc
+. chrome/browser/ui/startup/google_chrome_scheme_util.cc dd31b9799add7d3a2e064cc5d49e91de0e397528 browser/patches/Register-the-direct-launch-scheme-a-Session-claims.patch
 . components/services/font_data/font_data_service_impl.cc d60443b0410254829f216d8f3f28b58b6b021d5d browser/xrio/browser/session_font_service.cc
 . chrome/browser/ui/prefs/prefs_tab_helper.cc a53a335cd1b9b0dcf19f4cdaa0c6cf711616c352 browser/xrio/browser/session_fonts.cc
 . content/browser/font_access/font_enumeration_cache.cc 4a8cc7caec46b5370e78bef04ee59baf9b46fcaf browser/xrio/browser/session_fonts.cc

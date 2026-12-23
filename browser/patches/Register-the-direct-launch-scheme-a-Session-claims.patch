@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 09:22:56 +0000
+Subject: Register the direct-launch scheme a Session claims
+
+Chromium registers one scheme as the browser's own direct-launch scheme,
+whose addresses a page may not open: google-chrome: in a build with
+Chrome's branding, and chromium: in any other, as this one is. A page's
+navigation to that scheme is refused before any event fires, and
+window.open returns null for it; an address of the other scheme goes on
+as any scheme the browser does not load itself. The browser checks a
+navigation against the same scheme, and ends a renderer that sent it from
+a page as compromised. So a page in a Session, whose brand lists name
+Google Chrome, met chromium: as Chrome meets google-chrome:, and the
+reverse.
+
+Register the scheme xrio/common's direct_launch_scheme decides, which a
+hook reads: google-chrome: in a renderer of a context that presents a
+Persona, and chromium: in any other, whose brand lists are Chromium's
+own. Both follow from the switch that every renderer of such a context
+gets, and no other. The registration stays behind the same feature and
+the same systems as before.
+
+In the browser's handling of an address for another program, two hooks
+follow the same presented Persona, as xrio/browser's
+direct_launch_scheme decides. For a page of such a context, a
+google-chrome: address sent by a document ends its renderer, as Chromium
+ends one that sends chromium: and as Chrome ends one that sends
+google-chrome:, since that page's renderer refuses the scheme itself.
+And Chromium's check against chromium: is skipped for such a page, so
+its chromium: address goes on as any other scheme's. A browser-started
+google-chrome: address for such a page is not stripped and opened, as
+Chrome would open it: it goes on to the handling of an address for
+another program, which refuses it.
+
+License: AGPL-3.0-only
+Verified-By: tests/parity/DirectLaunchScheme.test.ts; content_unittests --gtest_filter=DirectLaunchSchemeTest.*
+---
+ chrome/browser/BUILD.gn                       |  1 +
+ .../browser/chrome_content_browser_client.cc  | 19 ++++++++++++++++++-
+ chrome/renderer/BUILD.gn                      |  1 +
+ .../chrome_content_renderer_client.cc         | 10 ++++------
+ content/test/BUILD.gn                         |  2 ++
+ 5 files changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 87b0a14c429c532316f3259ae95fd32d29227963..bef4712e39047ab66097812b707c8f4e5e03b01a 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1452,6 +1452,7 @@ source_set("core") {
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
+     "//ui/webui/tracked_element",
+     "//xrio/browser:code_integrity_libraries",
++    "//xrio/browser:direct_launch_scheme",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:input_preferences",
+     "//xrio/browser:session_context",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 0f0800fb0a413ac4d8f75d669fb7a8f08be57618..b6bd3117440b05dfac2d779d65d317ec582577e1 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -476,6 +476,7 @@
+ #include "ui/webui/buildflags.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "xrio/browser/direct_launch_scheme.h"
+ #include "xrio/browser/input_preferences.h"
+ #include "url/third_party/mozilla/url_parse.h"
+ #include "url/url_constants.h"
+@@ -7666,6 +7667,17 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+   // Android.
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
++  // Xrio Browser: a page of a context that presents a Persona has Google
++  // Chrome's direct-launch scheme, so a document's address of it is one its
++  // renderer should have refused (xrio/browser/direct_launch_scheme.h).
++  if (initiator_document &&
++      base::FeatureList::IsEnabled(features::kGoogleChromeScheme) &&
++      xrio::IsRefusedByPageRenderer(web_contents_getter.Run(), url)) {
++    bad_message::ReceivedBadMessage(initiator_document->GetProcess(),
++                                    bad_message::CCBC_GOOGLE_CHROME_SCHEME);
++    return false;
++  }
++
+   // Handle the google-chrome:// scheme (and chromium://).
+   // If the scheme is present, we strip it and navigate to the inner URL.
+   // This avoids launching a new browser instance via the OS handler.
+@@ -7674,8 +7686,13 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+   // and blob: schemes are rejected by ValidateLaunchUrlWebSafe). These
+   // resolved navigations are treated as renderer-initiated with an opaque
+   // origin as a secure fallback when the initiator is missing.
++  // Xrio Browser: a page of a context that presents a Persona has Google
++  // Chrome's direct-launch scheme, not this build's
++  // (xrio/browser/direct_launch_scheme.h).
+   if (std::optional<GURL> new_url =
+-          startup::ExtractGoogleChromeSchemeInnerUrl(url)) {
++          xrio::HasBuildDirectLaunchScheme(web_contents_getter.Run())
++              ? startup::ExtractGoogleChromeSchemeInnerUrl(url)
++              : std::nullopt) {
+     // Direct launch scheme navigations originating from Chrome's own renderers
+     // are blocked in Blink (see TODO(deepakr) in FrameLoader). Receiving an
+     // un-blocked direct launch scheme from a renderer document indicates a
+diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
+index 00fb18e0d1bf9ee3c1d24075472727bd3adefe01..72674ab74c5661e7a06ed39545efa313369276f4 100644
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -241,6 +241,7 @@ static_library("renderer") {
+     "//ui/gfx/geometry",
+     "//ui/webui:buildflags",
+     "//v8",
++    "//xrio/common:direct_launch_scheme",
+   ]
+ 
+   if (is_mac || is_win || is_linux || is_chromeos) {
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+index 52f120d73c45b9a7be1486e8c9c5de5cbf4e1a05..8bbccb9399ea06b71d71c86ef87f3479fa88be1e 100644
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -190,6 +190,7 @@
+ #include "ui/webui/buildflags.h"
+ #include "url/origin.h"
+ #include "v8/include/v8-isolate.h"
++#include "xrio/common/direct_launch_scheme.h"
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+     BUILDFLAG(IS_CHROMEOS)
+@@ -592,13 +593,10 @@ void ChromeContentRendererClient::RenderThreadStarted() {
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+   if (base::FeatureList::IsEnabled(features::kGoogleChromeScheme)) {
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
++    // Xrio Browser registers the scheme of the brand the renderer's context
++    // claims (xrio/common/direct_launch_scheme.h).
+     WebSecurityPolicy::RegisterURLSchemeAsDirectLaunch(
+-        WebString::FromAscii("google-chrome"));
+-#else
+-    WebSecurityPolicy::RegisterURLSchemeAsDirectLaunch(
+-        WebString::FromAscii("chromium"));
+-#endif
++        WebString::FromAscii(xrio::DirectLaunchScheme()));
+   }
+ #endif
+ 
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index c3cd0e6021d17bd77a229019bfff6bb4fd76394e..db172736cbe01ba091f8338f53db37185f9990ee 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3130,6 +3130,7 @@ test("content_unittests") {
+     "//xrio/browser/answered_redirect_unittest.cc",
+     "//xrio/browser/account_list_unittest.cc",
+     "//xrio/browser/code_integrity_libraries_unittest.cc",
++    "//xrio/browser/direct_launch_scheme_unittest.cc",
+     "//xrio/browser/early_hints_tests.inc",
+     "//xrio/browser/field_trial_state_unittest.cc",
+     "//xrio/browser/session_battery_unittest.cc",
+@@ -3528,6 +3529,7 @@ test("content_unittests") {
+     "//xrio/browser:account_list",
+     "//xrio/browser:code_integrity_libraries",
+     "//xrio/browser:codecs_buildflags",
++    "//xrio/browser:direct_launch_scheme",
+     "//xrio/browser:field_trial_state",
+     "//xrio/browser:session_context",
+     "//xrio/browser:session_media",
