@@ -8,7 +8,7 @@ import { Machine } from "@xrio-ai/engine/Machine"
 import { executableOfBuildCarrying } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
-import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
@@ -26,6 +26,7 @@ import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as LogFile from "../src/LogFile.ts"
+import { machineWarningWait } from "../src/MachineWarning.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as RunningEngine from "../src/RunningEngine.ts"
@@ -388,6 +389,19 @@ describe("xrio status and xrio stop", () => {
           tiny.stdout,
           /^For an Engine started with these settings: No Session can start: no device in the Persona library fits this machine's 2 CPU threads: /
         )
+        // A library whose folder never answers, as on a share that stalls, holds status no longer than the look's
+        // wait: it ends as it would, with nothing said of the machine.
+        const started = Date.now()
+        const stalled = yield* xrio(["status"], {
+          env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser },
+          fileSystem: (live) => ({
+            readDirectory: (path, options) =>
+              path === join(dirname(browser), "personas") ? Effect.never : live.readDirectory(path, options)
+          })
+        }).pipe(Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 }))
+        assert.strictEqual(stalled.code, engineNotRunning, stalled.stderr)
+        assert.strictEqual(stalled.stdout, "")
+        assert.isBelow(Date.now() - started, Duration.toMillis(machineWarningWait) + 5000)
         // A machine the default fits is told nothing.
         const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
         assert.strictEqual(fits.code, engineNotRunning, fits.stderr)

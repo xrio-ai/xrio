@@ -7,6 +7,7 @@ import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-ai/engine"
 import { Machine } from "@xrio-ai/engine/Machine"
 import {
   type EntryJson,
+  executableOfBuildCarrying,
   forVersion,
   libraryInto,
   unknownKey,
@@ -63,6 +64,7 @@ import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
+import { machineWarningWait } from "../src/MachineWarning.ts"
 import { type OwnLine, printableLine, warn, writeOwnOutput } from "../src/Output.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
@@ -2933,6 +2935,29 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
         assert.strictEqual(refused.code, 0, refused.stderr)
         assert.notInclude(refused.stdout, "Sessions present Linux")
         assert.include(refused.stderr, `this release of xrio pins no location database for Xrio Browser ${library}`)
+        // A browser a setting names whose library's folder never answers, as on a share that stalls, holds the
+        // install no longer than the look's wait: it ends as it would, with nothing said of the machine.
+        const stalling = yield* executableOfBuildCarrying()
+        yield* (yield* FileSystem.FileSystem).writeFileString(stalling, "", { mode: 0o755 })
+        const started = Date.now()
+        const stalled = yield* xrio(
+          ["browser", "install", "--release-list", list, "--browser-directory", directory, "--browser", stalling],
+          {
+            env: { XRIO_BROWSER_PATH: undefined },
+            pinFile: pin,
+            fileSystem: (live) => ({
+              readDirectory: (path, options) =>
+                path === join(dirname(stalling), "personas") ? Effect.never : live.readDirectory(path, options)
+            })
+          }
+        ).pipe(small)
+        assert.strictEqual(stalled.code, 0, stalled.stderr)
+        assert.strictEqual(
+          stalled.stdout,
+          `Xrio Browser ${library}, the build this release pins, is installed already, at ${installed}; --browser `
+            + "still names the browser xrio runs, which wins over it\n"
+        )
+        assert.isBelow(Date.now() - started, Duration.toMillis(machineWarningWait) + 5000)
         // A browser a setting names, which wins over the build installed, is the one told of: one with no Persona
         // library beside it, as Chrome, presents the machine, so nothing is said of the machine's size.
         const named = yield* install(directory, list, pin, "--browser", browser).pipe(small)
