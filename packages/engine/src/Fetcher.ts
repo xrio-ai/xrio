@@ -769,8 +769,9 @@ export class Fetcher extends Context.Service<Fetcher, {
 // Shares of a request's time: at most this much for checking the Session's
 // Exit IP, which the Session can do without; and this much kept, once the
 // wait for the page ends, for reading and rendering it, beside the time a
-// Screenshot keeps (see `pageTimeMs`); a refused page's Formats must be
-// made before its last half (see `refusedPageDeadline`).
+// Screenshot keeps (see `pageTimeMs`): its first half for the page's last
+// read, which the browser can hold, the third quarter for a refused page's
+// Formats, and the last for the Sessions to close (see `refusedPageDeadline`).
 const checkShare = 0.3
 const renderShare = 0.1
 
@@ -2582,12 +2583,15 @@ export const pageDeadlineBy = (request: Pick<FetchRequest, "screenshot" | "timeo
 
 /**
  * When a refused page's Formats must be made by, for `Blocked`: `timeoutMs`
- * past `startedAt`, less half of what reading and rendering keep, so that the
- * rest is left for the Sessions to close. A page whose Formats take longer is
- * left out of `Blocked` (`refusedPageOf`).
+ * past `startedAt`, less a quarter of what reading and rendering keep. The
+ * page's last read, which the browser can hold, ends half way through that
+ * time at the latest (`settleBounds`, `holdByOf`), so the quarter after it is
+ * the Formats', and the last quarter is left for the Sessions to close. A page
+ * whose Formats take longer is left out of `Blocked` (`refusedPageOf`), as is
+ * one the Fetch's `endsBy`, when it comes first, cuts off.
  */
 const refusedPageDeadline = (request: FetchRequest, startedAt: Monotonic.Moment) =>
-  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare / 2))
+  Monotonic.after(startedAt, request.timeoutMs * (1 - renderShare / 4))
 
 /** Logs why a Fetch ends with the refusal it settled on, and fails with it. */
 const asSettled = (refusal: Blocked, reason: string) =>
@@ -3041,18 +3045,17 @@ type PageDrawing =
  * again with its answer, must end (`Content.Drawing`), past which the
  * page's first render, without the region around its heading, is given:
  * half way through what reading and rendering keep before the Fetch's end,
- * the end of its `timeoutMs` or `endsBy`, whichever comes first, as a
- * refused page's Formats must be made by then (`refusedPageDeadline`), so
- * that the rest is left for the Sessions to close and a page whose render
- * was done in time is never lost to the ask.
+ * the end of its `timeoutMs` or `endsBy`, whichever comes first, so that a
+ * page whose render was done in time is never lost to the ask.
  */
 export const drawnRegionDeadline = (
   request: FetchRequest,
   startedAt: Monotonic.Moment,
   endsBy: Monotonic.Moment | undefined
 ): Monotonic.Moment => {
-  const own = refusedPageDeadline(request, startedAt)
-  return endsBy === undefined ? own : Monotonic.at(Math.min(own, endsBy - request.timeoutMs * renderShare / 2))
+  const kept = request.timeoutMs * renderShare / 2
+  const own = Monotonic.after(startedAt, request.timeoutMs - kept)
+  return endsBy === undefined ? own : Monotonic.at(Math.min(own, endsBy - kept))
 }
 
 /** The `Network` events the score's inputs are counted from (`CompleteReadInputs.RequestLog`). */
@@ -3178,11 +3181,12 @@ export const refusedPageOf = Effect.fn("Fetcher.refusedPageOf")(
         Effect.annotateLogs({ reason }),
         Effect.as(none)
       )
-    // The ask of the browser for what it drew ends before the Formats must be made, and before the Fetch's `endsBy`
-    // leaves as little, so that the render without it is given in time.
-    const drawnBy = Monotonic.at(
-      Math.min(renderBy, endsBy ?? Number.POSITIVE_INFINITY) - request.timeoutMs * renderShare / 4
-    )
+    // The ask of the browser for what it drew ends half of what reading and rendering keep before the Formats must be
+    // made, and a quarter of it before the Fetch's `endsBy`, so that the render without it is given in time.
+    const drawnBy = Monotonic.at(Math.min(
+      renderBy - request.timeoutMs * renderShare / 2,
+      (endsBy ?? Number.POSITIVE_INFINITY) - request.timeoutMs * renderShare / 4
+    ))
     return yield* madeBy(renderBy, dataOf(request, page, drawnBy)).pipe(
       // Interrupted when the request's time runs out, or when the Fetch is
       // cancelled: the log names neither, since the work cannot tell them apart.

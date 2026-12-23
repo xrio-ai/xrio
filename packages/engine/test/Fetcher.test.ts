@@ -3648,6 +3648,42 @@ describe("refusedPageOf", () => {
     { timeout: 60_000 }
   )
 
+  it.effect("asks the browser what it drew of the page until half of what reading and rendering keep before the cutoff, or a quarter before an earlier end", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      const eventUrl = "https://a.test/event"
+      const inspected = yield* content.inspect({ html: eventPage(), url: eventUrl }, { mode: "headless" })
+      // The moments the page's drawing is asked by, as the render is given them.
+      const asked: Array<number> = []
+      const page = {
+        url: eventUrl,
+        status: 403,
+        verdict: "blocked" as const,
+        inspected,
+        drawing: {
+          _tag: "Browser" as const,
+          drawn: (endsBy: Monotonic.Moment) => {
+            asked.push(endsBy)
+            return Effect.succeed(undefined)
+          }
+        },
+        pdf: false
+      }
+      // 3 seconds keep 300 ms for reading and rendering: a refused page's Formats are made by 75 ms before the end,
+      // and the ask ends 150 ms before that, 2,775 ms in, as it did before the Formats had that quarter.
+      const timed = new FetchRequest({
+        url: Schema.decodeSync(HttpUrl)(eventUrl),
+        formats: ["markdown"],
+        timeoutMs: 3_000
+      })
+      const startedAt = yield* Monotonic.now
+      const renderBy = Monotonic.after(startedAt, 2_925)
+      yield* refusedPageOf(timed, page, renderBy)
+      const endsBy = Monotonic.after(startedAt, 1_000)
+      yield* refusedPageOf(timed, page, renderBy, endsBy)
+      assert.deepStrictEqual(asked, [renderBy - 150, endsBy - 75])
+    }).pipe(Effect.scoped, Effect.provide(Content.layer)))
+
   it.effect("carries no page of a response that was no page", () =>
     Effect.gen(function*() {
       const noPage = { ...(yield* refused), noPage: true as const }

@@ -70,19 +70,25 @@ export const windowsMemberships = Effect.fn("WindowsSockets.windowsMemberships")
   ]
 })
 
-/** A process as Windows lists it: its ID, its parent's, its program's name and its command line, which it may withhold. */
+/**
+ * A process as Windows lists it: its ID, its parent's, its program's name,
+ * its command line, which it may withhold, and when it started.
+ */
 export interface WindowsProcess {
   readonly pid: number
   readonly parent: number
   readonly name: string
   readonly commandLine: string
+  /** When it started, in milliseconds of a Windows file time, or 0 where Windows gives no time, as for the System process. */
+  readonly started: number
 }
 
 const Listed = Schema.Array(Schema.Struct({
   ProcessId: Schema.Int,
   ParentProcessId: Schema.Int,
   Name: Schema.String,
-  CommandLine: Schema.NullOr(Schema.String)
+  CommandLine: Schema.NullOr(Schema.String),
+  Started: Schema.Number
 }))
 
 /**
@@ -93,11 +99,12 @@ export const listedWindowsProcesses = (json: string) =>
   Schema.decodeEffect(Schema.fromJsonString(Listed))(json).pipe(
     Effect.mapError((error) => new CommandError({ message: `PowerShell's list of processes: ${error.message}` })),
     Effect.map((listed): ReadonlyArray<WindowsProcess> =>
-      listed.map(({ CommandLine, Name, ParentProcessId, ProcessId }) => ({
+      listed.map(({ CommandLine, Name, ParentProcessId, ProcessId, Started }) => ({
         pid: ProcessId,
         parent: ParentProcessId,
         name: Name,
-        commandLine: CommandLine ?? ""
+        commandLine: CommandLine ?? "",
+        started: Started
       }))
     )
   )
@@ -116,7 +123,32 @@ export const windowsProcesses = Effect.fn("WindowsSockets.windowsProcesses")(fun
       // A read that fails, as Windows cancels one on a busy runner, ends the
       // command with an error, not with an empty list of processes.
       "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -ErrorAction Stop | " +
-      "Select-Object ProcessId, ParentProcessId, Name, CommandLine)"
+      "Select-Object ProcessId, ParentProcessId, Name, CommandLine, " +
+      "@{ Name = 'Started'; Expression = { if ($_.CreationDate) { [math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000) } else { 0 } } })"
     ])
   )
 })
+
+/**
+ * The process `root` and its descendants, among `processes`. Windows keeps a
+ * process's parent ID after the parent has ended, and gives that ID to a
+ * later process, so a process that outlived its parent can name a process
+ * started after it, the browser or one of its own, as its parent. So a
+ * process is taken as a child only when it started no earlier than its parent.
+ */
+export const windowsDescendants = (
+  processes: ReadonlyArray<WindowsProcess>,
+  root: number
+): ReadonlyArray<WindowsProcess> => {
+  const found = processes.filter((process) => process.pid === root)
+  for (let index = 0; index < found.length; index++) {
+    const parent = found[index]
+    if (parent === undefined) continue
+    found.push(
+      ...processes.filter((process) =>
+        process.parent === parent.pid && process.pid !== root && process.started >= parent.started
+      )
+    )
+  }
+  return found
+}

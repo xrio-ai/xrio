@@ -371,7 +371,7 @@ const verifyRun =
   "infra/release/windows/verify-archive.ps1 -Archive \"$env:RUNNER_TEMP\\handed\\release\\$env:WINDOWS\" "
   + "-Sums \"$env:RUNNER_TEMP\\SHA256SUMS\" -Folder \"$env:RUNNER_TEMP\\unpacked\""
 const installDraftRun =
-  "node apps/xrio/scripts/install-draft.ts --platform \"$platform\" --folder \"$RUNNER_TEMP\\\\draft\" \\\n"
+  "node apps/xrio/scripts/install-draft.ts --platform \"$platform\" --folder \"$USERPROFILE\\\\xrio-draft\" \\\n"
   + "  \"$RUNNER_TEMP\\\\signed\\\\release-list.json\" \"$RUNNER_TEMP\\\\handed\\\\release\\\\$WINDOWS\""
 const windowsName = "${{ needs.files.outputs.windows }}"
 // Each step of windows-verify, in order, as what it must be: its action and

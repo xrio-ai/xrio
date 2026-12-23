@@ -406,9 +406,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
     it.effect("sends the same requests, naming no Site of a Playbook, whatever the Playbooks hold", () =>
       Effect.gen(function*() {
         const playbooks = yield* Playbooks
-        const { origin, received } = yield* LocalSite
+        const { received } = yield* LocalSite
         const local = Site.Site.make("127.0.0.1")
-        // The requests of one Fetch, the Exit IP check's among them.
         const sentFor = (path: string) =>
           Effect.gen(function*() {
             const before = received.length
@@ -416,6 +415,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             yield* fetchPath(path, { httpInAuto: true })
             return received.slice(before)
           })
+        // A Fetch before the two compared, so that the Engine has learned the Exit IP of its Direct Sessions, which it
+        // reuses for an hour: neither compared Fetch makes the check, whether or not an earlier case made it.
+        yield* fetchPath("/article")
         yield* playbooks.reset(local)
         const empty = yield* sentFor("/playbook-empty")
         for (const known of [local, ...knownOnlyToPlaybooks.map((name) => Site.Site.make(name))]) {
@@ -426,12 +428,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         }
         assert.strictEqual((yield* playbooks.show(Site.Site.make("pinned-only.example"))).pinnedMode, "http")
         const full = yield* sentFor("/playbook-full")
-        // The same requests, with the same headers and values in the same order: only the path differs.
+        // The same requests, with the same headers and values in the same order: only the path differs. So nothing
+        // the Playbooks learned between the two Fetches, such as the clearance time, reached a request.
         assert.deepStrictEqual(shape(full), shape(empty))
-        // Without the site's own address, whose port the system chose and may hold the Playbooks' digits.
-        const written = JSON.stringify(full).replaceAll(new URL(origin).host, "")
+        // The pinned Site was in the Playbooks for both Fetches, so the comparison cannot show that neither names
+        // it: each request's line and headers, as the browser sent them, are searched for the Sites' names.
+        const written = JSON.stringify(full.map(({ headers, line }) => ({ line, headers })))
         for (const name of knownOnlyToPlaybooks) assert.notInclude(written, name)
-        assert.notInclude(written, "4321")
       }))
   })
 

@@ -1,5 +1,17 @@
 # @xrio-ai/content
 
+## 0.6.0
+
+### Patch Changes
+
+- Updated dependencies [c115254]
+- Updated dependencies [3487270]
+- Updated dependencies [92485b2]
+- Updated dependencies [071b049]
+- Updated dependencies [3f4d7f5]
+- Updated dependencies [7a81228]
+  - xrio-contract@0.6.0
+
 ## 0.5.0
 
 ### Patch Changes

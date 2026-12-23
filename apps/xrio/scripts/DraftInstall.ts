@@ -149,6 +149,16 @@ export const foldersIn = (folder: string) => {
 }
 
 /**
+ * Why the state directory cannot keep the list: Storage's own refusals give
+ * it in their `reason`, and their `message` is empty; a statement's failure
+ * gives it in its message and its cause (`Storage.reasonOf`).
+ */
+const keepingProblem = (error: { readonly message: string }) =>
+  error instanceof Storage.StorageUnavailable || error instanceof Storage.MigrationFailed
+    ? error.reason
+    : Storage.reasonOf(error)
+
+/**
  * Installs the newest build of the draft's list for `files.platform` from
  * `files.archive`, as `xrio browser install` installs the build a release
  * pins, into the browser directory of `files.folder`, and makes it the
@@ -196,7 +206,7 @@ export const installDraft = Effect.fn("DraftInstall.installDraft")(function*(fil
       refused(
         error._tag === "ReleaseUnavailable"
           ? `The draft's list is refused, as xrio browser install refuses it: ${error.reason}`
-          : `The state directory ${stateDirectory} cannot keep the list: ${Storage.reasonOf(error)}`
+          : `The state directory ${stateDirectory} cannot keep the list: ${keepingProblem(error)}`
       )
     )
   )
