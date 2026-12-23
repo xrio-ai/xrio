@@ -414,6 +414,22 @@ describe("cacheSettings", () => {
     })
     assert.deepStrictEqual(Engine.cacheSettings(options()), { partition: Engine.cachePartition(options()) })
   })
+
+  it("keys a score given in place of the Engine's own by the score it checked, not by the value the options hold", () => {
+    const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+    // The options' score was changed to 1 after the Engine checked it at 0, which the Fetcher decides by.
+    const changed = options({ ...atStrict, completeReadScore: scoreAt(1) })
+    assert.strictEqual(
+      Engine.cacheSettings(changed, scoreAt(0)).partition,
+      Engine.cachePartition(options({ ...atStrict, completeReadScore: scoreAt(0) }))
+    )
+    assert.notStrictEqual(Engine.cacheSettings(changed, scoreAt(0)).partition, Engine.cachePartition(changed))
+    // The Engine's own score, read from its file, adds nothing to the key, as before.
+    assert.strictEqual(
+      Engine.cacheSettings(options(atStrict), scoreAt(0)).partition,
+      Engine.cachePartition(options(atStrict))
+    )
+  })
 })
 
 describe("cachePartition", () => {

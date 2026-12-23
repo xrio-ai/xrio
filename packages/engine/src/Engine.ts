@@ -425,7 +425,8 @@ export interface EngineOptions {
    * pages of sites the score was not fitted on, each read twice by a browser
    * that agreed with itself, the share of early reads that held at least half
    * of a browser's read of the same page, with its 95% interval and the share
-   * of pages returned early, was:
+   * of pages the level decided to answer early, was (how many a live Fetch
+   * returns early is fewer, where the browser's read comes first):
    *
    * - `strict`: 99.30% (1,425 of 1,435; 98.72% to 99.62%), 6.4% of pages;
    * - `high`: 98.78% (3,489 of 3,532; 98.36% to 99.09%), 15.7% of pages;
@@ -516,11 +517,22 @@ export interface EngineOptions {
   readonly search?: Searcher.SearcherSettings
 }
 
-/** The cache's settings, from the Engine's: its maximum age, how long it keeps results, and its partition. */
-export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
+/**
+ * The cache's settings, from the Engine's: its maximum age, how long it
+ * keeps results, and its partition. With `checkedScore`, the score the
+ * Fetcher decides by as the Engine checked it, the partition keys a score
+ * given in place of the Engine's own by that score, not by the value
+ * `options` holds, so that what the cache keys results by is what decided
+ * them, even if that value changed after it was checked.
+ */
+export const cacheSettings = (options: EngineOptions, checkedScore?: CompleteReadScore): Cache.CacheSettings => ({
   ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
   ...(options.keepCachedForMs === undefined ? {} : { keepCachedForMs: options.keepCachedForMs }),
-  partition: cachePartition(options)
+  partition: cachePartition(
+    checkedScore === undefined || options.completeReadScore === undefined
+      ? options
+      : { ...options, completeReadScore: checkedScore }
+  )
 })
 
 /**
@@ -765,8 +777,8 @@ export const layer = (
   // reads, and the state directory as it opened it.
   const storage = Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(options.stateDirectory)))
   const playbooks = (floor: Storage.Floor | undefined) => Playbook.layer(options.playbooks, floor)
-  const cache = (directory: string, floor: Storage.Floor | undefined) =>
-    Cache.layer(directory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
+  const cache = (directory: string, floor: Storage.Floor | undefined, checkedScore: CheckedScore | undefined) =>
+    Cache.layer(directory, { ...cacheSettings(options, checkedScore), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
   const fetcher = (
@@ -784,7 +796,8 @@ export const layer = (
         completeReadScore: completeReads.score
       })
     }).pipe(
-      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
+      // Keyed by the score the Fetcher is given, as the Engine checked it.
+      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor, completeReads?.score))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
