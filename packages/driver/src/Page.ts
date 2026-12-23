@@ -2845,10 +2845,12 @@ type Found = {
  * The child of the page's main frame that fills the page, as
  * `readFillingFrame` says, read through `page`: none when no frame does;
  * `gone` when the page took the frame away as it was found, so that it is
- * found again: a hit names a frame the frame tree read before the hits does
- * not hold, as one the page put in place of the frame an earlier hit named,
- * or the frame the hits found is in neither frame tree (`frameLoader`) by
- * the time its owner is read.
+ * found again: a hit lands in a frame of the page's process that the frame
+ * tree read before the hits does not hold, as one the page put in place of
+ * the frame an earlier hit named; a hit names another frame than the earlier
+ * hits, and the frame they named has no owner left; or the frame the hits
+ * found is in neither frame tree (`frameLoader`) by the time its owner is
+ * read.
  */
 const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Channel, frameTarget: FrameTargets) {
   const { frameTree } = yield* page.send("Page.getFrameTree")
@@ -2857,14 +2859,12 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
   const transparency = makeTransparency(page, root.nodeId)
   const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
   // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit; `gone` for a
-  // frame the tree read before the hits does not hold, as one the page put in place of another since.
+  // frame of the page's process the tree read before the hits does not hold, as one the page put in place of
+  // another since. A frame of another process is not in the page's tree, and shows by its owner's hit alone.
   const frameOf = (hit: DOM.GetNodeForLocationResult) =>
-    Effect.map(
-      hit.frameId === mainId
-        ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
-        : Effect.succeed(hit.frameId),
-      (frame) => (frame === undefined || frame === mainId) ? frame : childHolding(frameTree, frame) ?? "gone" as const
-    )
+    hit.frameId === mainId
+      ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
+      : Effect.succeed(childHolding(frameTree, hit.frameId) ?? "gone" as const)
   let frameId: PageDomain.FrameId | undefined
   for (const across of fillPoints) {
     for (const down of fillPoints) {
@@ -2878,8 +2878,14 @@ const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Chan
         if (beneath !== undefined && (yield* transparency.covers(top.backendNodeId))) shown = beneath
       }
       if (shown === "gone") return shown
-      if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
-        return undefined
+      if (shown === undefined || shown === mainId) return undefined
+      // Two frames, or one the page put in place of the frame the earlier hits found, which then has no owner.
+      if (frameId !== undefined && shown !== frameId) {
+        const earlier = frameId
+        return yield* page.send("DOM.getFrameOwner", { frameId: earlier }).pipe(
+          Effect.as(undefined),
+          Effect.catchTag("CdpProtocolError", () => Effect.succeed("gone" as const))
+        )
       }
       frameId = shown
     }
