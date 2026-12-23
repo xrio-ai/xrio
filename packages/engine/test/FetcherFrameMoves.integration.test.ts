@@ -11,8 +11,12 @@ import { timeScale } from "./TimeScale.ts"
 // These cases cover a page that draws only a frame filling it and goes on to
 // another such page after its document was read, as its frame is.
 
-/** How many pages the site holds, `/shell-0` on: more than the cases send the page on to. */
-const shells = 200
+/**
+ * How many pages the site holds, `/shell-0` on: more than the cases send the
+ * page on to, as one that never stops does over a dozen times a second for
+ * its whole time, three times as long under ASan.
+ */
+const shells = 2_000
 
 /**
  * The page `/shell-<k>`: its body draws nothing but a frame as large as the
