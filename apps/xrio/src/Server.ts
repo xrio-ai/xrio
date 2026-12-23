@@ -317,14 +317,15 @@ const refusalOf = (
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
 /**
- * The type every JSON answer of the Engine's is sent with: JSON, which is
- * UTF-8, saying so by its charset. A client that reads an answer's text by
- * its charset alone, as Windows PowerShell 5.1's `Invoke-RestMethod` does,
- * reads one that names none as ISO-8859-1, and shows every character outside
- * ASCII as other characters. A client that reads JSON by its media type
- * reads it as before, since it reads no parameter.
+ * The type every JSON answer of the Engine's listeners for its clients is
+ * sent with: JSON, which is UTF-8, saying so by its charset. A client that
+ * reads an answer's text by its charset alone, as Windows PowerShell 5.1's
+ * `Invoke-RestMethod` does, reads one that names none as ISO-8859-1, and
+ * shows every character outside ASCII as other characters. A client that
+ * reads JSON by its media type reads it as before, since it reads no
+ * parameter.
  */
-export const jsonType = "application/json; charset=utf-8"
+const jsonType = "application/json; charset=utf-8"
 
 /** `response`, sent with `jsonType` where it is sent as JSON with no charset, and as it is otherwise. */
 const withJsonCharset = (response: HttpServerResponse.HttpServerResponse) =>
@@ -559,9 +560,11 @@ export const recordRoute = HttpRouter.middleware((app) =>
  * `answerConnect` takes one: the span reads no key of a request it refuses,
  * and starts a trace of its own for it, as for a request without the key.
  *
- * Every listener and handler of the Engine's serves through this, so it also
- * sends each JSON answer, whatever made it, a route, a refusal or an error,
- * with its charset (`jsonType`), as the answer is written.
+ * The Engine's listeners for its clients, the REST API's with its MCP server
+ * and the raw CDP endpoint's, and the tests' handler, serve through this, so
+ * it also sends each of their JSON answers, whatever made it, a route, a
+ * refusal or an error, with its charset (`jsonType`), as the answer is
+ * written.
  */
 export const inServerSpan = (
   access: Access,

@@ -10,7 +10,7 @@
     "./CompleteReadPage": "./src/CompleteReadPage.ts",
     "./CompleteReadText": "./src/CompleteReadText.ts",
     "./Files": "./src/Files.ts",
-    "./test/ConsoleWindow": "./test/ConsoleWindow.ts",
+    "./test/WindowsStart": "./test/WindowsStart.ts",
     "./test/Pdfs": "./test/Pdfs.ts",
     "./test/Holds": "./test/Holds.ts",
     "./test/Pages": "./test/Pages.ts"

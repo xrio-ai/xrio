@@ -18,7 +18,7 @@ const run = () =>
 // Whether this Node has node:ffi, read without loading it, so without the warning a load prints.
 describe.runIf(isBuiltin("node:ffi"))("NodeFfi.load", () => {
   it(
-    "loads node:ffi without Node's warning in the main thread and in a worker, and lets every other warning through",
+    "loads node:ffi without Node's warning in the main thread and in a worker, puts process.emitWarning back as it was, and leaves a warning emitted after it printed",
     async () => {
       const { stdout, stderr } = await run()
       assert.deepStrictEqual(JSON.parse(stdout), { loaded: true, restored: true, workerExit: 0 })

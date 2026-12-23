@@ -37,6 +37,9 @@ import * as Server from "../src/Server.ts"
 import { headedToLaunch, idleEngine, idleEngineWith, sandboxRefusedWhenHeaded } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
+/** The type every JSON answer of the Engine's is sent with, written out rather than read from the server. */
+const utf8Json = "application/json; charset=utf-8"
+
 const decodeError = decoder(ErrorBody)
 const decodeBatch = decoder(BatchResponse)
 const decodeCrawl = decoder(CrawlResponse)
@@ -470,7 +473,7 @@ layer(idleEngine)("The REST API", (it) => {
       assert.deepStrictEqual([read.data.kind, read.data.id], ["crawl", crawl.data.id])
       const pages = yield* send({ path: `${path}/pages` })
       // Streamed, and sent as JSON with its charset, as every JSON answer of the Engine's.
-      assert.strictEqual(pages.headers.get("content-type"), Server.jsonType)
+      assert.strictEqual(pages.headers.get("content-type"), utf8Json)
       const part = decoder(JobPartResponse)(jsonOf(pages))
       assert.deepStrictEqual(part.data, {
         kind: "crawl",
