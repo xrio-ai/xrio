@@ -458,7 +458,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
         )
         assert.strictEqual(found._tag, "Read")
         assert.deepStrictEqual(told.map(({ what }) => what), ["element"])
-        assert.isBelow((told[0]?.atMs ?? Infinity) - holding.refusedAt(), 300)
+        assert.isBelow((told[0]?.atMs ?? Infinity) - holding.refusedAt(), 150)
       })
   )
 
