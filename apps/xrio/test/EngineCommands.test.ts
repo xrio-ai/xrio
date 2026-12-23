@@ -386,7 +386,7 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(tiny.code, engineNotRunning, tiny.stderr)
         assert.match(
           tiny.stdout,
-          /^No Session can start: no device in the Persona library fits this machine's 2 CPU threads: /
+          /^For an Engine started with these settings: No Session can start: no device in the Persona library fits this machine's 2 CPU threads: /
         )
         // A machine the default fits is told nothing.
         const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
