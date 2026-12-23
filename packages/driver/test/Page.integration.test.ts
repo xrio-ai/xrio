@@ -234,8 +234,9 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
               })
           }
         )
-        // Told once, so that a caller that reads the page again for it counts the document the page went on from.
-        assert.deepStrictEqual([asked, found._tag, told], [1, "MovedOn", ["document"]])
+        // The frame taken away as the page went on, and found again on the article, which holds none; then the page's
+        // document, so that a caller that reads the page again for it counts the document the page went on from.
+        assert.deepStrictEqual([asked, found._tag, told], [1, "MovedOn", ["element", "document"]])
       })
   )
 
