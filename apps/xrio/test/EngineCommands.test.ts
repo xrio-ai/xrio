@@ -5,7 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-ai/engine"
 import { Machine } from "@xrio-ai/engine/Machine"
-import { executableOfBuildCarrying } from "@xrio-ai/engine/test/BuildFolder"
+import { executableOfBuildCarrying, forVersion, libraryInto } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
 import { Duration, Effect, FileSystem, Option, Redacted, Schema } from "effect"
@@ -402,6 +402,30 @@ describe("xrio status and xrio stop", () => {
         assert.strictEqual(stalled.code, engineNotRunning, stalled.stderr)
         assert.strictEqual(stalled.stdout, "")
         assert.isBelow(Date.now() - started, Duration.toMillis(machineWarningWait) + 5000)
+        // With no browser named, the build this release runs by default, which a look resolves from the browser
+        // directory, reading its library; a library whose folder never answers holds that look no longer either.
+        const releaseRuns = yield* SessionPool.runnableBuilds()
+        const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+        const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+        const browsers = join(yield* stateDirectory, "browsers")
+        mkdirSync(join(browsers, library), { recursive: true, mode: 0o700 })
+        writeFileSync(join(browsers, library, "chrome"), "#!/bin/sh\n", { mode: 0o700 })
+        libraryInto(join(browsers, library), forVersion(library))
+        writeFileSync(join(browsers, defaultFile), JSON.stringify({ version: library, executable: "chrome" }))
+        const byDefault = (fileSystem?: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>) =>
+          xrio(["status"], {
+            env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_DIRECTORY: browsers, XRIO_BROWSER_PATH: undefined },
+            ...(fileSystem === undefined ? {} : { fileSystem })
+          }).pipe(Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 }))
+        assert.strictEqual((yield* byDefault()).stdout, warned)
+        const defaultStarted = Date.now()
+        const defaultStalled = yield* byDefault((live) => ({
+          readDirectory: (path, options) =>
+            path === join(browsers, library, "personas") ? Effect.never : live.readDirectory(path, options)
+        }))
+        assert.strictEqual(defaultStalled.code, engineNotRunning, defaultStalled.stderr)
+        assert.strictEqual(defaultStalled.stdout, "")
+        assert.isBelow(Date.now() - defaultStarted, Duration.toMillis(machineWarningWait) + 5000)
         // A machine the default fits is told nothing.
         const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
         assert.strictEqual(fits.code, engineNotRunning, fits.stderr)
