@@ -317,6 +317,22 @@ const refusalOf = (
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
 /**
+ * The type every JSON answer of the Engine's is sent with: JSON, which is
+ * UTF-8, saying so by its charset. A client that reads an answer's text by
+ * its charset alone, as Windows PowerShell 5.1's `Invoke-RestMethod` does,
+ * reads one that names none as ISO-8859-1, and shows every character outside
+ * ASCII as other characters. A client that reads JSON by its media type
+ * reads it as before, since it reads no parameter.
+ */
+export const jsonType = "application/json; charset=utf-8"
+
+/** `response`, sent with `jsonType` where it is sent as JSON with no charset, and as it is otherwise. */
+const withJsonCharset = (response: HttpServerResponse.HttpServerResponse) =>
+  response.headers["content-type"] === "application/json"
+    ? HttpServerResponse.setHeader(response, "content-type", jsonType)
+    : response
+
+/**
  * An error as the response to a request: its wire form, encoded by the
  * contract's schema, under `requestId` or else a new request id, as every
  * answer the routes and `answerConnect` write has one, with the HTTP status
@@ -542,6 +558,10 @@ export const recordRoute = HttpRouter.middleware((app) =>
  * `refusedFirst`, the refusal it gives a request first, if any, as
  * `answerConnect` takes one: the span reads no key of a request it refuses,
  * and starts a trace of its own for it, as for a request without the key.
+ *
+ * Every listener and handler of the Engine's serves through this, so it also
+ * sends each JSON answer, whatever made it, a route, a refusal or an error,
+ * with its charset (`jsonType`), as the answer is written.
  */
 export const inServerSpan = (
   access: Access,
@@ -552,7 +572,7 @@ export const inServerSpan = (
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
   ) =>
     servedInSpan(
-      httpApp,
+      HttpEffect.withPreResponseHandler(httpApp, (_, response) => Effect.succeed(withJsonCharset(response))),
       // The access check runs only once `refusedFirst` has given no refusal.
       (request) =>
         refusedFirst(request) === undefined && check(accessHeaders(request.headers, request.source)) === "allowed"
@@ -1015,7 +1035,7 @@ export const answerConnect = (
       yield* Effect.sync(() =>
         socket.end(
           `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\n`
-            + "content-type: application/json\r\n"
+            + `content-type: ${jsonType}\r\n`
             + (error._tag === "Unauthorized" ? `www-authenticate: ${bearerScheme}\r\n` : "")
             + `content-length: ${Buffer.byteLength(body)}\r\n`
             + "connection: close\r\n\r\n"

@@ -468,7 +468,10 @@ layer(idleEngine)("The REST API", (it) => {
       // The routes a Batch is read through give it as a Crawl, its kind named.
       const read = decodeJob(jsonOf(yield* send({ path })))
       assert.deepStrictEqual([read.data.kind, read.data.id], ["crawl", crawl.data.id])
-      const part = decoder(JobPartResponse)(jsonOf(yield* send({ path: `${path}/pages` })))
+      const pages = yield* send({ path: `${path}/pages` })
+      // Streamed, and sent as JSON with its charset, as every JSON answer of the Engine's.
+      assert.strictEqual(pages.headers.get("content-type"), Server.jsonType)
+      const part = decoder(JobPartResponse)(jsonOf(pages))
       assert.deepStrictEqual(part.data, {
         kind: "crawl",
         pages: [{ url: HttpUrl.make("https://example.com/start"), status: "queued", depth: 0 }]

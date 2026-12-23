@@ -33,6 +33,7 @@ import type { Socket as NodeSocket } from "node:net"
 import { Writable } from "node:stream"
 import { ErrorBody, toErrorBody } from "xrio-contract"
 import * as CdpEndpoint from "../src/CdpEndpoint.ts"
+import { jsonType } from "../src/Server.ts"
 import { cdpClient } from "./CdpClient.ts"
 import { type Answer as RawAnswer, answerTo, answerToEnd, connection, connectRequest, exchange } from "./RawHttp.ts"
 
@@ -312,6 +313,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
         )
         assert.strictEqual(answer.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
         assert.strictEqual(errorOf(answer.body).type, "unauthorized")
+        // As JSON with its charset, as every JSON answer of the Engine's.
+        assert.include(answer.headers.map((line) => line.toLowerCase()), `content-type: ${jsonType}`, authorization)
       }
       assert.strictEqual(yield* Effect.flip(cdpClient(url, otherKey)), "The endpoint refused the WebSocket")
       assert.strictEqual(browserContextsMade(browser), before)
