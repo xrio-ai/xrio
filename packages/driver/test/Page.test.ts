@@ -30,8 +30,17 @@ import { hour, steppableWallClock } from "./SteppableClock.ts"
 interface Script {
   /** The answer to Page.navigate; none leaves it unanswered. */
   readonly navigate?: object
-  /** How many attempts to read the HTML fail first, as when the page navigated meanwhile. */
+  /**
+   * How many attempts to read the HTML fail first, as when the page went on
+   * to another document meanwhile: each such attempt's document node no
+   * longer names a node, as `DOM.describeNode` then answers for it.
+   */
   readonly staleReads?: number
+  /**
+   * How many attempts to read the HTML the browser refuses first with this
+   * message, the document's node still naming its node.
+   */
+  readonly refusedReads?: { readonly count: number; readonly message: string }
   /** Methods left unanswered, for the test to answer. */
   readonly unanswered?: ReadonlyArray<string>
   /** How many requests for the page's history the browser refuses first, as before it has processed a commit. */
@@ -47,6 +56,9 @@ interface Script {
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
 const answers = (script: Script) => {
   let staleReads = script.staleReads ?? 0
+  let refusedReads = script.refusedReads?.count ?? 0
+  // The id of the current document's node, which each document the page goes on to gives anew.
+  let documentNode = 1
   let refusedHistories = script.refusedHistories ?? 0
   return (command: SentCommand): Answer | undefined => {
     if (script.unanswered?.includes(command.method) === true) return undefined
@@ -75,13 +87,26 @@ const answers = (script: Script) => {
           ? { result: {} }
           : { result: { frameTree: { frame: { id: "F1", ...script.document } } } }
       case "DOM.getDocument":
-        return { result: { root: { nodeId: 1 } } }
+        return { result: { root: { nodeId: documentNode } } }
+      case "DOM.describeNode":
+        return (command.params as { readonly nodeId?: number }).nodeId === documentNode
+          ? { result: { node: { nodeId: documentNode, backendNodeId: 1, nodeType: 9, nodeName: "#document" } } }
+          : { error: { code: -32000, message: "Could not find node with given id" } }
       case "DOM.querySelectorAll":
         return { result: { nodeIds: [] } }
       case "DOM.getOuterHTML":
+        // A node other than the document's is one the page took away, as is the document's once it goes on.
+        if ((command.params as { readonly nodeId?: number }).nodeId !== documentNode) {
+          return { error: { code: -32000, message: "Could not find node with given id" } }
+        }
         if (staleReads > 0) {
           staleReads -= 1
+          documentNode += 1
           return { error: { code: -32000, message: "Could not find node with given id" } }
+        }
+        if (refusedReads > 0) {
+          refusedReads -= 1
+          return { error: { code: -32000, message: script.refusedReads?.message ?? "" } }
         }
         return { result: { outerHTML: "<!DOCTYPE html><html><body>Hello</body></html>" } }
       default:
@@ -2029,6 +2054,61 @@ describe("Page", () => {
     Effect.gen(function*() {
       const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
       assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+    }))
+
+  it.effect("reads the HTML again as often as the page replaces its document between the read's two commands", () =>
+    Effect.gen(function*() {
+      const { browser, page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 5 })
+      assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
+      // Each refusal asked whether its node was still there, and each read began again from the document's node.
+      const sent = (yield* browser.sentCommands).map(({ method }) => method)
+      assert.deepStrictEqual(
+        [
+          sent.filter((method) => method === "DOM.getDocument").length,
+          sent.filter((m) => m === "DOM.describeNode").length
+        ],
+        [6, 5]
+      )
+    }))
+
+  it.effect("fails at once with a refusal whose node is still there, as a command's own", () =>
+    Effect.gen(function*() {
+      const refusedReads = { count: 3, message: "Not a page this command reads" }
+      const { browser, page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, refusedReads })
+      assert.deepInclude(yield* Effect.flip(Page.content(page)), {
+        _tag: "CdpProtocolError",
+        method: "DOM.getOuterHTML",
+        message: refusedReads.message
+      })
+      const sent = (yield* browser.sentCommands).map(({ method }) => method)
+      assert.deepStrictEqual(sent.filter((method) => method.startsWith("DOM.")), [
+        "DOM.getDocument",
+        "DOM.getOuterHTML",
+        "DOM.describeNode"
+      ])
+    }))
+
+  it.effect("tells what the page took away each time a read on its current document is made again", () =>
+    Effect.gen(function*() {
+      const { page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 1 })
+      const told: Array<Page.TakenAway> = []
+      // An element of the first read's document, which the page has taken out by the second read.
+      let element = true
+      const html = yield* Page.onCurrentDocument(
+        page,
+        (channel) =>
+          Effect.gen(function*() {
+            const { root } = yield* channel.send("DOM.getDocument", { depth: 0 })
+            if (element) {
+              element = false
+              return yield* channel.send("DOM.getOuterHTML", { nodeId: 1_000 })
+            }
+            return yield* channel.send("DOM.getOuterHTML", { nodeId: root.nodeId })
+          }),
+        (taken) => Effect.sync(() => told.push(taken))
+      )
+      assert.strictEqual(html.outerHTML, "<!DOCTYPE html><html><body>Hello</body></html>")
+      assert.deepStrictEqual(told, ["element", "document"])
     }))
 
   // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.

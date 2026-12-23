@@ -90,6 +90,8 @@ export const makeFakeBrowser = (answer: (command: SentCommand) => Answer | undef
     return {
       transport,
       nextSent,
+      /** Every command sent that no test has taken yet, in the order sent, taken now. */
+      sentCommands: Queue.clear(sent),
       /** Waits for the next command with this method, skipping others. */
       waitFor: (method: string) => nextSent.pipe(Effect.repeat({ until: (command) => command.method === method })),
       reply,

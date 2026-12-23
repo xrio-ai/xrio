@@ -2196,6 +2196,9 @@ export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLar
  * The page's current HTML, as the browser has built it. Read through the DOM
  * domain, so no script runs in the page. Bounded only by the connection's
  * own bound on a message; `contentWithin` reads it up to a bound of its own.
+ * A page that goes on to another document between the read's two commands
+ * is read again, as `onCurrentDocument` reads it, until its caller's time
+ * ends the read.
  *
  * The content of every shadow root the page created, open or closed, is
  * included as a `<template shadowrootmode>` element inside its host, the
@@ -2204,7 +2207,7 @@ export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLar
  * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
-  return yield* readContent(page, (nodeId) => outerHtmlOf(page, { nodeId }, undefined))
+  return yield* readContent(page, undefined)
 })
 
 /**
@@ -2219,7 +2222,7 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * command's does, with `CdpMessageTooLarge`.
  */
 export const contentWithin = Effect.fn("Page.contentWithin")(function*(page: Page, maxBytes: BodyBytes) {
-  return yield* readContent(page, (nodeId) => outerHtmlWithin(page, { nodeId }, maxBytes))
+  return yield* readContent(page, maxBytes)
 })
 
 // The HTML of the document or element `node` names, its answer read as `options` bound it.
@@ -2249,17 +2252,18 @@ const outerHtmlWithin = (
         : Effect.fail(error))
   )
 
-// The page's HTML, its document's root read and then its HTML by `outer`.
-const readContent = <E extends { readonly _tag: string }>(
+// The page's HTML, up to `maxBytes` as `outerHtmlWithin` reads it: its document's node read, and then that node's
+// HTML, read again from the first should the page take the document away between the two (`onCurrentDocument`).
+const readContent = (
   page: Page,
-  outer: (nodeId: DOM.NodeId) => Effect.Effect<string, E>
+  maxBytes: BodyBytes | undefined,
+  readAgain?: (taken: TakenAway) => Effect.Effect<void>
 ) =>
-  // A navigation between the two commands invalidates the node; reading
-  // again gets the new document.
-  onCurrentDocument(Effect.gen(function*() {
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    return yield* outer(root.nodeId)
-  }))
+  onCurrentDocument(page, (channel) =>
+    Effect.gen(function*() {
+      const { root } = yield* channel.send("DOM.getDocument", { depth: 0 })
+      return yield* outerHtmlWithin(channel, { nodeId: root.nodeId }, maxBytes)
+    }), readAgain)
 
 /**
  * Watches the main document until the calling scope closes. Its snapshot
@@ -2591,6 +2595,12 @@ export interface ReadDocumentOptions {
   readonly drawnAtLeast?: DrawnSize
   /** The longest HTML to read, as `contentWithin` reads it: past it, the read fails with `HtmlTooLarge`. */
   readonly maxHtmlBytes?: BodyBytes
+  /**
+   * Told what the page took away each time its HTML or its sizes are read
+   * again for it, as `onCurrentDocument` reads them; told nothing of a
+   * document that changed between the two reads of `current`.
+   */
+  readonly readAgain?: (taken: TakenAway) => Effect.Effect<void>
 }
 
 /**
@@ -2600,7 +2610,10 @@ export interface ReadDocumentOptions {
  * With `drawnSelector`, it also reads the sizes at which that document draws
  * the selector's elements. A page that went on to another document meanwhile is
  * read again, up to `documentReads` times, and then fails with
- * `DocumentKeptChanging`. A page whose renderer crashes while it is read
+ * `DocumentKeptChanging`; one that takes away the document or an element
+ * that its HTML's or its sizes' read named between two of the read's commands
+ * has that read made again, as `onCurrentDocument` makes it, as often as the
+ * page goes on so, until the caller's time ends it. A page whose renderer crashes while it is read
  * fails with `PageCrashed` at once, a read of its HTML or its sizes already
  * waiting included. When the page holds one of Chrome's own error pages, as
  * for an HTTP error without a body, or its PDF viewer, whose page holds none
@@ -2616,7 +2629,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
   function*(
     page: Page,
     current: CurrentDocument,
-    { drawnAtLeast, drawnSelector, maxHtmlBytes }: ReadDocumentOptions = {}
+    { drawnAtLeast, drawnSelector, maxHtmlBytes, readAgain }: ReadDocumentOptions = {}
   ) {
     for (let read = 0; read < documentReads; read++) {
       const before = yield* current()
@@ -2625,9 +2638,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
       // a command's whole limit.
       const html = sitesOwn
         ? yield* Effect.raceFirst(
-          Effect.suspend((): Effect.Effect<string, CdpError | HtmlTooLarge> =>
-            maxHtmlBytes === undefined ? content(page) : contentWithin(page, maxHtmlBytes)
-          ),
+          readContent(page, maxHtmlBytes, readAgain),
           current.crashed
         ).pipe(
           // An HTML too long is this document's only when the page is still on it: one it went on from is read
@@ -2644,7 +2655,10 @@ export const readDocument = Effect.fn("Page.readDocument")(
         : ""
       if (html === undefined) continue
       const sizes = sitesOwn && drawnSelector !== undefined
-        ? yield* Effect.raceFirst(drawnSizes(page, drawnSelector, drawnAtLeast), current.crashed)
+        ? yield* Effect.raceFirst(
+          readDrawnSizes(page, drawnSelector, drawnAtLeast ?? { width: 0, height: 0 }, readAgain),
+          current.crashed
+        )
         : []
       const after = yield* current()
       // The same document only at the same revision: one the page left and came back to, as from the
@@ -2740,7 +2754,11 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * one document: a frame that went on to another document meanwhile, or whose
  * document a command no longer names as it goes, is read again, up to
  * `documentReads` times, through the page or its target as it is then, and
- * is `None` after. `None` too for no frame that fills the page. `MovedOn`
+ * is `None` after. A frame the page takes away as it is read, as by taking
+ * its owner out or putting another in its place, is found again, by the same
+ * count; and a read of the page that names a node the page took away between
+ * two of its commands, as by taking out an element drawn transparent, is
+ * made again (`onCurrentDocument`). `None` too for no frame that fills the page. `MovedOn`
  * when `read`, the document `readDocument` read, is no longer the page's, at
  * the same revision, once the frame is read, whatever was found.
  *
@@ -2771,48 +2789,27 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
 ) {
   const gone = { CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined } as const
   const frame = Effect.gen(function*() {
-    const { frameTree } = yield* page.send("Page.getFrameTree")
-    const mainId = frameTree.frame.id
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const transparency = makeTransparency(page, root.nodeId)
-    const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
-    // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit.
-    const frameOf = (hit: DOM.GetNodeForLocationResult) =>
-      hit.frameId === mainId
-        ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
-        : Effect.succeed(childHolding(frameTree, hit.frameId))
-    let frameId: PageDomain.FrameId | undefined
-    for (const across of fillPoints) {
-      for (const down of fillPoints) {
-        const point = { x: Math.floor(viewport.clientWidth * across), y: Math.floor(viewport.clientHeight * down) }
-        const top = yield* page.send("DOM.getNodeForLocation", { ...point, ignorePointerEventsNone: true })
-        let shown = yield* frameOf(top)
-        // An element over the frame that takes no pointer events, which hides it unless it is drawn transparent.
-        if (shown === undefined && top.frameId === mainId) {
-          const under = yield* page.send("DOM.getNodeForLocation", point)
-          const beneath = yield* frameOf(under)
-          if (beneath !== undefined && (yield* transparency.covers(top.backendNodeId))) shown = beneath
-        }
-        if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
-          return undefined
-        }
-        frameId = shown
-      }
-    }
-    if (frameId === undefined) return undefined
-    const { backendNodeId: owner } = yield* page.send("DOM.getFrameOwner", { frameId })
-    if (yield* transparency.covers(owner)) return undefined
+    // The frame found, until it has gone from the page, when it is found again.
+    let filling: Found | undefined
     for (let reads = 0; reads < documentReads; reads++) {
-      const found = yield* readFrameDocument(page, frameId, owner, root.baseURL, frameTarget, maxHtmlBytes).pipe(
+      filling ??= yield* onCurrentDocument(page, (channel) => findFillingFrame(channel, frameTarget))
+      if (filling === undefined) return undefined
+      if (filling === "gone") {
+        filling = undefined
+        continue
+      }
+      const { frameId, owner, baseUrl } = filling
+      const found = yield* readFrameDocument(page, frameId, owner, baseUrl, frameTarget, maxHtmlBytes).pipe(
         // A document a command no longer names, or a target that went, as the frame went on: read again.
         Effect.catchTags(gone)
       )
       if (found === "unreadable") return undefined
-      if (found === undefined) continue
+      if (found === "gone") filling = undefined
+      if (found === undefined || found === "gone") continue
       return {
         ...found,
         frameId,
-        parentBaseUrl: root.baseURL,
+        parentBaseUrl: baseUrl,
         response: current.frameResponse(frameId, found.loaderId)
       }
     }
@@ -2831,12 +2828,72 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   return result
 })
 
+/** The frame `findFillingFrame` found, with its owner and the page's base URL; or `gone`, as it was found. */
+type Found = {
+  readonly frameId: PageDomain.FrameId
+  readonly owner: DOM.BackendNodeId
+  readonly baseUrl: string | undefined
+} | "gone"
+
+/**
+ * The child of the page's main frame that fills the page, as
+ * `readFillingFrame` says, read through `page`: none when no frame does;
+ * `gone` when the page took the frame away between the hit tests that found
+ * it and the read of its owner, which is in neither frame tree then
+ * (`frameLoader`), so that it is found again.
+ */
+const findFillingFrame = Effect.fn("Page.findFillingFrame")(function*(page: Channel, frameTarget: FrameTargets) {
+  const { frameTree } = yield* page.send("Page.getFrameTree")
+  const mainId = frameTree.frame.id
+  const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
+  const transparency = makeTransparency(page, root.nodeId)
+  const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
+  // The child of the main frame a hit shows, by the frame it hit into, or the frame's owner it hit.
+  const frameOf = (hit: DOM.GetNodeForLocationResult) =>
+    hit.frameId === mainId
+      ? Effect.map(page.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }), ({ node }) => node.frameId)
+      : Effect.succeed(childHolding(frameTree, hit.frameId))
+  let frameId: PageDomain.FrameId | undefined
+  for (const across of fillPoints) {
+    for (const down of fillPoints) {
+      const point = { x: Math.floor(viewport.clientWidth * across), y: Math.floor(viewport.clientHeight * down) }
+      const top = yield* page.send("DOM.getNodeForLocation", { ...point, ignorePointerEventsNone: true })
+      let shown = yield* frameOf(top)
+      // An element over the frame that takes no pointer events, which hides it unless it is drawn transparent.
+      if (shown === undefined && top.frameId === mainId) {
+        const under = yield* page.send("DOM.getNodeForLocation", point)
+        const beneath = yield* frameOf(under)
+        if (beneath !== undefined && (yield* transparency.covers(top.backendNodeId))) shown = beneath
+      }
+      if (shown === undefined || shown === mainId || (frameId !== undefined && shown !== frameId)) {
+        return undefined
+      }
+      frameId = shown
+    }
+  }
+  if (frameId === undefined) return undefined
+  const found = frameId
+  const owner = yield* page.send("DOM.getFrameOwner", { frameId }).pipe(
+    Effect.map(({ backendNodeId }) => backendNodeId),
+    Effect.catchTag("CdpProtocolError", (error) =>
+      Effect.flatMap(
+        frameLoader(page, found, frameTarget(found)),
+        (loader): Effect.Effect<"gone", CdpError> => loader === undefined ? Effect.succeed("gone") : Effect.fail(error)
+      ))
+  )
+  if (owner === "gone") return owner
+  if (yield* transparency.covers(owner)) return undefined
+  return { frameId, owner, baseUrl: root.baseURL }
+})
+
 /**
  * The frame's document, its HTML and the address its owner's `src` asks for
  * (`FillingFrame.requested`, read against `pageBase`, the page's base URL),
  * between two reads of its loader: none when the two differ, as when it went
  * on to another document meanwhile, as when the page gave its owner another
- * `src`, to be read again; `unreadable` for a frame with no channel to read
+ * `src`, to be read again; `gone` for a frame in neither frame tree
+ * (`frameLoader`), as when the page took its owner out or put another in its
+ * place, to be found again; `unreadable` for a frame with no channel to read
  * it through, or whose document is none a site made.
  */
 const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
@@ -2858,12 +2915,14 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
       : Effect.succeed(asked.target)
   )
   const before = yield* frameLoader(page, frameId, targetOnce)
+  // In neither frame tree, as when the page took its owner out or put another in its place.
+  if (before === undefined) return "gone" as const
   const { node } = yield* page.send("DOM.describeNode", { backendNodeId: owner })
   const { contentDocument } = node
   const target = contentDocument === undefined ? yield* targetOnce : undefined
   const document = contentDocument ??
     (target === undefined ? undefined : (yield* target.send("DOM.getDocument", { depth: 0 })).root)
-  if (before === undefined || document === undefined) return "unreadable" as const
+  if (document === undefined) return "unreadable" as const
   const url = document.documentURL ?? ""
   if (!isFramed(url)) return "unreadable" as const
   const html = target === undefined
@@ -2885,7 +2944,7 @@ const readFrameDocument = Effect.fn("Page.readFrameDocument")(function*(
  * holds, as one that has gone. Through the Page domain alone.
  */
 const frameLoader = Effect.fn("Page.frameLoader")(function*(
-  page: Page,
+  page: Channel,
   frameId: PageDomain.FrameId,
   target: Effect.Effect<Channel | undefined>
 ) {
@@ -2906,7 +2965,7 @@ const frameLoader = Effect.fn("Page.frameLoader")(function*(
  * a `<slot>` within a transparent element of its shadow root is drawn within
  * it, but is not within it in the DOM, and is not read so.
  */
-const makeTransparency = (page: Page, root: DOM.NodeId) => {
+const makeTransparency = (page: Channel, root: DOM.NodeId) => {
   let within: Set<DOM.BackendNodeId> | undefined
   const read = Effect.gen(function*() {
     const { nodeIds } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
@@ -3563,14 +3622,97 @@ const unreadableSelector = "DOM Error while querying"
 /** What the browser answers for the box of an element it renders no box for. */
 export const noBoxModel = "Could not compute box model."
 
+/** A node a command names by an id an earlier command gave: the DOM domain's, or the browser's own for the node's life. */
+type NamedNode = { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId }
+
+/** The node a command's parameters name by its id, if they name one. */
+const namedNode: (params: unknown) => Option.Option<NamedNode> = Schema.decodeUnknownOption(Schema.Union([
+  Schema.Struct({ nodeId: Schema.Number }),
+  Schema.Struct({ backendNodeId: Schema.Number })
+]))
+
+/** The id of the document's node in an answer to `DOM.getDocument`. */
+const documentNodeOf: (answer: unknown) => Option.Option<{ readonly root: { readonly nodeId: DOM.NodeId } }> = Schema
+  .decodeUnknownOption(Schema.Struct({ root: Schema.Struct({ nodeId: Schema.Number }) }))
+
 /**
- * Runs `read` on the page's current document, again up to twice should the
- * browser refuse one of its commands, as it does when a navigation between
- * them has replaced the document they name. A selector it cannot read is
- * refused every time, so it is not tried again.
+ * What the page took away from a read on its current document, as
+ * `onCurrentDocument` reads it again: its `document`, as when it went on to
+ * another, whose node every id of the read came from, or an `element` of it,
+ * as when it took one out and maybe put another in its place.
  */
-export const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.Effect<A, E>) =>
-  read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+export type TakenAway = "document" | "element"
+
+/**
+ * Whether `node` still names a node of the channel's target, as the browser
+ * reads its id now. The browser drops the id it gave a node once the page
+ * takes the node out of its document, and every id it gave once the page
+ * goes on to another document, as at each `DOM.getDocument`; it refuses a
+ * command that names an id it dropped. Any other failure, as of a channel
+ * that has gone, says nothing of the node, so it is taken as still named:
+ * the refusal it was asked for fails as it is.
+ */
+const namesANode = Effect.fn("Page.namesANode")(function*(channel: Channel, node: NamedNode) {
+  const exit = yield* Effect.exit(channel.send("DOM.describeNode", { ...node, depth: 0 }))
+  return Exit.isSuccess(exit) || Cause.findErrorOption(exit.cause).pipe(
+    Option.match({ onNone: () => true, onSome: (error) => error._tag !== "CdpProtocolError" })
+  )
+})
+
+/**
+ * Runs `read` on the channel's current document, through a channel that
+ * keeps, of each command the browser refuses, the node it named by an id.
+ * When `read` fails with such a refusal and the id no longer names a node
+ * (`namesANode`), the page took that node away between the command that gave
+ * the id and the one that named it, as by going on to another document or
+ * taking the node out of its document, and `read` runs again, from its
+ * first command, on the document as it now is; `readAgain` is told what was
+ * taken away, the document when the id was that of the document's own node,
+ * read so by `DOM.getDocument`. It runs again as often as the page goes on
+ * so, with no bound of its own: only its caller's time ends it. When the id
+ * still names its node, the refusal is the command's own, as for a selector
+ * the browser cannot read, and `read` fails with it. So a page that takes
+ * nothing away is sent the same commands as without it, and one more is
+ * sent only once a read has failed.
+ */
+export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C extends Channel, A, E>(
+  channel: C,
+  read: (channel: C) => Effect.Effect<A, E>,
+  readAgain?: (taken: TakenAway) => Effect.Effect<void>
+) {
+  // The id of the document's node as each try read it, and each refusal of a command that named a node, with
+  // that node, as the try met them.
+  let documentNode: DOM.NodeId | undefined
+  const refused = new Map<unknown, NamedNode>()
+  const send: C["send"] = (method, ...args) =>
+    channel.send(method, ...args).pipe(
+      Effect.tap((answer) =>
+        Effect.sync(() => {
+          if (method !== "DOM.getDocument") return
+          documentNode = Option.getOrUndefined(Option.map(documentNodeOf(answer), ({ root }) => root.nodeId))
+        })
+      ),
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          if (error._tag !== "CdpProtocolError") return
+          Option.map(namedNode(args[0]), (node) => refused.set(error, node))
+        })
+      )
+    )
+  const watched: C = { ...channel, send }
+  while (true) {
+    documentNode = undefined
+    refused.clear()
+    const exit = yield* Effect.exit(read(watched))
+    if (Exit.isSuccess(exit)) return exit.value
+    const failure = Cause.findErrorOption(exit.cause)
+    const node = Option.isSome(failure) ? refused.get(failure.value) : undefined
+    if (node === undefined || (yield* namesANode(channel, node))) return yield* exit
+    if (readAgain !== undefined) {
+      yield* readAgain("nodeId" in node && node.nodeId === documentNode ? "document" : "element")
+    }
+  }
+})
 
 /**
  * The first element `selector` matches within the node `within`, a document
@@ -3580,7 +3722,7 @@ export const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: 
  * are the command's, such as how long it may wait.
  */
 export const querySelector = Effect.fn("Page.querySelector")(
-  function*(page: Page, within: DOM.NodeId, selector: string, options?: SendOptions) {
+  function*(page: Channel, within: DOM.NodeId, selector: string, options?: SendOptions) {
     const { nodeId } = yield* page.send("DOM.querySelector", { nodeId: within, selector }, options).pipe(
       Effect.catchIf(
         (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
@@ -3595,17 +3737,22 @@ export const querySelector = Effect.fn("Page.querySelector")(
  * The first element `selector` matches in the page's current document, as
  * `querySelector` finds it: its node's id, or 0 when none matches.
  */
-const firstMatch = Effect.fn("Page.firstMatch")(function*(page: Page, selector: string) {
+const firstMatch = Effect.fn("Page.firstMatch")(function*(page: Channel, selector: string) {
   const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
   return yield* querySelector(page, root.nodeId, selector)
 })
 
 /**
- * Whether a selector has an attached node in the current document. Fails with
- * `InvalidSelector` for a selector the browser cannot read.
+ * Whether a selector has an attached node in the current document, read
+ * again should the page take the document away as it is read
+ * (`onCurrentDocument`). Fails with `InvalidSelector` for a selector the
+ * browser cannot read.
  */
 export const hasSelector = Effect.fn("Page.hasSelector")(function*(page: Page, selector: string) {
-  return yield* onCurrentDocument(firstMatch(page, selector).pipe(Effect.map((nodeId) => nodeId !== 0)))
+  return yield* onCurrentDocument(
+    page,
+    (channel) => Effect.map(firstMatch(channel, selector), (nodeId) => nodeId !== 0)
+  )
 })
 
 /**
@@ -3614,7 +3761,7 @@ export const hasSelector = Effect.fn("Page.hasSelector")(function*(page: Page, s
  * domain alone: the CSS domain, which would read the computed style more
  * directly, loads the page's style sheets again as it is enabled.
  */
-const shownBox = Effect.fn("Page.shownBox")(function*(page: Page, nodeId: DOM.NodeId) {
+const shownBox = Effect.fn("Page.shownBox")(function*(page: Channel, nodeId: DOM.NodeId) {
   const box = yield* page.send("DOM.getBoxModel", { nodeId }).pipe(
     Effect.map(({ model }) => Option.some(model)),
     Effect.catchIf(
@@ -3644,17 +3791,19 @@ const boundsOf = (quad: DOM.Quad) => {
  * visible: rendered, with a box of some width and height, and its computed
  * `visibility` neither `hidden` nor `collapse`. An element outside the
  * viewport, covered by another, or transparent counts as visible. Read
- * through the DOM domain alone, so no script runs. Fails with
- * `InvalidSelector` for a selector the browser cannot read.
+ * through the DOM domain alone, so no script runs, and read again should the
+ * page take the document or that element away as it is read
+ * (`onCurrentDocument`). Fails with `InvalidSelector` for a selector the
+ * browser cannot read.
  */
 export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selector: string) {
-  const read = Effect.gen(function*() {
-    const nodeId = yield* firstMatch(page, selector)
-    if (nodeId === 0) return false
-    const box = yield* shownBox(page, nodeId)
-    return Option.isSome(box) && box.value.width > 0 && box.value.height > 0
-  })
-  return yield* onCurrentDocument(read)
+  return yield* onCurrentDocument(page, (channel) =>
+    Effect.gen(function*() {
+      const nodeId = yield* firstMatch(channel, selector)
+      if (nodeId === 0) return false
+      const box = yield* shownBox(channel, nodeId)
+      return Option.isSome(box) && box.value.width > 0 && box.value.height > 0
+    }))
 })
 
 /**
@@ -3664,7 +3813,7 @@ export const isVisible = Effect.fn("Page.isVisible")(function*(page: Page, selec
  * it.
  */
 const transparentAmong = Effect.fn("Page.transparentAmong")(
-  function*(page: Page, root: DOM.NodeId, selector: string) {
+  function*(page: Channel, root: DOM.NodeId, selector: string) {
     const { nodeIds: transparent } = yield* page.send("DOM.getNodesForSubtreeByStyle", {
       nodeId: root,
       computedStyles: [{ name: "opacity", value: "0" }]
@@ -3700,7 +3849,9 @@ export interface DrawnSize {
  * either dimension is left out too, before any is checked for transparency,
  * which takes a command for each fully transparent element of the page, sent
  * together. Read through the DOM domain alone, so no script runs and the
- * page cannot tell. Fails with `InvalidSelector` for a selector the browser
+ * page cannot tell, and read again should the page take the document or one
+ * of those elements away as it is read (`onCurrentDocument`), until its
+ * caller's time ends the read. Fails with `InvalidSelector` for a selector the browser
  * cannot read.
  */
 export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
@@ -3708,35 +3859,44 @@ export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
   selector: string,
   atLeast: DrawnSize = { width: 0, height: 0 }
 ) {
-  const read = Effect.gen(function*() {
-    const { root } = yield* page.send("DOM.getDocument", { depth: 0 })
-    const { nodeIds } = yield* page.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector }).pipe(
-      Effect.catchIf(
-        (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
-        () => Effect.fail(new InvalidSelector({ selector }))
-      )
-    )
-    if (nodeIds.length === 0) return []
-    const { cssLayoutViewport: viewport } = yield* page.send("Page.getLayoutMetrics")
-    const drawn: Array<{ readonly nodeId: DOM.NodeId; readonly size: DrawnSize }> = []
-    for (const nodeId of nodeIds) {
-      const box = yield* shownBox(page, nodeId)
-      if (Option.isNone(box)) continue
-      // Its border box, in CSS pixels from the viewport's top left.
-      const { left, top, right, bottom } = boundsOf(box.value.border)
-      const width = Math.min(right, viewport.clientWidth) - Math.max(left, 0)
-      const height = Math.min(bottom, viewport.clientHeight) - Math.max(top, 0)
-      if (width > 0 && height > 0 && width >= atLeast.width && height >= atLeast.height) {
-        drawn.push({ nodeId, size: { width, height } })
-      }
-    }
-    const transparent = drawn.length === 0
-      ? new Set<DOM.NodeId>()
-      : yield* transparentAmong(page, root.nodeId, selector)
-    return drawn.filter(({ nodeId }) => !transparent.has(nodeId)).map(({ size }) => size)
-  })
-  return yield* onCurrentDocument(read)
+  return yield* readDrawnSizes(page, selector, atLeast)
 })
+
+// `drawnSizes`, `readAgain` told what the page took away each time the read is made again (`onCurrentDocument`).
+const readDrawnSizes = (
+  page: Page,
+  selector: string,
+  atLeast: DrawnSize,
+  readAgain?: (taken: TakenAway) => Effect.Effect<void>
+) =>
+  onCurrentDocument(page, (channel) =>
+    Effect.gen(function*() {
+      const { root } = yield* channel.send("DOM.getDocument", { depth: 0 })
+      const { nodeIds } = yield* channel.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector }).pipe(
+        Effect.catchIf(
+          (error) => error._tag === "CdpProtocolError" && error.message === unreadableSelector,
+          () => Effect.fail(new InvalidSelector({ selector }))
+        )
+      )
+      if (nodeIds.length === 0) return []
+      const { cssLayoutViewport: viewport } = yield* channel.send("Page.getLayoutMetrics")
+      const drawn: Array<{ readonly nodeId: DOM.NodeId; readonly size: DrawnSize }> = []
+      for (const nodeId of nodeIds) {
+        const box = yield* shownBox(channel, nodeId)
+        if (Option.isNone(box)) continue
+        // Its border box, in CSS pixels from the viewport's top left.
+        const { left, top, right, bottom } = boundsOf(box.value.border)
+        const width = Math.min(right, viewport.clientWidth) - Math.max(left, 0)
+        const height = Math.min(bottom, viewport.clientHeight) - Math.max(top, 0)
+        if (width > 0 && height > 0 && width >= atLeast.width && height >= atLeast.height) {
+          drawn.push({ nodeId, size: { width, height } })
+        }
+      }
+      const transparent = drawn.length === 0
+        ? new Set<DOM.NodeId>()
+        : yield* transparentAmong(channel, root.nodeId, selector)
+      return drawn.filter(({ nodeId }) => !transparent.has(nodeId)).map(({ size }) => size)
+    }), readAgain)
 
 // The size of the PNG whose answer starts with `head`: the image's base64 after the answer's `"data":"`.
 const sizeOfAnswer = (head: string) => {
