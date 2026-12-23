@@ -167,7 +167,8 @@ const recording = (spans: Array<Tracer.Span>) =>
  * pin a release's package carries, where the script takes the same pin from
  * the draft's list, as the package's build writes it from that list; a build
  * installed before, which the script's new browser directory holds none of;
- * the line the command writes to say what it did; and the location
+ * the line the command writes to say what it did, and the one it writes
+ * where this machine is too small for the build's default Personas; and the location
  * database's step, which comes after the browser's and is not the draft's
  * archive.
  */
@@ -177,7 +178,8 @@ const installOnly = new Set([
   "PinnedBuild.read",
   "BrowserBuilds.current",
   "BrowserBuilds.findInstalled",
-  "LocationDatabaseStep.take"
+  "LocationDatabaseStep.take",
+  "MachineWarning.sayMachineWarning"
 ])
 
 /**

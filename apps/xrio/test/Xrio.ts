@@ -111,6 +111,8 @@ interface XrioOptions {
   readonly failingStderr?: boolean
   /** A text whose writes to standard error fail, as on a stream that refuses them, while other writes are kept. */
   readonly failingStderrWith?: string
+  /** A text whose writes to standard output fail, as on a stream closed after what came before, while others are kept. */
+  readonly failingStdoutWith?: string
   /** What standard input holds; nothing if left out. */
   readonly stdin?: string
   /**
@@ -238,8 +240,8 @@ export const xrio = (args: ReadonlyArray<string>, options: XrioOptions = {}) =>
     const collect = (to: "stdout" | "stderr") => () =>
       Sink.forEach((chunk: string | Uint8Array) => {
         const text = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)
-        const refused = to === "stderr" && options.failingStderrWith !== undefined
-          && text.includes(options.failingStderrWith)
+        const failingWith = to === "stderr" ? options.failingStderrWith : options.failingStdoutWith
+        const refused = failingWith !== undefined && text.includes(failingWith)
         return refused
           ? Effect.fail(PlatformError.systemError({ _tag: "WriteZero", module: "Stdio", method: to }))
           : Effect.sync(() => append(to, text))

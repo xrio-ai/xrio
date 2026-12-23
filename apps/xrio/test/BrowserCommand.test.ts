@@ -4,8 +4,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { afterAll, assert, beforeEach, describe, it } from "@effect/vitest"
 import { AccessList, ReleaseList, SessionPool, Storage } from "@xrio-ai/engine"
+import { Machine } from "@xrio-ai/engine/Machine"
 import {
   type EntryJson,
+  executableOfBuildCarrying,
   forVersion,
   libraryInto,
   unknownKey,
@@ -62,6 +64,7 @@ import { storageLine } from "../src/EngineLines.ts"
 import { databaseNotFetched, notInstalled, notUpdated, usageError } from "../src/ExitCode.ts"
 import * as LocationDatabaseFetch from "../src/LocationDatabaseFetch.ts"
 import * as LocationDatabaseStep from "../src/LocationDatabaseStep.ts"
+import { machineWarningWait } from "../src/MachineWarning.ts"
 import { type OwnLine, printableLine, warn, writeOwnOutput } from "../src/Output.ts"
 import * as OwnFiles from "../src/OwnFiles.ts"
 import type * as PinnedBuild from "../src/PinnedBuild.ts"
@@ -2900,6 +2903,72 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
       )
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Only on Linux does the browser present Personas, whose library a machine can be too small for.
+  it.live.skipIf(process.platform !== "linux")(
+    "warns after its line, and installs all the same, what Sessions present where the machine is too small for every Windows device",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* buildOf(library)
+        const { list } = yield* releasesHere([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { browser, directory } = yield* setUp
+        // Too small for every Windows device of the build's library, which asks 8 threads at least.
+        const small = Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 })
+        const ran = yield* install(directory, list, pin).pipe(small)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const installed = printableLine(installedAt(directory, library))
+        assert.strictEqual(
+          ran.stdout,
+          `Installed Xrio Browser ${library}, the build this release pins, at ${installed}; xrio runs it from the next `
+            + "Engine that starts\nSessions present Linux rather than Windows, the default: no Windows device in the "
+            + "Persona library fits this machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than "
+            + "6 GiB of memory.\n"
+        )
+        // A warning that cannot be written, as to an output closed after the line before it, ends nothing: the
+        // database's step still runs, and says that the pin names no database.
+        const refused = yield* xrio(["browser", "install", "--release-list", list, "--browser-directory", directory], {
+          env: { XRIO_BROWSER_PATH: undefined, XRIO_LOCATION_DATABASE: undefined },
+          pinFile: pin,
+          failingStdoutWith: "Sessions present Linux"
+        }).pipe(small)
+        assert.strictEqual(refused.code, 0, refused.stderr)
+        assert.notInclude(refused.stdout, "Sessions present Linux")
+        assert.include(refused.stderr, `this release of xrio pins no location database for Xrio Browser ${library}`)
+        // A browser a setting names whose library's folder never answers, as on a share that stalls, holds the
+        // install no longer than the look's wait: it ends as it would, with nothing said of the machine.
+        const stalling = yield* executableOfBuildCarrying()
+        yield* (yield* FileSystem.FileSystem).writeFileString(stalling, "", { mode: 0o755 })
+        const started = Date.now()
+        const stalled = yield* xrio(
+          ["browser", "install", "--release-list", list, "--browser-directory", directory, "--browser", stalling],
+          {
+            env: { XRIO_BROWSER_PATH: undefined },
+            pinFile: pin,
+            fileSystem: (live) => ({
+              readDirectory: (path, options) =>
+                path === join(dirname(stalling), "personas") ? Effect.never : live.readDirectory(path, options)
+            })
+          }
+        ).pipe(small)
+        assert.strictEqual(stalled.code, 0, stalled.stderr)
+        assert.strictEqual(
+          stalled.stdout,
+          `Xrio Browser ${library}, the build this release pins, is installed already, at ${installed}; --browser `
+            + "still names the browser xrio runs, which wins over it\n"
+        )
+        assert.isBelow(Date.now() - started, Duration.toMillis(machineWarningWait) + 5000)
+        // A browser a setting names, which wins over the build installed, is the one told of: one with no Persona
+        // library beside it, as Chrome, presents the machine, so nothing is said of the machine's size.
+        const named = yield* install(directory, list, pin, "--browser", browser).pipe(small)
+        assert.strictEqual(named.code, 0, named.stderr)
+        assert.strictEqual(
+          named.stdout,
+          `Xrio Browser ${library}, the build this release pins, is installed already, at ${installed}; --browser `
+            + "still names the browser xrio runs, which wins over it\n"
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.live("installs the pinned build, then xrio browser update installs a newer one, which xrio runs where no setting names one", () =>
     Effect.gen(function*() {

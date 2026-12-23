@@ -4,14 +4,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-ai/engine"
+import { Machine } from "@xrio-ai/engine/Machine"
+import { executableOfBuildCarrying, forVersion, libraryInto } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
-import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Redacted, Schema } from "effect"
 import { execFile, spawn } from "node:child_process"
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
 import type { Socket } from "node:net"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { vi } from "vitest"
 import { EngineOutdated, type EngineSettings, toErrorBody } from "xrio-contract"
@@ -24,6 +26,7 @@ import { engineNotRunning, engineUnavailable, exitCodes } from "../src/ExitCode.
 import * as Finder from "../src/Finder.ts"
 import * as KeyFile from "../src/KeyFile.ts"
 import * as LogFile from "../src/LogFile.ts"
+import { machineWarningWait } from "../src/MachineWarning.ts"
 import { printableLine } from "../src/Output.ts"
 import * as ProcessState from "../src/ProcessState.ts"
 import * as RunningEngine from "../src/RunningEngine.ts"
@@ -351,6 +354,87 @@ const nameAndStop = (directory: string) =>
   })
 
 describe("xrio status and xrio stop", () => {
+  // Only on Linux does the browser present Personas, whose library a machine can be too small for.
+  it.effect.skipIf(process.platform !== "linux")(
+    "status says, with no Engine running, what Sessions present where the machine is too small for every Windows device",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        const browser = yield* executableOfBuildCarrying()
+        const status = (
+          machine: { readonly threads: number; readonly architecture: "x86"; readonly memory: number },
+          named = browser
+        ) =>
+          xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: named } }).pipe(
+            Effect.provideService(Machine, machine)
+          )
+        const warned = "For an Engine started with these settings: Sessions present Linux rather than Windows, the "
+          + "default: no Windows device in the Persona library fits this machine's 4 CPU threads, and Windows needs at "
+          + "least 8 CPU threads and more than 6 GiB of memory.\n"
+        const small = yield* status({ threads: 4, architecture: "x86", memory: 16 })
+        assert.strictEqual(small.code, engineNotRunning, small.stderr)
+        assert.strictEqual(small.stdout, warned)
+        // A browser named alone is the file PATH holds of it, as the Engine launches it, whose library is beside it.
+        // The command runs in this process, whose own PATH the browser's look reads, so it is set here and put back.
+        yield* (yield* FileSystem.FileSystem).writeFileString(browser, "", { mode: 0o755 })
+        const onPath = yield* withVariable(
+          "PATH",
+          `${dirname(browser)}:${process.env["PATH"] ?? ""}`,
+          status({ threads: 4, architecture: "x86", memory: 16 }, basename(browser))
+        )
+        assert.strictEqual(onPath.stdout, warned)
+        const tiny = yield* status({ threads: 2, architecture: "x86", memory: 16 })
+        assert.strictEqual(tiny.code, engineNotRunning, tiny.stderr)
+        assert.match(
+          tiny.stdout,
+          /^For an Engine started with these settings: No Session can start: no device in the Persona library fits this machine's 2 CPU threads: /
+        )
+        // A library whose folder never answers, as on a share that stalls, holds status no longer than the look's
+        // wait: it ends as it would, with nothing said of the machine.
+        const started = Date.now()
+        const stalled = yield* xrio(["status"], {
+          env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser },
+          fileSystem: (live) => ({
+            readDirectory: (path, options) =>
+              path === join(dirname(browser), "personas") ? Effect.never : live.readDirectory(path, options)
+          })
+        }).pipe(Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 }))
+        assert.strictEqual(stalled.code, engineNotRunning, stalled.stderr)
+        assert.strictEqual(stalled.stdout, "")
+        assert.isBelow(Date.now() - started, Duration.toMillis(machineWarningWait) + 5000)
+        // With no browser named, the build this release runs by default, which a look resolves from the browser
+        // directory, reading its library; a library whose folder never answers holds that look no longer either.
+        const releaseRuns = yield* SessionPool.runnableBuilds()
+        const library = Option.getOrThrow(yield* SessionPool.personaLibraryVersion())
+        const defaultFile = BrowserBuilds.currentName(releaseRuns) ?? assert.fail("this release is made for no version")
+        const browsers = join(yield* stateDirectory, "browsers")
+        mkdirSync(join(browsers, library), { recursive: true, mode: 0o700 })
+        writeFileSync(join(browsers, library, "chrome"), "#!/bin/sh\n", { mode: 0o700 })
+        libraryInto(join(browsers, library), forVersion(library))
+        writeFileSync(join(browsers, defaultFile), JSON.stringify({ version: library, executable: "chrome" }))
+        const byDefault = (fileSystem?: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>) =>
+          xrio(["status"], {
+            env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_DIRECTORY: browsers, XRIO_BROWSER_PATH: undefined },
+            ...(fileSystem === undefined ? {} : { fileSystem })
+          }).pipe(Effect.provideService(Machine, { threads: 4, architecture: "x86", memory: 16 }))
+        assert.strictEqual((yield* byDefault()).stdout, warned)
+        const defaultStarted = Date.now()
+        const defaultStalled = yield* byDefault((live) => ({
+          readDirectory: (path, options) =>
+            path === join(browsers, library, "personas") ? Effect.never : live.readDirectory(path, options)
+        }))
+        assert.strictEqual(defaultStalled.code, engineNotRunning, defaultStalled.stderr)
+        assert.strictEqual(defaultStalled.stdout, "")
+        assert.isBelow(Date.now() - defaultStarted, Duration.toMillis(machineWarningWait) + 5000)
+        // A machine the default fits is told nothing.
+        const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
+        assert.strictEqual(fits.code, engineNotRunning, fits.stderr)
+        assert.strictEqual(fits.stdout, "")
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    // The stalled look alone takes its whole wait, past Vitest's 5 s for a case.
+    60_000
+  )
+
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem
