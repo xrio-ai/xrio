@@ -84,6 +84,7 @@ import {
   judgingInTurn,
   judgingTime,
   keptForAnswerMs,
+  keptTakingAwayBy,
   lateRecordingMs,
   learnedOnce,
   madeBy,
@@ -134,6 +135,54 @@ import { hour, withWallTime } from "./WallClock.ts"
 
 const failure = (reason: string, requestSent = false) =>
   new Page.NavigationError({ url: "https://a.test/", reason, download: false, requestSent })
+
+/** What was taken away, as the browser refused the command that showed it now. */
+const takenNow = (what: Page.TakenAway["what"]) => Effect.map(Monotonic.now, (atMs): Page.TakenAway => ({ what, atMs }))
+
+describe("keptTakingAwayBy", () => {
+  it.effect("ends a read with KeptTakingAway when the page takes away what it named once its deadline has come", () =>
+    Effect.gen(function*() {
+      const readBy = Monotonic.after(yield* Monotonic.now, 1_000)
+      const reading = yield* Effect.forkChild(Effect.flip(keptTakingAwayBy(
+        (readAgain) =>
+          Effect.gen(function*() {
+            yield* readAgain(yield* takenNow("document"))
+            yield* Effect.sleep("1500 millis")
+            yield* readAgain(yield* takenNow("element"))
+            return yield* Effect.never
+          }),
+        readBy,
+        "https://a.test/"
+      )))
+      yield* TestClock.adjust("1499 millis")
+      assert.isUndefined(reading.pollUnsafe())
+      yield* TestClock.adjust("1 millis")
+      assert.deepInclude(yield* Fiber.join(reading), { _tag: "KeptTakingAway", taken: "element" })
+    }))
+
+  it.effect("lets a read go on past its deadline when the page took nothing away from it since", () =>
+    Effect.gen(function*() {
+      const readBy = Monotonic.after(yield* Monotonic.now, 1_000)
+      // Made again once, at once, and slow after it, as a read the browser holds while the page runs a long task;
+      // then made again once more for a refusal that came before the deadline, told after it, as when the browser
+      // held the check of that refusal.
+      const reading = yield* Effect.forkChild(keptTakingAwayBy(
+        (readAgain) =>
+          Effect.gen(function*() {
+            yield* readAgain(yield* takenNow("element"))
+            const refused = yield* takenNow("element")
+            yield* Effect.sleep("2 seconds")
+            yield* readAgain(refused)
+            yield* Effect.sleep("1 second")
+            return "read"
+          }),
+        readBy,
+        "https://a.test/"
+      ))
+      yield* TestClock.adjust("3 seconds")
+      assert.strictEqual(yield* Fiber.join(reading), "read")
+    }))
+})
 
 describe("recordWithin", () => {
   it.effect("does not wait for a recording, nor stop it, which lands later and logs nothing", () =>
@@ -1061,7 +1110,6 @@ describe("browserFailureOf", () => {
         new Blocked({ message: "refused", verdict: "blocked", status: 403, attempts: 1 }),
         new CdpProtocolError({ method: "DOM.getDocument", code: -32000, message: "No node found" }),
         new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
-        new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
         new Internal({ message: "The browser did not answer in time" }),
         notSetUpFrame,
         closedOnDefect
@@ -2486,7 +2534,6 @@ const diagnosisFailures: { readonly [Tag in DiagnosisFailure["_tag"]]: Extract<D
   CdpTimeout: new CdpTimeout({ method: "DOM.getDocument", timeoutMs: 30_000 }),
   CdpTargetGone: new CdpTargetGone({ method: "DOM.getDocument" }),
   CdpMessageTooLarge: new CdpMessageTooLarge({ method: "DOM.getOuterHTML", bytes: 600_000_000, maxBytes: 524_288_000 }),
-  DocumentKeptChanging: new Page.DocumentKeptChanging({ message: "The document kept changing while it was read" }),
   UnreadableEvent: new Page.UnreadableEvent({ method: "Page.frameNavigated" }),
   PageCrashed: new Page.PageCrashed({ url: "https://a.test/" }),
   UnreadableContent: new Content.UnreadableContent({ reason: "the page's URL is not http or https" }),
@@ -2548,7 +2595,6 @@ describe("diagnosticError", () => {
           message:
             "The browser's answer to DOM.getOuterHTML was 600000000 bytes, past the 524288000 the Engine reads of one"
         },
-        DocumentKeptChanging: { type: "Internal", message: "The document kept changing while it was read" },
         UnreadableEvent: {
           type: "Internal",
           message: "The browser sent an event that could not be read: Page.frameNavigated"

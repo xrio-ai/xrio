@@ -130,6 +130,15 @@ const locate = Effect.fn("Input.locate")(function*(page: Page.Page, element: Ele
   return { nodeId, owners }
 })
 
+/**
+ * Runs an action's `read` on the page's current document, again up to twice
+ * should the browser refuse one of its commands, as it does when a
+ * navigation between them has replaced the document they name. A selector it
+ * cannot read is refused every time, so it is not tried again.
+ */
+const onCurrentDocument = <A, E extends { readonly _tag: string }>(read: Effect.Effect<A, E>) =>
+  read.pipe(Effect.retry({ times: 2, while: (error) => error._tag === "CdpProtocolError" }))
+
 /** A point in the viewport, in CSS pixels from its top left corner, as the Input domain takes one. */
 type Point = Humanize.Point
 
@@ -526,7 +535,7 @@ const aimScroll = Effect.fn("Input.aimScroll")(
   function*(hand: Hand, world: IsolatedWorld.IsolatedWorld, element: ElementSelector, objectGroup: string) {
     const { page } = hand
     const scope = yield* Effect.scope
-    return yield* Page.onCurrentDocument(Effect.gen(function*() {
+    return yield* onCurrentDocument(Effect.gen(function*() {
       const read = yield* aimOnce(page, element)
       const { object } = yield* page.send("DOM.resolveNode", { nodeId: read.nodeId, objectGroup }, untilHandled)
       // Held in the hand's world for the landing's hit tests, as `holdAimed` says.
@@ -791,7 +800,7 @@ const clickHeld = Effect.fn("Input.clickHeld")(function*(
   dispatching: Effect.Effect<void>
 ) {
   const scope = yield* Effect.scope
-  const aim = yield* Page.onCurrentDocument(Effect.gen(function*() {
+  const aim = yield* onCurrentDocument(Effect.gen(function*() {
     return yield* holdAimed(hand, element, yield* aimOnce(hand.page, element), scope)
   }))
   const point = yield* moveOnto(hand, aim)
