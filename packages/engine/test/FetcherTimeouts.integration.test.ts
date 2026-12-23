@@ -361,6 +361,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               ["/replaces-an-element", "the elements read in its document"],
               ["/a-frame-beside-a-replaced-element", "the elements read in its document"]
             ] as const
+            // One after another: two pages that run their tasks back to back, in one browser beside a page that sends
+            // itself to itself, hold the reads of that page past its request's time, so that it says nothing of why.
             yield* Effect.forEach(cases, ([path, taken]) =>
               Effect.gen(function*() {
                 const startedAt = yield* Clock.currentTimeMillis
@@ -373,7 +375,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
                 // At the page's time, which leaves the rest of the request's for its Formats.
                 assert.isAtLeast(tookMs, Fetcher.pageTimeMs({ timeoutMs }) * 0.85, path)
                 assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, path)
-              }), { concurrency: "unbounded" })
+              }))
           })
       )
 
