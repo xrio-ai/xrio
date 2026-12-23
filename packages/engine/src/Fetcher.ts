@@ -6672,7 +6672,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * held apart (`KeepRead.apart`); otherwise `Incomplete`, with why: the
    * document's load failed or its body could not be read, as one past
    * `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by that
-   * Verdict; the score did not return it at any moment (`notConfident`); a
+   * Verdict; at the body's end alone, its Formats are longer than one result
+   * holds, so that no moment could return it, and nothing of it is scored
+   * (`tooLong`); the score did not return it at any moment (`notConfident`); a
    * request was pending (`pending`); the page no longer shows its document at
    * its address (`replaced`); Content could not read it, by its error; or it
    * was no longer wanted as a step's turn came (`abandoned`). Every parse not
@@ -6759,6 +6761,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const { inspected, verdict, measured, warnings } = read.value
       if (verdict !== "ok") return verdict
       const { completeness, tooLong } = measured
+      // A read whose Formats one result cannot hold is returned at no moment: at the body's end alone, nothing more of
+      // it is read.
+      if (tooLong && scheduled === undefined) return "tooLong" as const
       const documentMarkdown = measured.rendered.markdown ?? ""
       // The page's requests as they stand as the read has ended, before its text is read.
       const documentRequests = CompleteReadInputs.documentRequestInputs({
@@ -6773,10 +6778,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
-      const confident = bodyEndLevel === undefined
-        ? returnsAt(score, "bodyEnd", documentInputs)
-        : returnsAtBodyEndAt(score, bodyEndLevel, documentInputs)
-      if (!measured.tooLong && confident) {
+      if (
+        !tooLong && (bodyEndLevel === undefined
+          ? returnsAt(score, "bodyEnd", documentInputs)
+          : returnsAtBodyEndAt(score, bodyEndLevel, documentInputs))
+      ) {
         return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
       }
       if (scheduled === undefined) return "notConfident" as const
