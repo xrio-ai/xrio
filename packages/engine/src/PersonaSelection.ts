@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Random, Schema } from "effect"
-import type { Persona } from "xrio-contract"
+import type { Persona, PersonaOs } from "xrio-contract"
 import { complete, type Device, type Entry } from "./PersonaLibrary.ts"
 
 /** What the machine running the browser can back. */
@@ -48,6 +48,153 @@ export const eligible = (entries: ReadonlyArray<Entry>, host: Host): ReadonlyArr
     entry.device.operatingSystem.architecture === host.architecture && memoryOf(entry) <= host.memory
   )
 
+const osNames: Record<PersonaOs, string> = { windows: "Windows", macos: "macOS", linux: "Linux" }
+
+const ofOs = (entries: ReadonlyArray<Entry>, os: PersonaOs) =>
+  entries.filter((entry) => entry.device.operatingSystem.name === os)
+
+/** A count with its noun, as "1 CPU thread" or "4 CPU threads". */
+const threadsText = (threads: number) => `${threads} CPU ${threads === 1 ? "thread" : "threads"}`
+
+/** The least a device of `entries` asks of a machine in each way, or none for no entries. */
+const leastOf = (entries: ReadonlyArray<Entry>) =>
+  entries.length === 0 ? undefined : {
+    threads: Math.min(...entries.map((entry) => entry.device.hardware.concurrency)),
+    memory: Math.min(...entries.map(memoryOf))
+  }
+
+/**
+ * The physical memory, in GiB, that Chrome rounds to `bucket` or more
+ * (`memoryBucket`): more than three quarters of it, since the bucket is the
+ * nearer power of two, the lower one on a tie.
+ */
+const memoryForBucket = (bucket: number) => (bucket * 3) / 4
+
+/**
+ * What of `host` falls short of every device of `entries`: its processor
+ * architecture where no device has it, else its threads or its memory, or
+ * both, where each is below the least a device asks; or, where a device asks
+ * less of each but none asks less of both at once, its threads and memory
+ * together. The memory a host's bucket stands for is at most one and a half
+ * times the bucket (`memoryForBucket`).
+ */
+const shortOf = (entries: ReadonlyArray<Entry>, host: Host): string => {
+  const least = leastOf(entries.filter((entry) => entry.device.operatingSystem.architecture === host.architecture))
+  if (least === undefined) return `${host.architecture === "arm" ? "Arm" : "x86"} processor`
+  const memory = `${host.memory * 1.5} GiB of memory or less`
+  const threadsShort = host.threads < least.threads
+  const memoryShort = Number.isFinite(least.memory) && host.memory < least.memory
+  if (threadsShort && memoryShort) return `${threadsText(host.threads)} and ${memory}`
+  if (memoryShort) return memory
+  return threadsShort ? threadsText(host.threads) : `${threadsText(host.threads)} and memory together`
+}
+
+/** What a device of `entries` asks of a machine at least, as "at least 8 CPU threads and more than 6 GiB of memory". */
+const needsOf = (entries: ReadonlyArray<Entry>, host: Host) => {
+  const least = leastOf(entries.filter((entry) => entry.device.operatingSystem.architecture === host.architecture)) ??
+    leastOf(entries)
+  if (least === undefined) return "a device"
+  const memory = Number.isFinite(least.memory) ? ` and more than ${memoryForBucket(least.memory)} GiB of memory` : ""
+  return `at least ${threadsText(least.threads)}${memory}`
+}
+
+/**
+ * Why no device of `os` in `library` fits `host`, as a clause: what of the
+ * machine falls short, and what that system's devices ask of it at least.
+ */
+const osTooLarge = (library: ReadonlyArray<Entry>, os: PersonaOs, host: Host) => {
+  const devices = ofOs(library, os)
+  return `no ${osNames[os]} device in the Persona library fits this machine's ${shortOf(devices, host)}, and ` +
+    `${osNames[os]} needs ${needsOf(devices, host)}`
+}
+
+/**
+ * Why no device in `library` fits `host`, as a clause for a person: what of
+ * the machine falls short, what a Session asks of it at least, what Windows
+ * asks where it asks more, and the ways out.
+ */
+const noDeviceFits = (library: ReadonlyArray<Entry>, host: Host) => {
+  const windows = ofOs(library, "windows")
+  const windowsNeeds = needsOf(windows, host)
+  const needs = needsOf(library, host)
+  const forWindows = windows.length === 0 || windowsNeeds === needs ? "" : `, and Windows, the default, ${windowsNeeds}`
+  const least = leastOf(library.filter((entry) => entry.device.operatingSystem.architecture === host.architecture))
+  const threadsShort = least !== undefined && host.threads < least.threads
+  const memoryShort = least !== undefined && Number.isFinite(least.memory) && host.memory < least.memory
+  const waysOut = least === undefined
+    ? "Run Xrio on an x86 machine"
+    : threadsShort && memoryShort
+    ? "Run Xrio on a machine with more CPU threads and memory"
+    : memoryShort
+    ? "Run Xrio on a machine with more memory: a container's memory limit is not what counts, the machine's memory is"
+    : "Give Xrio more CPU threads, as by raising its container's CPU limit, or run it on a larger machine"
+  return `no device in the Persona library fits this machine's ${shortOf(library, host)}: a Session needs ${needs}` +
+    `${forWindows}. ${waysOut}`
+}
+
+/**
+ * What a Session on `host` draws its device among, for `os`, the operating
+ * system asked for, or, where none was (`asked` false), the default:
+ *
+ * - `Fits`: the devices of the system it presents that the host can back.
+ *   For the default, that is `os` where any fits; where the default is
+ *   Windows and no Windows device fits, but a Linux one does, it is Linux,
+ *   with `fallback`, the warning that says why, rather than no Session.
+ * - `OsTooLarge`: an operating system asked for, no device of which fits,
+ *   though another system's does: presenting another than asked for is no
+ *   answer to the request.
+ * - `NothingFits`: no device of any system fits.
+ *
+ * Each reason says what of the machine falls short and what is needed.
+ */
+export type SessionDevices =
+  | {
+    readonly _tag: "Fits"
+    readonly os: PersonaOs
+    readonly entries: ReadonlyArray<Entry>
+    readonly fallback: string | undefined
+  }
+  | { readonly _tag: "OsTooLarge"; readonly reason: string }
+  | { readonly _tag: "NothingFits"; readonly reason: string }
+
+/** What a Session on `host` draws its device among from `library` (`SessionDevices`). */
+export const sessionDevices = (
+  library: ReadonlyArray<Entry>,
+  os: PersonaOs,
+  asked: boolean,
+  host: Host
+): SessionDevices => {
+  const fitting = eligible(ofOs(library, os), host)
+  if (fitting.length > 0) return { _tag: "Fits", os, entries: fitting, fallback: undefined }
+  const linux = eligible(ofOs(library, "linux"), host)
+  if (!asked && os === "windows" && linux.length > 0) {
+    return {
+      _tag: "Fits",
+      os: "linux",
+      entries: linux,
+      fallback: `Sessions present Linux rather than Windows, the default: ${osTooLarge(library, "windows", host)}.`
+    }
+  }
+  return eligible(library, host).length > 0
+    ? { _tag: "OsTooLarge", reason: osTooLarge(library, os, host) }
+    : { _tag: "NothingFits", reason: noDeviceFits(library, host) }
+}
+
+/**
+ * The warning a person running Sessions on `host` from `library` needs
+ * before the first: that Sessions without an operating system asked for
+ * present Linux rather than Windows, the default, or that no Session can
+ * start, and why; none where the default fits. The default is Windows where
+ * the library has Windows devices, as on Linux, the one system whose browser
+ * presents Personas, and otherwise Linux.
+ */
+export const machineWarning = (library: ReadonlyArray<Entry>, host: Host): string | undefined => {
+  const devices = sessionDevices(library, ofOs(library, "windows").length > 0 ? "windows" : "linux", false, host)
+  return devices._tag === "Fits"
+    ? devices.fallback
+    : `No Session can start: ${devices.reason}.`
+}
+
 /** The entry at `point`, from 0 to 1, when each takes a share of the line as large as its weight. */
 export const atPoint = <E extends { readonly weight: number }>(
   entries: ReadonlyArray<E>,
@@ -93,14 +240,7 @@ export const drawDevice = Effect.fn("PersonaSelection.drawDevice")(
   function*(entries: ReadonlyArray<Entry>, host: Host) {
     const entry = atPoint(eligible(entries, host), yield* Random.next)
     if (entry === undefined) {
-      const otherArchitecture = entries.filter((e) => e.device.operatingSystem.architecture !== host.architecture)
-      const moreThreads = entries.filter((e) => e.device.hardware.concurrency > host.threads)
-      const moreMemory = entries.filter((e) => memoryOf(e) > host.memory)
-      return yield* new PersonaUnavailable({
-        reason: `no device in the Persona library fits this ${host.architecture} machine with ${host.threads} ` +
-          `threads and memory bucket ${host.memory}: ${otherArchitecture.length} of ${entries.length} have ` +
-          `another CPU architecture, ${moreThreads.length} more threads and ${moreMemory.length} more memory`
-      })
+      return yield* new PersonaUnavailable({ reason: noDeviceFits(entries, host) })
     }
     const drawn: DrawnDevice = {
       device: entry.device,

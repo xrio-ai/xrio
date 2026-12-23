@@ -52,9 +52,11 @@ import {
   drawDevice,
   type DrawnDevice,
   type Host,
+  machineWarning,
   memoryBucket,
   personaOf,
-  type PersonaUnavailable
+  PersonaUnavailable,
+  sessionDevices
 } from "./PersonaSelection.ts"
 import * as ProcessMemory from "./ProcessMemory.ts"
 import { checkRoute, InvalidProxySource, Relay, type RelayPort, type RelayUnavailable, type Route } from "./Relay.ts"
@@ -1097,6 +1099,10 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
         )
       )
       : undefined
+    // With each browser, whose build's library may differ from the last one's: that Sessions present Linux on a
+    // machine too small for every Windows device, or that none can start.
+    const warning = library === undefined ? undefined : machineWarning(library, browserHost)
+    if (warning !== undefined) yield* Effect.logWarning(warning)
     // The two reads agree unless a link to the build was changed while it started, as to another build: which of
     // the two runs cannot then be told, and none is given, so that the browser is compared by its version alone.
     const browserBuild = xrioBrowser && buildBefore !== undefined
@@ -1521,10 +1527,38 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
     yield* routeFor(proxySource, "check", country).pipe(Effect.catchTag("InvalidProxySource", () => Effect.void))
   })
 
+  /**
+   * The devices a Session of `os` draws among from `library` on this machine
+   * (`sessionDevices`), with the system it then presents: an operating system
+   * asked for (`asked`) that no device of fits, though another system's does,
+   * is refused as one the Session cannot present, and a machine no device fits
+   * fails the Session.
+   */
+  const devicesFor = (
+    library: ReadonlyArray<PersonaLibrary.Entry>,
+    os: PersonaOs,
+    asked: boolean
+  ): Effect.Effect<
+    { readonly os: PersonaOs; readonly entries: ReadonlyArray<PersonaLibrary.Entry> },
+    OsUnavailable | PersonaUnavailable
+  > => {
+    const devices = sessionDevices(library, os, asked, browserHost)
+    return devices._tag === "Fits"
+      ? Effect.succeed(devices)
+      : devices._tag === "OsTooLarge"
+      ? Effect.fail(new OsUnavailable({ os, reason: devices.reason }))
+      : Effect.fail(new PersonaUnavailable({ reason: devices.reason }))
+  }
+
   // As `fresh` would find it, from the library the pool found as its browser started.
   const initialOses = osesOf(initialLibrary)
   const refuseOs = Effect.fn("SessionPool.refuseOs")(function*(os: PersonaOs | undefined) {
-    if (os !== undefined) yield* presentation(os, machineOs, initialOses)
+    if (os === undefined) return
+    const presented = yield* presentation(os, machineOs, initialOses)
+    // An operating system no device of which this machine can back, where another's it can (`sessionDevices`).
+    if (initialLibrary !== undefined && presented.persona) {
+      yield* devicesFor(initialLibrary, os, true).pipe(Effect.catchTag("PersonaUnavailable", () => Effect.void))
+    }
   })
 
   // Where an Exit IP is, as far as the location database knows, with why
@@ -1555,11 +1589,16 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       const personaOses = osesOf(library)
       // First, so that a refusal costs no Exit IP.
       const presented = yield* presentation(freshOptions.os, machineOs, personaOses)
+      // The devices it draws among, which on a machine too small for every
+      // Windows device can be Linux's where no system was asked for
+      // (`sessionDevices`), and so the system it presents.
+      const devices = library === undefined || !presented.persona
+        ? undefined
+        : yield* devicesFor(library, presented.os, freshOptions.os !== undefined)
+      const os = devices?.os ?? presented.os
       // Its device too, which no place weighs: drawn once, so that each of
       // its checks presents it, and its pages after them.
-      const drawn = library === undefined || !presented.persona
-        ? undefined
-        : yield* drawDevice(library.filter((entry) => entry.device.operatingSystem.name === presented.os), browserHost)
+      const drawn = devices === undefined ? undefined : yield* drawDevice(devices.entries, browserHost)
       const requested = freshOptions.country
       // What every check of the Session presents: its device, in the country
       // asked for, or else the Proxy Source's own, which its exit is most
@@ -1830,7 +1869,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
       yield* Effect.logInfo("A Session started").pipe(
         Effect.annotateLogs({
           exitCountry: exitCountry ?? "unknown",
-          os: presented.os,
+          os,
           device: settings?.persona?.id ?? "the machine"
         }),
         Effect.catchCause(() => Effect.void)
@@ -1848,7 +1887,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
 
       const session: Session = {
         id,
-        os: presented.os,
+        os,
         personaId: settings?.persona?.id,
         browserContext,
         xrioBrowser: entered.xrioBrowser,

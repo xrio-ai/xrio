@@ -36,6 +36,7 @@ import { personaLibraryFolder } from "../src/Files.ts"
 import * as Guard from "../src/Guard.ts"
 import * as LocationDatabase from "../src/LocationDatabase.ts"
 import * as PersonaLibrary from "../src/PersonaLibrary.ts"
+import { type Host, machineWarning } from "../src/PersonaSelection.ts"
 import * as Relay from "../src/Relay.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as Stopwatch from "../src/Stopwatch.ts"
@@ -408,11 +409,16 @@ type ExitTo = "US" | "broken" | "silent"
  * and whose later exits reach an IP echo endpoint over HTTPS that answers
  * with 93.184.216.34, in Berlin, the browser trusting both endpoints'
  * certificates, and whose site also serves a page, `/page`. Only the servers
- * `exits` names are started.
+ * `exits` names are started. Its Personas are drawn for `host`, this machine
+ * if not given.
  */
 const poolWithExits = (
   exits: ReadonlyArray<ExitTo>,
-  { browserPath = executablePath ?? "", user = "user-country-de-session-abc123" } = {}
+  { browserPath = executablePath ?? "", user = "user-country-de-session-abc123", host }: {
+    readonly browserPath?: string
+    readonly user?: string
+    readonly host?: Host
+  } = {}
 ) =>
   Effect.gen(function*() {
     const inBerlin = yield* makeTlsTextSite(inBerlinAnswers)
@@ -433,7 +439,8 @@ const poolWithExits = (
     const browser = yield* browserWith(browserPath, [`--ignore-certificate-errors-spki-list=${pins.join(",")}`])
     const pool = yield* makePool({
       echoEndpoint: `${inBerlin.origin}/trace`,
-      proxySource: { url: `http://${user}:secret@127.0.0.1:${proxy.port}` }
+      proxySource: { url: `http://${user}:secret@127.0.0.1:${proxy.port}` },
+      ...(host === undefined ? {} : { host })
     }, browser)
     return {
       pool,
@@ -1630,8 +1637,62 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         if (!pool.presentsPersonas) return
         const error = yield* Effect.flip(pool.fresh())
         assert.strictEqual(error._tag, "PersonaUnavailable")
+        assert.match(error._tag === "PersonaUnavailable" ? error.reason : "", /^no device in the Persona library fits/)
         assert.deepStrictEqual(proxy.received, [])
         assert.strictEqual(proxy.accepted(), 0, "no connection reached the stand-in proxy")
+      })
+  )
+
+  // The library's smallest Windows device has 8 threads, and its smallest Linux one 4.
+  const tooSmallForWindows: Host = { threads: 4, architecture: "x86", memory: 16 }
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "presents Linux, with a warning as its browser starts, on a machine too small for every Windows device",
+    () =>
+      Effect.gen(function*() {
+        const { value: { pool }, logs } = yield* withLogs(poolWithExits([], { host: tooSmallForWindows }))
+        if (!pool.presentsPersonas) return
+        const session = yield* pool.fresh()
+        assert.strictEqual(session.os, "linux")
+        const linux = (yield* pinnedLibrary).entries.filter((entry) => entry.device.operatingSystem.name === "linux")
+        assert.include(linux.map((entry) => entry.device.id), session.personaId)
+        const warning = machineWarning((yield* pinnedLibrary).entries, tooSmallForWindows)
+        assert.match(warning ?? "", /^Sessions present Linux rather than Windows/)
+        const warned = logs.filter((line) => {
+          const logged = JSON.parse(line) as { readonly level: string; readonly message: string }
+          return logged.level === "Warn" && logged.message === warning
+        })
+        assert.lengthOf(warned, 1, "once, as the pool's one browser started")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "refuses Windows asked for on a machine too small for every Windows device, before anything starts for it",
+    () =>
+      Effect.gen(function*() {
+        const { pool, received } = yield* poolWithExits([], { host: tooSmallForWindows })
+        if (!pool.presentsPersonas) return
+        const refused = new SessionPool.OsUnavailable({
+          os: "windows",
+          reason: "no Windows device in the Persona library fits this machine's 4 CPU threads, and Windows needs at " +
+            "least 8 CPU threads and more than 6 GiB of memory"
+        })
+        assert.deepStrictEqual(yield* Effect.flip(pool.refuseOs("windows")), refused)
+        assert.deepStrictEqual(yield* Effect.flip(pool.fresh({ os: "windows" })), refused)
+        assert.deepStrictEqual(received.berlin, [], "no check reached the IP echo endpoint")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined || process.platform === "win32")(
+    "presents Windows, with no warning, on a machine with 8 threads and memory 8",
+    () =>
+      Effect.gen(function*() {
+        const host: Host = { threads: 8, architecture: "x86", memory: 8 }
+        const { value: { pool }, logs } = yield* withLogs(poolWithExits([], { host }))
+        if (!pool.presentsPersonas) return
+        assert.strictEqual((yield* pool.fresh()).os, "windows")
+        assert.isFalse(logs.some((line) => line.includes("Sessions present Linux")))
+        assert.isFalse(logs.some((line) => line.includes("No Session can start")))
       })
   )
 
