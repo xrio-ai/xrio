@@ -321,6 +321,48 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             }), { concurrency: "unbounded" })
         }))
 
+      it.effect(
+        "fails with Timeout, saying why, at the page's time when the page goes on replacing its document, or an element read, between a read's commands",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            // A page that sends itself to itself as soon as it runs, and one that takes an element the Verdict
+            // measures out of its document, and puts a copy in its place, in every task it runs.
+            const { origin } = yield* makeTextSite({
+              "/replaces-itself": {
+                status: 200,
+                type: "text/html",
+                body: "<!doctype html><script>location.replace(location.href)</script>"
+              },
+              "/replaces-an-element": {
+                status: 200,
+                type: "text/html",
+                body: "<!doctype html><div class=\"captcha-box\" style=\"width: 10px; height: 10px\"></div>"
+                  + "<script>setInterval(() => { const old = document.querySelector(\".captcha-box\");"
+                  + " old.replaceWith(old.cloneNode(true)) }, 0)</script>"
+              }
+            })
+            const timeoutMs = 5_000 * timeScale
+            const cases = [["/replaces-itself", "its document"], [
+              "/replaces-an-element",
+              "the elements read in its document"
+            ]] as const
+            yield* Effect.forEach(cases, ([path, taken]) =>
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}${path}`, timeoutMs })))
+                const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `${origin}${path} went on replacing ${taken} as it was read, for the whole of the page's time, so no read of it ended`
+                ], path)
+                // At the page's time, which leaves the rest of the request's for its Formats.
+                assert.isAtLeast(tookMs, Fetcher.pageTimeMs({ timeoutMs }) * 0.85, path)
+                assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, path)
+              }), { concurrency: "unbounded" })
+          })
+      )
+
       it.effect("ends its live load by the moment its caller gives, with what it used, when that comes before its own time", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher
