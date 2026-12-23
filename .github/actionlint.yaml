@@ -4,7 +4,6 @@ self-hosted-runner:
   # Our own runners' label, which the jobs that run on them ask for.
   labels:
     - xrio-bench
-    - xrio-scratch
 paths:
   # GitHub's workflow syntax gives concurrency a key queue, which
   # release-pr.yml sets, and the pinned actionlint, 1.7.12, does not know it.
