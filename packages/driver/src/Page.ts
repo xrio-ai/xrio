@@ -2610,10 +2610,11 @@ export interface ReadDocumentOptions {
  * With `drawnSelector`, it also reads the sizes at which that document draws
  * the selector's elements. A page that went on to another document meanwhile is
  * read again, up to `documentReads` times, and then fails with
- * `DocumentKeptChanging`; one that takes away the document or an element
- * that its HTML's or its sizes' read named between two of the read's commands
- * has that read made again, as `onCurrentDocument` makes it, as often as the
- * page goes on so, until the caller's time ends it. A page whose renderer crashes while it is read
+ * `DocumentKeptChanging`; one that takes away the document, or an element,
+ * that its HTML's or its sizes' read names between two of that read's
+ * commands has that read made again, as `onCurrentDocument` makes it, as
+ * often as the page goes on so, until the caller's time ends it. A page
+ * whose renderer crashes while it is read
  * fails with `PageCrashed` at once, a read of its HTML or its sizes already
  * waiting included. When the page holds one of Chrome's own error pages, as
  * for an HTTP error without a body, or its PDF viewer, whose page holds none
@@ -2656,7 +2657,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
       if (html === undefined) continue
       const sizes = sitesOwn && drawnSelector !== undefined
         ? yield* Effect.raceFirst(
-          readDrawnSizes(page, drawnSelector, drawnAtLeast ?? { width: 0, height: 0 }, readAgain),
+          readDrawnSizes(page, drawnSelector, drawnAtLeast, readAgain),
           current.crashed
         )
         : []
@@ -2758,7 +2759,8 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * its owner out or putting another in its place, is found again, by the same
  * count; and a read of the page that names a node the page took away between
  * two of its commands, as by taking out an element drawn transparent, is
- * made again (`onCurrentDocument`). `None` too for no frame that fills the page. `MovedOn`
+ * made again (`onCurrentDocument`). `None` too for no frame that fills the
+ * page. `MovedOn`
  * when `read`, the document `readDocument` read, is no longer the page's, at
  * the same revision, once the frame is read, whatever was found.
  *
@@ -3622,7 +3624,7 @@ const unreadableSelector = "DOM Error while querying"
 /** What the browser answers for the box of an element it renders no box for. */
 export const noBoxModel = "Could not compute box model."
 
-/** A node a command names by an id an earlier command gave: the DOM domain's, or the browser's own for the node's life. */
+/** A node a command names by an id an earlier command gave: the DOM domain's, or the browser's for the node's life. */
 type NamedNode = { readonly nodeId: DOM.NodeId } | { readonly backendNodeId: DOM.BackendNodeId }
 
 /** The node a command's parameters name by its id, if they name one. */
@@ -3637,9 +3639,9 @@ const documentNodeOf: (answer: unknown) => Option.Option<{ readonly root: { read
 
 /**
  * What the page took away from a read on its current document, as
- * `onCurrentDocument` reads it again: its `document`, as when it went on to
- * another, whose node every id of the read came from, or an `element` of it,
- * as when it took one out and maybe put another in its place.
+ * `onCurrentDocument` reads it again: the `document`, whose node every id of
+ * the read came from, as when the page went on to another, or an `element`
+ * of it, as when the page took one out and maybe put another in its place.
  */
 export type TakenAway = "document" | "element"
 
@@ -3708,11 +3710,11 @@ const readAgainStep = "50 millis"
  * that a page that took a node away once, as most that do, waits for
  * nothing; after that, `readAgainStep` after each try. It runs again as often
  * as the page goes on so, with no bound of its own: only its caller's time
- * ends it. When the id
- * still names its node, the refusal is the command's own, as for a selector
- * the browser cannot read, and `read` fails with it. So a page that takes
- * nothing away is sent the same commands as without it, and one more is
- * sent only once a read has failed.
+ * ends it. When the id still names its node, the refusal is the command's
+ * own, as for a selector the browser cannot read, and `read` fails with it.
+ * So a page that takes nothing away is sent the same commands as without it,
+ * but for one `DOM.disable` after a try that bound nodes (below), and one
+ * more only once a read has failed.
  *
  * Once a try whose answers named nodes the browser bound for it
  * (`namesBoundNodes`) is done, however it ended, `DOM.disable` lets go of
@@ -3914,8 +3916,8 @@ export interface DrawnSize {
  * together. Read through the DOM domain alone, so no script runs and the
  * page cannot tell, and read again should the page take the document or one
  * of those elements away as it is read (`onCurrentDocument`), until its
- * caller's time ends the read. Fails with `InvalidSelector` for a selector the browser
- * cannot read.
+ * caller's time ends the read. Fails with `InvalidSelector` for a selector
+ * the browser cannot read.
  */
 export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
   page: Page,
@@ -3929,7 +3931,7 @@ export const drawnSizes = Effect.fn("Page.drawnSizes")(function*(
 const readDrawnSizes = (
   page: Page,
   selector: string,
-  atLeast: DrawnSize,
+  atLeast: DrawnSize = { width: 0, height: 0 },
   readAgain?: (taken: TakenAway) => Effect.Effect<void>
 ) =>
   onCurrentDocument(page, (channel) =>
