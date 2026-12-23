@@ -317,6 +317,44 @@ const refusalOf = (
 const errorResponse = HttpServerResponse.schemaJson(ErrorBody)
 
 /**
+ * The type every JSON answer of the Engine's listeners for its clients is
+ * sent with: JSON, which is UTF-8, saying so by its charset. A client that
+ * reads an answer's text by its charset alone, as Windows PowerShell 5.1's
+ * `Invoke-RestMethod` does, reads one that names none as ISO-8859-1, and
+ * shows every character outside ASCII as other characters. A client that
+ * reads JSON by its media type reads it as before, since it reads no
+ * parameter.
+ */
+const jsonType = "application/json; charset=utf-8"
+
+/** `response`, sent with `jsonType` where it is sent as JSON with no charset, and as it is otherwise. */
+const withJsonCharset = (response: HttpServerResponse.HttpServerResponse) =>
+  response.headers["content-type"] === "application/json"
+    ? HttpServerResponse.setHeader(response, "content-type", jsonType)
+    : response
+
+/**
+ * Sends each JSON answer of the router it is given to, whatever made it, a
+ * route, a refusal, an error or a route's own handler of the answer, with
+ * its charset (`jsonType`), as the answer is written: the Engine's
+ * listeners for its clients, the REST API's with its MCP server and the raw
+ * CDP endpoint's, take it, each before its other global middleware, so that
+ * it wraps their refusals too. Its handler is added once the router's app has
+ * run, however it ended, and before Effect writes the answer, so that it
+ * comes after every handler a route added, which Effect runs in the order
+ * they were added: the MCP server's can put an answer of its own in the
+ * transport's place.
+ */
+export const answeringJsonAsUtf8 = HttpRouter.middleware(
+  (app) =>
+    Effect.onExit(
+      app,
+      () => HttpEffect.appendPreResponseHandler((_, response) => Effect.succeed(withJsonCharset(response)))
+    ),
+  { global: true }
+)
+
+/**
  * An error as the response to a request: its wire form, encoded by the
  * contract's schema, under `requestId` or else a new request id, as every
  * answer the routes and `answerConnect` write has one, with the HTTP status
@@ -958,6 +996,8 @@ export const routes = (
         fetchMaxAgeMs: options.agentMaxAgeMs
       }).pipe(Layer.provide(recordRoute))
     ).pipe(Layer.provide(ReadTurn.layer)),
+    // Before the access check, so that it wraps the check's refusals too.
+    answeringJsonAsUtf8,
     authenticate(options),
     effectsServerSpanOff
   )
@@ -1015,7 +1055,7 @@ export const answerConnect = (
       yield* Effect.sync(() =>
         socket.end(
           `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\n`
-            + "content-type: application/json\r\n"
+            + `content-type: ${jsonType}\r\n`
             + (error._tag === "Unauthorized" ? `www-authenticate: ${bearerScheme}\r\n` : "")
             + `content-length: ${Buffer.byteLength(body)}\r\n`
             + "connection: close\r\n\r\n"

@@ -3,6 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
+import { windowsStart, workerStart } from "@xrio-ai/content/test/WindowsStart"
 import { Console, Effect } from "effect"
 import { writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -15,10 +16,13 @@ import * as Finder from "../src/Finder.ts"
  * `{ "refused", "reason" }` when it found none. Run with `serve`, the Engine
  * it starts, which takes no Engine's part: it writes its Node options and
  * `NODE_OPTIONS` to the file `XRIO_TEST_ENGINE_OPTIONS` names, as JSON
- * `{ "execArgv", "args", "nodeOptions", "serverVariables" }`, the last the
- * names of `XRIO_HOST`, `XRIO_API_KEY`, `XRIO_PORT`, `XRIO_NO_AUTHENTICATION`
- * and `XRIO_CDP_PORT` it has, and exits 0, which ends the client's wait
- * at once. With `XRIO_TEST_CLEAR_NODE_DEBUG` of 1, the client removes
+ * `{ "execArgv", "args", "nodeOptions", "serverVariables", "windows" }`,
+ * `serverVariables` the names of `XRIO_HOST`, `XRIO_API_KEY`, `XRIO_PORT`,
+ * `XRIO_NO_AUTHENTICATION` and `XRIO_CDP_PORT` it has, and `windows`, on
+ * Windows, how it was started (`windowsStart`) and how a worker process it
+ * starts as the Engine's pool starts one, to read pages, was started
+ * (`workerStart`), as `{ "engine", "worker" }`, `null` elsewhere; then it
+ * exits 0, which ends the client's wait at once. With `XRIO_TEST_CLEAR_NODE_DEBUG` of 1, the client removes
  * `NODE_DEBUG` from its environment before it looks.
  */
 const client = Effect.gen(function*() {
@@ -45,7 +49,8 @@ if (import.meta.main) {
         nodeOptions: process.env["NODE_OPTIONS"] ?? null,
         serverVariables: ["XRIO_HOST", "XRIO_API_KEY", "XRIO_PORT", "XRIO_NO_AUTHENTICATION", "XRIO_CDP_PORT"].filter((
           name
-        ) => process.env[name] !== undefined)
+        ) => process.env[name] !== undefined),
+        windows: process.platform === "win32" ? { engine: windowsStart(), worker: await workerStart() } : null
       })
     )
   } else {

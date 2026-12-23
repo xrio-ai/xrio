@@ -24,6 +24,9 @@ import { xrio } from "./Xrio.ts"
 
 const key = Rest.key
 
+/** The type every JSON answer the Engine sends its clients is sent with, written out rather than read from the server. */
+const utf8Json = "application/json; charset=utf-8"
+
 /** Sends `path` to what the Engine serves, with `authorization` as its header when given, and reads its JSON. */
 const send = (path: string, authorization?: string, method = "GET") =>
   Effect.map(
@@ -302,7 +305,7 @@ layer(idleEngine)("Server.routes", (it) => {
         const found = yield* Rest.send({ path, method: "HEAD" })
         assert.strictEqual(found.status, 404, path)
         assert.strictEqual(found.text, "", path)
-        assert.strictEqual(found.headers.get("content-type"), "application/json", path)
+        assert.strictEqual(found.headers.get("content-type"), utf8Json, path)
         assert.isAbove(Number(found.headers.get("content-length")), 0, path)
       }
       // A HEAD gets what its GET gets, an error's status included: a query the job's route does not take.
@@ -312,6 +315,32 @@ layer(idleEngine)("Server.routes", (it) => {
       assert.strictEqual(gotJob.status, 400)
       assert.strictEqual(headJob.status, 400)
       answeredAsGet(headJob, gotJob, job)
+    }))
+
+  it.effect("sends every JSON answer with its charset: a route's, a refusal's, an error's and the MCP server's", () =>
+    Effect.gen(function*() {
+      const answers = {
+        health: yield* Rest.send({ path: "/v1/health" }),
+        document: yield* Rest.send({ path: "/openapi.json" }),
+        withoutKey: yield* Rest.send({ path: "/v1/health", authorization: null }),
+        notServed: yield* Rest.send({ path: "/v1/nowhere" }),
+        undecodedPath: yield* Rest.send({ path: "/unknown%FF" }),
+        undecodedBody: yield* Rest.send({ path: "/v1/fetch", method: "POST", body: { url: 1 } }),
+        undecodedQuery: yield* Rest.send({ path: "/v1/jobs/019546f4-1e00-7000-8000-000000000000/pages?typo=1" })
+      }
+      for (const [name, answered] of Object.entries(answers)) {
+        assert.strictEqual(answered.headers.get("content-type"), utf8Json, name)
+      }
+      const initialized = yield* Rest.withHandler((handler) =>
+        McpClient.post(handler, {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "xrio-tests", version: "1" } }
+        })
+      )
+      assert.strictEqual(initialized.status, 200)
+      assert.strictEqual(initialized.headers.get("content-type"), utf8Json)
     }))
 
   it.effect("answers a request with the key whose path does not decode with invalid_request, and one without it with unauthorized", () =>
@@ -1056,6 +1085,8 @@ describe("Server.answerConnect", () => {
       assert.strictEqual(refused.statusLine, "HTTP/1.1 401 Unauthorized")
       assert.include(refused.headers, "www-authenticate: bearer")
       assert.include(refused.headers, "connection: close")
+      // As JSON with its charset, as every JSON answer of the routes.
+      assert.include(refused.headers, `content-type: ${utf8Json}`)
       assert.strictEqual(decodeError(refused.body).error.type, "unauthorized")
       // Each answer under a request id of its own, as every answer of the routes.
       assert.isNotEmpty(decodeError(refused.body).error.requestId ?? "")

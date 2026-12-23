@@ -312,6 +312,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
         )
         assert.strictEqual(answer.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
         assert.strictEqual(errorOf(answer.body).type, "unauthorized")
+        // As JSON with its charset, as every JSON answer the Engine sends its clients.
+        assert.include(
+          answer.headers.map((line) => line.toLowerCase()),
+          "content-type: application/json; charset=utf-8",
+          authorization
+        )
       }
       assert.strictEqual(yield* Effect.flip(cdpClient(url, otherKey)), "The endpoint refused the WebSocket")
       assert.strictEqual(browserContextsMade(browser), before)

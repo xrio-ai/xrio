@@ -37,6 +37,9 @@ import * as Server from "../src/Server.ts"
 import { headedToLaunch, idleEngine, idleEngineWith, sandboxRefusedWhenHeaded } from "./IdleEngine.ts"
 import { decoder, jsonOf, key, partsOf, requestOf, send, sendAndCut, serverEvents, withHandler } from "./RestClient.ts"
 
+/** The type every JSON answer the Engine sends its clients is sent with, written out rather than read from the server. */
+const utf8Json = "application/json; charset=utf-8"
+
 const decodeError = decoder(ErrorBody)
 const decodeBatch = decoder(BatchResponse)
 const decodeCrawl = decoder(CrawlResponse)
@@ -468,7 +471,10 @@ layer(idleEngine)("The REST API", (it) => {
       // The routes a Batch is read through give it as a Crawl, its kind named.
       const read = decodeJob(jsonOf(yield* send({ path })))
       assert.deepStrictEqual([read.data.kind, read.data.id], ["crawl", crawl.data.id])
-      const part = decoder(JobPartResponse)(jsonOf(yield* send({ path: `${path}/pages` })))
+      const pages = yield* send({ path: `${path}/pages` })
+      // Streamed, and sent as JSON with its charset, as every JSON answer the Engine sends its clients.
+      assert.strictEqual(pages.headers.get("content-type"), utf8Json)
+      const part = decoder(JobPartResponse)(jsonOf(pages))
       assert.deepStrictEqual(part.data, {
         kind: "crawl",
         pages: [{ url: HttpUrl.make("https://example.com/start"), status: "queued", depth: 0 }]

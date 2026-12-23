@@ -351,6 +351,8 @@ layer(idleEngine)("The MCP server's sessions", (it) => {
       }))(answered.refused.messages[0])
       assert.strictEqual(answered.refused.status, 503)
       assert.strictEqual(answered.refused.headers.get("retry-after"), String(retryAfterSeconds))
+      // As JSON with its charset, as every JSON answer the Engine sends its clients, though it takes the transport's place.
+      assert.strictEqual(answered.refused.headers.get("content-type"), "application/json; charset=utf-8")
       assert.isNull(answered.refused.headers.get("mcp-session-id"))
       assert.deepStrictEqual([error.id, error.error.code], [7, atCapacityCode])
       assert.include(error.error.message, `holds ${maxSessions} sessions`)

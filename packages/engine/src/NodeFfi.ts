@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { load as heldLoad } from "@xrio-ai/driver/NodeFfi"
 import { firstFfiRelease } from "xrio-contract/windows"
 
 // How the Engine loads Node's own foreign function interface, `node:ffi`,
@@ -10,46 +11,13 @@ import { firstFfiRelease } from "xrio-contract/windows"
 // place. Node 24, the oldest Node the packages take, has no such
 // module, so each caller checks the module for the part it uses.
 
-/** Whether a warning Node emits is the one it gives, once a process, as `node:ffi` first loads. */
-const isFfiWarning = (warning: string | Error, rest: ReadonlyArray<unknown>) => {
-  const [options] = rest
-  const type = typeof options === "string"
-    ? options
-    : typeof options === "object" && options !== null && "type" in options
-    ? options.type
-    : warning instanceof Error
-    ? warning.name
-    : undefined
-  return type === "ExperimentalWarning" && (warning instanceof Error ? warning.message : warning).startsWith("FFI ")
-}
-
 /**
  * `node:ffi`, or `undefined` where this Node has none, loaded without the
- * warning Node prints as it first loads it, that the module is experimental:
- * the warning is for the code that calls it, which here keeps to the calls
- * its tests run on each system, and a user of the Engine can do nothing
- * about it. Node emits it while the module loads, through
- * `process.emitWarning`, so only that warning, and only while this loads, is
- * held back; and since Node gives it once a process, no later load prints it
- * either. The workspace's patch of Effect's process spawner copies this hold
- * (`patchedDependencies` in `pnpm-workspace.yaml`): a change here is made
- * there too.
+ * warning Node prints as it first loads it in a thread, that the module is
+ * experimental: the driver's, which the driver takes for its own calls too,
+ * so that every thread that loads it holds it back alike.
  */
-export const load = (): object | undefined => {
-  // Put back as it was, the very function, once the module has loaded.
-  const own = Object.getOwnPropertyDescriptor(process, "emitWarning")
-  const emitWarning = process.emitWarning.bind(process)
-  const withoutFfiWarning: typeof process.emitWarning = (warning: string | Error, ...rest: Array<unknown>) => {
-    if (!isFfiWarning(warning, rest)) Reflect.apply(emitWarning, process, [warning, ...rest])
-  }
-  process.emitWarning = withoutFfiWarning
-  try {
-    return process.getBuiltinModule("node:ffi")
-  } finally {
-    if (own === undefined) Reflect.deleteProperty(process, "emitWarning")
-    else Object.defineProperty(process, "emitWarning", own)
-  }
-}
+export const load: () => object | undefined = heldLoad
 
 /**
  * Whether `module`, `node:ffi` as this Node loads it, holds `dlopen` and each
