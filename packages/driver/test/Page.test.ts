@@ -163,18 +163,6 @@ const queryParagraphs = (channel: Page.Page) =>
   })
 
 /**
- * A query that binds the page's matches, a change the page makes among them
- * when `change` says so, and a command after it, by which the change's event
- * has been read.
- */
-const queryingWhileChanging = (browser: FakeBrowser, change: boolean) => (channel: Page.Page) =>
-  Effect.gen(function*() {
-    yield* queryParagraphs(channel)
-    if (change) yield* browser.emit("DOM.childNodeRemoved", { parentNodeId: 2, nodeId: 5 }, "S1")
-    return yield* channel.send("DOM.getOuterHTML", { nodeId: 1 })
-  })
-
-/**
  * A page at `https://a.test/` (`L1`), its response come, observed by its
  * document snapshot, with what tells its network idle: `sent` reports a
  * request of its, of the main frame (`F1`) unless told otherwise.
@@ -2140,30 +2128,21 @@ describe("Page", () => {
       assert.deepInclude(yield* Fiber.join(reading), { _tag: "CdpTimeout", method: "DOM.describeNode" })
     }))
 
-  it.effect("lets go of the nodes a read bound once it is done, when the page changed them meanwhile", () =>
+  it.effect("lets go of the nodes a read's answers named once it is done, and of none when they named none", () =>
     Effect.gen(function*() {
-      const changing = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })
-      yield* domCommands(changing.browser)
-      yield* Page.onCurrentDocument(changing.page, queryingWhileChanging(changing.browser, true))
-      assert.deepStrictEqual(yield* domCommands(changing.browser), [
+      const matched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })
+      yield* domCommands(matched.browser)
+      yield* Page.onCurrentDocument(matched.page, queryParagraphs)
+      assert.deepStrictEqual(yield* domCommands(matched.browser), [
         "DOM.getDocument",
         "DOM.querySelectorAll",
-        "DOM.getOuterHTML",
         "DOM.disable"
       ])
-      // Bound, but not changed while the read ran; and changed, but nothing bound.
-      for (const [matches, change] of [[[5, 6], false], [[], true]] as const) {
-        const { browser, page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches })
-        yield* domCommands(browser)
-        yield* Page.onCurrentDocument(page, queryingWhileChanging(browser, change))
-        assert.deepStrictEqual(yield* domCommands(browser), [
-          "DOM.getDocument",
-          "DOM.querySelectorAll",
-          "DOM.getOuterHTML"
-        ], `${matches.length} matches, changed: ${change}`)
-      }
-      // A try that bound nodes the page changed, and met a node the page took away: asked about first, then let go
-      // of, then read again.
+      const unmatched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" } })
+      yield* domCommands(unmatched.browser)
+      yield* Page.onCurrentDocument(unmatched.page, queryParagraphs)
+      assert.deepStrictEqual(yield* domCommands(unmatched.browser), ["DOM.getDocument", "DOM.querySelectorAll"])
+      // A try that bound nodes and met a node the page took away: asked about first, then let go of, then read again.
       const taken = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5] })
       yield* domCommands(taken.browser)
       let first = true
@@ -2172,7 +2151,6 @@ describe("Page", () => {
           yield* queryParagraphs(channel)
           if (!first) return
           first = false
-          yield* taken.browser.emit("DOM.childNodeRemoved", { parentNodeId: 2, nodeId: 5 }, "S1")
           yield* channel.send("DOM.getOuterHTML", { nodeId: 1_000 })
         }))
       assert.deepStrictEqual(yield* domCommands(taken.browser), [
@@ -2182,7 +2160,8 @@ describe("Page", () => {
         "DOM.describeNode",
         "DOM.disable",
         "DOM.getDocument",
-        "DOM.querySelectorAll"
+        "DOM.querySelectorAll",
+        "DOM.disable"
       ])
     }))
 
@@ -2816,6 +2795,41 @@ describe("Page", () => {
       assert.deepStrictEqual(told.map(({ what }) => what), ["document", "document", "document", "document"])
       // The first read again at once, each after it its step later at least.
       assert.isAtLeast((told[2]?.atMs ?? 0) - (told[1]?.atMs ?? 0), 50)
+    }))
+
+  it.live("times a document that changed as it was read as the second look at it is asked, not as it is answered", () =>
+    Effect.gen(function*() {
+      const document = { loaderId: "L1", url: "https://a.test/1" }
+      const unanswered = ["DOM.getOuterHTML"]
+      const { browser, page, committed, responded } = yield* openPage({ document, unanswered })
+      const snapshot = yield* Page.observeDocument(page)
+      yield* responded(document.url, 200, "L1")
+      const told: Array<Page.TakenAway> = []
+      const read = yield* Effect.forkChild(
+        Page.readDocument(page, snapshot, { readAgain: (taken) => Effect.sync(() => told.push(taken)) })
+      )
+      // The page goes on to another document as its HTML is read; the browser then holds the look at the frame
+      // after it, as while the page runs a long task.
+      const html = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* committed("https://a.test/2", "L2")
+      yield* responded("https://a.test/2", 200, "L2")
+      Object.assign(document, { loaderId: "L2", url: "https://a.test/2" })
+      unanswered.push("Page.getFrameTree")
+      yield* browser.reply({ id: html.id, result: { outerHTML: "<p>1</p>" }, sessionId: "S1" })
+      const look = yield* browser.waitFor("Page.getFrameTree")
+      const askedMs = Number((yield* Clock.monotonicTimeNanos) / 1_000_000n)
+      yield* Effect.sleep("300 millis")
+      unanswered.pop()
+      yield* browser.reply({
+        id: look.id,
+        result: { frameTree: { frame: { id: "F1", ...document } } },
+        sessionId: "S1"
+      })
+      const again = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: again.id, result: { outerHTML: "<p>2</p>" }, sessionId: "S1" })
+      assert.strictEqual((yield* Fiber.join(read)).html, "<p>2</p>")
+      assert.deepStrictEqual(told.map(({ what }) => what), ["document"])
+      assert.isAtMost(told[0]?.atMs ?? Infinity, askedMs)
     }))
 
   it.effect("closes the page, and disposes of the BrowserContext, with their scopes", () =>

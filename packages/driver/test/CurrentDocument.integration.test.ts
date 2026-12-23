@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Option, Schedule } from "effect"
+import { Clock, Effect, Option, Schedule } from "effect"
 import { createServer } from "node:http"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
@@ -29,6 +29,16 @@ const fillingFrame = (source: string) =>
 /** An element drawn transparent, of the class `clear`, in a corner the frame's hit tests leave alone. */
 const clear = `<div class="clear" style="opacity: 0; position: fixed; left: 0; top: 0; width: 8px; height: 8px"></div>`
 
+/**
+ * A list beside the element read, rendered again in task after task once
+ * `start` has begun it, its count of renders on it.
+ */
+function listPage(start: string) {
+  return `<!doctype html>${drawn("The element")}<ul id="list" data-renders="0"></ul><script>onmessage = () => {`
+    + `const list = document.getElementById("list"); list.dataset.renders = Number(list.dataset.renders) + 1;`
+    + `list.innerHTML = "<li>One</li><li>Two</li><li>Three</li>"; postMessage(0) }; ${start}</script>`
+}
+
 const pages: Readonly<Record<string, string>> = {
   "/document": `<!doctype html><title>A document</title>${drawn("The first document")}`,
   "/element": `<!doctype html>${drawn("The element")}`,
@@ -36,22 +46,28 @@ const pages: Readonly<Record<string, string>> = {
   "/shell": `<!doctype html>${fillingFrame("/framed")}${clear}`,
   "/framed": "<!doctype html><p>The frame's document</p>",
   "/framed-next": "<!doctype html><p>The frame's next document</p>",
-  // A list beside the element read, rendered again in task after task, its count of renders on it.
-  "/list": `<!doctype html>${drawn("The element")}<ul id="list" data-renders="0"></ul><script>onmessage = () => {`
-    + `const list = document.getElementById("list"); list.dataset.renders = Number(list.dataset.renders) + 1;`
-    + `list.innerHTML = "<li>One</li><li>Two</li><li>Three</li>"; postMessage(0) }; postMessage(0)</script>`
+  "/list": listPage("postMessage(0)"),
+  "/list-later": listPage(`document.addEventListener("start", () => postMessage(0))`)
 }
 
-/** A site at 127.0.0.1 that serves `pages`, and at `/document?n=<n>` the `n`th document the page goes on to. */
+/**
+ * A site at 127.0.0.1 that serves `pages`, at `/document?n=<n>` the `n`th
+ * document the page goes on to, and at `/framed?n=<n>` the `n`th its frame
+ * goes on to.
+ */
 const makeSite = Effect.gen(function*() {
   const server = yield* Effect.acquireRelease(
     Effect.callback<ReturnType<typeof createServer>>((resume) => {
       const created = createServer((request, response) => {
         const url = new URL(request.url ?? "/", "http://127.0.0.1")
         const n = url.searchParams.get("n")
-        const page = url.pathname === "/document" && n !== null
+        const page = n === null
+          ? pages[url.pathname]
+          : url.pathname === "/document"
           ? `<!doctype html><title>Document ${n}</title>${drawn(`Document ${n}`)}`
-          : pages[url.pathname]
+          : url.pathname === "/framed"
+          ? `<!doctype html><p>The frame's document ${n}</p>`
+          : undefined
         response.writeHead(page === undefined ? 404 : 200, { "content-type": "text/html" }).end(page ?? "")
       })
       created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)))
@@ -125,23 +141,67 @@ const asksForStyle = (params: unknown, name: string) => JSON.stringify(params).i
 
 const firstDrawn = [{ width: 300, height: 100 }]
 
-/** The frame that fills the shell, read through `acting`, made of the page. */
-const fillingFrameOf = (page: Page.Page, acting: (page: Page.Page) => Page.Page) =>
+/**
+ * The frame that fills the shell, read through `acting`, made of the page,
+ * `readAgain` told what the page took away each time the frame's finding or
+ * read is made again.
+ */
+const fillingFrameOf = (
+  page: Page.Page,
+  acting: (page: Page.Page) => Page.Page,
+  readAgain?: (taken: Page.TakenAway) => Effect.Effect<void>
+) =>
   Effect.gen(function*() {
     const snapshot = yield* Page.observeDocument(page)
     const { navigation } = yield* Page.readDocument(page, snapshot)
-    return yield* Page.readFillingFrame(acting(page), snapshot, navigation, () => Effect.undefined)
+    return yield* Page.readFillingFrame(
+      acting(page),
+      snapshot,
+      navigation,
+      () => Effect.undefined,
+      readAgain === undefined ? {} : { readAgain }
+    )
   })
 
-/** Until the page's frame holds `/framed-next`, by its frame tree. */
-const framedNextLoaded = (page: Page.Page, origin: string) =>
+/** Until the page's frame holds `path`, by its frame tree. */
+const frameLoaded = (page: Page.Page, origin: string, path: string) =>
   page.send("Page.getFrameTree").pipe(
     Effect.repeat({
-      until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${origin}/framed-next`,
+      until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${origin}${path}`,
       schedule: Schedule.spaced("20 millis")
     }),
     Effect.timeout("5 seconds")
   )
+
+/** Until the page's frame holds `/framed-next`, by its frame tree. */
+const framedNextLoaded = (page: Page.Page, origin: string) => frameLoaded(page, origin, "/framed-next")
+
+/** Now, on the monotonic clock in milliseconds, as `Page.TakenAway` times what was taken away. */
+const nowMs = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+
+/**
+ * The page, as a channel on which the frame tree asked for just after the
+ * browser refused a frame's owner is answered `heldMs` later, as while the
+ * page runs a long task; `refusedAt` gives when the last such refusal came.
+ */
+const holdingAfterRefusedOwner = (page: Page.Page, heldMs: number) => {
+  const refused = { atMs: 0, held: false }
+  const send: Page.Page["send"] = (method, ...args) =>
+    Effect.gen(function*() {
+      if (refused.held && method === "Page.getFrameTree") {
+        refused.held = false
+        yield* Effect.sleep(heldMs)
+      }
+      return yield* page.send(method, ...args).pipe(
+        Effect.tapError(() =>
+          method === "DOM.getFrameOwner"
+            ? Effect.map(nowMs, (atMs) => Object.assign(refused, { atMs, held: true }))
+            : Effect.void
+        )
+      )
+    })
+  return { channel: { ...page, send }, refusedAt: () => refused.atMs }
+}
 
 /** The page puts a frame at `/framed-next` in place of its filling frame, and the new frame's document loads. */
 const replacesFrame = (page: Page.Page, world: IsolatedWorld.IsolatedWorld, origin: string) => () =>
@@ -373,6 +433,60 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
         assert.include(found.frame.html, "The frame's next document")
       })
   )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "times the filling frame's loss as its owner is refused, not once the frame trees confirm it",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // The frame replaced after the last hit test, so that its owner is refused and the frame trees, asked next,
+        // held for 300 ms, confirm it gone.
+        let hits = 0
+        const holding = holdingAfterRefusedOwner(page, 300)
+        const told: Array<Page.TakenAway> = []
+        const found = yield* fillingFrameOf(
+          holding.channel,
+          (channel) =>
+            actingAfter(
+              channel,
+              (method) => method === "DOM.getNodeForLocation" && ++hits === 9,
+              replacesFrame(page, world, origin),
+              1
+            ),
+          (taken) => Effect.sync(() => told.push(taken))
+        )
+        assert.strictEqual(found._tag, "Read")
+        assert.deepStrictEqual(told.map(({ what }) => what), ["element"])
+        assert.isBelow((told[0]?.atMs ?? Infinity) - holding.refusedAt(), 300)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the frame's document again as often as the frame goes on to another as it is read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // Three times, past the three reads a frame's document once had: the frame goes on to its next document once
+        // its HTML is read, before its loader is read again.
+        const goesOn = (time: number) =>
+          Effect.gen(function*() {
+            yield* world.evaluate(`document.querySelector("#filling").src = "/framed?n=${time}"`)
+            yield* frameLoaded(page, origin, `/framed?n=${time}`)
+          })
+        const told: Array<Page.TakenAway> = []
+        const found = yield* fillingFrameOf(
+          page,
+          (channel) => actingAfter(channel, (method) => method === "DOM.getOuterHTML", goesOn, 3),
+          (taken) => Effect.sync(() => told.push(taken))
+        )
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's document 3")
+        assert.deepStrictEqual(told.map(({ what }) => what), ["document", "document", "document"])
+      })
+  )
 })
 
 layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it) => {
@@ -399,6 +513,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it
         const before = yield* renders
         yield* Effect.sleep("500 millis")
         assert.isAbove((yield* renders) - before, 100)
+        assert.deepStrictEqual([...events], [])
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "lets go of the nodes it named, so that a page that begins changing their parents only after it sends nothing",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/list-later")
+        const world = yield* IsolatedWorld.make(page)
+        const renders = Effect.map(
+          world.evaluate("Number(document.getElementById('list').dataset.renders)"),
+          (count) => Number(Option.getOrElse(count, () => 0))
+        )
+        const events = new Map<string, number>()
+        yield* page.observe(
+          ["DOM.childNodeRemoved", "DOM.childNodeInserted", "DOM.childNodeCountUpdated", "DOM.setChildNodes"],
+          ({ method }) => {
+            events.set(method, (events.get(method) ?? 0) + 1)
+          }
+        )
+        // The query binds the element read and its parent's children, the list among them, which the page leaves
+        // alone until the read has ended.
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, ".read"), firstDrawn)
+        assert.strictEqual(yield* renders, 0)
+        yield* world.evaluate(`document.dispatchEvent(new Event("start"))`)
+        yield* Effect.sleep("500 millis")
+        assert.isAbove(yield* renders, 100)
         assert.deepStrictEqual([...events], [])
       })
   )

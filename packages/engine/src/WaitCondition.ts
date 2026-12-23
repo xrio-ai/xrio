@@ -34,7 +34,8 @@ export interface Watched {
   /**
    * What the page took away from the check still being made as the last wait
    * ended, between two of the check's commands, so that it was made again
-   * (`Page.onCurrentDocument`); none when no check then was.
+   * (`Page.onCurrentDocument`); none when no check was then being made, as
+   * when the last one ended before the wait did, whatever it met.
    */
   readonly taken: () => Page.TakenAway["what"] | undefined
 }
@@ -78,7 +79,8 @@ const polled = (
   description: string,
   check: (readAgain: (taken: Page.TakenAway) => Effect.Effect<void>) => Effect.Effect<boolean, CheckError>
 ): Watched => {
-  // What the page took away from the check being made, the last time it was made again; none once a check began.
+  // What the page took away from the check being made, the last time it was made again; none before a check begins
+  // and once it ends, so that only a check the wait's end cut short gives its reason.
   let taken: Page.TakenAway["what"] | undefined
   const readAgain = (again: Page.TakenAway) =>
     Effect.sync(() => {
@@ -93,6 +95,7 @@ const polled = (
         taken = undefined
         const took = yield* Stopwatch.start
         const held = yield* check(readAgain)
+        taken = undefined
         return { held, tookMs: yield* took }
       })
       // The first check has none before it, so the pause after it is the least.
