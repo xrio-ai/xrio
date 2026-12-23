@@ -2787,8 +2787,9 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * document, which is then told as the page's document, the frame having gone
  * with it; and otherwise as the last look at the page's document is asked;
  * so that the caller, which reads the page again, is told of every document
- * the page went on from, as that. Once the page has left that document, the
- * frame is neither read nor found again.
+ * the page went on from, as that. Once the page has left that document,
+ * before the read or as it goes, the frame is neither looked for, read nor
+ * found again.
  *
  * Its limits: a frame that moves between its own renderer process and the
  * page's as it is read, as one that goes on to a document of the page's own
@@ -2862,16 +2863,17 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   // Found and read again, at the pace `onCurrentDocument` reads again and as often, while the page takes the frame
   // away as it is found or read, `readAgain` told each time. A command refused for any other reason, or a target
   // gone, finds no frame. Once the page has left the document read, which the caller reads again for, its frame is
-  // neither read nor found again.
+  // neither looked for, read nor found again, a finding `onCurrentDocument` makes again included; what was taken
+  // away when the page left it is told first, as timed then.
   const frame = Effect.gen(function*() {
     for (let tries = 0;; tries++) {
       yield* paceReadAgain(tries)
       const filling = yield* onCurrentDocument(
         page,
-        (channel) => findFillingFrame(channel, frameTarget),
+        (channel) => leftRead() ? Effect.undefined : findFillingFrame(channel, frameTarget),
         (taken) => told(taken, true)
       )
-      if (filling === undefined || leftRead()) return undefined
+      if (filling === undefined || (!isAgain(filling) && leftRead())) return undefined
       const found = isAgain(filling) ? filling : yield* readFound(filling)
       if (!isAgain(found)) return found
       yield* told(found.again, false)
