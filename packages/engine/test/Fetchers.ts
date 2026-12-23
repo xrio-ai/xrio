@@ -21,7 +21,7 @@ import * as Guard from "../src/Guard.ts"
 import { type PlaybookSettingsInput } from "../src/Playbook.ts"
 import * as Politeness from "../src/Politeness.ts"
 import type { SiteLimitsSettings } from "../src/Politeness.ts"
-import type { ProxySource } from "../src/SessionPool.ts"
+import type { ProxySource, SessionPoolOptions } from "../src/SessionPool.ts"
 import * as Storage from "../src/Storage.ts"
 import { checkInAFrame, failedPage, page, passingCheckPage } from "./BlockSite.ts"
 import { perlProgram } from "./BrowserFilters.ts"
@@ -791,7 +791,8 @@ export const berlinDatabase = temporaryFile(maxMindDb([["93.184.216.0/24", {
  * `directExitIpMaxAgeMs`, or else the Engine's default; a test of the check
  * each Session makes gives 0. A Fetch in `auto` returns a complete read of a
  * page's main document at its body's end only with `completeReadsInAuto`.
- * Its Guard opens loopback, where local sites stand in for the web.
+ * Its browsers start through `launch`, or else `Browser.launch`. Its Guard
+ * opens loopback, where local sites stand in for the web.
  */
 export const engineLayer = (options: {
   readonly echoEndpoint: string
@@ -809,6 +810,7 @@ export const engineLayer = (options: {
   readonly directExitIpMaxAgeMs?: number
   readonly completeReadsInAuto?: boolean
   readonly completeReadScore?: CompleteReadScore
+  readonly launch?: SessionPoolOptions["launch"]
 }) =>
   Layer.unwrap(Effect.gen(function*() {
     return Engine.layer({
@@ -832,7 +834,8 @@ export const engineLayer = (options: {
       ...(options.browserLimits === undefined ? {} : { browserLimits: options.browserLimits }),
       ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs }),
       ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto }),
-      ...(options.completeReadScore === undefined ? {} : { completeReadScore: options.completeReadScore })
+      ...(options.completeReadScore === undefined ? {} : { completeReadScore: options.completeReadScore }),
+      ...(options.launch === undefined ? {} : { launch: options.launch })
     })
   }))
 
