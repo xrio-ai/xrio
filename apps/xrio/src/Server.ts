@@ -334,6 +334,27 @@ const withJsonCharset = (response: HttpServerResponse.HttpServerResponse) =>
     : response
 
 /**
+ * Sends each JSON answer of the router it is given to, whatever made it, a
+ * route, a refusal, an error or a route's own handler of the answer, with
+ * its charset (`jsonType`), as the answer is written: the Engine's
+ * listeners for its clients, the REST API's with its MCP server and the raw
+ * CDP endpoint's, take it, each before its other global middleware, so that
+ * it wraps their refusals too. Its handler is added once the router's app has
+ * run, however it ended, and before Effect writes the answer, so that it
+ * comes after every handler a route added, which Effect runs in the order
+ * they were added: the MCP server's can put an answer of its own in the
+ * transport's place.
+ */
+export const answeringJsonAsUtf8 = HttpRouter.middleware(
+  (app) =>
+    Effect.onExit(
+      app,
+      () => HttpEffect.appendPreResponseHandler((_, response) => Effect.succeed(withJsonCharset(response)))
+    ),
+  { global: true }
+)
+
+/**
  * An error as the response to a request: its wire form, encoded by the
  * contract's schema, under `requestId` or else a new request id, as every
  * answer the routes and `answerConnect` write has one, with the HTTP status
@@ -559,12 +580,6 @@ export const recordRoute = HttpRouter.middleware((app) =>
  * `refusedFirst`, the refusal it gives a request first, if any, as
  * `answerConnect` takes one: the span reads no key of a request it refuses,
  * and starts a trace of its own for it, as for a request without the key.
- *
- * The Engine's listeners for its clients, the REST API's with its MCP server
- * and the raw CDP endpoint's, and the tests' handler, serve through this, so
- * it also sends each of their JSON answers, whatever made it, a route, a
- * refusal or an error, with its charset (`jsonType`), as the answer is
- * written.
  */
 export const inServerSpan = (
   access: Access,
@@ -575,7 +590,7 @@ export const inServerSpan = (
     httpApp: Effect.Effect<HttpServerResponse.HttpServerResponse, E, HttpServerRequest.HttpServerRequest | R>
   ) =>
     servedInSpan(
-      HttpEffect.withPreResponseHandler(httpApp, (_, response) => Effect.succeed(withJsonCharset(response))),
+      httpApp,
       // The access check runs only once `refusedFirst` has given no refusal.
       (request) =>
         refusedFirst(request) === undefined && check(accessHeaders(request.headers, request.source)) === "allowed"
@@ -981,6 +996,8 @@ export const routes = (
         fetchMaxAgeMs: options.agentMaxAgeMs
       }).pipe(Layer.provide(recordRoute))
     ).pipe(Layer.provide(ReadTurn.layer)),
+    // Before the access check, so that it wraps the check's refusals too.
+    answeringJsonAsUtf8,
     authenticate(options),
     effectsServerSpanOff
   )

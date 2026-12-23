@@ -620,6 +620,8 @@ export const layer = (options: CdpEndpointOptions) =>
         Layer.mergeAll(HttpRouter.add("GET", path, devtools(pool)), HttpRouter.add("*", "/*", notServed())).pipe(
           Layer.provide(Server.recordRoute)
         ),
+        // Before the checks, so that it wraps their refusals too.
+        Server.answeringJsonAsUtf8,
         HttpRouter.middleware(checked(access, refusal), { global: true }),
         Server.effectsServerSpanOff
       )

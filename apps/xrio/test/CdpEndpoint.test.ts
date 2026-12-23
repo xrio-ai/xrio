@@ -312,7 +312,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("CdpEndpoint.layer", (i
         )
         assert.strictEqual(answer.statusLine, "HTTP/1.1 401 Unauthorized", authorization)
         assert.strictEqual(errorOf(answer.body).type, "unauthorized")
-        // As JSON with its charset, as every JSON answer of the Engine's.
+        // As JSON with its charset, as every JSON answer the Engine sends its clients.
         assert.include(
           answer.headers.map((line) => line.toLowerCase()),
           "content-type: application/json; charset=utf-8",

@@ -24,7 +24,7 @@ import { xrio } from "./Xrio.ts"
 
 const key = Rest.key
 
-/** The type every JSON answer of the Engine's is sent with, written out rather than read from the server. */
+/** The type every JSON answer the Engine sends its clients is sent with, written out rather than read from the server. */
 const utf8Json = "application/json; charset=utf-8"
 
 /** Sends `path` to what the Engine serves, with `authorization` as its header when given, and reads its JSON. */

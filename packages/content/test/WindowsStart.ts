@@ -38,18 +38,22 @@ const SHOW_WINDOW_AT = 64
 const STARTF_USESHOWWINDOW = 0x1
 const SW_HIDE = 0
 
-/** How this process was started, as Windows gives it to the process itself. */
-export interface WindowsStart {
+/**
+ * How a process was started, as Windows gives it to the process itself; or,
+ * where it could not be read, why, which a test that expects the reading
+ * shows in its place.
+ */
+export type WindowsStart = {
   /** Whether it has a console window: `GetConsoleWindow`'s handle, none where it has no console or one with no window. */
   readonly consoleWindow: boolean
   /** Whether its starter asked for no window to show: `STARTF_USESHOWWINDOW` with `SW_HIDE` in its `STARTUPINFOW`. */
   readonly startedHidden: boolean
-}
+} | { readonly unread: string }
 
 /** How this process was started. Only on Windows, on a Node that has `node:ffi`. */
 export const windowsStart = (): WindowsStart => {
   const ffi = NodeFfi.load()
-  if (!isFfi(ffi)) throw new Error("this Node has no node:ffi")
+  if (!isFfi(ffi)) return { unread: "this Node has no node:ffi" }
   const kernel = ffi.dlopen("kernel32.dll", signatures).functions
   const information = Buffer.alloc(STARTUPINFO_SIZE)
   information.writeUInt32LE(STARTUPINFO_SIZE, 0)
@@ -67,13 +71,14 @@ export const windowsStart = (): WindowsStart => {
  * answers on its channel to this process.
  */
 export const workerStart = (): Promise<WindowsStart> =>
-  new Promise((resolve, reject) => {
+  new Promise((resolve) => {
     const worker = startProcess({ size: 1 }, new URL(import.meta.url))
     worker.once("message", (answer: WindowsStart) => {
       resolve(answer)
       worker.kill()
     })
-    worker.once("exit", (code) => reject(new Error(`the worker exited with ${code} before it answered`)))
+    // Once it has answered, its answer stands: a promise resolves once.
+    worker.once("exit", (code) => resolve({ unread: `the worker exited with ${code} before it answered` }))
   })
 
 if (import.meta.main && process.send !== undefined) {
