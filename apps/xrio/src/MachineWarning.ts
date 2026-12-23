@@ -20,7 +20,7 @@ export const machineWarningWait = Duration.seconds(5)
  * `PATH` holds of it. None where the default fits, or where no file of that
  * name is found, which the Engine refuses as it starts.
  */
-export const machineWarningOf = Effect.fn("MachineWarning.machineWarningOf")(function*(named: string) {
+const machineWarningOf = Effect.fn("MachineWarning.machineWarningOf")(function*(named: string) {
   const file = yield* browserFileOf(named).pipe(Effect.option)
   return Option.isNone(file) ? undefined : yield* machineWarningFor(file.value)
 })
