@@ -13,6 +13,7 @@ import { Effect } from "effect"
 import { randomInt } from "node:crypto"
 import { win32 } from "node:path"
 import { firstFfiRelease, type Functions, functionsOf } from "xrio-contract/windows"
+import * as NodeFfi from "./NodeFfi.ts"
 import { wideName } from "./WindowsMove.ts"
 import { type EntryKind, holdsLauncherFile, type WalkCalls } from "./WindowsWalk.ts"
 
@@ -478,7 +479,8 @@ export const openFunctions = Effect.fn("WindowsDirectory.openFunctions")(functio
   if (opened !== undefined) return opened
   const functions = yield* functionsOf(
     "LOCALAPPDATA",
-    process.getBuiltinModule("node:ffi"),
+    // Held without Node's warning in each thread it opens in, this worker's of the driver's among them.
+    NodeFfi.load(),
     `on Windows, a launch needs Node ${firstFfiRelease} or later, and this is Node ${process.versions.node}: `
       + "it reads LOCALAPPDATA as Windows reads it, through functions of Node's node:ffi that this Node does not have"
   )

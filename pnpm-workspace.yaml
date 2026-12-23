@@ -138,7 +138,7 @@ patchedDependencies:
   #   gives it (GetSystemDirectoryW), not as SystemRoot says; where that read
   #   fails, the spawner falls back to Node's own kill of the program. The
   #   read copies apps/xrio/src/WindowsSystem.ts, and its hold of node:ffi's
-  #   warning packages/engine/src/NodeFfi.ts: a change to one is made to the
+  #   warning packages/driver/src/NodeFfi.ts: a change to one is made to the
   #   patch too. It goes once a release of Effect starts taskkill by a path in
   #   the system folder not read from the environment.
   "@effect/platform-node-shared@4.1.4": patches/@effect__platform-node-shared@4.1.4.patch

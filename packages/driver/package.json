@@ -11,6 +11,7 @@
     "./BrowserMemory": "./src/BrowserMemory.ts",
     "./CallerText": "./src/CallerText.ts",
     "./Connection": "./src/Connection.ts",
+    "./NodeFfi": "./src/NodeFfi.ts",
     "./Scripts": "./src/Scripts.ts",
     "./WindowsMove": "./src/WindowsMove.ts",
     "./test/ExportedSpans": "./test/ExportedSpans.ts",

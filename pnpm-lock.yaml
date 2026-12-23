@@ -115,7 +115,7 @@ catalogs:
 packageExtensionsChecksum: sha256-szM874KBbSxTYSFw7iIzEUKof84HNiD4esRjMM2jF0w=
 
 patchedDependencies:
-  '@effect/platform-node-shared@4.1.4': 6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0
+  '@effect/platform-node-shared@4.1.4': 36afc24b3876c2e78aea396e08e179f6d240faa70c180d20d4fc7947461cdaf3
   '@effect/platform-node@4.1.4': f0c07ac9f05d33b16791f78957621569ed39744da4a6dd345658ce0b393246ae
   effect@4.1.4: 785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa
   semver@7.8.5: beb902911bcf73b64b2bfc5a69f2c809c839251b0c7596b3d5509a60169e6dea
@@ -2309,7 +2309,7 @@ snapshots:
 
   '@effect/language-service@0.87.3': {}
 
-  '@effect/platform-node-shared@4.1.4(patch_hash=6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0)(effect@4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa))':
+  '@effect/platform-node-shared@4.1.4(patch_hash=36afc24b3876c2e78aea396e08e179f6d240faa70c180d20d4fc7947461cdaf3)(effect@4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa))':
     dependencies:
       '@types/ws': 8.18.2
       effect: 4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa)
@@ -2320,7 +2320,7 @@ snapshots:
 
   '@effect/platform-node@4.1.4(patch_hash=f0c07ac9f05d33b16791f78957621569ed39744da4a6dd345658ce0b393246ae)(effect@4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa))':
     dependencies:
-      '@effect/platform-node-shared': 4.1.4(patch_hash=6d186cbdd4c2a6fa76d65aa02f96a12b64058fc9fdeec45eeefc2eb46c5e64b0)(effect@4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa))
+      '@effect/platform-node-shared': 4.1.4(patch_hash=36afc24b3876c2e78aea396e08e179f6d240faa70c180d20d4fc7947461cdaf3)(effect@4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa))
       effect: 4.1.4(patch_hash=785fafb4517c325a5bb1af860ddbb85c5d787107495c18985bb6d64e0795e8fa)
       undici: 8.12.4
     transitivePeerDependencies:

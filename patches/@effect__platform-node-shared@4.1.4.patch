@@ -2,7 +2,7 @@ Patch of @effect/platform-node-shared 4.1.4, by Xrio: see patchedDependencies in
 License: MIT for the lines of Effect's that it keeps or changes, and for the
 catch of spawn's throw, which follows Effect 4.2.1's own; AGPL-3.0-only for
 the read of the system folder and the hold of node:ffi's warning, which copy
-Xrio's apps/xrio/src/WindowsSystem.ts and packages/engine/src/NodeFfi.ts,
+Xrio's apps/xrio/src/WindowsSystem.ts and packages/driver/src/NodeFfi.ts,
 and for the rest of the taskkill change.
 
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
@@ -26,7 +26,7 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..d44a83b17dfe6647fe9c7c22d7fc07d6
 +// folder first, then in each folder of PATH, where another program can sit
 +// under its name. What follows copies Xrio's own read of the folder
 +// (apps/xrio/src/WindowsSystem.ts) and its hold of the warning Node prints
-+// as node:ffi first loads (packages/engine/src/NodeFfi.ts); a change to
++// as node:ffi first loads (packages/driver/src/NodeFfi.ts); a change to
 +// either is made here too. See pnpm-workspace.yaml.
 +const isFfiWarning = (warning, rest) => {
 +  const [options] = rest;
