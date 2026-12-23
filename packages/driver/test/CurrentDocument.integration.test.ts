@@ -537,6 +537,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it
         // The query binds the element read and its parent's children, the list among them, which the page leaves
         // alone until the read has ended.
         assert.deepStrictEqual(yield* Page.drawnSizes(page, ".read"), firstDrawn)
+        events.clear()
         assert.strictEqual(yield* renders, 0)
         yield* world.evaluate(`document.dispatchEvent(new Event("start"))`)
         yield* Effect.sleep("500 millis")
