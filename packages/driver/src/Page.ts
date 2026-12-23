@@ -2207,7 +2207,7 @@ export class HtmlTooLarge extends Schema.TaggedError<HtmlTooLarge>()("HtmlTooLar
  * controls, are never included.
  */
 export const content = Effect.fn("Page.content")(function*(page: Page) {
-  return yield* readContent(page, undefined)
+  return yield* readContent(page, (channel, nodeId) => outerHtmlOf(channel, { nodeId }, undefined))
 })
 
 /**
@@ -2222,7 +2222,7 @@ export const content = Effect.fn("Page.content")(function*(page: Page) {
  * command's does, with `CdpMessageTooLarge`.
  */
 export const contentWithin = Effect.fn("Page.contentWithin")(function*(page: Page, maxBytes: BodyBytes) {
-  return yield* readContent(page, maxBytes)
+  return yield* readContent(page, (channel, nodeId) => outerHtmlWithin(channel, { nodeId }, maxBytes))
 })
 
 // The HTML of the document or element `node` names, its answer read as `options` bound it.
@@ -2252,17 +2252,17 @@ const outerHtmlWithin = (
         : Effect.fail(error))
   )
 
-// The page's HTML, up to `maxBytes` as `outerHtmlWithin` reads it: its document's node read, and then that node's
-// HTML, read again from the first should the page take the document away between the two (`onCurrentDocument`).
-const readContent = (
+// The page's HTML: its document's node read, and then that node's HTML by `outer`, read again from the first should
+// the page take the document away between the two (`onCurrentDocument`).
+const readContent = <E>(
   page: Page,
-  maxBytes: BodyBytes | undefined,
+  outer: (channel: Channel, nodeId: DOM.NodeId) => Effect.Effect<string, E>,
   readAgain?: (taken: TakenAway) => Effect.Effect<void>
 ) =>
   onCurrentDocument(page, (channel) =>
     Effect.gen(function*() {
       const { root } = yield* channel.send("DOM.getDocument", { depth: 0 })
-      return yield* outerHtmlWithin(channel, { nodeId: root.nodeId }, maxBytes)
+      return yield* outer(channel, root.nodeId)
     }), readAgain)
 
 /**
@@ -2638,7 +2638,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
       // a command's whole limit.
       const html = sitesOwn
         ? yield* Effect.raceFirst(
-          readContent(page, maxHtmlBytes, readAgain),
+          readContent(page, (channel, nodeId) => outerHtmlWithin(channel, { nodeId }, maxHtmlBytes), readAgain),
           current.crashed
         ).pipe(
           // An HTML too long is this document's only when the page is still on it: one it went on from is read
