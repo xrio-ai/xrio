@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Imported by path: the package index also loads its Redis module, which needs
+// the `redis` client we leave out (see pnpm-workspace.yaml).
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { assert, layer } from "@effect/vitest"
+import { Effect, Schedule } from "effect"
+import { createServer } from "node:http"
+import * as Browser from "../src/Browser.ts"
+import * as BrowserContext from "../src/BrowserContext.ts"
+import * as IsolatedWorld from "../src/IsolatedWorld.ts"
+import * as Page from "../src/Page.ts"
+
+// The reads of a page's current document whose page takes away, between two
+// of a read's commands, the document or an element the second names by the
+// id the first gave: each is made again on the document as it is then.
+
+// The browser to test, usually a build of Xrio Browser.
+const executablePath = process.env["XRIO_BROWSER_PATH"]
+
+const maxWait = "10 seconds"
+
+/** An element drawn 300 by 100 pixels, of the class `read`. */
+const drawn = (text: string) => `<p class="read" style="width: 300px; height: 100px; margin: 0">${text}</p>`
+
+/** A frame as large as the viewport, at `source`. */
+const fillingFrame = (source: string) =>
+  `<iframe id="filling" src="${source}" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>`
+
+/** An element drawn transparent, of the class `clear`, in a corner the frame's hit tests leave alone. */
+const clear = `<div class="clear" style="opacity: 0; position: fixed; left: 0; top: 0; width: 8px; height: 8px"></div>`
+
+const pages: Readonly<Record<string, string>> = {
+  "/document": `<!doctype html><title>A document</title>${drawn("The first document")}`,
+  "/element": `<!doctype html>${drawn("The element")}`,
+  "/transparent": `<!doctype html>${drawn("The element")}${clear}`,
+  "/shell": `<!doctype html>${fillingFrame("/framed")}${clear}`,
+  "/framed": "<!doctype html><p>The frame's document</p>",
+  "/framed-next": "<!doctype html><p>The frame's next document</p>"
+}
+
+/** A site at 127.0.0.1 that serves `pages`, and at `/document?n=<n>` the `n`th document the page goes on to. */
+const makeSite = Effect.gen(function*() {
+  const server = yield* Effect.acquireRelease(
+    Effect.callback<ReturnType<typeof createServer>>((resume) => {
+      const created = createServer((request, response) => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1")
+        const n = url.searchParams.get("n")
+        const page = url.pathname === "/document" && n !== null
+          ? `<!doctype html><title>Document ${n}</title>${drawn(`Document ${n}`)}`
+          : pages[url.pathname]
+        response.writeHead(page === undefined ? 404 : 200, { "content-type": "text/html" }).end(page ?? "")
+      })
+      created.listen(0, "127.0.0.1", () => resume(Effect.succeed(created)))
+    }),
+    (running) =>
+      Effect.callback<void>((resume) => {
+        running.closeAllConnections()
+        running.close(() => resume(Effect.void))
+      })
+  )
+  const address = server.address()
+  if (address === null || typeof address === "string") return yield* Effect.die("The site has no port")
+  return `http://127.0.0.1:${address.port}`
+})
+
+/** Launches a browser and opens a page at `path` of a new site, with the site's origin. */
+const openAt = (path: string) =>
+  Effect.gen(function*() {
+    const origin = yield* makeSite
+    const { connection } = yield* Browser.launch({
+      executablePath: executablePath ?? "",
+      headless: true,
+      screen: { width: 1920, height: 1080 },
+      webRtcPolicy: "default",
+      environment: Browser.environmentFrom(process.env)
+    })
+    const page = yield* Page.open(yield* BrowserContext.make(connection))
+    yield* Page.navigate(page, `${origin}${path}`, { maxWait })
+    return { origin, page }
+  })
+
+/**
+ * The page, as a channel on which, once the browser has answered a command
+ * that `after` names, up to `times` times, the page does `act`, told how
+ * many times it has, before the read goes on: past the two tries a read once
+ * had of a refusal, unless `times` says otherwise.
+ */
+const actingAfter = (
+  page: Page.Page,
+  after: (method: string, params: unknown) => boolean,
+  act: (time: number) => Effect.Effect<unknown, unknown>,
+  times = 3
+): Page.Page => {
+  let acted = 0
+  const send: Page.Page["send"] = (method, ...args) =>
+    Effect.gen(function*() {
+      const answer = yield* page.send(method, ...args)
+      if (acted < times && after(method, args[0])) {
+        acted += 1
+        yield* Effect.orDie(act(acted))
+      }
+      return answer
+    })
+  return { ...page, send }
+}
+
+/** The page goes on to its `n`th document. */
+const replacesDocument = (page: Page.Page, origin: string) => (n: number) =>
+  Page.navigate(page, `${origin}/document?n=${n}`, { maxWait })
+
+/** The page takes the first element `selector` matches out of its document and puts a copy in its place. */
+const replacesElement = (world: IsolatedWorld.IsolatedWorld, selector: string) => () =>
+  world.evaluate(
+    `(() => { const old = document.querySelector(${
+      JSON.stringify(selector)
+    }); old.replaceWith(old.cloneNode(true)) })()`
+  )
+
+/** Whether a command's parameters name this computed style, as a `DOM.getNodesForSubtreeByStyle` does. */
+const asksForStyle = (params: unknown, name: string) => JSON.stringify(params).includes(`"name":"${name}"`)
+
+const firstDrawn = [{ width: 300, height: 100 }]
+
+/** The frame that fills the shell, read through `acting`, made of the page. */
+const fillingFrameOf = (page: Page.Page, acting: (page: Page.Page) => Page.Page) =>
+  Effect.gen(function*() {
+    const snapshot = yield* Page.observeDocument(page)
+    const { navigation } = yield* Page.readDocument(page, snapshot)
+    return yield* Page.readFillingFrame(acting(page), snapshot, navigation, () => Effect.undefined)
+  })
+
+/** The page puts a frame at `/framed-next` in place of its filling frame, and the new frame's document loads. */
+const replacesFrame = (page: Page.Page, world: IsolatedWorld.IsolatedWorld, origin: string) => () =>
+  Effect.gen(function*() {
+    yield* replacesElement(world, "#filling")()
+    yield* world.evaluate(`document.querySelector("#filling").src = "/framed-next"`)
+    yield* page.send("Page.getFrameTree").pipe(
+      Effect.repeat({
+        until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${origin}/framed-next`,
+        schedule: Schedule.spaced("20 millis")
+      }),
+      Effect.timeout("5 seconds")
+    )
+  })
+
+layer(NodeServices.layer, { excludeTestServices: true })("A read on the page's current document", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the HTML of the document the page went on to between the document's node and its HTML",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/document")
+        const acting = actingAfter(page, (method) => method === "DOM.getDocument", replacesDocument(page, origin))
+        // `DOM.getOuterHTML`, by the id of a document the page has left, is refused each time.
+        assert.include(yield* Page.content(acting), "Document 3")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "matches a selector in the document the page went on to between the document's node and the query",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/document")
+        const acting = actingAfter(page, (method) => method === "DOM.getDocument", replacesDocument(page, origin))
+        // `DOM.querySelector`, by the id of a document the page has left.
+        assert.isTrue(yield* Page.hasSelector(acting, ".read"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "measures the elements of the document the page went on to between the document's node and the query",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/document")
+        const acting = actingAfter(page, (method) => method === "DOM.getDocument", replacesDocument(page, origin))
+        // `DOM.querySelectorAll`, by the id of a document the page has left.
+        assert.deepStrictEqual(yield* Page.drawnSizes(acting, ".read"), firstDrawn)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the box of the element the page put in place of the one matched, before its box was read",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/element")
+        const world = yield* IsolatedWorld.make(page)
+        // `DOM.getBoxModel`, by the id of an element the page has taken out: through a single match, and through all.
+        const single = actingAfter(page, (method) => method === "DOM.querySelector", replacesElement(world, ".read"))
+        assert.isTrue(yield* Page.isVisible(single, ".read"))
+        const all = actingAfter(page, (method) => method === "DOM.querySelectorAll", replacesElement(world, ".read"))
+        assert.deepStrictEqual(yield* Page.drawnSizes(all, ".read"), firstDrawn)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "reads the visibility of the element the page put in place of the one matched, once its box was read",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/element")
+        const world = yield* IsolatedWorld.make(page)
+        // `DOM.getNodesForSubtreeByStyle`, by the id of an element the page has taken out.
+        const acting = actingAfter(page, (method) => method === "DOM.getBoxModel", replacesElement(world, ".read"))
+        assert.isTrue(yield* Page.isVisible(acting, ".read"))
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "finds the transparent elements of the document the page went on to once the elements' boxes were read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/document")
+        // `DOM.getNodesForSubtreeByStyle` for `opacity`, by the id of a document the page has left.
+        const acting = actingAfter(
+          page,
+          (method, params) => method === "DOM.getNodesForSubtreeByStyle" && asksForStyle(params, "visibility"),
+          replacesDocument(page, origin)
+        )
+        assert.deepStrictEqual(yield* Page.drawnSizes(acting, ".read"), firstDrawn)
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "looks within the transparent element the page put in place of the one found transparent",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/transparent")
+        const world = yield* IsolatedWorld.make(page)
+        // `DOM.querySelectorAll`, by the id of a transparent element the page has taken out.
+        const acting = actingAfter(
+          page,
+          (method, params) => method === "DOM.getNodesForSubtreeByStyle" && asksForStyle(params, "opacity"),
+          replacesElement(world, ".clear")
+        )
+        assert.deepStrictEqual(yield* Page.drawnSizes(acting, ".read"), firstDrawn)
+      })
+  )
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame that fills the page", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "finds the frame again once the page took out a transparent element it was reading",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // `DOM.describeNode`, by the id of a transparent element the page has taken out.
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(
+            channel,
+            (method, params) => method === "DOM.getNodesForSubtreeByStyle" && asksForStyle(params, "opacity"),
+            replacesElement(world, ".clear"),
+            1
+          ))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's document")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "finds the frame the page put in place of the filling frame once its owner was read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // The frame read is in neither frame tree once its owner was found: found again, not read as no frame.
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(
+            channel,
+            (method) => method === "DOM.getFrameOwner",
+            replacesFrame(page, world, origin),
+            1
+          ))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") {
+          return
+        }
+        assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "finds the frame the page put in place of the filling frame before its owner was read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // `DOM.getFrameOwner`, by the id of a frame the page has taken away, after the last of the hit tests.
+        let hits = 0
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(
+            channel,
+            (method) => method === "DOM.getNodeForLocation" && ++hits === 9,
+            replacesFrame(page, world, origin),
+            1
+          ))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+})
