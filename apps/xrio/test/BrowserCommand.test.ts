@@ -4775,6 +4775,21 @@ describe.runIf(process.platform === "win32")("the browser's install on Windows",
         const fromPath = yield* decoyTar(win32.join(parent, "path"))
         const otherRoot = win32.join(parent, "root")
         const fromRoot = yield* decoyTar(win32.join(otherRoot, "System32"))
+        // Node from 26.14.0 ends as it starts, before any script, under a SystemRoot whose System32 lacks CryptoAPI's
+        // provider, rsaenh.dll, which Windows loads by a path that starts with SystemRoot. The stand-in browser and the
+        // decoys are Node programs started under this one, so it holds a copy of the system's.
+        copyFileSync(
+          win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "rsaenh.dll"),
+          win32.join(otherRoot, "System32", "rsaenh.dll")
+        )
+        // A decoy run under this SystemRoot marks its start, so that a decoy's mark missing below means it never ran.
+        const control = yield* decoyTar(win32.join(otherRoot, "control"))
+        yield* withVariable(
+          "SystemRoot",
+          otherRoot,
+          Effect.sync(() => spawnSync(win32.join(otherRoot, "control", "tar.exe"), { windowsHide: true }))
+        )
+        assert.isTrue(control(), "a decoy started under the decoy SystemRoot did not mark its start")
         const done = yield* withVariable(
           "PATH",
           `${win32.join(parent, "path")};${process.env["PATH"] ?? ""}`,
