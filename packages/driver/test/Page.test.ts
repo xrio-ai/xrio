@@ -53,6 +53,10 @@ interface Script {
   readonly document?: { loaderId: string; url: string }
 }
 
+/** The node a command's parameters name by its `nodeId`, if they name one. */
+const nodeIdOf = (params: unknown) =>
+  typeof params === "object" && params !== null && "nodeId" in params ? params.nodeId : undefined
+
 /** Answers the commands of opening and reading a page, and navigates as the script says. */
 const answers = (script: Script) => {
   let staleReads = script.staleReads ?? 0
@@ -89,14 +93,14 @@ const answers = (script: Script) => {
       case "DOM.getDocument":
         return { result: { root: { nodeId: documentNode } } }
       case "DOM.describeNode":
-        return (command.params as { readonly nodeId?: number }).nodeId === documentNode
+        return nodeIdOf(command.params) === documentNode
           ? { result: { node: { nodeId: documentNode, backendNodeId: 1, nodeType: 9, nodeName: "#document" } } }
           : { error: { code: -32000, message: "Could not find node with given id" } }
       case "DOM.querySelectorAll":
         return { result: { nodeIds: [] } }
       case "DOM.getOuterHTML":
         // A node other than the document's is one the page took away, as is the document's once it goes on.
-        if ((command.params as { readonly nodeId?: number }).nodeId !== documentNode) {
+        if (nodeIdOf(command.params) !== documentNode) {
           return { error: { code: -32000, message: "Could not find node with given id" } }
         }
         if (staleReads > 0) {
@@ -2059,16 +2063,26 @@ describe("Page", () => {
   it.effect("reads the HTML again as often as the page replaces its document between the read's two commands", () =>
     Effect.gen(function*() {
       const { browser, page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, staleReads: 5 })
-      assert.strictEqual(yield* Page.content(page), "<!DOCTYPE html><html><body>Hello</body></html>")
-      // Each refusal asked whether its node was still there, and each read began again from the document's node.
-      const sent = (yield* browser.sentCommands).map(({ method }) => method)
-      assert.deepStrictEqual(
-        [
-          sent.filter((method) => method === "DOM.getDocument").length,
-          sent.filter((m) => m === "DOM.describeNode").length
-        ],
-        [6, 5]
-      )
+      // How many reads began from the document's node, and how many refusals were asked about, so far.
+      const counted = { reads: 0, asked: 0 }
+      const count = Effect.map(browser.sentCommands, (sent) => {
+        counted.reads += sent.filter(({ method }) => method === "DOM.getDocument").length
+        counted.asked += sent.filter(({ method }) => method === "DOM.describeNode").length
+        return { ...counted }
+      })
+      const reading = yield* Effect.forkChild(Page.content(page))
+      // The first read again at once, then one each 50 ms, until the page lets one end.
+      const settled = () => Effect.andThen(Effect.replicateEffect(Effect.yieldNow, 50), count)
+      assert.deepStrictEqual(yield* settled(), { reads: 2, asked: 2 })
+      for (const reads of [3, 4, 5]) {
+        yield* TestClock.adjust("49 millis")
+        assert.strictEqual((yield* settled()).reads, reads - 1)
+        yield* TestClock.adjust("1 millis")
+        assert.deepStrictEqual(yield* settled(), { reads, asked: reads })
+      }
+      yield* TestClock.adjust("50 millis")
+      assert.strictEqual(yield* Fiber.join(reading), "<!DOCTYPE html><html><body>Hello</body></html>")
+      assert.deepStrictEqual(yield* count, { reads: 6, asked: 5 })
     }))
 
   it.effect("fails at once with a refusal whose node is still there, as a command's own", () =>
@@ -2094,7 +2108,7 @@ describe("Page", () => {
       const told: Array<Page.TakenAway> = []
       // An element of the first read's document, which the page has taken out by the second read.
       let element = true
-      const html = yield* Page.onCurrentDocument(
+      const reading = yield* Effect.forkChild(Page.onCurrentDocument(
         page,
         (channel) =>
           Effect.gen(function*() {
@@ -2106,7 +2120,10 @@ describe("Page", () => {
             return yield* channel.send("DOM.getOuterHTML", { nodeId: root.nodeId })
           }),
         (taken) => Effect.sync(() => told.push(taken))
-      )
+      ))
+      // The second read again, after the first, waits its step.
+      yield* TestClock.adjust("50 millis")
+      const html = yield* Fiber.join(reading)
       assert.strictEqual(html.outerHTML, "<!DOCTYPE html><html><body>Hello</body></html>")
       assert.deepStrictEqual(told, ["element", "document"])
     }))

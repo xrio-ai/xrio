@@ -3660,6 +3660,14 @@ const namesANode = Effect.fn("Page.namesANode")(function*(channel: Channel, node
 })
 
 /**
+ * How long `onCurrentDocument` waits before each read again after its first:
+ * the step `waitForNetworkQuiet` polls at, so that a page that goes on taking
+ * away what is read is read about 20 times a second, not as fast as the
+ * browser refuses it, which takes the Engine's thread from other requests.
+ */
+const readAgainStep = "50 millis"
+
+/**
  * Runs `read` on the channel's current document, through a channel that
  * keeps, of each command the browser refuses, the node it named by an id.
  * When `read` fails with such a refusal and the id no longer names a node
@@ -3668,8 +3676,11 @@ const namesANode = Effect.fn("Page.namesANode")(function*(channel: Channel, node
  * taking the node out of its document, and `read` runs again, from its
  * first command, on the document as it now is; `readAgain` is told what was
  * taken away, the document when the id was that of the document's own node,
- * read so by `DOM.getDocument`. It runs again as often as the page goes on
- * so, with no bound of its own: only its caller's time ends it. When the id
+ * read so by `DOM.getDocument`. The first time, it runs again at once, so
+ * that a page that took a node away once, as most that do, waits for
+ * nothing; after that, `readAgainStep` after each try. It runs again as often
+ * as the page goes on so, with no bound of its own: only its caller's time
+ * ends it. When the id
  * still names its node, the refusal is the command's own, as for a selector
  * the browser cannot read, and `read` fails with it. So a page that takes
  * nothing away is sent the same commands as without it, and one more is
@@ -3700,7 +3711,8 @@ export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C
       )
     )
   const watched: C = { ...channel, send }
-  while (true) {
+  for (let tries = 0;; tries++) {
+    if (tries > 1) yield* Effect.sleep(readAgainStep)
     documentNode = undefined
     refused.clear()
     const exit = yield* Effect.exit(read(watched))
