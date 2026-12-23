@@ -321,6 +321,94 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
             }), { concurrency: "unbounded" })
         }))
 
+      it.effect(
+        "fails with Timeout, saying why, at the page's time when the page goes on replacing its document, or an element read, between a read's commands",
+        () =>
+          Effect.gen(function*() {
+            const fetcher = yield* Fetcher.Fetcher
+            // A page that sends itself to itself as soon as each of its documents has loaded, and one that takes an
+            // element the Verdict measures out of its document, and puts a copy in its place, in task after task.
+            const { origin } = yield* makeTextSite({
+              "/replaces-itself": {
+                status: 200,
+                type: "text/html",
+                body: "<!doctype html><script>onload = () => location.replace(location.href)</script>"
+              },
+              // A page that shows only a frame, beside an element drawn transparent that it replaces in task after task,
+              // which the read of the frame that fills the page looks into.
+              "/a-frame-beside-a-replaced-element": {
+                status: 200,
+                type: "text/html",
+                body: "<!doctype html><iframe src=\"/framed\" style=\"position: fixed; inset: 0; width: 100%;"
+                  + " height: 100%; border: 0\"></iframe><div class=\"clear\" style=\"opacity: 0; position: fixed;"
+                  + " left: 0; top: 0; width: 8px; height: 8px\"></div><script>onmessage = () => {"
+                  + " const old = document.querySelector(\".clear\"); old.replaceWith(old.cloneNode(true));"
+                  + " postMessage(0) }; postMessage(0)</script>"
+              },
+              "/framed": { status: 200, type: "text/html", body: "<!doctype html><h1>The frame's document</h1>" },
+              "/replaces-an-element": {
+                status: 200,
+                type: "text/html",
+                // In tasks run back to back, which no clamp spaces as it does timers.
+                body: "<!doctype html><div class=\"captcha-box\" style=\"width: 10px; height: 10px\"></div>"
+                  + "<script>onmessage = () => { const old = document.querySelector(\".captcha-box\");"
+                  + " old.replaceWith(old.cloneNode(true)); postMessage(0) }; postMessage(0)</script>"
+              }
+            })
+            const timeoutMs = 5_000 * timeScale
+            const cases = [
+              ["/replaces-itself", "its document"],
+              ["/replaces-an-element", "the elements read in its document"],
+              ["/a-frame-beside-a-replaced-element", "the elements read in its document"]
+            ] as const
+            // One after another: two pages that run their tasks back to back, in one browser beside a page that sends
+            // itself to itself, hold the reads of that page past its request's time, so that it says nothing of why.
+            yield* Effect.forEach(cases, ([path, taken]) =>
+              Effect.gen(function*() {
+                const startedAt = yield* Clock.currentTimeMillis
+                const error = yield* Effect.flip(fetcher.fetch(yield* request({ url: `${origin}${path}`, timeoutMs })))
+                const tookMs = (yield* Clock.currentTimeMillis) - startedAt
+                assert.deepStrictEqual([error._tag, error.message], [
+                  "Timeout",
+                  `${origin}${path} went on replacing ${taken} as it was read, for the whole of the page's time, so no read of it ended`
+                ], path)
+                // At the page's time, which leaves the rest of the request's for its Formats.
+                assert.isAtLeast(tookMs, Fetcher.pageTimeMs({ timeoutMs }) * 0.85, path)
+                assert.isAtMost(tookMs, timeoutMs + answerLatenessMs, path)
+              }))
+          })
+      )
+
+      it.effect("fails with Timeout, saying why, when a wait for a visible element ends with the page replacing it as it is checked", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          // An element drawn and shown, which the page takes out of its document, and puts a copy in its place of,
+          // in task after task.
+          const { origin } = yield* makeTextSite({
+            "/replaces-the-price": {
+              status: 200,
+              type: "text/html",
+              body: "<!doctype html><h1>Rivers</h1><p class=\"price\" style=\"width: 100px; height: 20px\">9</p>"
+                + "<script>onmessage = () => { const old = document.querySelector(\".price\");"
+                + " old.replaceWith(old.cloneNode(true)); postMessage(0) }; postMessage(0)</script>"
+            }
+          })
+          const timeoutMs = 5_000 * timeScale
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/replaces-the-price`,
+              timeoutMs,
+              waitFor: { type: "selector", selector: ".price", visible: true }
+            })
+          ))
+          assert.deepStrictEqual([error._tag, error.message], [
+            "Timeout",
+            `${origin}/replaces-the-price was not ready in time: the wait for the element .price to be visible did not`
+            + " end within the page's time, as the page went on replacing the elements read in its document as it was"
+            + " checked"
+          ])
+        }))
+
       it.effect("ends its live load by the moment its caller gives, with what it used, when that comes before its own time", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

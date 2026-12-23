@@ -6,7 +6,7 @@ import { Clock, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import * as Monotonic from "../src/Monotonic.ts"
 import * as WaitCondition from "../src/WaitCondition.ts"
-import { makeStandIn } from "./StandIn.ts"
+import { makeStandIn, Refusal } from "./StandIn.ts"
 import { hour, withWallTime } from "./WallClock.ts"
 
 /**
@@ -173,5 +173,49 @@ describe("WaitCondition", () => {
       )
       const error = yield* Effect.flip(watched.until(Monotonic.after(yield* Monotonic.now, 60_000)))
       assert.deepStrictEqual(error, new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
+    }).pipe(Effect.provide(Content.layer)))
+
+  // Live, as each check passes through the connection's fibers, which a test clock moved past them would cut short.
+  it.live("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      // Each check's first match the page replaces before its box is read, and the one in its place stays hidden: so
+      // each check is made again once, at once, and ends, false, well before the next.
+      let next = 2
+      const replaced = new Set<unknown>()
+      const gone = new Refusal("Could not find node with given id")
+      const { page } = yield* makeStandIn(({ method, params }) =>
+        Effect.sync(() => {
+          const nodeId = typeof params === "object" && params !== null && "nodeId" in params ? params.nodeId : 0
+          switch (method) {
+            case "DOM.getDocument":
+              return { root: { nodeId: 1 } }
+            case "DOM.querySelector":
+              return { nodeId: next++ }
+            case "DOM.getBoxModel":
+              if (typeof nodeId === "number" && nodeId % 2 === 0) {
+                replaced.add(nodeId)
+                return gone
+              }
+              return { model: { width: 0, height: 0 } }
+            case "DOM.describeNode":
+              return replaced.has(nodeId) ? gone : { node: {} }
+            case "DOM.getNodesForSubtreeByStyle":
+              return { nodeIds: [] }
+            default:
+              return {}
+          }
+        })
+      )
+      const watched = yield* WaitCondition.watch(
+        page,
+        { type: "selector", selector: "#late", visible: true },
+        "https://a.test/",
+        content,
+        Page.BodyBytes.make(100 * 1024 * 1024)
+      )
+      assert.isFalse(yield* watched.until(Monotonic.after(yield* Monotonic.now, 1_000)))
+      assert.isAbove(replaced.size, 5)
+      assert.isUndefined(watched.taken())
     }).pipe(Effect.provide(Content.layer)))
 })
