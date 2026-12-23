@@ -2632,7 +2632,7 @@ export const readDocument = Effect.fn("Page.readDocument")(
     { drawnAtLeast, drawnSelector, maxHtmlBytes, readAgain }: ReadDocumentOptions = {}
   ) {
     for (let tries = 0;; tries++) {
-      yield* paceTry(tries)
+      yield* paceReadAgain(tries)
       const before = yield* current()
       // The first time this try's reads were refused for the document they named, which the page had left by then.
       let documentRefused: TakenAway | undefined
@@ -2780,7 +2780,12 @@ type FrameTargets = (frameId: PageDomain.FrameId) => Effect.Effect<Channel | und
  * page, and for a frame whose read a command refuses while its document
  * stays. `MovedOn` when `read`, the document `readDocument` read, is no
  * longer the page's, at the same revision, once the frame is read, whatever
- * was found.
+ * was found: `readAgain` is then told that the page took its document away,
+ * timed as `readDocument` times a document that changed, at the first time a
+ * read of the page's was refused for the document it named, when one was,
+ * and otherwise as the last look at the page's document is asked, so that
+ * the caller, which reads the page again, is told of every document the
+ * page went on from.
  *
  * Its limits: a frame that moves between its own renderer process and the
  * page's as it is read, as one that goes on to a document of the page's own
@@ -2807,10 +2812,21 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   frameTarget: FrameTargets,
   { maxHtmlBytes, readAgain }: {
     readonly maxHtmlBytes?: BodyBytes
-    /** Told what the page took away each time the frame's finding is made again, as `onCurrentDocument` makes it. */
+    /**
+     * Told what the page took away each time the frame's finding or its read
+     * is made again, and that the page took its document away when it ends
+     * `MovedOn`.
+     */
     readonly readAgain?: (taken: TakenAway) => Effect.Effect<void>
   } = {}
 ) {
+  // The first time a finding of the frame was refused for the page's document, which the page had left by then; and
+  // what is told of each finding made again, that among it.
+  let documentRefused: TakenAway | undefined
+  const toldOfPage = readAgain === undefined ? undefined : (taken: TakenAway) => {
+    if (taken.what === "document") documentRefused ??= taken
+    return readAgain(taken)
+  }
   // The document of the frame `findFillingFrame` found, read again at the pace `onCurrentDocument` reads again and
   // as often while the frame goes on to another, `readAgain` told each time; the frame taken away, should the page
   // take it away meanwhile, for it to be found again.
@@ -2818,7 +2834,7 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
     Effect.gen(function*() {
       const { frameId, owner, baseUrl } = filling
       for (let tries = 0;; tries++) {
-        yield* paceTry(tries)
+        yield* paceReadAgain(tries)
         const found = yield* readFrameDocument(page, frameId, owner, baseUrl, frameTarget, maxHtmlBytes)
         if (found === "unreadable") return undefined
         if (isAgain(found)) {
@@ -2839,8 +2855,8 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
   // gone, finds no frame.
   const frame = Effect.gen(function*() {
     for (let tries = 0;; tries++) {
-      yield* paceTry(tries)
-      const filling = yield* onCurrentDocument(page, (channel) => findFillingFrame(channel, frameTarget), readAgain)
+      yield* paceReadAgain(tries)
+      const filling = yield* onCurrentDocument(page, (channel) => findFillingFrame(channel, frameTarget), toldOfPage)
       if (filling === undefined) return undefined
       const found = isAgain(filling) ? filling : yield* readFound(filling)
       if (!isAgain(found)) return found
@@ -2848,9 +2864,10 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
     }
   }).pipe(Effect.catchTags({ CdpProtocolError: () => Effect.undefined, CdpTargetGone: () => Effect.undefined }))
   const found = yield* Effect.raceFirst(frame, current.crashed)
-  const after = yield* current()
+  const [asked, after] = yield* Effect.zip(takenNow("document"), current())
   let result: FillingFrameRead
   if (after.loaderId !== read.loaderId || after.revision !== read.revision) {
+    if (readAgain !== undefined) yield* readAgain(documentRefused ?? asked)
     result = { _tag: "MovedOn" }
   } else if (found === undefined) {
     result = { _tag: "None" }
@@ -3761,8 +3778,17 @@ export interface TakenAway {
 const takenNow = (what: TakenAway["what"]): Effect.Effect<TakenAway> =>
   Effect.map(Clock.monotonicTimeNanos, (nanos) => ({ what, atMs: Number(nanos / 1_000_000n) }))
 
-/** The wait before try `tries` of a read made again: none before the first two, `readAgainStep` before each after. */
-const paceTry = (tries: number) => tries > 1 ? Effect.sleep(readAgainStep) : Effect.void
+/**
+ * The wait before try `tries`, counted from 0, of a read made again because
+ * the page took away what it read: none before the first two, so that a page
+ * that did so once is read again at once, and `readAgainStep` before each
+ * after, so that one that goes on doing so is read about 20 times a second.
+ * The driver's reads made again take it, and so does a caller that reads the
+ * page again for the same reason, so that every read made again goes at one
+ * pace.
+ */
+export const paceReadAgain = (tries: number): Effect.Effect<void> =>
+  tries > 1 ? Effect.sleep(readAgainStep) : Effect.void
 
 /**
  * Whether `node` still names a node of the channel's target, as the browser
@@ -3899,7 +3925,7 @@ export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C
     })
   })
   for (let tries = 0;; tries++) {
-    yield* paceTry(tries)
+    yield* paceReadAgain(tries)
     documentNode = undefined
     refused.clear()
     // The try, and the check of the node a refusal named, let go of what they bound however they end, an
