@@ -2907,13 +2907,11 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
     "warns after its line, and installs all the same, what Sessions present where the machine is too small for every Windows device",
     () =>
       Effect.gen(function*() {
-        const archive = yield* buildOf(library)
+        // Its library's Windows devices ask more threads than this machine has, whatever it is.
+        const archive = yield* archiveOf(library, { library: windowsBeyondEveryMachine })
         const { list } = yield* releasesHere([{ version: library, archive, build: pinnedBuild }])
         const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
         const { directory } = yield* setUp
-        installedBefore(directory, library, { build: pinnedBuild, sha256: sha256(archive) })
-        // Its library's Windows devices ask more threads than this machine has, whatever it is.
-        libraryIn(join(directory, library), library, windowsBeyondEveryMachine)
         const ran = yield* install(directory, list, pin)
         assert.strictEqual(ran.code, 0, ran.stderr)
         const installed = installedAt(directory, library)
@@ -2921,8 +2919,10 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
         assert.match(warning ?? "", /^(Sessions present Linux rather than Windows, the default|No Session can start): /)
         assert.strictEqual(
           ran.stdout,
-          `Xrio Browser ${library}, the build this release pins, is installed already, at ${printableLine(installed)}\n`
-            + `${warning}\n`
+          `Installed Xrio Browser ${library}, the build this release pins, at ${
+            printableLine(installed)
+          }; xrio runs it `
+            + `from the next Engine that starts\n${warning}\n`
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
