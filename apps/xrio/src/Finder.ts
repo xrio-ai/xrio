@@ -648,8 +648,9 @@ const serveArguments = Effect.fn("Finder.serveArguments")(function*(
  * detached, in a process group and a session of its own, so that neither
  * the caller's terminal nor the end of the caller's process group reaches
  * it, with no standard input, output or error, and not waited for, its log
- * written to a file in the state directory instead (`serveArguments`).
- * Gives how it stands, read as the client waits, and when it ends, so that
+ * written to a file in the state directory instead (`serveArguments`); on
+ * Windows, with no console window. Gives how it stands, read as the client
+ * waits, and when it ends, so that
  * a look the client is in ends with it.
  */
 const startEngine = Effect.fn("Finder.startEngine")(function*(
@@ -668,7 +669,9 @@ const startEngine = Effect.fn("Finder.startEngine")(function*(
       child = spawn(command, [...args, ...serve], {
         detached: true,
         stdio: "ignore",
-        env: environment
+        env: environment,
+        // On Windows, no console window of its own, which would stay open on the user's desktop while it runs.
+        windowsHide: true
       })
     } catch (error) {
       // A launch Node refuses at once, as one whose environment the system cannot hold, throws rather than emits. Its

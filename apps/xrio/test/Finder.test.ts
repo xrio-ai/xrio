@@ -578,7 +578,11 @@ describe("the Engine a client starts", () => {
           // Its log in its state directory, at the default level, as the client's command gave none.
           args: ["serve", "--log-file", join(directory, LogFile.fileName), "--log-level", "warn"],
           nodeOptions: null,
-          serverVariables: ["XRIO_PORT"]
+          serverVariables: ["XRIO_PORT"],
+          // On Windows, started with no console window, nor the worker processes it starts to read pages, which
+          // Windows would give one of their own, since the Engine has none: it would stay open on the user's desktop.
+          consoleWindow: process.platform === "win32" ? false : null,
+          workerConsoleWindow: process.platform === "win32" ? false : null
         })
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     90_000

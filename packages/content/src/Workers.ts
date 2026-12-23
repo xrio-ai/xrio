@@ -244,22 +244,27 @@ const lowered = (flag: string, value: number) =>
   `soft=$(ulimit -S -${flag}); if [ "$soft" = unlimited ] || [ "$soft" -gt ${value} ]; then ulimit -${flag} ${value} || exit; fi`
 
 /**
- * Starts the worker process that `Worker.ts` runs (`workerCommand`). It is a
- * process of its own, not a thread, so that a page that runs it out of
- * memory ends it alone: V8 can end a whole process when a thread's heap runs
- * out. It is given nothing of the Engine's: an empty environment, so no
- * credential, proxy setting or other variable reaches it, and no standard
- * streams, so it writes nothing to the command's output; it receives only
- * the pages it reads, and answers through its channel to the Engine, which
- * carries values as structured clones.
+ * Starts the worker process that runs `script`, `Worker.ts` unless a test
+ * gives another (`workerCommand`). It is a process of its own, not a thread,
+ * so that a page that runs it out of memory ends it alone: V8 can end a
+ * whole process when a thread's heap runs out. It is given nothing of the
+ * Engine's: an empty environment, so no credential, proxy setting or other
+ * variable reaches it, and no standard streams, so it writes nothing to the
+ * command's output; it receives only the pages it reads, and answers through
+ * its channel to the Engine, which carries values as structured clones. On
+ * Windows it is started with no console window: Node is a console program,
+ * and Windows gives one started otherwise by an Engine that has no console,
+ * as one a client starts in the background, a window of its own, which would
+ * stay open on the user's desktop for as long as the worker runs.
  */
-const startProcess = (options: WorkersOptions): ChildProcess => {
-  const { args, file } = workerCommand(options)
+export const startProcess = (options: WorkersOptions, script: URL = workerScript): ChildProcess => {
+  const { args, file } = workerCommand(options, script)
   return spawnProcess(file, args, {
     env: {},
     serialization: "advanced",
     // Its standard error to the pool, which keeps its last lines and passes nothing on.
-    stdio: ["ignore", "ignore", "pipe", "ipc"]
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    windowsHide: true
   })
 }
 
