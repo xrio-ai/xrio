@@ -1658,10 +1658,10 @@ layer(NodeServices.layer, { excludeTestServices: true })("SessionPool with a bro
         assert.include(linux.map((entry) => entry.device.id), session.personaId)
         const warning = machineWarning((yield* pinnedLibrary).entries, tooSmallForWindows)
         assert.match(warning ?? "", /^Sessions present Linux rather than Windows/)
-        const warned = logs.filter((line) => {
-          const logged = JSON.parse(line) as { readonly level: string; readonly message: string }
-          return logged.level === "Warn" && logged.message === warning
-        })
+        const LoggedLine = Schema.fromJsonString(Schema.Struct({ level: Schema.String, message: Schema.String }))
+        const warned = logs
+          .map((line) => Schema.decodeUnknownSync(LoggedLine)(line))
+          .filter((logged) => logged.level === "Warn" && logged.message === warning)
         assert.lengthOf(warned, 1, "once, as the pool's one browser started")
       })
   )

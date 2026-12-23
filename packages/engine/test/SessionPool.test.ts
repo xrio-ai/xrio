@@ -338,10 +338,12 @@ describe("buildLibrary", () => {
   )
 })
 
+/** `effect` with Personas drawn for `machine` (`SessionPool.Machine`). */
+const on = (machine: Host) => Effect.provideService(SessionPool.Machine, machine)
+
 describe("machineWarningFor", () => {
   // Too small for every Windows device of the library, which asks 8 threads at least, but not for a Linux one.
   const tooSmallForWindows = { threads: 4, architecture: "x86", memory: 16 } as const
-  const on = (machine: Host) => Effect.provideService(SessionPool.Machine, machine)
 
   it.effect("says that Sessions present Linux on a Linux machine too small for every Windows device of the build's library", () =>
     Effect.gen(function*() {

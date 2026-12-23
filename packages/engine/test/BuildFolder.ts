@@ -71,9 +71,15 @@ export const ownPersonaSchema = async (): Promise<number> =>
  * machine, and its Sessions present Linux there, or none starts.
  */
 export const windowsBeyondEveryMachine = (entry: EntryJson): EntryJson => {
-  const device = entry["device"] as { readonly operatingSystem: { readonly name: string }; readonly hardware: object }
-  return device.operatingSystem.name === "windows"
-    ? { ...entry, device: { ...device, hardware: { ...device.hardware, concurrency: 4096 } } }
+  const device = entry["device"]
+  if (typeof device !== "object" || device === null || !("operatingSystem" in device) || !("hardware" in device)) {
+    return entry
+  }
+  const { operatingSystem, hardware } = device
+  const windows = typeof operatingSystem === "object" && operatingSystem !== null && "name" in operatingSystem &&
+    operatingSystem.name === "windows"
+  return windows && typeof hardware === "object"
+    ? { ...entry, device: { ...device, hardware: { ...hardware, concurrency: 4096 } } }
     : entry
 }
 

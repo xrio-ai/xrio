@@ -21,6 +21,10 @@ import { pinnedLibrary } from "./Library.ts"
 
 const server: Host = { threads: 32, architecture: "x86", memory: 32 }
 
+/** The entries of `entries` whose device presents `os`. */
+const ofOs = (entries: ReadonlyArray<Entry>, os: string) =>
+  entries.filter((entry) => entry.device.operatingSystem.name === os)
+
 /** A Persona drawn from `entries` for `host`, completed for `windowsLocale`. */
 const choose = (entries: Parameters<typeof drawDevice>[0], host: Host, windowsLocale: string) =>
   Effect.flatMap(drawDevice(entries, host), (drawn) => personaOf(drawn, windowsLocale))
@@ -103,8 +107,6 @@ layer(NodeServices.layer, { excludeTestServices: true })("choosing a Persona fro
   const sizes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].flatMap((threads) =>
     [2, 4, 8, 16, 32].map((memory): Host => ({ threads, architecture: "x86", memory }))
   )
-  const ofOs = (entries: ReadonlyArray<Entry>, os: string) =>
-    entries.filter((entry) => entry.device.operatingSystem.name === os)
 
   it.effect("draws among the Windows devices that fit, as before, on a machine with 8 threads and memory 8 or more", () =>
     Effect.gen(function*() {
