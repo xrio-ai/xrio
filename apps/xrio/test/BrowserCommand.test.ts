@@ -9,8 +9,7 @@ import {
   forVersion,
   libraryInto,
   unknownKey,
-  unreadableOwnLibrary,
-  windowsBeyondEveryMachine
+  unreadableOwnLibrary
 } from "@xrio-ai/engine/test/BuildFolder"
 import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { buildEpoch, maxMindDb } from "@xrio-ai/engine/test/MaxMindDb"
@@ -2907,22 +2906,21 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
     "warns after its line, and installs all the same, what Sessions present where the machine is too small for every Windows device",
     () =>
       Effect.gen(function*() {
-        // Its library's Windows devices ask more threads than this machine has, whatever it is.
-        const archive = yield* archiveOf(library, { library: windowsBeyondEveryMachine })
+        const archive = yield* buildOf(library)
         const { list } = yield* releasesHere([{ version: library, archive, build: pinnedBuild }])
         const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
         const { directory } = yield* setUp
-        const ran = yield* install(directory, list, pin)
+        // Too small for every Windows device of the build's library, which asks 8 threads at least.
+        const ran = yield* install(directory, list, pin).pipe(
+          Effect.provideService(SessionPool.Machine, { threads: 4, architecture: "x86", memory: 16 })
+        )
         assert.strictEqual(ran.code, 0, ran.stderr)
-        const installed = installedAt(directory, library)
-        const warning = yield* SessionPool.machineWarningFor(installed)
-        assert.match(warning ?? "", /^(Sessions present Linux rather than Windows, the default|No Session can start): /)
         assert.strictEqual(
           ran.stdout,
-          `Installed Xrio Browser ${library}, the build this release pins, at ${
-            printableLine(installed)
-          }; xrio runs it `
-            + `from the next Engine that starts\n${warning}\n`
+          `Installed Xrio Browser ${library}, the build this release pins, at `
+            + `${printableLine(installedAt(directory, library))}; xrio runs it from the next Engine that starts\n`
+            + "Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits "
+            + "this machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than 6 GiB of memory.\n"
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )

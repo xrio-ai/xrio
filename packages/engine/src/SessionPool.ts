@@ -148,7 +148,7 @@ export interface SessionPoolOptions {
   readonly memory?: Effect.Effect<BrowserMemory.Reader, ProcessMemory.MemoryUnreadable, FileSystem.FileSystem>
   /**
    * What the machine running the browser can back, which Personas are drawn
-   * for: `host` if not given. Another is for tests that need a machine no
+   * for: `Machine` if not given. Another is for tests that need a machine no
    * device fits, which the machine they run on is not.
    */
   readonly host?: Host
@@ -897,9 +897,16 @@ export const host: Host = {
 }
 
 /**
+ * The machine Personas are drawn for, `host` unless a test gives another, as
+ * one too small for every Windows device, which the machine it runs on is
+ * not: the pool's where its options name none, and `machineWarningFor`'s.
+ */
+export const Machine = Context.Reference<Host>("xrio/engine/SessionPool/Machine", { defaultValue: () => host })
+
+/**
  * What Sessions present with the build of Xrio Browser at `executablePath`
- * on `machine`, this one by default, where its Persona library's default
- * does not fit it (`PersonaSelection.machineWarning`): so that a command
+ * on this machine (`Machine`), where its Persona library's default does not
+ * fit it (`PersonaSelection.machineWarning`): so that a command
  * can say, before the first Session, that they present Linux rather than
  * Windows, or that none can start, and why. None where the default fits, on
  * a `platform` whose browser presents no Persona (`presentsPersonasOn`), and
@@ -909,9 +916,10 @@ export const host: Host = {
  */
 export const machineWarningFor = Effect.fn("SessionPool.machineWarningFor")(function*(
   executablePath: string,
-  { machine = host, platform = process.platform }: { readonly machine?: Host; readonly platform?: NodeJS.Platform } = {}
+  platform: NodeJS.Platform = process.platform
 ) {
   if (!presentsPersonasOn(platform)) return undefined
+  const machine = yield* Machine
   const library = yield* buildLibraryFolder(executablePath).pipe(Effect.flatMap(PersonaLibrary.read), Effect.option)
   return Option.isNone(library) || library.value.length === 0
     ? undefined
@@ -1044,7 +1052,7 @@ export const make = Effect.fn("SessionPool.make")(function*(options: SessionPool
   // which no system the Engine runs on gives once the Relay has started, the
   // pool does not start, rather than run with a limit that does nothing.
   const memory = yield* options.memory ?? ProcessMemory.reader()
-  const browserHost = options.host ?? host
+  const browserHost = options.host ?? (yield* Machine)
   // The route now, so that a mistake shows before the browser starts, not
   // with the first Session. The country its user name asks the proxy for,
   // which a Session's own name, in hexadecimal, never changes, is where a

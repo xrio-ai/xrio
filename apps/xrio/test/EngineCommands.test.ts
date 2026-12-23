@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-ai/engine"
-import { executableOfBuildCarrying, windowsBeyondEveryMachine } from "@xrio-ai/engine/test/BuildFolder"
+import { executableOfBuildCarrying } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
@@ -358,19 +358,28 @@ describe("xrio status and xrio stop", () => {
     () =>
       Effect.gen(function*() {
         const directory = yield* stateDirectory
-        // A build whose Windows devices ask more threads than this machine has, whatever it is.
-        const browser = yield* executableOfBuildCarrying(windowsBeyondEveryMachine)
-        const ran = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser } })
-        assert.strictEqual(ran.code, engineNotRunning, ran.stderr)
-        const warning = yield* SessionPool.machineWarningFor(browser)
-        assert.match(warning ?? "", /^(Sessions present Linux rather than Windows, the default|No Session can start): /)
-        assert.strictEqual(ran.stdout, `${warning}\n`)
-        // With a build of the release's own library, it says as much as that library gives for this machine: nothing,
-        // on one with 8 threads and memory 8 or more.
-        const own = yield* executableOfBuildCarrying()
-        const again = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: own } })
-        const ownWarning = yield* SessionPool.machineWarningFor(own)
-        assert.strictEqual(again.stdout, ownWarning === undefined ? "" : `${ownWarning}\n`)
+        const browser = yield* executableOfBuildCarrying()
+        const status = (machine: { readonly threads: number; readonly architecture: "x86"; readonly memory: number }) =>
+          xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser } }).pipe(
+            Effect.provideService(SessionPool.Machine, machine)
+          )
+        const small = yield* status({ threads: 4, architecture: "x86", memory: 16 })
+        assert.strictEqual(small.code, engineNotRunning, small.stderr)
+        assert.strictEqual(
+          small.stdout,
+          "Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits this "
+            + "machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than 6 GiB of memory.\n"
+        )
+        const tiny = yield* status({ threads: 2, architecture: "x86", memory: 16 })
+        assert.strictEqual(tiny.code, engineNotRunning, tiny.stderr)
+        assert.match(
+          tiny.stdout,
+          /^No Session can start: no device in the Persona library fits this machine's 2 CPU threads: /
+        )
+        // A machine the default fits is told nothing.
+        const fits = yield* status({ threads: 8, architecture: "x86", memory: 8 })
+        assert.strictEqual(fits.code, engineNotRunning, fits.stderr)
+        assert.strictEqual(fits.stdout, "")
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
 
