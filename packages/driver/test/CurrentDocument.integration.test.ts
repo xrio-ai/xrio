@@ -540,7 +540,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reads the filling frame no more once the page went on while the read waited to read it again",
+    "reads the filling frame no more once the page went on just before the read waited to read it again",
     () =>
       Effect.gen(function*() {
         const { origin, page } = yield* openAt("/shell")
