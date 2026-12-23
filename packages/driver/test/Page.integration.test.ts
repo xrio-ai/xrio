@@ -206,7 +206,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
   )
 
   it.effect.skipIf(executablePath === undefined)(
-    "reads a page that went on to another document while its filling frame was read as moved on",
+    "reads a page that went on to another document while its filling frame was read as moved on, telling the caller its document was taken away",
     () =>
       Effect.gen(function*() {
         const server = yield* makeTestServer
@@ -216,13 +216,26 @@ layer(NodeServices.layer, { excludeTestServices: true })("Page", (it) => {
         const { navigation } = yield* Page.readDocument(page, snapshot)
         // The frame, of another site, is asked for through its target, by when the page has gone on to the article.
         let asked = 0
-        const found = yield* Page.readFillingFrame(page, snapshot, navigation, () =>
-          Effect.gen(function*() {
-            asked++
-            yield* Effect.orDie(Page.navigate(page, `${server.origin}/filling-frame-article`, { maxWait }))
-            return undefined
-          }))
-        assert.deepStrictEqual([asked, found._tag], [1, "MovedOn"])
+        const told: Array<Page.TakenAway["what"]> = []
+        const found = yield* Page.readFillingFrame(
+          page,
+          snapshot,
+          navigation,
+          () =>
+            Effect.gen(function*() {
+              asked++
+              yield* Effect.orDie(Page.navigate(page, `${server.origin}/filling-frame-article`, { maxWait }))
+              return undefined
+            }),
+          {
+            readAgain: (taken) =>
+              Effect.sync(() => {
+                told.push(taken.what)
+              })
+          }
+        )
+        // Told once, so that a caller that reads the page again for it counts the document the page went on from.
+        assert.deepStrictEqual([asked, found._tag, told], [1, "MovedOn", ["document"]])
       })
   )
 
