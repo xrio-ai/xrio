@@ -327,7 +327,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
             // A page that sends itself to itself as soon as it runs, and one that takes an element the Verdict
-            // measures out of its document, and puts a copy in its place, in every task it runs.
+            // measures out of its document, and puts a copy in its place, in task after task.
             const { origin } = yield* makeTextSite({
               "/replaces-itself": {
                 status: 200,
@@ -337,9 +337,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
               "/replaces-an-element": {
                 status: 200,
                 type: "text/html",
+                // In tasks run back to back, which no clamp spaces as it does timers.
                 body: "<!doctype html><div class=\"captcha-box\" style=\"width: 10px; height: 10px\"></div>"
-                  + "<script>setInterval(() => { const old = document.querySelector(\".captcha-box\");"
-                  + " old.replaceWith(old.cloneNode(true)) }, 0)</script>"
+                  + "<script>onmessage = () => { const old = document.querySelector(\".captcha-box\");"
+                  + " old.replaceWith(old.cloneNode(true)); postMessage(0) }; postMessage(0)</script>"
               }
             })
             const timeoutMs = 5_000 * timeScale
