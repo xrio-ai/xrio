@@ -67,7 +67,7 @@ const path = fileURLToPath(new URL("../../.github/workflows/public-text.yml", im
 // ls-files -s .github/workflows`). A file changed, made executable, added or
 // removed fails the test until its line here changes in the same pull request.
 const expectedEntries = new Map([
-  ["ci.yml", "100644 ee0d91bb6808ce8ffdf0cf2792b7c3d65e817e2c"],
+  ["ci.yml", "100644 9a22d689681187913206476fdb06f924eeb3c9dd"],
   ["image.yml", "100644 2dc11932dbb5e94014dcf6bcc6ba659b0a2bb709"],
   ["package-release.yml", "100644 c250acbbfa702d64d559d87da8b2c06621f7c489"],
   ["publish-packages.yml", "100644 1b2c69e94d5eb6e1aa961c15641d008d82085667"],
