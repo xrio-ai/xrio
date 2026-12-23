@@ -12,6 +12,7 @@ import {
   Layer,
   Option,
   Path,
+  type PlatformError,
   Ref,
   Schema,
   Scope,
@@ -2169,6 +2170,10 @@ const missingPartAt = Effect.fn("Storage.missingPartAt")(function*(link: string)
     : { _tag: "Resolved" } as const
 })
 
+/** Why a path that meets `link`, a link to `target` that leads to nothing that exists, is refused. */
+const danglingLink = (link: string, target: string) =>
+  `${link} is a link to ${target}, which leads to nothing that exists`
+
 /**
  * `path`, absolute, as the system reads it where it reaches (`existingPart`):
  * the part that exists with each link followed and each `..` read where the
@@ -2196,10 +2201,7 @@ const resolvedPath = Effect.fn("Storage.resolvedPath")(function*(path: string, r
       const part = yield* missingPartAt(link)
       if (part._tag === "Appeared") return yield* new RefusedAtDoor({ path, reason: linkAppeared(link) })
       if (part._tag === "Dangling") {
-        return yield* new StorageUnavailable({
-          path,
-          reason: `${link} is a link to ${part.target}, which leads to nothing that exists`
-        })
+        return yield* new StorageUnavailable({ path, reason: danglingLink(link, part.target) })
       }
       // Read again, so that the link, which resolves by now, is followed.
       if (part._tag === "Resolved") continue
@@ -2276,16 +2278,44 @@ const unmadeReasons: Readonly<Record<string, string>> = {
   ELOOP: "its path goes through too many symbolic links"
 }
 
+/** Why the system refused to make the folder `made`, from `error`: in words where its code is listed (`unmadeReasons`). */
+const unmadeReason = (made: string, error: PlatformError.PlatformError) => {
+  const code = error.reason._tag === "BadArgument" ? undefined : SystemErrors.codeOf(error.reason.cause)
+  const words = code === undefined ? undefined : unmadeReasons[code]
+  return words === undefined ? error.message : `${made} could not be made: ${words} (${code})`
+}
+
+/**
+ * A part of the state directory `directory`, `made`, that `mkdir` found
+ * there already: taken as made where it is a folder, or a link to one, and
+ * otherwise refused, naming what is there: a link that leads to nothing that
+ * exists, as `realpath(3)` reads it, by what it names (`danglingLink`), or
+ * an entry that is not a folder.
+ */
+const thereAlready = Effect.fn("Storage.thereAlready")(function*(directory: string, made: string) {
+  const fileSystem = yield* FileSystem.FileSystem
+  const info = yield* fileSystem.stat(made).pipe(Effect.option)
+  if (Option.isSome(info) && info.value.type === "Directory") return undefined
+  const part = yield* missingPartAt(made)
+  return yield* new StorageUnavailable({
+    path: directory,
+    reason: part._tag === "Dangling"
+      ? danglingLink(made, part.target)
+      : `${made} could not be made: an entry that is not a folder is there (EEXIST)`
+  })
+})
+
 /**
  * Makes the parts of the state directory `directory` still `missing`, each
  * in the one before it, from `from`, the folder that exists as the system
  * resolves it, each private from the call that makes it, as a recursive
- * `mkdir` makes them; a part another process made meanwhile is taken as
- * made. One part at a time, so that a refusal names the part and the
- * system's own code, in words where it is listed (`unmadeReasons`): Node's
- * recursive `mkdir` gives `ENOENT` where a read-only file system refuses a
- * part, before Node 26.15, and Effect's file system names the codes it does
- * not list as unknown.
+ * `mkdir` makes them; a part that is there already is taken as made only
+ * where it is a folder, or a link to one, as another process may have made
+ * it meanwhile (`thereAlready`). One part at a time, so that a refusal
+ * names the part and the system's own code, in words where it is listed
+ * (`unmadeReasons`): Node's recursive `mkdir` gives `ENOENT` where a
+ * read-only file system refuses a part, before Node 26.15, and Effect's file
+ * system names the codes it does not list as unknown.
  */
 const makeMissingParts = Effect.fn("Storage.makeMissingParts")(function*(
   directory: string,
@@ -2297,15 +2327,11 @@ const makeMissingParts = Effect.fn("Storage.makeMissingParts")(function*(
   for (const part of missing) {
     const made = join(folder, part)
     yield* fileSystem.makeDirectory(made, { mode: privateDirectory }).pipe(
-      Effect.catchIf((error) => error.reason._tag === "AlreadyExists", () => Effect.void),
-      Effect.mapError((error) => {
-        const code = SystemErrors.codeOf(error.reason.cause)
-        const words = code === undefined ? undefined : unmadeReasons[code]
-        return new StorageUnavailable({
-          path: directory,
-          reason: words === undefined ? error.message : `${made} could not be made: ${words} (${code})`
-        })
-      })
+      Effect.catch((error) =>
+        error.reason._tag === "AlreadyExists"
+          ? thereAlready(directory, made)
+          : Effect.fail(new StorageUnavailable({ path: directory, reason: unmadeReason(made, error) }))
+      )
     )
     folder = made
   }

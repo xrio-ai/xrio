@@ -28,7 +28,7 @@ import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, realpathSync, statfsSync, statSync, symlinkSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, rmdirSync, statfsSync, statSync, symlinkSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -215,25 +215,33 @@ const assertPrivate = (directory: string, files: ReadonlyArray<string>) =>
 // there.
 const readsUpByText = process.platform === "win32"
 
-/** A field of Linux's mounts as written there, where a space, a tab, a newline and a backslash are three octal digits. */
-const unescaped = (field: string) =>
-  field.replace(/\\([0-7]{3})/gu, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)))
-
 /**
  * A folder, as the system resolves it, on a read-only file system Linux
  * lists in its mounts, such as a container's `/sys` or a snap's, where a
- * plain `mkdir` is refused with `EROFS`; none elsewhere, or where Linux lists
- * none.
+ * plain `mkdir` is refused with `EROFS`; none elsewhere, where Linux lists
+ * none or its mounts cannot be read. A mount whose name the list escapes,
+ * one with a space, a tab, a newline or a backslash in it, is passed over,
+ * and a folder a probe made, where a writable mount covers a listed one, is
+ * removed.
  */
 const readOnlyFolder = ((): string | undefined => {
   if (process.platform !== "linux") return undefined
-  for (const line of readFileSync("/proc/self/mounts", "utf8").split("\n")) {
+  let mounts: string
+  try {
+    mounts = readFileSync("/proc/self/mounts", "utf8")
+  } catch {
+    return undefined
+  }
+  for (const line of mounts.split("\n")) {
     const [, target, , options] = line.split(" ")
-    if (target === undefined || options === undefined || !options.split(",").includes("ro")) continue
+    if (target === undefined || options === undefined || target.includes("\\")) continue
+    if (!options.split(",").includes("ro")) continue
+    const probe = join(target, `xrio-probe-${randomUUID()}`)
     try {
-      mkdirSync(join(unescaped(target), `xrio-probe-${randomUUID()}`))
+      mkdirSync(probe)
+      rmdirSync(probe)
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(unescaped(target))
+      if (error instanceof Error && "code" in error && error.code === "EROFS") return realpathSync(target)
     }
   }
   return undefined
@@ -711,6 +719,23 @@ layer(NodeServices.layer, { excludeTestServices: true })("Storage, on disk", (it
         assert.strictEqual(error.path, join(absent, "state"))
         assert.strictEqual(error.reason, `${absent} could not be made: its file system can only be read (EROFS)`)
       })
+  )
+
+  // On Windows the door refuses a link at the end of the path before anything is made: StorageWindowsPaths.test.ts.
+  it.effect.skipIf(process.platform === "win32")(
+    "refuses a state directory that is a link to nothing, naming what it names, and makes nothing",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const link = join(folder, "state")
+        const target = join(folder, "gone")
+        symlinkSync(target, link)
+        const error = yield* Effect.flip(Storage.openStateDirectory(link))
+        assert.instanceOf(error, Storage.StorageUnavailable)
+        assert.strictEqual(error.reason, `${link} is a link to ${target}, which leads to nothing that exists`)
+        assert.deepStrictEqual(yield* fileSystem.readDirectory(folder), ["state"])
+      }).pipe(Effect.scoped)
   )
 })
 
