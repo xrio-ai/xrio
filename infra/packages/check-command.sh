@@ -36,8 +36,8 @@
 # - its name is the one the package is published under, `xrio-ai`, as
 #   names-check.mjs reads it from `Published.ts`'s list;
 # - npm installs it, into a folder of its own, on each Node it is checked on:
-#   Node at the floor its `engines` names, and the newest Node 26, 26.14.0,
-#   published on 2026-11-30, each downloaded by pnpm at that exact version,
+#   Node at the floor its `engines` names, and the newest Node 26, 26.15.1,
+#   published on 2026-12-17, each downloaded by pnpm at that exact version,
 #   with engine checks;
 # - command-check.mjs runs the installed command there, on that Node, by the
 #   package name its manifest gives, with the browser XRIO_BROWSER_PATH names:
@@ -236,7 +236,7 @@ browser="${XRIO_BROWSER_PATH:?check-command.sh runs the installed command with t
 out="$(mktemp -d)"
 readonly browser out
 trap 'rm -rf "$out"' EXIT
-runtimes=("node@runtime:$(node_floor "$root/apps/xrio")" "node@runtime:26.14.0")
+runtimes=("node@runtime:$(node_floor "$root/apps/xrio")" "node@runtime:26.15.1")
 if [[ ${1-} == --installed ]]; then
   # By its full path, since npm reads it from the install's own folder.
   archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"

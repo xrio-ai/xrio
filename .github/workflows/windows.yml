@@ -84,7 +84,7 @@ jobs:
       - name: Start the listener watch
         shell: pwsh
         run: infra/ci-runner/watch-listeners.ps1 start "$env:RUNNER_TEMP\listeners"
-      # Node 26.13.1, which install-windows-tools.sh pins: a release with
+      # Node 26.15.1, which install-windows-tools.sh pins: a release with
       # node:ffi, through which the Engine reads who connects to a Session's
       # port and who owns the state directory, and without which xrio does not
       # start on Windows.

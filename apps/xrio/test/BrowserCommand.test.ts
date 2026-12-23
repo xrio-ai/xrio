@@ -2575,8 +2575,11 @@ describe.runIf(process.platform === "linux")("xrio browser apparmor-profile", ()
       const { directory, update } = yield* setUp
       const args = ["browser", "apparmor-profile", "--browser-directory", directory]
       const env = { XRIO_BROWSER_PATH: undefined }
-      // A directory not made yet, under the folder the system resolves.
-      const builds = `"${realpathSync(`${directory}/..`)}/browsers/*/chrome"`
+      // A directory not made yet, under the folder the system resolves: xrio resolves the part that exists with the
+      // system's own call and keeps the missing name as written, which gives the same path on every Node. The folder
+      // that exists is resolved here, not `browsers/..`: Node's own reading of a `..` through a missing folder was by
+      // the path's text before 26.14.0, and from it is the system's, which refuses it.
+      const builds = `"${realpathSync(dirname(directory))}/browsers/*/chrome"`
       const none = yield* xrio(args, { connection, env })
       assert.strictEqual(none.code, 0, none.stderr)
       assert.strictEqual(attachmentOf(none.stdout), builds)
