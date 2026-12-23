@@ -2845,6 +2845,8 @@ export const readFillingFrame = Effect.fn("Page.readFillingFrame")(function*(
       const { frameId, owner, baseUrl } = filling
       for (let tries = 0;; tries++) {
         yield* paceReadAgain(tries)
+        // The page may have left the document read while the read waited, which the caller reads again for.
+        if (leftRead()) return undefined
         const found = yield* readFrameDocument(page, frameId, owner, baseUrl, frameTarget, maxHtmlBytes)
         if (found === "unreadable") return undefined
         if (isAgain(found)) {
