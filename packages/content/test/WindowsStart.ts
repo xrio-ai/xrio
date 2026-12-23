@@ -54,14 +54,19 @@ export type WindowsStart = {
 export const windowsStart = (): WindowsStart => {
   const ffi = NodeFfi.load()
   if (!isFfi(ffi)) return { unread: "this Node has no node:ffi" }
-  const kernel = ffi.dlopen("kernel32.dll", signatures).functions
-  const information = Buffer.alloc(STARTUPINFO_SIZE)
-  information.writeUInt32LE(STARTUPINFO_SIZE, 0)
-  kernel.GetStartupInfoW(information)
-  return {
-    consoleWindow: kernel.GetConsoleWindow() !== 0n,
-    startedHidden: (information.readUInt32LE(FLAGS_AT) & STARTF_USESHOWWINDOW) !== 0
-      && information.readUInt16LE(SHOW_WINDOW_AT) === SW_HIDE
+  // A read that throws would end the process before it gave its record, and the test would lose why.
+  try {
+    const kernel = ffi.dlopen("kernel32.dll", signatures).functions
+    const information = Buffer.alloc(STARTUPINFO_SIZE)
+    information.writeUInt32LE(STARTUPINFO_SIZE, 0)
+    kernel.GetStartupInfoW(information)
+    return {
+      consoleWindow: kernel.GetConsoleWindow() !== 0n,
+      startedHidden: (information.readUInt32LE(FLAGS_AT) & STARTF_USESHOWWINDOW) !== 0
+        && information.readUInt16LE(SHOW_WINDOW_AT) === SW_HIDE
+    }
+  } catch (cause) {
+    return { unread: `kernel32.dll could not be read: ${String(cause)}` }
   }
 }
 
@@ -79,6 +84,8 @@ export const workerStart = (): Promise<WindowsStart> =>
     })
     // Once it has answered, its answer stands: a promise resolves once.
     worker.once("exit", (code) => resolve({ unread: `the worker exited with ${code} before it answered` }))
+    // A worker Node cannot start gives `error` and no `exit`.
+    worker.once("error", (cause) => resolve({ unread: `the worker could not start: ${String(cause)}` }))
   })
 
 if (import.meta.main && process.send !== undefined) {
