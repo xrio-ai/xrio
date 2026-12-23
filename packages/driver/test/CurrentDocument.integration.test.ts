@@ -3,7 +3,7 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schedule } from "effect"
+import { Effect, Option, Schedule } from "effect"
 import { createServer } from "node:http"
 import * as Browser from "../src/Browser.ts"
 import * as BrowserContext from "../src/BrowserContext.ts"
@@ -35,7 +35,11 @@ const pages: Readonly<Record<string, string>> = {
   "/transparent": `<!doctype html>${drawn("The element")}${clear}`,
   "/shell": `<!doctype html>${fillingFrame("/framed")}${clear}`,
   "/framed": "<!doctype html><p>The frame's document</p>",
-  "/framed-next": "<!doctype html><p>The frame's next document</p>"
+  "/framed-next": "<!doctype html><p>The frame's next document</p>",
+  // A list beside the element read, rendered again in every task its timer runs, its count of renders on it.
+  "/list": `<!doctype html>${drawn("The element")}<ul id="list" data-renders="0"></ul><script>setInterval(() => {`
+    + `const list = document.getElementById("list"); list.dataset.renders = Number(list.dataset.renders) + 1;`
+    + `list.innerHTML = "<li>One</li><li>Two</li><li>Three</li>" }, 0)</script>`
 }
 
 /** A site at 127.0.0.1 that serves `pages`, and at `/document?n=<n>` the `n`th document the page goes on to. */
@@ -296,6 +300,35 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
         assert.strictEqual(found._tag, "Read")
         if (found._tag !== "Read") return
         assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+})
+
+layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it) => {
+  it.effect.skipIf(executablePath === undefined)(
+    "lets go of the nodes it named, so that a page that goes on changing their parents sends nothing for it",
+    () =>
+      Effect.gen(function*() {
+        const { page } = yield* openAt("/list")
+        const world = yield* IsolatedWorld.make(page)
+        const renders = Effect.map(
+          world.evaluate("Number(document.getElementById('list').dataset.renders)"),
+          (count) => Number(Option.getOrElse(count, () => 0))
+        )
+        const events = new Map<string, number>()
+        yield* page.observe(
+          ["DOM.childNodeRemoved", "DOM.childNodeInserted", "DOM.childNodeCountUpdated", "DOM.setChildNodes"],
+          ({ method }) => {
+            events.set(method, (events.get(method) ?? 0) + 1)
+          }
+        )
+        // The query binds the element read and its parent's children, the list among them.
+        assert.deepStrictEqual(yield* Page.drawnSizes(page, ".read"), firstDrawn)
+        events.clear()
+        const before = yield* renders
+        yield* Effect.sleep("500 millis")
+        assert.isAbove((yield* renders) - before, 20)
+        assert.deepStrictEqual([...events], [])
       })
   )
 })

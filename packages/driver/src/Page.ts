@@ -3660,6 +3660,34 @@ const namesANode = Effect.fn("Page.namesANode")(function*(channel: Channel, node
 })
 
 /**
+ * Whether an answer names nodes by ids the browser gave them for it, as a
+ * query's matches, a style's or a point's: the browser then keeps those
+ * nodes, their ancestors and their ancestors' children bound
+ * (`PushNodePathToFrontend`), and from then on reports each node the page
+ * takes out of, or puts into, such a parent, as an event, whether anything
+ * reads it or not. The document's own node, which `DOM.getDocument` gives at
+ * depth 0 with no children, is not named so.
+ */
+const namesBoundNodes: (answer: unknown) => boolean = (() => {
+  const decode = Schema.decodeUnknownOption(Schema.Struct({
+    nodeId: Schema.optionalKey(Schema.Number),
+    nodeIds: Schema.optionalKey(Schema.Array(Schema.Number))
+  }))
+  return (answer) =>
+    Option.match(decode(answer), {
+      onNone: () => false,
+      onSome: ({ nodeId, nodeIds }) => (nodeId ?? 0) !== 0 || (nodeIds?.length ?? 0) > 0
+    })
+})()
+
+/**
+ * How long `DOM.disable` may take, sent once a read is done: a renderer that
+ * does not answer by then is held by a long task, and its next read enables
+ * the DOM agent again, as each read's `DOM.getDocument` does.
+ */
+const releaseTimeout = "500 millis"
+
+/**
  * How long `onCurrentDocument` waits before each read again after its first:
  * the step `waitForNetworkQuiet` polls at, so that a page that goes on taking
  * away what is read is read about 20 times a second, not as fast as the
@@ -3685,20 +3713,32 @@ const readAgainStep = "50 millis"
  * the browser cannot read, and `read` fails with it. So a page that takes
  * nothing away is sent the same commands as without it, and one more is
  * sent only once a read has failed.
+ *
+ * Once a try whose answers named nodes the browser bound for it
+ * (`namesBoundNodes`) is done, however it ended, `DOM.disable` lets go of
+ * them: no reader of the driver's listens for the DOM domain's events, and
+ * a page that goes on changing a bound node's parent would otherwise send one
+ * for each change, as often as tens of thousands a second, for as long as
+ * the page stays open. The next read's `DOM.getDocument` enables the domain
+ * again. Nothing else of the driver's holds a node's id past one read: the
+ * actions' reads take their own ids, from their own `DOM.getDocument`, after
+ * any read of this one's.
  */
 export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C extends Channel, A, E>(
   channel: C,
   read: (channel: C) => Effect.Effect<A, E>,
   readAgain?: (taken: TakenAway) => Effect.Effect<void>
 ) {
-  // The id of the document's node as each try read it, and each refusal of a command that named a node, with
-  // that node, as the try met them.
+  // The id of the document's node as each try read it, whether an answer named nodes the browser bound for it, and
+  // each refusal of a command that named a node, with that node, as the try met them.
   let documentNode: DOM.NodeId | undefined
+  let bound = false
   const refused = new Map<unknown, NamedNode>()
   const send: C["send"] = (method, ...args) =>
     channel.send(method, ...args).pipe(
       Effect.tap((answer) =>
         Effect.sync(() => {
+          bound ||= namesBoundNodes(answer)
           if (method !== "DOM.getDocument") return
           documentNode = Option.getOrUndefined(Option.map(documentNodeOf(answer), ({ root }) => root.nodeId))
         })
@@ -3711,15 +3751,26 @@ export const onCurrentDocument = Effect.fn("Page.onCurrentDocument")(function*<C
       )
     )
   const watched: C = { ...channel, send }
+  // Lets go of the nodes the try bound, if it bound any; once it is done with them, the refusals' check among it.
+  const release = Effect.suspend(() => {
+    if (!bound) return Effect.void
+    bound = false
+    return Effect.ignore(channel.send("DOM.disable", {}, { timeout: releaseTimeout }))
+  })
   for (let tries = 0;; tries++) {
     if (tries > 1) yield* Effect.sleep(readAgainStep)
     documentNode = undefined
     refused.clear()
-    const exit = yield* Effect.exit(read(watched))
-    if (Exit.isSuccess(exit)) return exit.value
+    const exit = yield* Effect.exit(read(watched)).pipe(Effect.onInterrupt(() => release))
+    if (Exit.isSuccess(exit)) {
+      yield* release
+      return exit.value
+    }
     const failure = Cause.findErrorOption(exit.cause)
     const node = Option.isSome(failure) ? refused.get(failure.value) : undefined
-    if (node === undefined || (yield* namesANode(channel, node))) return yield* exit
+    const gone = node !== undefined && !(yield* namesANode(channel, node))
+    yield* release
+    if (node === undefined || !gone) return yield* exit
     if (readAgain !== undefined) {
       yield* readAgain("nodeId" in node && node.nodeId === documentNode ? "document" : "element")
     }

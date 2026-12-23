@@ -41,6 +41,8 @@ interface Script {
    * message, the document's node still naming its node.
    */
   readonly refusedReads?: { readonly count: number; readonly message: string }
+  /** The nodes `DOM.querySelectorAll` matches, which the browser binds as it names them; none by default. */
+  readonly matches?: ReadonlyArray<number>
   /** Methods left unanswered, for the test to answer. */
   readonly unanswered?: ReadonlyArray<string>
   /** How many requests for the page's history the browser refuses first, as before it has processed a commit. */
@@ -97,7 +99,7 @@ const answers = (script: Script) => {
           ? { result: { node: { nodeId: documentNode, backendNodeId: 1, nodeType: 9, nodeName: "#document" } } }
           : { error: { code: -32000, message: "Could not find node with given id" } }
       case "DOM.querySelectorAll":
-        return { result: { nodeIds: [] } }
+        return { result: { nodeIds: script.matches ?? [] } }
       case "DOM.getOuterHTML":
         // A node other than the document's is one the page took away, as is the document's once it goes on.
         if (nodeIdOf(command.params) !== documentNode) {
@@ -147,6 +149,17 @@ const openPage = (script: Script = { navigate: { frameId: "F1", loaderId: "L1" }
         }),
       crashed: emit("Inspector.targetCrashed", {})
     }
+  })
+
+/** The DOM domain's commands the browser was sent that no test has taken yet, in order. */
+const domCommands = (browser: FakeBrowser) =>
+  Effect.map(browser.sentCommands, (sent) => sent.map(({ method }) => method).filter((m) => m.startsWith("DOM.")))
+
+/** A read of the current document's matches for `p`. */
+const queryParagraphs = (channel: Page.Page) =>
+  Effect.gen(function*() {
+    const { root } = yield* channel.send("DOM.getDocument", { depth: 0 })
+    return yield* channel.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "p" })
   })
 
 /**
@@ -2099,6 +2112,43 @@ describe("Page", () => {
         "DOM.getDocument",
         "DOM.getOuterHTML",
         "DOM.describeNode"
+      ])
+    }))
+
+  it.effect("lets go of the nodes a read's answers named once it is done, and of none when they named none", () =>
+    Effect.gen(function*() {
+      const matched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })
+      yield* domCommands(matched.browser)
+      yield* Page.onCurrentDocument(matched.page, queryParagraphs)
+      assert.deepStrictEqual(yield* domCommands(matched.browser), [
+        "DOM.getDocument",
+        "DOM.querySelectorAll",
+        "DOM.disable"
+      ])
+      const unmatched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" } })
+      yield* domCommands(unmatched.browser)
+      yield* Page.onCurrentDocument(unmatched.page, queryParagraphs)
+      assert.deepStrictEqual(yield* domCommands(unmatched.browser), ["DOM.getDocument", "DOM.querySelectorAll"])
+      // A try that bound nodes and met a node the page took away: asked about first, then let go of, then read again.
+      const taken = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5] })
+      yield* domCommands(taken.browser)
+      let first = true
+      yield* Page.onCurrentDocument(taken.page, (channel) =>
+        Effect.gen(function*() {
+          yield* queryParagraphs(channel)
+          if (!first) return
+          first = false
+          yield* channel.send("DOM.getOuterHTML", { nodeId: 1_000 })
+        }))
+      assert.deepStrictEqual(yield* domCommands(taken.browser), [
+        "DOM.getDocument",
+        "DOM.querySelectorAll",
+        "DOM.getOuterHTML",
+        "DOM.describeNode",
+        "DOM.disable",
+        "DOM.getDocument",
+        "DOM.querySelectorAll",
+        "DOM.disable"
       ])
     }))
 
