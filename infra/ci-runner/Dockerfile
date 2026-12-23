@@ -4,13 +4,13 @@
 # pinned by digest; update the version, digest and checksums together, and
 # UBUNTU_SNAPSHOT with them, and check that the new base image lists no apt
 # source but Ubuntu's archive and the PPA removed below.
-FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
 ARG PNPM_VERSION=11.22.0
-ARG SHELLCHECK_VERSION=0.11.0
-ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+ARG SHELLCHECK_VERSION=0.12.0
+ARG SHELLCHECK_SHA256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
 # The moment whose Ubuntu packages the image installs, from Ubuntu's snapshot
 # service, which serves Ubuntu's archive as it was then. The archive itself
 # keeps only the newest version of each package in each pocket, so a build
@@ -24,7 +24,7 @@ ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e
 # same with the new version, then run the checks on the new image before the
 # runners get it. test-dockerfile.sh checks that the snapshot is set before
 # the package steps.
-ARG UBUNTU_SNAPSHOT=20261024T000000Z
+ARG UBUNTU_SNAPSHOT=20261222T000000Z
 
 USER root
 
