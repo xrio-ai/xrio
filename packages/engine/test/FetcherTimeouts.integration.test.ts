@@ -326,13 +326,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
         () =>
           Effect.gen(function*() {
             const fetcher = yield* Fetcher.Fetcher
-            // A page that sends itself to itself as soon as it runs, and one that takes an element the Verdict
-            // measures out of its document, and puts a copy in its place, in task after task.
+            // A page that sends itself to itself as soon as each of its documents has loaded, and one that takes an
+            // element the Verdict measures out of its document, and puts a copy in its place, in task after task.
             const { origin } = yield* makeTextSite({
               "/replaces-itself": {
                 status: 200,
                 type: "text/html",
-                body: "<!doctype html><script>location.replace(location.href)</script>"
+                body: "<!doctype html><script>onload = () => location.replace(location.href)</script>"
               },
               "/replaces-an-element": {
                 status: 200,
