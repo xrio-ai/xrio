@@ -379,6 +379,36 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
           })
       )
 
+      it.effect("fails with Timeout, saying why, when a wait for a visible element ends with the page replacing it as it is checked", () =>
+        Effect.gen(function*() {
+          const fetcher = yield* Fetcher.Fetcher
+          // An element drawn and shown, which the page takes out of its document, and puts a copy in its place of,
+          // in task after task.
+          const { origin } = yield* makeTextSite({
+            "/replaces-the-price": {
+              status: 200,
+              type: "text/html",
+              body: "<!doctype html><h1>Rivers</h1><p class=\"price\" style=\"width: 100px; height: 20px\">9</p>"
+                + "<script>onmessage = () => { const old = document.querySelector(\".price\");"
+                + " old.replaceWith(old.cloneNode(true)); postMessage(0) }; postMessage(0)</script>"
+            }
+          })
+          const timeoutMs = 5_000 * timeScale
+          const error = yield* Effect.flip(fetcher.fetch(
+            yield* request({
+              url: `${origin}/replaces-the-price`,
+              timeoutMs,
+              waitFor: { type: "selector", selector: ".price", visible: true }
+            })
+          ))
+          assert.deepStrictEqual([error._tag, error.message], [
+            "Timeout",
+            `${origin}/replaces-the-price was not ready in time: the wait for the element .price to be visible did not`
+            + " end within the page's time, as the page went on replacing the elements read in its document as it was"
+            + " checked"
+          ])
+        }))
+
       it.effect("ends its live load by the moment its caller gives, with what it used, when that comes before its own time", () =>
         Effect.gen(function*() {
           const fetcher = yield* Fetcher.Fetcher

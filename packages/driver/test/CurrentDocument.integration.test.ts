@@ -36,10 +36,10 @@ const pages: Readonly<Record<string, string>> = {
   "/shell": `<!doctype html>${fillingFrame("/framed")}${clear}`,
   "/framed": "<!doctype html><p>The frame's document</p>",
   "/framed-next": "<!doctype html><p>The frame's next document</p>",
-  // A list beside the element read, rendered again in every task its timer runs, its count of renders on it.
-  "/list": `<!doctype html>${drawn("The element")}<ul id="list" data-renders="0"></ul><script>setInterval(() => {`
+  // A list beside the element read, rendered again in task after task, its count of renders on it.
+  "/list": `<!doctype html>${drawn("The element")}<ul id="list" data-renders="0"></ul><script>onmessage = () => {`
     + `const list = document.getElementById("list"); list.dataset.renders = Number(list.dataset.renders) + 1;`
-    + `list.innerHTML = "<li>One</li><li>Two</li><li>Three</li>" }, 0)</script>`
+    + `list.innerHTML = "<li>One</li><li>Two</li><li>Three</li>"; postMessage(0) }; postMessage(0)</script>`
 }
 
 /** A site at 127.0.0.1 that serves `pages`, and at `/document?n=<n>` the `n`th document the page goes on to. */
@@ -133,18 +133,22 @@ const fillingFrameOf = (page: Page.Page, acting: (page: Page.Page) => Page.Page)
     return yield* Page.readFillingFrame(acting(page), snapshot, navigation, () => Effect.undefined)
   })
 
+/** Until the page's frame holds `/framed-next`, by its frame tree. */
+const framedNextLoaded = (page: Page.Page, origin: string) =>
+  page.send("Page.getFrameTree").pipe(
+    Effect.repeat({
+      until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${origin}/framed-next`,
+      schedule: Schedule.spaced("20 millis")
+    }),
+    Effect.timeout("5 seconds")
+  )
+
 /** The page puts a frame at `/framed-next` in place of its filling frame, and the new frame's document loads. */
 const replacesFrame = (page: Page.Page, world: IsolatedWorld.IsolatedWorld, origin: string) => () =>
   Effect.gen(function*() {
     yield* replacesElement(world, "#filling")()
     yield* world.evaluate(`document.querySelector("#filling").src = "/framed-next"`)
-    yield* page.send("Page.getFrameTree").pipe(
-      Effect.repeat({
-        until: ({ frameTree }) => frameTree.childFrames?.[0]?.frame.url === `${origin}/framed-next`,
-        schedule: Schedule.spaced("20 millis")
-      }),
-      Effect.timeout("5 seconds")
-    )
+    yield* framedNextLoaded(page, origin)
   })
 
 layer(NodeServices.layer, { excludeTestServices: true })("A read on the page's current document", (it) => {
@@ -303,6 +307,53 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read of the frame th
   )
 
   it.effect.skipIf(executablePath === undefined)(
+    "finds the frame the page puts back once a hit test met none in its place",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // The page takes its frame out after the first hit, so that the second meets none, and puts a new one in
+        // after the second, as a page that mounts its frame again does.
+        const remounts = (time: number) =>
+          time === 1
+            ? world.evaluate(`document.querySelector("#filling").remove()`)
+            : Effect.gen(function*() {
+              yield* world.evaluate(
+                `document.body.insertAdjacentHTML("afterbegin", ${JSON.stringify(fillingFrame("/framed-next"))})`
+              )
+              yield* framedNextLoaded(page, origin)
+            })
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(channel, (method) => method === "DOM.getNodeForLocation", remounts, 2))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") {
+          return
+        }
+        assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
+    "finds the frame again as often as the page replaces it as it is read",
+    () =>
+      Effect.gen(function*() {
+        const { origin, page } = yield* openAt("/shell")
+        const world = yield* IsolatedWorld.make(page)
+        // Three times, past the three reads of a frame's document: the frame is replaced once its owner is read.
+        const found = yield* fillingFrameOf(page, (channel) =>
+          actingAfter(
+            channel,
+            (method) => method === "DOM.getFrameOwner",
+            replacesFrame(page, world, origin),
+            3
+          ))
+        assert.strictEqual(found._tag, "Read")
+        if (found._tag !== "Read") return
+        assert.include(found.frame.html, "The frame's next document")
+      })
+  )
+
+  it.effect.skipIf(executablePath === undefined)(
     "finds the frame the page put in place of the filling frame before its owner was read",
     () =>
       Effect.gen(function*() {
@@ -347,7 +398,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("A read once done", (it
         events.clear()
         const before = yield* renders
         yield* Effect.sleep("500 millis")
-        assert.isAbove((yield* renders) - before, 20)
+        assert.isAbove((yield* renders) - before, 100)
         assert.deepStrictEqual([...events], [])
       })
   )

@@ -163,6 +163,18 @@ const queryParagraphs = (channel: Page.Page) =>
   })
 
 /**
+ * A query that binds the page's matches, a change the page makes among them
+ * when `change` says so, and a command after it, by which the change's event
+ * has been read.
+ */
+const queryingWhileChanging = (browser: FakeBrowser, change: boolean) => (channel: Page.Page) =>
+  Effect.gen(function*() {
+    yield* queryParagraphs(channel)
+    if (change) yield* browser.emit("DOM.childNodeRemoved", { parentNodeId: 2, nodeId: 5 }, "S1")
+    return yield* channel.send("DOM.getOuterHTML", { nodeId: 1 })
+  })
+
+/**
  * A page at `https://a.test/` (`L1`), its response come, observed by its
  * document snapshot, with what tells its network idle: `sent` reports a
  * request of its, of the main frame (`F1`) unless told otherwise.
@@ -2128,21 +2140,30 @@ describe("Page", () => {
       assert.deepInclude(yield* Fiber.join(reading), { _tag: "CdpTimeout", method: "DOM.describeNode" })
     }))
 
-  it.effect("lets go of the nodes a read's answers named once it is done, and of none when they named none", () =>
+  it.effect("lets go of the nodes a read bound once it is done, when the page changed them meanwhile", () =>
     Effect.gen(function*() {
-      const matched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })
-      yield* domCommands(matched.browser)
-      yield* Page.onCurrentDocument(matched.page, queryParagraphs)
-      assert.deepStrictEqual(yield* domCommands(matched.browser), [
+      const changing = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5, 6] })
+      yield* domCommands(changing.browser)
+      yield* Page.onCurrentDocument(changing.page, queryingWhileChanging(changing.browser, true))
+      assert.deepStrictEqual(yield* domCommands(changing.browser), [
         "DOM.getDocument",
         "DOM.querySelectorAll",
+        "DOM.getOuterHTML",
         "DOM.disable"
       ])
-      const unmatched = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" } })
-      yield* domCommands(unmatched.browser)
-      yield* Page.onCurrentDocument(unmatched.page, queryParagraphs)
-      assert.deepStrictEqual(yield* domCommands(unmatched.browser), ["DOM.getDocument", "DOM.querySelectorAll"])
-      // A try that bound nodes and met a node the page took away: asked about first, then let go of, then read again.
+      // Bound, but not changed while the read ran; and changed, but nothing bound.
+      for (const [matches, change] of [[[5, 6], false], [[], true]] as const) {
+        const { browser, page } = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches })
+        yield* domCommands(browser)
+        yield* Page.onCurrentDocument(page, queryingWhileChanging(browser, change))
+        assert.deepStrictEqual(yield* domCommands(browser), [
+          "DOM.getDocument",
+          "DOM.querySelectorAll",
+          "DOM.getOuterHTML"
+        ], `${matches.length} matches, changed: ${change}`)
+      }
+      // A try that bound nodes the page changed, and met a node the page took away: asked about first, then let go
+      // of, then read again.
       const taken = yield* openPage({ navigate: { frameId: "F1", loaderId: "L1" }, matches: [5] })
       yield* domCommands(taken.browser)
       let first = true
@@ -2151,6 +2172,7 @@ describe("Page", () => {
           yield* queryParagraphs(channel)
           if (!first) return
           first = false
+          yield* taken.browser.emit("DOM.childNodeRemoved", { parentNodeId: 2, nodeId: 5 }, "S1")
           yield* channel.send("DOM.getOuterHTML", { nodeId: 1_000 })
         }))
       assert.deepStrictEqual(yield* domCommands(taken.browser), [
@@ -2160,8 +2182,7 @@ describe("Page", () => {
         "DOM.describeNode",
         "DOM.disable",
         "DOM.getDocument",
-        "DOM.querySelectorAll",
-        "DOM.disable"
+        "DOM.querySelectorAll"
       ])
     }))
 
@@ -2188,7 +2209,9 @@ describe("Page", () => {
       yield* TestClock.adjust("50 millis")
       const html = yield* Fiber.join(reading)
       assert.strictEqual(html.outerHTML, "<!DOCTYPE html><html><body>Hello</body></html>")
-      assert.deepStrictEqual(told, ["element", "document"])
+      // Each timed as its refusal came, before its check: both before any step, the first read again being at once.
+      assert.deepStrictEqual(told.map(({ what }) => what), ["element", "document"])
+      assert.deepStrictEqual(told.map(({ atMs }) => atMs - (told[0]?.atMs ?? 0)), [0, 0])
     }))
 
   // Live, as a snapshot gives the browser's report of a new document's response a moment to arrive.
@@ -2767,14 +2790,18 @@ describe("Page", () => {
       assert.notInclude(sent, "DOM.querySelectorAll")
     }))
 
-  it.live("fails with DocumentKeptChanging when the page goes on to another document on each of three reads", () =>
+  it.live("reads again, at the pace of a read made again, as often as the page goes on to another document as it is read", () =>
     Effect.gen(function*() {
       const document = { loaderId: "L1", url: "https://a.test/1" }
       const { browser, page, committed, responded } = yield* openPage({ document, unanswered: ["DOM.getOuterHTML"] })
       const snapshot = yield* Page.observeDocument(page)
       yield* responded(document.url, 200, "L1")
-      const read = yield* Effect.forkChild(Effect.flip(Page.readDocument(page, snapshot)))
-      for (const next of [2, 3, 4]) {
+      const told: Array<Page.TakenAway> = []
+      const read = yield* Effect.forkChild(
+        Page.readDocument(page, snapshot, { readAgain: (taken) => Effect.sync(() => told.push(taken)) })
+      )
+      // Past the three reads that once ended it: the page goes on as each of four reads is answered, then stays.
+      for (const next of [2, 3, 4, 5]) {
         const command = yield* browser.waitFor("DOM.getOuterHTML")
         const url = `https://a.test/${next}`
         yield* committed(url, `L${next}`)
@@ -2782,11 +2809,13 @@ describe("Page", () => {
         Object.assign(document, { loaderId: `L${next}`, url })
         yield* browser.reply({ id: command.id, result: { outerHTML: `<p>${next - 1}</p>` }, sessionId: "S1" })
       }
-      const error = yield* Fiber.join(read)
-      assert.deepStrictEqual([error._tag, error.message], [
-        "DocumentKeptChanging",
-        "The document kept changing while it was read"
-      ])
+      const last = yield* browser.waitFor("DOM.getOuterHTML")
+      yield* browser.reply({ id: last.id, result: { outerHTML: "<p>5</p>" }, sessionId: "S1" })
+      const { html, navigation } = yield* Fiber.join(read)
+      assert.deepStrictEqual([html, navigation.url], ["<p>5</p>", "https://a.test/5"])
+      assert.deepStrictEqual(told.map(({ what }) => what), ["document", "document", "document", "document"])
+      // The first read again at once, each after it its step later at least.
+      assert.isAtLeast((told[2]?.atMs ?? 0) - (told[1]?.atMs ?? 0), 50)
     }))
 
   it.effect("closes the page, and disposes of the BrowserContext, with their scopes", () =>

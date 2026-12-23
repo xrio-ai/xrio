@@ -2039,7 +2039,13 @@ export const pageRefusalOf = (error: PageRefusalCause, url: string): RefusalWord
  */
 class NotReady extends Schema.TaggedError<NotReady>()("NotReady", {
   url: Schema.String,
-  condition: Schema.String
+  condition: Schema.String,
+  /**
+   * What the page took away from the check of the condition still being made
+   * as the wait ended, between two of the check's commands, as `Page.TakenAway`
+   * says: none when no check then had been made again for it.
+   */
+  taken: Schema.optionalKey(Schema.Literals(["document", "element"]))
 }) {}
 
 /**
@@ -2065,6 +2071,10 @@ export class KeptTakingAway extends Schema.TaggedError<KeptTakingAway>()("KeptTa
   url: Schema.String,
   taken: Schema.Literals(["document", "element"])
 }) {}
+
+/** What a page went on replacing, as a message says it: its document, or the elements read in it. */
+const replacedOf = (taken: Page.TakenAway["what"]) =>
+  taken === "document" ? "its document" : "the elements read in its document"
 
 /**
  * An attempt that could not begin because no time was left for its page once
@@ -3576,7 +3586,9 @@ const readJudged = (
 /**
  * The read `reading` makes, told what the page takes away each time the read
  * is made again for it, ended with `KeptTakingAway` the first time the page
- * takes away what it named once `readBy` has come: so that a page still
+ * takes away what it named once `readBy` has come, by the moment the browser
+ * refused the command that showed it (`Page.TakenAway`'s `atMs`), not the
+ * later one the read told it, after its check: so that a page still
  * taking away its document, or an element read, between two of a read's
  * commands at the request's deadline for its page, as one that sends itself
  * to itself as soon as it has loaded does, is told apart from a slow one. A
@@ -3589,11 +3601,12 @@ export const keptTakingAwayBy = Effect.fn("Fetcher.keptTakingAwayBy")(function*<
   readBy: Monotonic.Moment,
   url: string
 ) {
-  // What the page took away the first time the read was made again from `readBy` on.
-  const takenAfter = yield* Deferred.make<Page.TakenAway>()
+  // What the page took away the first time it did from `readBy` on, timed as the browser refused the command that
+  // showed it, whatever the browser held after.
+  const takenAfter = yield* Deferred.make<Page.TakenAway["what"]>()
   const readAgain = (taken: Page.TakenAway) =>
-    Effect.map(Monotonic.now, (now) => {
-      if (now >= readBy) Deferred.doneUnsafe(takenAfter, Exit.succeed(taken))
+    Effect.sync(() => {
+      if (taken.atMs >= readBy) Deferred.doneUnsafe(takenAfter, Exit.succeed(taken.what))
     })
   return yield* Effect.raceFirst(
     reading(readAgain),
@@ -4340,7 +4353,6 @@ const drawnCaptchaFirst = Effect.fn("Fetcher.drawnCaptchaFirst")(function*(
  */
 export type DiagnosisFailure =
   | CdpError
-  | Page.DocumentKeptChanging
   | Page.UnreadableEvent
   | Page.PageCrashed
   | Content.UnreadableContent
@@ -4389,7 +4401,6 @@ const internalMessage = (error: InternalFailure): string =>
     CdpTargetGone: (gone) => `The browser: the page went away during ${gone.method}`,
     CdpMessageTooLarge: (tooLarge) =>
       `The browser's answer to ${tooLarge.method} was ${tooLarge.bytes} bytes, past the ${tooLarge.maxBytes} the Engine reads of one`,
-    DocumentKeptChanging: (changing) => changing.message,
     UnreadableEvent: (unreadable) => `The browser sent an event that could not be read: ${unreadable.method}`,
     UnreadableContent: (unreadable) => `The page could not be read${UrlNaming.siteText(`: ${unreadable.reason}`)}`
   })
@@ -5405,7 +5416,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // attempt's race with the browser's failure (`browserLost`) ends the
     // wait then, as every other wait of the attempt.
     if (!(yield* ready.until(deadline))) {
-      return yield* new NotReady({ url: acted.navigation.url, condition: ready.description })
+      const taken = ready.taken()
+      return yield* new NotReady({
+        url: acted.navigation.url,
+        condition: ready.description,
+        ...(taken === undefined ? {} : { taken })
+      })
     }
     // The page may have changed, or gone on to another document, while it was waited for.
     return { read: yield* judged(request, opened, keep), clearedAfterMs }
@@ -8236,7 +8252,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           Effect.fail(
             new Timeout({
               message: `${UrlNaming.named(error.url)} went on replacing ${
-                error.taken === "document" ? "its document" : "the elements read in its document"
+                replacedOf(error.taken)
               } as it was read, for the whole of the page's time, so no read of it ended`,
               timeoutMs
             })
@@ -8255,7 +8271,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
             new Timeout({
               message: `${
                 UrlNaming.named(error.url)
-              } was not ready in time: the wait for ${error.condition} did not end within the page's time`,
+              } was not ready in time: the wait for ${error.condition} did not end within the page's time${
+                error.taken === undefined
+                  ? ""
+                  : `, as the page went on replacing ${replacedOf(error.taken)} as it was checked`
+              }`,
               timeoutMs
             })
           ),
@@ -8269,7 +8289,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
             })
           )
       }),
-      Effect.catchTag("DocumentKeptChanging", internal),
       Effect.catchTag(
         "NotHeld",
         () => Effect.fail(new Internal({ message: `The browser loaded ${UrlNaming.named(url)} instead of holding it` }))
