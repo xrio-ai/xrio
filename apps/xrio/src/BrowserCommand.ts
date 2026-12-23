@@ -13,6 +13,7 @@ import { configFlag } from "./ConfigFile.ts"
 import { storageLine } from "./EngineLines.ts"
 import { databaseNotFetched, Exit, notInstalled, notUpdated, usageError } from "./ExitCode.ts"
 import * as LocationDatabaseStep from "./LocationDatabaseStep.ts"
+import { sayMachineWarning } from "./MachineWarning.ts"
 import {
   failWith,
   heldPath,
@@ -477,16 +478,20 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   const wins = stillWins(reads.browser)
   const ending = wins === "" ? "; xrio runs it from the next Engine that starts" : wins
   /**
-   * Says `line`, what the browser's step did, then takes the database's step
-   * for the build this release pins, now the default, from the list
-   * `release` gives where it needs one, and says what that did.
+   * Says `line`, what the browser's step did, then what Sessions present
+   * with the build at `executablePath` where this machine is too small for
+   * its default (`SessionPool.machineWarningFor`), a warning that changes
+   * nothing of the install; then takes the database's step for the build
+   * this release pins, now the default, from the list `release` gives where
+   * it needs one, and says what that did.
    */
   const thenDatabase = <R>(
     line: OwnLine,
+    executablePath: string,
     release: Effect.Effect<LocationDatabaseStep.Release, LocationDatabaseStep.ReleaseListNotRead, R>
   ) =>
     Effect.andThen(
-      writeOwnOutput(line),
+      Effect.andThen(writeOwnOutput(line), sayMachineWarning(executablePath)),
       LocationDatabaseStep.take({
         setting: reads.locationDatabase,
         directory,
@@ -511,6 +516,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
   if (Option.isSome(installed) && isPinned(installed.value)) {
     return yield* thenDatabase(
       installLines.installedAlready(version, installed.value.executablePath, wins),
+      installed.value.executablePath,
       listForDatabase
     )
   }
@@ -549,6 +555,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
       made.madeCurrentByAnother
         ? installLines.meanwhile(version, made.executablePath, wins)
         : installLines.madeDefault(version, made.executablePath, replacing, ending),
+      made.executablePath,
       listForDatabase
     )
   }
@@ -573,6 +580,7 @@ const runInstall = Effect.fn("xrio.browser.install")(function*(input: {
     done.madeCurrentByAnother
       ? installLines.meanwhile(version, done.executablePath, wins)
       : installLines.installed(version, done.executablePath, replacing, ending),
+    done.executablePath,
     Effect.succeed({ list, listUrl })
   )
 })

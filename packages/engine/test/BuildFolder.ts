@@ -64,6 +64,19 @@ export const ownPersonaSchema = async (): Promise<number> =>
     )
   )
 
+/**
+ * `entry` with its device asking more threads than any machine the tests run
+ * on has, the most a Persona may claim, where it presents Windows: so that a
+ * library of such entries is too small for every Windows device on any
+ * machine, and its Sessions present Linux there, or none starts.
+ */
+export const windowsBeyondEveryMachine = (entry: EntryJson): EntryJson => {
+  const device = entry["device"] as { readonly operatingSystem: { readonly name: string }; readonly hardware: object }
+  return device.operatingSystem.name === "windows"
+    ? { ...entry, device: { ...device, hardware: { ...device.hardware, concurrency: 4096 } } }
+    : entry
+}
+
 /** `entry` with its device for `browserVersion`. */
 export const forVersion = (browserVersion: string) => (entry: EntryJson): EntryJson => {
   const device = entry["device"]

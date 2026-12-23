@@ -4,6 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { SessionPool, Storage } from "@xrio-ai/engine"
+import { executableOfBuildCarrying, windowsBeyondEveryMachine } from "@xrio-ai/engine/test/BuildFolder"
 import { openedStateDirectory } from "@xrio-ai/engine/test/Paths"
 import { listen } from "@xrio-ai/engine/test/Servers"
 import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
@@ -351,6 +352,28 @@ const nameAndStop = (directory: string) =>
   })
 
 describe("xrio status and xrio stop", () => {
+  // Only on Linux does the browser present Personas, whose library a machine can be too small for.
+  it.effect.skipIf(process.platform !== "linux")(
+    "status says, with no Engine running, what Sessions present where the machine is too small for every Windows device",
+    () =>
+      Effect.gen(function*() {
+        const directory = yield* stateDirectory
+        // A build whose Windows devices ask more threads than this machine has, whatever it is.
+        const browser = yield* executableOfBuildCarrying(windowsBeyondEveryMachine)
+        const ran = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: browser } })
+        assert.strictEqual(ran.code, engineNotRunning, ran.stderr)
+        const warning = yield* SessionPool.machineWarningFor(browser)
+        assert.match(warning ?? "", /^(Sessions present Linux rather than Windows, the default|No Session can start): /)
+        assert.strictEqual(ran.stdout, `${warning}\n`)
+        // With a build of the release's own library, it says as much as that library gives for this machine: nothing,
+        // on one with 8 threads and memory 8 or more.
+        const own = yield* executableOfBuildCarrying()
+        const again = yield* xrio(["status"], { env: { XRIO_STATE_DIRECTORY: directory, XRIO_BROWSER_PATH: own } })
+        const ownWarning = yield* SessionPool.machineWarningFor(own)
+        assert.strictEqual(again.stdout, ownWarning === undefined ? "" : `${ownWarning}\n`)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
   it.effect("say no Engine runs on a state directory that does not exist, and create none", () =>
     Effect.gen(function*() {
       const fileSystem = yield* FileSystem.FileSystem

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { SessionPool } from "@xrio-ai/engine"
 import { Storage } from "@xrio-ai/engine/Settings"
 import { Duration, Effect, Option, Path, Schema } from "effect"
 import { Command } from "effect/cli"
@@ -11,6 +12,7 @@ import * as EngineProof from "./EngineProof.ts"
 import { engineNotRunning, engineUnavailable, exitCodes, usageError } from "./ExitCode.ts"
 import * as Finder from "./Finder.ts"
 import * as LogFile from "./LogFile.ts"
+import { sayMachineWarning } from "./MachineWarning.ts"
 import { endWith, writeOutput, writeOwnOutput } from "./Output.ts"
 import * as ProcessState from "./ProcessState.ts"
 import { readSettings, settingsFlags, valuesOf } from "./Settings.ts"
@@ -222,6 +224,21 @@ const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDir
 })
 
 /**
+ * Says what Sessions present with the browser the settings name, or the
+ * build `xrio browser install` or `update` made the default, where this
+ * machine is too small for its Persona library's default
+ * (`sayMachineWarning`), on Linux, the one system whose browser presents
+ * Personas. Settings that cannot be read, or that name no browser, say
+ * nothing here: the look on the state directory says what is wrong with
+ * them, and the Engine as it starts.
+ */
+const writeMachineWarning = Effect.fn("EngineCommands.writeMachineWarning")(function*(input: EngineInput) {
+  if (!SessionPool.presentsPersonasOn(process.platform)) return
+  const { reads } = yield* readSettings(input.config, input.settings)
+  if (Option.isSome(reads.browser.value)) yield* sayMachineWarning(reads.browser.value.value)
+})
+
+/**
  * `xrio status`: whether an Engine runs on the state directory the settings
  * name. One that runs, and proves it holds the key and is its record's
  * process (`Finder.look`), to which no request of the look carries the key,
@@ -244,8 +261,10 @@ const writeLogFile = Effect.fn("EngineCommands.writeLogFile")(function*(stateDir
  * loopback, whose record names no loopback URL, which it sends nothing.
  * Whatever the look found or ended with, as a lock file it cannot read, it
  * then names the log file an Engine it starts in the background writes, when
- * there is one (`writeLogFile`), on standard output.
- * It writes nothing in the state directory.
+ * there is one (`writeLogFile`), on standard output; and before that, whether
+ * an Engine runs or not, what Sessions present with the browser the settings
+ * run where this machine is too small for its Persona library's default
+ * (`writeMachineWarning`). It writes nothing in the state directory.
  */
 export const statusCommand = Command.make("status", engineFlags, (input) =>
   Effect.gen(function*() {
@@ -254,12 +273,14 @@ export const statusCommand = Command.make("status", engineFlags, (input) =>
     return yield* lookWithin(given, statusWait).pipe(
       endingWith,
       Effect.flatMap(({ found, opened }) => told(opened, found)),
+      Effect.ensuring(writeMachineWarning(input).pipe(Effect.ignore)),
       Effect.ensuring(writeLogFile(given).pipe(Effect.ignore))
     )
   })).pipe(Command.withDescription(
     "Say whether an Engine runs on the state directory, with its process and URL, its browser, its release check, its "
-      + "last browser check, what it found for its browsers to load as it started and did not load, and why, and where "
-      + "an Engine started in the background writes its log"
+      + "last browser check, what it found for its browsers to load as it started and did not load, and why, what "
+      + "Sessions present where this machine is too small for the default, and where an Engine started in the "
+      + "background writes its log"
   ))
 
 /** What `xrio status` says of `found`, the look on the state directory `opened`. */

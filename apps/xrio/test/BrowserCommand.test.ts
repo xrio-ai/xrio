@@ -9,7 +9,8 @@ import {
   forVersion,
   libraryInto,
   unknownKey,
-  unreadableOwnLibrary
+  unreadableOwnLibrary,
+  windowsBeyondEveryMachine
 } from "@xrio-ai/engine/test/BuildFolder"
 import { icacls } from "@xrio-ai/engine/test/Icacls"
 import { buildEpoch, maxMindDb } from "@xrio-ai/engine/test/MaxMindDb"
@@ -2900,6 +2901,31 @@ describe("xrio browser install", { timeout: caseLimit }, () => {
       )
       assert.deepStrictEqual(asked, ["/releases.json", `/${library}.tar.gz`])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  // Only on Linux does the browser present Personas, whose library a machine can be too small for.
+  it.live.skipIf(process.platform !== "linux")(
+    "warns after its line, and installs all the same, what Sessions present where the machine is too small for every Windows device",
+    () =>
+      Effect.gen(function*() {
+        const archive = yield* buildOf(library)
+        const { list } = yield* releasesHere([{ version: library, archive, build: pinnedBuild }])
+        const pin = yield* pinOf(library, { [platform]: { build: pinnedBuild, sha256: sha256(archive) } })
+        const { directory } = yield* setUp
+        installedBefore(directory, library, { build: pinnedBuild, sha256: sha256(archive) })
+        // Its library's Windows devices ask more threads than this machine has, whatever it is.
+        libraryIn(join(directory, library), library, windowsBeyondEveryMachine)
+        const ran = yield* install(directory, list, pin)
+        assert.strictEqual(ran.code, 0, ran.stderr)
+        const installed = installedAt(directory, library)
+        const warning = yield* SessionPool.machineWarningFor(installed)
+        assert.match(warning ?? "", /^(Sessions present Linux rather than Windows, the default|No Session can start): /)
+        assert.strictEqual(
+          ran.stdout,
+          `Xrio Browser ${library}, the build this release pins, is installed already, at ${printableLine(installed)}\n`
+            + `${warning}\n`
+        )
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
 
   it.live("installs the pinned build, then xrio browser update installs a newer one, which xrio runs where no setting names one", () =>
     Effect.gen(function*() {

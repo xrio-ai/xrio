@@ -42,6 +42,7 @@ import * as Monotonic from "./Monotonic.ts"
 import {
   buildIdentifierOf,
   buildLibrary,
+  buildLibraryFolder,
   type BuildReads,
   isXrioBrowser,
   knowsCommand,
@@ -884,14 +885,38 @@ const launchProblem = (error: Browser.BrowserLaunchError | PersonaLibrary.Person
 /**
  * The machine the browser runs on, which a Session's device never outclasses,
  * as the browser admits it: Node's processor count applies the CPU affinity
- * mask the browser's does, and Node's total memory is the physical memory
- * the browser buckets.
+ * mask the browser's does, and a container's CPU limit besides, which the
+ * browser's does not, so a device claims no more threads than either; and
+ * Node's total memory is the physical memory the browser buckets, which a
+ * container's memory limit does not lower.
  */
 export const host: Host = {
   threads: availableParallelism(),
   architecture: process.arch === "arm64" ? "arm" : "x86",
   memory: memoryBucket(totalmem())
 }
+
+/**
+ * What Sessions present with the build of Xrio Browser at `executablePath`
+ * on `machine`, this one by default, where its Persona library's default
+ * does not fit it (`PersonaSelection.machineWarning`): so that a command
+ * can say, before the first Session, that they present Linux rather than
+ * Windows, or that none can start, and why. None where the default fits, on
+ * a `platform` whose browser presents no Persona (`presentsPersonasOn`), and
+ * for a browser with no library that can be read, as Chrome, whose Sessions
+ * present the machine, or a build the Engine refuses as it starts. The
+ * library is read as files alone, so that a browser of any version is told.
+ */
+export const machineWarningFor = Effect.fn("SessionPool.machineWarningFor")(function*(
+  executablePath: string,
+  { machine = host, platform = process.platform }: { readonly machine?: Host; readonly platform?: NodeJS.Platform } = {}
+) {
+  if (!presentsPersonasOn(platform)) return undefined
+  const library = yield* buildLibraryFolder(executablePath).pipe(Effect.flatMap(PersonaLibrary.read), Effect.option)
+  return Option.isNone(library) || library.value.length === 0
+    ? undefined
+    : machineWarning(library.value.map(([, entry]) => entry), machine)
+})
 
 /**
  * Whether Xrio Browser knows `Xrio.navigateThrough`, with which the Engine's

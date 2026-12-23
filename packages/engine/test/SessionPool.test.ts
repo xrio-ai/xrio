@@ -35,7 +35,7 @@ import * as Relay from "../src/Relay.ts"
 import * as ReleaseList from "../src/ReleaseList.ts"
 import * as SessionPool from "../src/SessionPool.ts"
 import * as UrlNaming from "../src/UrlNaming.ts"
-import { executableOfBuildCarrying, forVersion } from "./BuildFolder.ts"
+import { executableOfBuildCarrying, forVersion, windowsBeyondEveryMachine } from "./BuildFolder.ts"
 import { type Entry, maxMindDb, temporaryFile } from "./MaxMindDb.ts"
 import { macosOnLinux } from "./OsRefusals.ts"
 import { Refusal } from "./StandIn.ts"
@@ -335,6 +335,57 @@ describe("buildLibrary", () => {
         )
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
   )
+})
+
+describe("machineWarningFor", () => {
+  // Too small for every Windows device of the library, which asks 8 threads at least, but not for a Linux one.
+  const tooSmallForWindows = { threads: 4, architecture: "x86", memory: 16 } as const
+
+  it.effect("says that Sessions present Linux on a Linux machine too small for every Windows device of the build's library", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* executableOfBuildCarrying()
+      assert.strictEqual(
+        yield* SessionPool.machineWarningFor(executablePath, { machine: tooSmallForWindows, platform: "linux" }),
+        "Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits this " +
+          "machine's 4 CPU threads, and Windows needs at least 8 CPU threads and more than 6 GiB of memory."
+      )
+      assert.match(
+        (yield* SessionPool.machineWarningFor(executablePath, {
+          machine: { ...tooSmallForWindows, threads: 2 },
+          platform: "linux"
+        })) ?? "",
+        /^No Session can start: /
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("reads the build's own library, of any version, not this release's", () =>
+    Effect.gen(function*() {
+      // A build whose Windows devices no machine can back: a machine the release's own library fits is told so.
+      const executablePath = yield* executableOfBuildCarrying((entry) =>
+        windowsBeyondEveryMachine(forVersion("1.2.3.4")(entry))
+      )
+      const large = { threads: 64, architecture: "x86", memory: 32 } as const
+      assert.match(
+        (yield* SessionPool.machineWarningFor(executablePath, { machine: large, platform: "linux" })) ?? "",
+        /^Sessions present Linux rather than Windows, the default: no Windows device in the Persona library fits this machine's 64 CPU threads, and Windows needs at least 4096 CPU threads /
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("says nothing where the default fits, off Linux, or for a browser with no library beside it", () =>
+    Effect.gen(function*() {
+      const executablePath = yield* executableOfBuildCarrying()
+      const fits = { threads: 8, architecture: "x86", memory: 8 } as const
+      assert.isUndefined(yield* SessionPool.machineWarningFor(executablePath, { machine: fits, platform: "linux" }))
+      for (const platform of ["darwin", "win32"] as const) {
+        assert.isUndefined(
+          yield* SessionPool.machineWarningFor(executablePath, { machine: tooSmallForWindows, platform })
+        )
+      }
+      const chrome = (yield* Path.Path).join(yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), "chrome")
+      assert.isUndefined(
+        yield* SessionPool.machineWarningFor(chrome, { machine: tooSmallForWindows, platform: "linux" })
+      )
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })
 
 describe("warnOfGpuSandbox", () => {
