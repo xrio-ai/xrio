@@ -9,7 +9,7 @@ import { makeTextSite } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
 
 // These cases cover a page that draws only a frame filling it and goes on to
-// another such page after its document was read, before its frame was.
+// another such page after its document was read, as its frame is.
 
 /** How many pages the site holds, `/shell-0` on: more than the cases send the page on to. */
 const shells = 200
@@ -29,23 +29,30 @@ const shellPage = (k: number) => ({
 
 /**
  * How long the page is left on each page it goes on to before the read goes
- * on: past its load and its network's quiet, so that the Fetch judges it as
- * a page that has settled, with no wait for it to settle.
+ * on, in the cases where it settles: past its load and its network's quiet,
+ * so that the Fetch judges it as a page that has settled, with no wait for it
+ * to settle.
  */
 const settleMs = 1_000 * timeScale
 
 /**
- * Sends the page on, from `/shell-<k>` to `/shell-<k+1>`, as each of the
- * next `left` reads of its filling frame begins: before the read's first
- * command, which the browser then answers on the page it went on to, as a
- * page that sends itself on as soon as its document has been read and judged
- * would. A read begins as the driver's `Page.readFillingFrame` does, as its
- * span tells, and its first command lets go of the DOM agent. The page goes
+ * Where in a read of the page's filling frame the page goes on: before its
+ * first command, which lets go of the DOM agent, so that the browser answers
+ * the whole read on the page it went on to, as a page that sends itself on as
+ * soon as its document has been read and judged would; or once the read has
+ * found the frame by its hit tests, before it asks for the frame's owner.
+ */
+type MovesAt = "DOM.disable" | "DOM.getFrameOwner"
+
+/**
+ * Sends the page on, from `/shell-<k>` to `/shell-<k+1>`, in each of the next
+ * `left` reads of its filling frame, at the Fetch's `at`. A read begins as
+ * the driver's `Page.readFillingFrame` does, as its span tells. The page goes
  * on as its own script would, by the main frame's navigation, and the read
- * waits for the commit and `settleMs` more.
+ * waits for the commit and the Fetch's `settle` more.
  */
 const makeMover = () => {
-  const state = { origin: "", next: 0, left: 0, due: false }
+  const state = { origin: "", next: 0, left: 0, due: false, settle: 0, at: "DOM.disable" as MovesAt }
   const moveOn = (channel: Connection.Channel) =>
     Effect.orDie(Effect.gen(function*() {
       const url = `${state.origin}/shell-${state.next++}`
@@ -58,12 +65,12 @@ const makeMover = () => {
         }),
         Effect.timeout(5_000 * timeScale)
       )
-      yield* Effect.sleep(settleMs)
+      yield* Effect.sleep(state.settle)
     }))
   const hooked = (channel: Connection.Channel): Connection.Channel => {
     const send: Connection.Channel["send"] = (method, ...args) =>
       Effect.suspend(() => {
-        if (!state.due || method !== "DOM.disable") return channel.send(method, ...args)
+        if (!state.due || method !== state.at) return channel.send(method, ...args)
         state.due = false
         state.left--
         return Effect.andThen(moveOn(channel), channel.send(method, ...args))
@@ -86,19 +93,23 @@ const makeMover = () => {
     launch,
     /**
      * Fetches `/shell-<k>`, a page no case has sent the page to before, with
-     * `fields`, the page sent on as `moves` of its frame's reads begin; gives
-     * that page's `k` beside the Fetch's end.
+     * `fields`, the page sent on in `moves` of its frame's reads, at `at`, and
+     * left `settle` on each page it goes on to; gives that page's `k`, and how
+     * long the Fetch took, beside its end.
      */
-    fetch: (moves: number, fields: Record<string, unknown>) =>
+    fetch: (moves: number, settle: number, fields: Record<string, unknown>, at: MovesAt = "DOM.disable") =>
       Effect.gen(function*() {
         const fetcher = yield* Fetcher.Fetcher
         const first = state.next++
         state.left = moves
         state.due = false
+        state.settle = settle
+        state.at = at
         const fetchRequest = yield* request({ url: `${state.origin}/shell-${first}`, ...fields })
+        const began = Date.now()
         const exit = yield* Effect.exit(fetcher.fetch(fetchRequest).pipe(Effect.provideService(Tracer.Tracer, tracer)))
         state.left = 0
-        return { first, exit }
+        return { first, exit, tookMs: Date.now() - began }
       })
   }
 }
@@ -115,48 +126,69 @@ const movingLayer = Layer.unwrap(Effect.gen(function*() {
   return engineLayer({ echoEndpoint: `${origin}/trace`, launch: mover.launch })
 })).pipe(Layer.provideMerge(NodeServices.layer))
 
+/**
+ * The Retry Rules of the cases where the page settles: no wait, and one
+ * attempt or any, so that nothing judges the page again and the attempt's
+ * own judgement is the Fetch's.
+ */
+const settlingRules = [
+  ["one attempt", { maxAttempts: 1, waitMs: 0 }],
+  ["any attempts", { waitMs: 0 }]
+] as const
+
+/** Where the page goes on in each read of its frame, in the cases where it never stops, as each case's title says. */
+const movingPlaces = [
+  ["as", "DOM.disable"],
+  ["once it has found its frame in", "DOM.getFrameOwner"]
+] as const satisfies ReadonlyArray<readonly [string, MovesAt]>
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser", () => {
   layer(movingLayer, { excludeTestServices: true })(
-    "and a page that goes on before its filling frame is read",
+    "and a page that goes on as its filling frame is read",
     (it) => {
-      it.effect(
-        "judges the page it settles on, in the attempt, once it went on before each of three reads of its frame",
-        () =>
-          Effect.gen(function*() {
-            // No wait and no other attempt, which could judge the page again: the attempt's own judgement is the Fetch's.
-            for (const retryRules of [{ maxAttempts: 1, waitMs: 0 }, { waitMs: 0 }]) {
-              const { exit, first } = yield* mover.fetch(3, { timeoutMs: 15_000 * timeScale, retryRules })
+      for (const [rules, retryRules] of settlingRules) {
+        it.effect(
+          `judges the page it settles on, in the attempt, once it went on before each of three reads of its frame, with ${rules}`,
+          () =>
+            Effect.gen(function*() {
+              const { exit, first } = yield* mover.fetch(3, settleMs, { timeoutMs: 15_000 * timeScale, retryRules })
               assert.strictEqual(exit._tag, "Success")
               if (exit._tag !== "Success") return
               const { data, meta } = exit.value
               assert.deepStrictEqual([meta.verdict, meta.attempts], ["ok", 1])
               // The fourth page, the one it went on to last, and not the first, which it left.
               assert.match(data.markdown ?? "", new RegExp(`^# Shelf ${first + 3}$`, "m"))
-            }
-          }),
-        { timeout: 60_000 * timeScale }
-      )
+            }),
+          { timeout: 60_000 * timeScale }
+        )
+      }
 
-      it.effect(
-        "fails with Timeout, saying why, at the page's time when the page goes on before every read of its frame",
-        () =>
-          Effect.gen(function*() {
-            const timeoutMs = 8_000 * timeScale
-            const { exit, first } = yield* mover.fetch(Number.POSITIVE_INFINITY, { timeoutMs })
-            assert.strictEqual(exit._tag, "Failure")
-            if (exit._tag !== "Failure") return
-            const error = exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error
-            assert.deepStrictEqual(
-              error === undefined ? undefined : { tag: error._tag, message: error.message },
-              {
-                tag: "Timeout",
-                message: `${mover.state.origin}/shell-${first} went on replacing its document as it was read, `
-                  + "for the whole of the page's time, so no read of it ended"
-              }
-            )
-          }),
-        { timeout: 60_000 * timeScale }
-      )
+      for (const [when, at] of movingPlaces) {
+        it.effect(
+          `fails with Timeout, saying it went on replacing its document, at the page's time when the page goes on ${when} every read of its frame`,
+          () =>
+            Effect.gen(function*() {
+              const timeoutMs = 8_000 * timeScale
+              // The page goes on in each read of its frame as soon as it comes to it, so that it does so many times a
+              // second, as much past its time as before it.
+              const { exit, first, tookMs } = yield* mover.fetch(Number.POSITIVE_INFINITY, 0, { timeoutMs }, at)
+              assert.strictEqual(exit._tag, "Failure")
+              if (exit._tag !== "Failure") return
+              const error = exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+              assert.deepStrictEqual(
+                error === undefined ? undefined : { tag: error._tag, message: error.message },
+                {
+                  tag: "Timeout",
+                  message: `${mover.state.origin}/shell-${first} went on replacing its document as it was read, `
+                    + "for the whole of the page's time, so no read of it ended"
+                }
+              )
+              // Ended at the page's time, within the request's.
+              assert.isBelow(tookMs, timeoutMs)
+            }),
+          { timeout: 60_000 * timeScale }
+        )
+      }
     }
   )
 })
