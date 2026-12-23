@@ -414,7 +414,7 @@ jobs:
           before=$(infra/ci-runner/browser-inputs.sh "$base" dcheck)
           after=$(infra/ci-runner/browser-inputs.sh . dcheck)
           echo "DCHECK inputs: $before on the base, $after here"
-          echo "changed=true" >>"$GITHUB_OUTPUT"
+          if [[ $before == "$after" ]]; then echo "changed=false" >>"$GITHUB_OUTPUT"; else echo "changed=true" >>"$GITHUB_OUTPUT"; fi
       - if: steps.inputs.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
       # The DCHECK build of this commit's browser/, staged under the hash of
