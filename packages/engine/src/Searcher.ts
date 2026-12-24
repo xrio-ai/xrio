@@ -1224,7 +1224,9 @@ export const make = Effect.fn("Searcher.make")(function*(
    * The results page of `query` on `backend` that its Fetch, or the Engine's
    * own client, answered with `answer`, asked for as `ask` says, read: with
    * the results it adds to the Search as it stands at `soFar`, as degraded,
-   * so that it is asked for once more, or, for a page a browser built, as no
+   * so that it is asked for once more, or, for a first page as the server
+   * sent it that answers another query on a Search with another backend,
+   * so that the try ends (`readPage`), or, for a page a browser built, as no
    * results page, with `UnreadableResultsPage`. `keep` runs for a page read
    * clean, as `fetchPage` says.
    */

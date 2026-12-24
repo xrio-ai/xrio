@@ -91,7 +91,9 @@ export type PageDegradation = "redirected" | "otherQuery"
  * related searches; that the page cannot be trusted to answer the query
  * asked, for the reason given, as one the search engine answered for
  * another query, or with decoys, can be, which the Searcher asks for once
- * more; or that it is none of these, as a page whose markup changed is. The
+ * more, but for a first page as the server sent it that answers another
+ * query on a Search with another backend, which sends the Search on to
+ * that backend; or that it is none of these, as a page whose markup changed is. The
  * last is never read as "nothing found", so that a backend that no longer
  * understands its page fails, rather than answering every search with no
  * results.
