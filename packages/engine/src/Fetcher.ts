@@ -6969,7 +6969,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (documentScore === undefined || documentText.runs === 0 || documentText.characters === 0) {
           return "notConfident" as const
         }
-        yield* secondLook.look.leftToLook
+        // The HTML read at 500 ms, taken whether this decision had ended by then or not, as the score was measured.
         const html = yield* secondLook.look.htmlRead
         if (html === undefined) return "notConfident" as const
         // The HTML read rendered as the document's read was, none of its scripts having run, as the score was measured.
