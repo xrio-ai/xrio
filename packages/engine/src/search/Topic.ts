@@ -413,12 +413,52 @@ export const degradationOf = (
 }
 
 /**
+ * Short words that say nothing of what a query is about, left out of the
+ * words a page reached by a redirect must show (`plainWords`) beside the
+ * stop words: articles, prepositions, pronouns and the like.
+ */
+const functionWords: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "as",
+  "at",
+  "be",
+  "by",
+  "do",
+  "i",
+  "if",
+  "in",
+  "is",
+  "it",
+  "me",
+  "my",
+  "of",
+  "on",
+  "or",
+  "so",
+  "to",
+  "we"
+])
+
+/**
+ * The words of `query` its results must show plainly (`holdsQueryWords`):
+ * its word-like segments, normalized, each once, leaving out the stop words
+ * and the short words that say nothing of what it is about
+ * (`functionWords`). Unlike `queryWords`, a short word counts, as `uk` in
+ * `visas uk`: it is looked for only as a whole word of a title or snippet,
+ * where a text holds it by chance far less than anywhere in a result.
+ */
+const plainWords = (query: string): ReadonlySet<string> =>
+  new Set(wordsOf(normalized(query)).filter((word) => !stopWords.has(word) && !functionWords.has(word)))
+
+/**
  * Whether `returned`, the results a first page of `query` adds that a Search
  * would return, hold the query plainly enough to answer it from a page the
  * search engine reached by redirecting its first load: the first of them,
- * and at least half of them, hold every word of the query in their title or
- * snippet, or all but one of a query of three words or more. False for a
- * query with no word to judge them by, and for no results.
+ * and at least half of them, hold each of the query's plain words
+ * (`plainWords`) in their title or snippet, or all but one of them for a
+ * query of three or more. False for a query with no such word, and for no
+ * results.
  *
  * Such a page needs more than `degradationOf`, which takes results that
  * hold a word of the query anywhere, their destination included. As
@@ -431,7 +471,7 @@ export const degradationOf = (
  * by hand.
  */
 export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedResult>) => {
-  const words = queryWords(query)
+  const words = plainWords(query)
   if (words.size === 0 || returned.length === 0) return false
   const allowedMissing = words.size >= 3 ? 1 : 0
   const holding = returned.map((result) =>

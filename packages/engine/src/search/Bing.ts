@@ -121,6 +121,9 @@ const answerBoxOf = (document: Document): string | undefined => {
   return document.querySelector(".wzc-body[aria-label]")?.getAttribute("aria-label")?.trim() || undefined
 }
 
+/** The query a results page's search box shows it answered, if it has one. */
+const echoOf = (document: Document) => document.querySelector("#sb_form_q")?.getAttribute("value") ?? undefined
+
 /**
  * Whether a results page read as the server sent it shows, in its search
  * box, that it answered another query than `query`: as measured, such a
@@ -131,8 +134,8 @@ const answerBoxOf = (document: Document): string | undefined => {
  */
 const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
   if (usesSyntax(query)) return false
-  const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
-  return echoed !== null && echoed !== undefined && !sameQuery(query, echoed)
+  const echoed = echoOf(document)
+  return echoed !== undefined && !sameQuery(query, echoed)
 }
 
 /**
@@ -144,8 +147,8 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
  */
 const showsQueryAsked = (document: Document, { page, query }: PageQuery) => {
   if (page > 0 || usesSyntax(query)) return false
-  const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
-  return echoed !== null && echoed !== undefined && sameQuery(query, echoed)
+  const echoed = echoOf(document)
+  return echoed !== undefined && sameQuery(query, echoed)
 }
 
 /**

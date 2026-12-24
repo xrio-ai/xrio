@@ -745,6 +745,23 @@ describe("Searcher", () => {
           assert.strictEqual(requests.length, 2)
           assert.strictEqual(error._tag, "Blocked")
         }
+        // Fewer results than a first page adds, though each holds the query, fail the topic check; and results
+        // whose every link leads nowhere a result may are none the Search would return.
+        const nowhere = aboutTrains(10).map((result, index) => ({
+          ...result,
+          url: `ftp://example.com/${index}`,
+          direct: true
+        }))
+        for (const shown of [aboutTrains(3), nowhere]) {
+          const { requests, searcher } = searcherAnswering(() => ({
+            results: shown,
+            echo: "night trains",
+            redirected: true
+          }))
+          const error = yield* searcher.search(search()).pipe(Effect.flip)
+          assert.strictEqual(requests.length, 2)
+          assert.strictEqual(error._tag, "Blocked")
+        }
         // Without the mark, the same results are read as they always were.
         const unmarked = searcherAnswering(() => ({ results: buses, echo: "night trains" }))
         assert.strictEqual((yield* unmarked.searcher.search(search())).data.results[0]?.title, "Night buses, Result 1")

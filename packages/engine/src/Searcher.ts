@@ -1251,26 +1251,27 @@ export const make = Effect.fn("Searcher.make")(function*(
       return { _tag: "Read" as const, reading, page, added: undefined }
     }
     const added = resultsAdded(backend, reading.results, pageUrl, soFar)
-    // A page whose every result leads nowhere a result may is no search
-    // that found nothing: its links are of a form the backend does not
-    // know, as after the engine changed them.
-    if (added.leadingNowhere === reading.results.length) {
-      return yield* noResultsPage("none of its results leads to an http or https URL")
-    }
     // A page none of whose results the Search would return is not judged
     // here: one that repeats the pages before it adds nothing, as on a page
     // a browser built. A page the search engine reached by redirecting its
     // first load answers only when its results pass every judgment a page
     // read as the server sent it does, whoever built it, and hold the query
     // plainly (`Topic.holdsQueryWords`), which none do when the Search would
-    // return none of them; otherwise it is degraded for its redirect, as the
-    // backend reads one it cannot judge.
+    // return none of them, as when they lead nowhere a result may; otherwise
+    // it is degraded for its redirect, as the backend reads one it cannot
+    // judge, and asked for once more.
     const redirected = reading.redirected === true
     const degradation = (mode === "http" || redirected) && added.returned.length > 0
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
     if (redirected && (degradation !== undefined || !Topic.holdsQueryWords(query.query, added.returned))) {
       return yield* escalated("redirected")
+    }
+    // A page whose every result leads nowhere a result may is no search
+    // that found nothing: its links are of a form the backend does not
+    // know, as after the engine changed them.
+    if (added.leadingNowhere === reading.results.length) {
+      return yield* noResultsPage("none of its results leads to an http or https URL")
     }
     if (degradation !== undefined) return yield* escalated(degradation)
     // A page read as the server sent it answers only a Search it fills, or

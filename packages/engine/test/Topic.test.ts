@@ -448,6 +448,17 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
   })
 
+  it("counts a short word of the query as a whole word, but not the short words that say nothing", () => {
+    // Results about visas for any country, for a query that names one.
+    const visas = holding(10, { title: "Visas and travel documents" })
+    assert.isFalse(holds(visas, "visas uk"))
+    assert.isTrue(holds(holding(10, { title: "UK visas and travel documents" }), "visas uk"))
+    // A short word is no word inside another.
+    assert.isFalse(holds(holding(10, { title: "Ukraine visas" }), "visas uk"))
+    // Articles and prepositions need not be there.
+    assert.isTrue(holds(holding(10, { title: "Night trains to Vienna" }), "night trains in vienna"))
+  })
+
   it("refuses the results of a query with no word to judge them by", () => {
     assert.isFalse(holds(onTopic(10), "who is it"))
   })
