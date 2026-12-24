@@ -12,8 +12,10 @@ import {
   Internal,
   InvalidRequest,
   maxScreenshotSize,
+  type Mode,
   ScreenshotArea,
   toErrorBody,
+  Warning,
   XrioError
 } from "xrio-contract"
 import { type ReadErrorBody, ReadFetchResponse, type ReadFetchUrlsResponse, type UnknownError } from "xrio-sdk/effect"
@@ -309,6 +311,36 @@ const rememberedLine = (ageMs: number | undefined) =>
   `This page is from the cache, read ${readWhen(ageMs)} and not loaded again; --fresh reads it live`
 
 /**
+ * What `xrio fetch` says on standard error of each warning the contract
+ * names (`Warning`), for a command that asked for `asked`, its Mode: what it
+ * means, and the flags that read the page again for what it may lack. A
+ * wait needs a Mode that renders the page, which a command that asks for
+ * `http` must name instead; `auto` starts a Fetch with a wait in a browser,
+ * though it read the page in `http` without one, so it needs the wait alone.
+ */
+const warningLines = (asked: Mode): Record<Warning, string> => ({
+  frameOnly: "The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty "
+    + "search, an error or a sign-in page does; if you expected more, "
+    + `${asked === "http" ? "--mode auto with " : ""}--wait-for-selector or --wait-for-text waits for it`,
+  headingContentLeftOut: "The main content given holds under half of the words the page shows under its own heading, "
+    + "as when only one block of a listing, a thread or an article was taken, though about three such pages in ten "
+    + "are whole; --full-page gives the whole page"
+})
+
+const isKnownWarning = Schema.is(Warning)
+
+/**
+ * What `xrio fetch` says on standard error of `warning`, a warning in the
+ * `meta` of a result a command that asked for `asked`, its Mode, was given:
+ * its line (`warningLines`), or, for one a newer Engine gives that this
+ * `xrio` does not know, its name and where to read it.
+ */
+const warningLine = (warning: string, asked: Mode) =>
+  isKnownWarning(warning)
+    ? warningLines(asked)[warning]
+    : `The Engine gave a warning this xrio does not know, ${warning}; --json writes the result with it`
+
+/**
  * Writes the pages of a Fetch of several URLs (`writePages`), after a line on
  * standard error, when any page is a result from the cache, that says how
  * many are, when the oldest of them was read, and how to read them live.
@@ -333,7 +365,12 @@ const writeFetchedPages = Effect.fn("xrio.fetch.writeFetchedPages")(function*(re
 
 /**
  * Writes the answer to a Fetch of one URL: its Screenshot to its file, when
- * one is asked for, and then the result (`writeFetched`). A Screenshot that
+ * one is asked for, and then the result (`writeFetched`), after a line on
+ * standard error for each of its warnings without `--json`, whose `meta`
+ * holds them (`warningLine`): a result written as its content alone says
+ * nothing else of what the page may lack. A warning's line that standard
+ * error cannot take is let go, so that the result and the exit code are as
+ * they would be without it. A Screenshot that
  * cannot be written, or a line saying none was written that standard error
  * cannot take, ends `xrio` as an internal failure: the page was fetched, but
  * not all of what was asked for is written, or told. That error reports how
@@ -359,6 +396,11 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
     // The content says nothing of when it was read, and `meta` nothing of how to read it again: so a result from the
     // cache says both beside it, with --json too, whose standard output stays the JSON alone.
     if (response.meta.cached) yield* warn(rememberedLine(response.meta.ageMs))
+    if (!json) {
+      for (const warning of response.meta.warnings ?? []) {
+        yield* warn(warningLine(warning, asked.request.mode)).pipe(Effect.catchTag("Exit", () => Effect.void))
+      }
+    }
     return yield* writeFetched(response, asked.format, json)
   }
 )
@@ -620,6 +662,7 @@ export const fetchCommand = Command.make("fetch", fetchFlags, (input) =>
     Command.withDescription(
       `Fetch one page, or up to 10, and write their content to standard output: a page read in the last ${
         durationInWords(agentMaxAgeMs)
-      } with the same options is written as it was read then, unless the maxAge setting is set; --fresh reads it live`
+      } with the same options is written as it was read then, unless the maxAge setting is set; --fresh reads it live; `
+        + "a warning of what a page may lack is said on standard error, or with --json only in meta.warnings"
     )
   )

@@ -53,6 +53,12 @@ const pageAged = (url: string, ageMs?: number) => ({
   meta: { ...fetched.meta, ...(ageMs === undefined ? {} : { cached: true, ageMs }) }
 })
 
+/** What `xrio fetch` says of a `frameOnly` warning, with `advice` before the wait flags it names. */
+const frameOnlyLine = (advice: string) =>
+  "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty "
+  + `search, an error or a sign-in page does; if you expected more, ${advice}--wait-for-selector or --wait-for-text `
+  + "waits for it\n"
+
 describe("xrio fetch through an Engine's REST API", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("exits with the code of the Engine's refusal, and writes it as the Engine gave it with --json", () =>
@@ -308,6 +314,66 @@ describe("xrio fetch through an Engine's REST API", () => {
         answering(200, { data: { pages: urls.map((url) => pageAged(url)) }, meta: { requestId: "r" } })
       )
       assert.strictEqual((yield* xrio(["fetch", ...urls, "--json"], { engine: { url: none.url, key } })).stderr, "")
+    }))
+
+  it.effect("says each of a result's warnings on standard error, with standard output and the exit code unchanged", () =>
+    Effect.gen(function*() {
+      const warned = {
+        ...fetched,
+        meta: {
+          ...fetched.meta,
+          cached: true,
+          ageMs: 150_000,
+          warnings: ["headingContentLeftOut", "frameOnly", "later"]
+        }
+      }
+      const engine = yield* standIn(answering(200, warned))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${fetched.data.markdown}\n`)
+      assert.strictEqual(
+        ran.stderr,
+        "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
+          + "xrio: The main content given holds under half of the words the page shows under its own heading, as when "
+          + "only one block of a listing, a thread or an article was taken, though about three such pages in ten are "
+          + "whole; --full-page gives the whole page\n"
+          + "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an "
+          + "empty search, an error or a sign-in page does; if you expected more, --wait-for-selector or "
+          + "--wait-for-text waits for it\n"
+          + "xrio: The Engine gave a warning this xrio does not know, later; --json writes the result with it\n"
+      )
+      // With --json the warnings are in its meta alone, as before.
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.strictEqual(json.code, 0, json.stderr)
+      assert.strictEqual(
+        json.stderr,
+        "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
+      )
+      assert.deepStrictEqual(JSON.parse(json.stdout), warned)
+      // A warning's line that standard error refuses changes neither the result nor the exit code.
+      const refused = yield* xrio(["fetch", "https://a.test/"], {
+        engine: { url: engine.url, key },
+        failingStderrWith: "The main content given"
+      })
+      assert.strictEqual(refused.code, 0, refused.stderr)
+      assert.strictEqual(refused.stdout, `${fetched.data.markdown}\n`)
+      assert.notInclude(refused.stderr, "The main content given")
+      assert.include(refused.stderr, "xrio: The page showed little but its header")
+      // A command that asks for `http` is told to name a Mode that renders the page, since a wait needs one; one in
+      // `auto` that was read in `http`, as `--http-in-auto` allows, needs the wait alone, which starts it in a browser.
+      const readInHttp = yield* standIn(
+        answering(200, { ...fetched, meta: { ...fetched.meta, mode: "http", warnings: ["frameOnly"] } })
+      )
+      for (
+        const [args, advice] of [
+          [["--mode", "http"], "--mode auto with "],
+          [["--http-in-auto"], ""]
+        ] as const
+      ) {
+        const inHttp = yield* xrio(["fetch", "https://a.test/", ...args], { engine: { url: readInHttp.url, key } })
+        assert.strictEqual(inHttp.code, 0, inHttp.stderr)
+        assert.strictEqual(inHttp.stderr, frameOnlyLine(advice), args.join(" "))
+      }
     }))
 
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>
