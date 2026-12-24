@@ -138,7 +138,10 @@ export const blockedDescription =
   "ended. A redirect counts only when the network received it in that attempt: one the browser made itself, as to " +
   "upgrade a request to HTTPS, or took from its cache, does not. Of a Search, a results page it read first as the " +
   "server sent it, in http mode, that the site refused or that did not answer its query is fetched once more as a " +
-  "browser builds it, as is a page a browser built that did not answer its query. The Search then ends with " +
+  "browser builds it, as is a page a browser built that did not answer its query. Only a Search that names no " +
+  "backend, neither its request nor the Engine's settings naming one, does otherwise with a first results page " +
+  "read so that answers another query: it ends that backend's try with blocked at once, with no page a browser " +
+  "builds. The Search then ends with " +
   "blocked when the site refused the page a browser built, as a Fetch does, or when the page fetched once more " +
   "did not answer its query either: its status is then that page's, and its attempts those of every page fetched " +
   "for it. When the site refused the page as the server sent it, and its limits, as that refusal's Retry-After, " +

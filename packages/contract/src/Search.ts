@@ -232,7 +232,9 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * none whose first results page both backends read without a browser
    * start on the other for ten minutes, and one that ends there without
    * results, but for an error of the Engine's own, is tried once more on the
-   * first while it has time left.
+   * first while it has time left. A Search that went to the other at once,
+   * its first results page as the server sent it answering another query,
+   * does not count toward that: it starts the count again.
    */
   backend: Schema.optionalKey(
     described(

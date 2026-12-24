@@ -1527,7 +1527,7 @@ export const make = Effect.fn("Searcher.make")(function*(
    * with `Blocked`, counting every page's attempts, as does the site's
    * refusal of a page a browser builds; but a page as the server sent it
    * that answers another query (`answersAnotherQuery`), on a Search with
-   * another backend to go on to (`SearchRun.nextBackend`), ends the try with
+   * another backend to go on to (`SearchRun.answeredAnotherQuery`), ends the try with
    * `Blocked` at once, counting its attempts. A page as the server sent it set
    * aside for holding fewer results than the Search wants is not degraded,
    * and one whose Fetch ended before an attempt began reached no site, so

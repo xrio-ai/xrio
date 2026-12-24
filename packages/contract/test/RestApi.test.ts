@@ -200,6 +200,11 @@ describe("RestApi", () => {
       blockedDescription,
       "Of a Search, a results page it read first as the server sent it, in http mode, that the site refused or that did not answer its query is fetched once more as a browser builds it"
     )
+    // A Search that names a backend keeps that page a browser builds; only one that names none goes on at once.
+    assert.include(
+      blockedDescription,
+      "Only a Search that names no backend, neither its request nor the Engine's settings naming one, does otherwise with a first results page read so that answers another query: it ends that backend's try with blocked at once"
+    )
     const search = spec.paths["/v1/search"]?.post?.description ?? ""
     assert.include(
       search,
