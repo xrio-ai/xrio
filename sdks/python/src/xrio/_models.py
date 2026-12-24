@@ -51,7 +51,7 @@ ResolvedMode = Literal["http", "headless", "headed"]
 Verdict = Literal["ok", "blocked", "challenge", "captcha", "empty", "error", "timeout"]
 """What the Engine read an attempt's page as."""
 
-ResultWarning = Literal["frameOnly", "headingContentLeftOut"]
+ResultWarning = Literal["frameOnly", "headingContentLeftOut", "smallShareOfPage"]
 """Something the Engine noticed about a page it read as ``ok`` that the Verdict does not say."""
 
 PersonaOs = Literal["windows", "macos", "linux"]
@@ -708,6 +708,10 @@ class Meta(_Result):
     ten are whole; content in an ``<aside>`` is read as the page's frame and not counted, unless it holds the ``<h1>``
     that names the page. Fetch it again with
     ``full_page`` for the rest.
+
+    ``smallShareOfPage``: the main content given holds under 30% of the words the page shows outside its header, menus,
+    side panels and footer, whatever its heading, as when a listing's page gave prose beside its items and not the
+    items, though a short article on a long page is flagged too. Fetch it again with ``full_page`` for the rest.
     """
 
 

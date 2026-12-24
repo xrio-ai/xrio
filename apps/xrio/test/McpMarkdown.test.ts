@@ -322,6 +322,17 @@ describe("A tool's result in Markdown", () => {
         + "again with a \"waitFor\" for what you expect\n"
     )
     assert.deepStrictEqual(linesStarting(fetched("https://example.com/", response, token).text, "- Warning:"), [])
+    const small = fetched("https://example.com/", {
+      ...response,
+      meta: { ...response.meta, warnings: ["smallShareOfPage"] }
+    }, token)
+    assert.include(
+      small.text,
+      "- Verdict: ok\n- Warning: smallShareOfPage: the main content given holds under 30% of the words the page shows "
+        + "outside its header, menus, side panels and footer, as when a listing's page gave prose beside its items and "
+        + "not the items, though a short article on a long page is flagged too; for the rest, fetch it again with "
+        + "\"fullPage\": true\n"
+    )
   })
 
   it("says a page not from the cache was loaded, and one from it when it was read and how to read it fresh", () => {

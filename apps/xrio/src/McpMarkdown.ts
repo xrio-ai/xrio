@@ -314,7 +314,10 @@ const warningsInWords: Record<Warning, string> = {
     + "\"waitFor\" for what you expect",
   headingContentLeftOut: "headingContentLeftOut: the main content given holds under half of the words the page shows "
     + "under its own heading, as when only one block of a listing, a thread or an article was taken, though about "
-    + "three such pages in ten are whole; for the rest, fetch it again with \"fullPage\": true"
+    + "three such pages in ten are whole; for the rest, fetch it again with \"fullPage\": true",
+  smallShareOfPage: "smallShareOfPage: the main content given holds under 30% of the words the page shows outside its "
+    + "header, menus, side panels and footer, as when a listing's page gave prose beside its items and not the items, "
+    + "though a short article on a long page is flagged too; for the rest, fetch it again with \"fullPage\": true"
 }
 
 /** What a result's `meta` says of the page, for its header. */

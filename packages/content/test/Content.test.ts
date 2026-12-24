@@ -2307,7 +2307,7 @@ describe("Content.render, the region of the page's own heading", () => {
           return span
         }
       })
-      const checks = () => spans.filter((span) => span.name === "Content.leavesOutHeadingContent").length
+      const checks = () => spans.filter((span) => span.name === "Content.warningsOf").length
       const drawing: Content.Drawing = {
         _tag: "Browser",
         drawn: Effect.succeed(drawnAs(eventWithHeldNotice, { undrawn: ".held-notice" })),
@@ -3187,6 +3187,41 @@ const secondSearches = (html: string) =>
     spansOf(inspectThenRender(html, ["markdown"])),
     ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
   )
+
+describe("Content.render, a main content that holds a small share of the page", () => {
+  it.effect("warns where a listing's page gives its introduction and none of its items, whatever its heading, in http and headless Mode", () =>
+    Effect.gen(function*() {
+      const pages = [
+        // Its heading names it, and the part around that heading holds the items the main content leaves out.
+        [Pages.storeListing(), ["headingContentLeftOut", "smallShareOfPage"]],
+        // Its heading names it otherwise than its title, so no part around the page's own heading is read.
+        [Pages.storeListing({ heading: "Everything for the Potting Bench" }), ["smallShareOfPage"]],
+        // The part around its heading, the main region, holds the introduction alone.
+        [Pages.storeListing({ productsAfterMain: true }), ["smallShareOfPage"]]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [page, expected] of pages) {
+          for (const format of ["markdown", "text"] as const) {
+            const { rendered, warnings } = yield* inspectThenRender(page, [format], { mode })
+            const given = rendered[format] ?? ""
+            assert.include(given, "tested by our own growers", `${mode}, ${format}`)
+            assert.notInclude(given, Pages.storeProductName(0), `${mode}, ${format}`)
+            assert.deepStrictEqual(warnings, expected, `${mode}, ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("does not warn where the Markdown is the whole page, or a main content that holds most of the page", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const whole = yield* inspectThenRender(Pages.storeListing(), ["markdown"], { mode, fullPage: true })
+        assert.deepStrictEqual(whole.warnings, [], mode)
+        const article = yield* inspectThenRender(Pages.article, ["markdown"], { mode })
+        assert.deepStrictEqual(article.warnings, [], mode)
+      }
+    }))
+})
 
 describe("Content.render, a main content that leaves out what stands under the page's own heading", () => {
   it.effect("warns where the main content holds under half of the words under the page's heading, in http and headless Mode, of Markdown or text", () =>
