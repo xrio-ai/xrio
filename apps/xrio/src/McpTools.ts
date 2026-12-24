@@ -76,9 +76,10 @@ const parts = (tool: ToolName) =>
  * The search tool's description, which names no Search Backend as the
  * Engine's own: its input schema lists them all alike, and says of a Search
  * that names none only that the Engine has one, and that a Search its site
- * refuses, whose results page cannot be read, or whose results page the
- * site's limits hold past the time it has left, is tried once more on
- * another backend.
+ * refuses, whose results page cannot be read or twice does not answer the
+ * query, whose first results page as the server sent it answers another
+ * query, or whose results page the site's limits hold past the time it has
+ * left, is tried once more on another backend.
  */
 const searchDescription = "Search the web through a coherent, current browser: read a search engine's results "
   + "pages for a query, and answer with the results they list, each with its title, URL and snippet, and what the "

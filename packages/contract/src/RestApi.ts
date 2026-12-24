@@ -444,7 +444,8 @@ export class SearchGroup extends HttpApiGroup.make("search").add(
     OpenApi.Description,
     `${bodyBound} The request may name the Search Backend to search with, and no other is tried; without one, the `
       + "Engine's settings name it, and no other is tried, or else the Engine takes its own, in which case a Search "
-      + "its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's "
+      + "its site refuses, whose results page cannot be read or twice does not answer the query, whose first results "
+      + "page as the server sent it answers another query, or whose results page the site's limits, as a refusal's "
       + "Retry-After, hold past the time it has left, is tried once more on another backend; where that other "
       + "backend's first results page is read without a browser, it is also asked for beside the first, but for a "
       + "query whose results page on the first shows a part only a browser's page holds, and in full, whatever the "
