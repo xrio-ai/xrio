@@ -474,7 +474,8 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isFalse(holds(holding(10, { title: "Portland city guide", snippet: "Show me around." }), "Portland, ME"))
     assert.isTrue(holds(holding(10, { title: "Certification", snippet: "Courses for IT staff." }), "IT certification"))
     // A word the query keeps in any case counts in any case, as an acronym that some texts write as a name.
-    assert.isTrue(holds(holding(10, { title: "Nasa moves the Artemis launch" }), "NASA Artemis launch"))
+    assert.isTrue(holds(holding(10, { title: "Nasa moves the launch" }), "NASA launch"))
+    assert.isFalse(holds(holding(10, { title: "The launch moves" }), "NASA launch"))
   })
 
   it("takes no word of a query written all in capitals as an abbreviation", () => {
