@@ -104,6 +104,11 @@ const scoreLookingAgain = (bodyEnd: number, look: number): CompleteReadScore => 
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
 
+// The document of the frame `/framed` fills the page with, which its served document does not hold.
+const harbors = `<h1>Harbors of the North</h1>${
+  "<p>The harbor shelters fishing boats, ferries and old wooden piers from the winter storms.</p>".repeat(8)
+}`
+
 /**
  * The local site: `/complete`, the article with a picture the site holds for
  * `heldMs`; `/shell`, a page whose script fills it with the article;
@@ -130,6 +135,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * picture it answers once `releasePicture` is run, so that the page's load,
  * and with it the browser's read of the page, waits for what the test waits
  * on, as the complete read's decision;
+ * `/released`, the article with the picture `releasePicture` answers;
+ * `/framed`, the article, which its script replaces with a frame that fills
+ * the page, its document written with `srcdoc`, `harbors`;
  * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
  * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
  * that runs the page's scripts does not show, whose script adds one short
@@ -196,6 +204,18 @@ const completeSite = Effect.gen(function*() {
       )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/released") {
+      answer(page(`${article}<img src="/released.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/framed") {
+      answer(
+        page(
+          `<div id="served">${article}</div><script>document.getElementById("served").remove();`
+            + ` const frame = document.createElement("iframe"); frame.srcdoc = ${JSON.stringify(harbors)};`
+            + ` frame.style.cssText = "display: block; width: 100%; height: 100%; border: 0";`
+            + " document.body.append(frame)</script>",
+          "<title>Rivers of Europe</title><style>html, body { height: 100%; margin: 0 }</style>"
+        )
+      )
     } else if (pathname === "/short") {
       answer(
         page(
@@ -755,22 +775,140 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "with a second look, disables the page's metrics when the browser's read comes first",
+      "with a second look, disables the page's metrics as the browser's read comes first, before the decision ends, and gives that read at once",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          const browser = yield* browserReadingThrough(directory, [
-            "while (my $message = <STDIN>) {",
-            String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
-            "  print $message;",
-            "}"
-          ], marker)
-          // A page that loads at once, read by the browser before the second look's moment, which would return it.
-          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 0) })
-          const { result } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
-          if (result.meta.mode === "headless") assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
+          // Each written before its command is passed on, so before the browser answers it: the id of the probe at
+          // 500 ms, the third `Performance.getMetrics`; and the disabling's id, with when it was sent, in
+          // milliseconds since the epoch.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "use Time::HiRes;",
+              put,
+              "my $probes = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  put("$ARGV[0].probe", $id) if $message =~ /"method":"Performance\.getMetrics"/ && ++$probes == 3;`,
+              String
+                .raw`  put("$ARGV[0].disable", sprintf("%d %.0f", $id, Time::HiRes::time() * 1000)) if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The probe's answer, held, so that the second look's decision waits for it, until the disabling has been
+            // sent, which marks it sent while the decision waited; the disabling's answer never passed on.
+            [
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my ($probe, $disable, $held, $released);",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $probe = got("$ARGV[0].probe") if !defined $probe && -e "$ARGV[0].probe";`,
+              String
+                .raw`  ($disable) = split(/ /, got("$ARGV[0].disable")) if !defined $disable && -e "$ARGV[0].disable";`,
+              "  if (defined $held && defined $disable && !$released) {",
+              "    $released = 1;",
+              String.raw`    mark("$ARGV[0].disabled-while-held");`,
+              "    print $held;",
+              "  }",
+              String.raw`  if (defined $probe && !defined $held && $message =~ /^\{"id":\Q$probe\E,"result":/) {`,
+              "    $held = $message;",
+              String.raw`    mark("$ARGV[0].held");`,
+              "    next;",
+              "  }",
+              String.raw`  next if defined $disable && $message =~ /^\{"id":\Q$disable\E,/;`,
+              "  print $message;",
+              "}"
+            ]
+          )
+          // The page's picture, and with it the page's load and the browser's read, held until the probe's answer is:
+          // the browser's read comes first while the second look, which would return the page, waits for its probe.
+          const { engine, origin, releasePicture } = yield* engineBeside(lookingAgain, {
+            browser,
+            score: scoreLookingAgain(1, 0)
+          })
+          yield* Effect.forkScoped(Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.held`))) yield* Effect.sleep("5 millis")
+            releasePicture()
+          }))
+          const { result } = yield* fetchLogged(origin, "/released").pipe(Effect.provide(engine))
+          const answeredAt = Date.now()
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disabled-while-held`))
+          // Given without waiting for the browser's answer to the disabling, which never comes: within the five seconds
+          // the Engine gives that answer.
+          const disabledAt = Number((yield* fileSystem.readFileString(`${marker}.disable`)).split(" ")[1])
+          assert.isBelow(answeredAt - disabledAt, 5_000)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, reads no HTML of the page while the browser reads the frame that fills it",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The id of the first owner the browser's read of the filling frame asks for, written before it is passed
+          // on; the disabling of the page's metrics, which the second look's decision sends once it has passed the
+          // read of 500 ms, marked; and any read of the page's DOM sent while that owner's answer is held, marked:
+          // the frame's read sends its commands one after another, so that one can only be the second look's.
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              String
+                .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`,
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  mark("$ARGV[0].overlap") if -e "$ARGV[0].held" && !-e "$ARGV[0].released" && $message =~ /"method":"DOM\./;`,
+              String
+                .raw`  put("$ARGV[0].owner", $id) if !-e "$ARGV[0].owner" && $message =~ /"method":"DOM\.getFrameOwner"/;`,
+              String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The owner's answer held, unless the decision has passed the read of 500 ms already, until it has: the
+            // browser's read of the frame is under way at the second look's moment.
+            [
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my ($owner, $held);",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $owner = got("$ARGV[0].owner") if !defined $owner && -e "$ARGV[0].owner";`,
+              String.raw`  if (defined $held && -e "$ARGV[0].disable") {`,
+              String.raw`    mark("$ARGV[0].released");`,
+              "    print $held;",
+              "    undef $held;",
+              "  }",
+              String
+                .raw`  if (defined $owner && !-e "$ARGV[0].held" && !-e "$ARGV[0].disable" && $message =~ /^\{"id":\Q$owner\E,"result":/) {`,
+              "    $held = $message;",
+              String.raw`    mark("$ARGV[0].held");`,
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          // A score that returns the page neither at the body's end nor at the second look, which reads its HTML.
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 1) })
+          const { read, result } = yield* fetchLogged(origin, "/framed").pipe(Effect.provide(engine))
+          // The browser's read of the frame's document.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "wooden piers")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          // The frame's read was under way at the second look's moment, which read nothing of the page's DOM beside it.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.held`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.overlap`))
         }),
       60_000 * timeScale
     )

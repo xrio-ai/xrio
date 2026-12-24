@@ -15,8 +15,8 @@
  * - at 100, 250 and 500 ms, `Performance.getMetrics`, all its metrics, and
  *   `Page.getLayoutMetrics`, both sent at once;
  * - at 500 ms, after that moment's probe is sent, one read of the page's
- *   HTML, with no layout snapshot, if the body's end has left the page to
- *   the second look by then.
+ *   HTML, with no layout snapshot, if the body's end had left the page to
+ *   the second look by then, however late the Engine comes to it.
  *
  * Each moment runs on a fiber of its own, from its own time after the body's
  * end: a probe is never moved by the one before it. When the page is busy
@@ -91,25 +91,30 @@ const metricsOf = (answer: Protocol.Performance.GetMetricsResult): Record<string
  * returned early any more: the `Performance` domain enabled at once, a probe
  * at each of `probeMoments`, each sent at its moment whether the enabling has
  * been answered or not, since the page takes a session's commands in the
- * order they come, and the page's HTML read at `lookMoment`, only when
- * `leftToLook` says by then that the body's end has left the page to the
- * second look: a page still being decided at the body's end then is never
- * read, neither then, which a page returned at the body's end would not
- * need, nor later, outside the moment the second look was measured at.
+ * order they come, and the page's HTML read at `lookMoment`, only when the
+ * body's end had left the page to the second look (`leftToLook`) by then: a
+ * page still being decided at the body's end then is never read, neither
+ * then, which a page returned at the body's end would not need, nor later,
+ * outside the moment the second look was measured at. The moment it was
+ * left is the one compared, not when the read's turn comes, since an Engine
+ * busy past `lookMoment` runs the read late, after a decision made late too.
  * Gives the probes answered so far, in the order they were answered; the
  * read of the HTML once it has ended, none when the page had gone by its
- * moment, was not yet left to the second look, or the read gave none;
+ * moment, was not left to the second look by then, or the read gave none;
  * whether the probe at `lookMoment` was answered, once it was, or the page
- * had gone by then; and the milliseconds since the body's end, to a tenth. A
- * probe or read the scope stopped is given as none.
+ * had gone by then; `leftToLook`, which the body's end runs once it leaves
+ * the page to the second look, and which records that moment; and the
+ * milliseconds since the body's end, to a tenth. A probe or read the scope
+ * stopped is given as none.
  */
 export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*(
   page: LookPage,
-  bodyEndedAt: Monotonic.Moment,
-  leftToLook: () => boolean
+  bodyEndedAt: Monotonic.Moment
 ) {
   const clock = yield* Clock.Clock
   const sinceBodyEnd = () => tenths(Monotonic.nowExactOf(clock) - bodyEndedAt)
+  // When the body's end left the page to the second look, after the body's end; none until it does.
+  let leftAtMs: number | undefined
   const probes: Array<Probe> = []
   const htmlRead = yield* Deferred.make<string | undefined>()
   const lookProbed = yield* Deferred.make<boolean>()
@@ -144,7 +149,8 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
     probes.push({ moment, metrics, layout })
   })
   const readHtml = Effect.fn("CompleteReadSecondLook.readHtml")(function*() {
-    const read = leftToLook() && !page.hasEnded() ? (yield* command(page.html)).answer : undefined
+    const left = leftAtMs !== undefined && leftAtMs <= lookMoment
+    const read = left && !page.hasEnded() ? (yield* command(page.html)).answer : undefined
     yield* Deferred.succeed(htmlRead, read)
   })
   const atMoment = (moment: number) =>
@@ -184,6 +190,9 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
     probes: (): ReadonlyArray<Probe> => probes,
     htmlRead: Deferred.await(htmlRead),
     lookProbed: Deferred.await(lookProbed),
+    leftToLook: Effect.sync(() => {
+      leftAtMs ??= sinceBodyEnd()
+    }),
     sinceBodyEnd
   }
 })

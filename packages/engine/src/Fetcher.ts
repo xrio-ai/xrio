@@ -5242,12 +5242,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
               // The response of the document judged, which a frame that fills the page replaces with its own below.
               const ofThePage = { ...read, shownResponse: response }
               if (pdf || !read.inspected.signals.onlyAFrame) return ofThePage
-              const found = yield* HeldRead.untilAnswered(
-                Page.readFillingFrame(page, snapshot, navigation, frameTarget, {
-                  maxHtmlBytes: maxHtmlAnswerBytes,
-                  ...(readAgain === undefined ? {} : { readAgain })
-                })
-              )
+              const frameRead = Page.readFillingFrame(page, snapshot, navigation, frameTarget, {
+                maxHtmlBytes: maxHtmlAnswerBytes,
+                ...(readAgain === undefined ? {} : { readAgain })
+              })
+              const found = yield* HeldRead.untilAnswered(domReads === undefined ? frameRead : domReads(frameRead))
               if (found._tag === "MovedOn") return undefined
               if (found._tag === "None") return ofThePage
               const { frame } = found
@@ -6528,7 +6527,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * the document's stream is. Gives the wait for that decision, which
    * never fails: the read to return, or none; `abandon`, which an attempt
    * that returns the browser's read of the page runs, as the calling scope's
-   * close also does, and which stops the DOM's reads; and the attempt's
+   * close also does, and which stops the DOM's reads and disables a second
+   * look's metrics, without waiting for the browser; and the attempt's
    * Content turn, which the decision takes its steps in, for the browser's
    * reads of the page to take theirs in (`makeContentTurn`). Its Content work is never cut short, which would end
    * the Content worker it runs in, and the parses that worker holds of other
@@ -6575,25 +6575,37 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const wanted = () => !Deferred.isDoneUnsafe(abandoned)
     // The browser's read of the page and the second look's read of its HTML, one at a time.
     const domReads = yield* Semaphore.make(1)
-    // A second look's metrics, disabled once the page is left to the browser, by the decision or by the browser's
-    // read coming first; never for a page returned early.
-    let disableMetrics: Effect.Effect<void> = Effect.void
+    // Whether a second look's reads have started, which enable the page's metrics.
+    let looking = false
     let metricsDisabled = false
     let returned = false
+    // A second look's metrics, disabled once the page is left to the browser: by the browser's read coming first,
+    // which abandons the decision, or else by the decision; never for a page returned early. Sent in the Fetcher's
+    // scope without waiting for the browser's answer, which a read already in hand is never held for.
+    const disableMetrics = Effect.suspend(() => {
+      if (!looking || metricsDisabled || returned || page.hasEnded()) return Effect.void
+      metricsDisabled = true
+      return Effect.asVoid(
+        Effect.forkIn(
+          Effect.ignore(page.send("Performance.disable").pipe(Effect.timeout(Duration.seconds(5)))),
+          stoppedLoads
+        )
+      )
+    })
     const abandon = Effect.suspend(() => {
       const release = held
       held = Effect.void
-      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release).pipe(
-        Effect.andThen(stopWatching),
-        Effect.andThen(Effect.suspend(() => disableMetrics))
+      return Effect.andThen(Deferred.succeed(abandoned, undefined), disableMetrics).pipe(
+        Effect.andThen(stopReads),
+        Effect.andThen(release),
+        Effect.andThen(stopWatching)
       )
     })
     yield* Effect.addFinalizer(() => abandon)
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
-        // Done once the body's end has left the page to the second look, which reads the page's HTML only then.
-        const lookingAgain = yield* Deferred.make<void>()
+        looking = lifecycle !== undefined
         // A second look's reads, from now, as its inputs were measured, beside the body-end decision; stopped with the
         // DOM's reads once the page is returned or left to the browser.
         const look = lifecycle === undefined ? undefined : yield* CompleteReadSecondLook.startLook(
@@ -6613,17 +6625,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
             hasEnded: () => page.hasEnded()
           },
-          bodyEndedAt,
-          () => Deferred.isDoneUnsafe(lookingAgain)
+          bodyEndedAt
         ).pipe(Scope.provide(reads))
-        if (look !== undefined) {
-          // Once, and only for a page left to the browser: one returned early is the Fetch's answer already.
-          disableMetrics = Effect.suspend(() => {
-            if (metricsDisabled || returned || page.hasEnded()) return Effect.void
-            metricsDisabled = true
-            return Effect.ignore(page.send("Performance.disable").pipe(Effect.timeout(Duration.seconds(5))))
-          })
-        }
         // At the body's end, alone or before a second look, nothing of the page is read on the schedule.
         const schedule = bodyEndLevel !== undefined ? undefined : yield* CompleteReadSchedule.startSchedule({
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
@@ -6660,7 +6663,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ...(look === undefined || lifecycle === undefined ? {} : {
             secondLook: {
               look,
-              lookAgain: Deferred.succeed(lookingAgain, undefined),
               inputsAt: (decidedMs: number) => {
                 const probes = look.probes()
                 // The browser's clock, set by the probes, times the main document's lifecycle events and the
@@ -6690,9 +6692,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // sets the two clocks by every event they hold.
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
         }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
-        // A page left to the browser no longer has its metrics counted for a second look that is over.
+        // A page the decision leaves to the browser no longer has its metrics counted for a second look that is over;
+        // one the browser's read came first for has them disabled as the decision is abandoned.
         if (outcome._tag === "Complete") returned = true
-        else yield* disableMetrics
+        else if (wanted()) yield* disableMetrics
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
           ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),
@@ -6838,7 +6841,6 @@ export const make = Effect.fn("Fetcher.make")(function*(
       >
       readonly secondLook?: {
         readonly look: CompleteReadSecondLook.Look
-        readonly lookAgain: Effect.Effect<unknown>
         readonly inputsAt: (decidedMs: number) =>
           | Pick<CompleteReadInputs.LookRead, "records" | "requestsAheadMs" | "probes" | "lifecycle" | "decidedMs">
           | undefined
@@ -6948,7 +6950,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
         if (documentScore === undefined || documentText.runs === 0 || documentText.characters === 0) {
           return "notConfident" as const
         }
-        yield* secondLook.lookAgain
+        yield* secondLook.look.leftToLook
         const html = yield* secondLook.look.htmlRead
         if (html === undefined) return "notConfident" as const
         // The HTML read rendered as the document's read was, none of its scripts having run, as the score was measured.
