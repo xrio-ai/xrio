@@ -291,13 +291,14 @@ type Escalation =
  * Why a page asked for as the server sends it shows that it answers another
  * query than the one asked: by the query its search box shows
  * (`otherQuery`), or by its results, about something else (`offTopic`) or
- * titled in another script (`decoys`). On a Search with another backend,
- * such a first page sends the Search on to that backend rather than to the
- * page a browser builds: as measured through one proxy's exits, the page a
- * browser built after it answered on some days and came back redirected on
- * others, for every query alike, and nothing on the page as sent told the
- * days apart, while the other backend answered in about the time the page a
- * browser built took when it did answer.
+ * titled in another script (`decoys`). Only a page read with scripting off
+ * is read so, and only one in `http` Mode is judged by its results. On a
+ * Search with another backend, such a first page sends the Search on to that
+ * backend rather than to the page a browser builds: as measured through one
+ * proxy's exits, the page a browser built after it came back redirected for
+ * nearly every query on some days and answered on most others, and nothing
+ * on the page as sent told which, while on the days it answered, the other
+ * backend answered in about the time it took.
  */
 const answersAnotherQuery: ReadonlySet<Escalation> = new Set(["otherQuery", "offTopic", "decoys"])
 
@@ -463,8 +464,10 @@ export class Searcher extends Context.Service<Searcher, {
    * backend, a first page as the server sent it that answers another query,
    * its results about something else or titled in another script, or the
    * query it shows another, is not asked for again: the Search goes on to
-   * the Engine's next backend at once, since such a page's backend answered
-   * the next page a browser built no better when measured. A page a browser built that is degraded is fetched once
+   * the Engine's next backend at once, since, as measured, nothing on such a
+   * page told whether the page a browser built after it would answer, and
+   * where it did, the next backend answered in about the same time. A page a
+   * browser built that is degraded is fetched once
    * more so, in a new Session, unless it was itself the page asked for once
    * more in place of a page as the server sent it that the site refused,
    * that could not be read, or that was degraded, or whose Fetch could not
@@ -1682,9 +1685,11 @@ export const make = Effect.fn("Searcher.make")(function*(
     if (first._tag === "Read") return first
     // Every page's attempts, the page as the server sent it among them.
     const earlier = setAsideAttempts + first.attempts
-    // Only a page read as the server sent it is judged so, and only one
-    // that was read, which gives its status.
-    if (run.nextBackend && "status" in first && answersAnotherQuery.has(first.reason)) {
+    // The page as the server sent it, asked for after no page the client
+    // read and set aside for no page a browser builds, and read: it gives
+    // its status.
+    const sentPageRead = sent && read?.page === undefined && setAside === undefined && "status" in first
+    if (run.nextBackend && sentPageRead && answersAnotherQuery.has(first.reason)) {
       yield* Effect.logInfo(
         "A results page as the server sent it answered another query, so the Search goes on to the Engine's other backend"
       ).pipe(Effect.annotateLogs({ backend: backend.name, reason: first.reason }))

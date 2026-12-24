@@ -2223,23 +2223,41 @@ const fell = () => {
 }
 
 /**
- * A Searcher whose Fetch answers the Engine's first backend's results page asked
- * for in `http` Mode with `sent`, one asked for in a browser with ten
- * results about the query, and every other backend's with ten results,
- * and keeps the backend and Mode of each Fetch, in order. Its pages are
- * written as Bing's are, so it holds `first` to that backend.
+ * Each backend's results page showing `shown` with another query than
+ * "night trains" in its search box, as each backend's reader finds one.
  */
-const sendingOnFirst = (sent: ModeAnswer) => {
+const echoingWriters: {
+  readonly [Name in SearchBackendName]: (shown: ReadonlyArray<ShownResult>, echo: string) => string
+} = {
+  bing: (shown, echo) => bingPage({ results: shown, echo, next: true }),
+  duckduckgo: (shown, echo) => duckDuckGoFormPage({ results: shown, echo })
+}
+
+/** Each backend's results page saying the search found nothing. */
+const nothingWriters: { readonly [Name in SearchBackendName]: () => string } = {
+  bing: () => bingPage({ nothingFound: true }),
+  duckduckgo: () => duckDuckGoPage({ nothingFound: true })
+}
+
+/**
+ * A Searcher whose Fetch answers the Engine's first backend's results page
+ * asked for in `http` Mode with `sent` of that backend, the page or an error
+ * of its Fetch, one asked for in a browser with ten results about the query,
+ * and every other backend's with ten results, and keeps the backend and Mode
+ * of each Fetch, in order. The first backend must be one whose page is asked
+ * for as the server sends it.
+ */
+const sendingOnFirst = (sent: (backend: SearchBackendName) => string | FetchError) => {
   const [first] = backendsByDefault
-  assert.strictEqual(first, "bing")
+  assert.isTrue(backends[first].readsSentPage)
   const fetched: Array<readonly [SearchBackendName, FetchRequest["mode"]]> = []
   const searcher = searcherOver((request) => {
     const backend = backendOf(request)
     fetched.push([backend, request.mode])
     if (backend !== first) return Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10))))
-    const answer = request.mode === "http" ? sent : builtPage
-    if ("_tag" in answer) return Effect.fail(answer)
-    return Effect.succeed(answered(request, bingPage(answer)))
+    if (request.mode !== "http") return Effect.succeed(answered(request, pageWriters[backend](aboutTrains(10, 101))))
+    const page = sent(backend)
+    return typeof page === "string" ? Effect.succeed(answered(request, page)) : Effect.fail(page)
   })
   return { fetched, searcher }
 }
@@ -2297,14 +2315,14 @@ describe("Searcher's second try", () => {
     }))
 
   describe("a first page as the server sent it that answers another query", () => {
-    const answeringAnother = [
-      ["about something else", { results: aboutGardens(10) }],
-      ["whose search box shows another query", { results: aboutTrains(10), echo: "night creams" }],
+    const answeringAnother: ReadonlyArray<readonly [string, (backend: SearchBackendName) => string]> = [
+      ["about something else", (backend) => pageWriters[backend](aboutGardens(10))],
+      ["whose search box shows another query", (backend) => echoingWriters[backend](aboutTrains(10), "night creams")],
       [
         "of titles in another script",
-        { results: aboutTrains(10).map((result) => ({ ...result, title: "Ночные поезда" })) }
+        (backend) => pageWriters[backend](aboutTrains(10).map((result) => ({ ...result, title: "Ночные поезда" })))
       ]
-    ] as const
+    ]
 
     for (const [degradation, sent] of answeringAnother) {
       it.effect(`goes on to the next backend at once for one ${degradation}, asking no page of a browser`, () =>
@@ -2337,7 +2355,7 @@ describe("Searcher's second try", () => {
         const logger = Logger.make((options) => {
           lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
         })
-        const { searcher } = sendingOnFirst({ results: aboutGardens(10) })
+        const { searcher } = sendingOnFirst((backend) => pageWriters[backend](aboutGardens(10)))
         yield* searcher.search(searchNamingNone()).pipe(
           Effect.provide(Logger.layer([logger])),
           Effect.provideService(References.MinimumLogLevel, "Info")
@@ -2355,9 +2373,13 @@ describe("Searcher's second try", () => {
           status: 403,
           attempts: 1
         })
-        for (
-          const sent of [{ results: aboutTrains(3) }, { nothingFound: true }, {}, refused] satisfies Array<ModeAnswer>
-        ) {
+        const fallingShort: ReadonlyArray<(backend: SearchBackendName) => string | FetchError> = [
+          (backend) => pageWriters[backend](aboutTrains(3)),
+          (backend) => nothingWriters[backend](),
+          () => "<html><body><p>Something else</p></body></html>",
+          () => refused
+        ]
+        for (const sent of fallingShort) {
           const { fetched, searcher } = sendingOnFirst(sent)
           const { meta } = yield* searcher.search(searchNamingNone())
           assert.deepStrictEqual(fetched, [[first, "http"], [first, backends[first].mode]])
