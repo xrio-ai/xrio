@@ -411,3 +411,31 @@ export const degradationOf = (
   const held = new Set(heldByEach.flatMap((each) => Array.from(each)))
   return held.size * 2 <= words.size ? "offTopic" : undefined
 }
+
+/**
+ * Whether `returned`, the results a first page of `query` adds that a Search
+ * would return, hold the query plainly enough to answer it from a page the
+ * search engine reached by redirecting its first load: the first of them,
+ * and at least half of them, hold every word of the query in their title or
+ * snippet, or all but one of a query of three words or more. False for a
+ * query with no word to judge them by, and for no results.
+ *
+ * Such a page needs more than `degradationOf`, which takes results that
+ * hold a word of the query anywhere, their destination included. As
+ * measured on the pages one search engine reached so: from an address where
+ * most of them answered a shortened query, `degradationOf` took pages of
+ * results for the query's first word alone, whose destinations held the
+ * other word and whose titles and snippets did not, and this rule took none
+ * of them; from that address and from addresses where most such pages
+ * answered the query asked, every page this rule took was on the query, read
+ * by hand.
+ */
+export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedResult>) => {
+  const words = queryWords(query)
+  if (words.size === 0 || returned.length === 0) return false
+  const allowedMissing = words.size >= 3 ? 1 : 0
+  const holding = returned.map((result) =>
+    heldIn(words, readTexts([result.title, result.snippet])).size >= words.size - allowedMissing
+  )
+  return holding[0] === true && holding.filter(Boolean).length * 2 >= holding.length
+}

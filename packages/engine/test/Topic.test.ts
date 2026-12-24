@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { SearchLanguage } from "xrio-contract"
 import {
   degradationOf,
+  holdsQueryWords,
   inOtherScripts,
   type JudgedResult,
   normalized,
@@ -408,5 +409,46 @@ describe("Judging the results a page adds", () => {
     }))
     assert.isUndefined(judged(tokyo, "東京 天気"))
     assert.strictEqual(judged(tokyo, "大阪 地図"), "offTopic")
+  })
+})
+
+/** Whether a Search that wants ten would take `results` of the first page of `query`, reached by a redirect. */
+const holds = (results: ReadonlyArray<JudgedResult>, query = "night trains") =>
+  holdsQueryWords(query, results.slice(0, 10))
+
+describe("Judging the results of a page the search engine reached by redirecting its first load", () => {
+  it("takes results whose first one, and at least half, hold every word of the query in a title or snippet", () => {
+    assert.isTrue(holds(onTopic(10)))
+    assert.isTrue(holds(holding(10, { snippet: "Night trains leave every evening." })))
+    // A word with a short ending is that word.
+    assert.isTrue(holds(holding(10, { title: "The night train to the coast" })))
+    // Half is enough, with the first among them.
+    assert.isTrue(holds([...onTopic(1), ...elsewhere(5), ...onTopic(4)]))
+  })
+
+  it("refuses results whose first one does not hold the query's words, or fewer than half of which do", () => {
+    assert.isFalse(holds([...elsewhere(1), ...onTopic(9)]))
+    assert.isFalse(holds([...onTopic(4), ...elsewhere(6)]))
+    assert.isFalse(holds([]))
+  })
+
+  it("refuses results about a shortened query, which the topic check takes when their links hold the other words", () => {
+    // Each result names night buses, and only its destination and displayed URL the trains.
+    const shortened = holding(10, {
+      title: "Night buses of the city",
+      url: "https://example.org/trains/timetable",
+      displayedUrl: "https://example.org › trains"
+    })
+    assert.isUndefined(judged(shortened))
+    assert.isFalse(holds(shortened))
+  })
+
+  it("lets a result of a query of three words or more lack one of them, and no more", () => {
+    assert.isTrue(holds(onTopic(10), "night trains vienna"))
+    assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
+  })
+
+  it("refuses the results of a query with no word to judge them by", () => {
+    assert.isFalse(holds(onTopic(10), "who is it"))
   })
 })

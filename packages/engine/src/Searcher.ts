@@ -1026,9 +1026,12 @@ export const make = Effect.fn("Searcher.make")(function*(
    * may read later pages wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
    * so that a result the Search leaves out, or one past what it wants, never
    * stands for one it returns, and never on whether they are about a query
-   * that uses search syntax (`Topic.usesSyntax`). A page asked for as the
-   * server sends it is given as degraded, too, when it is no results page,
-   * so that a browser builds it in its place.
+   * that uses search syntax (`Topic.usesSyntax`). A page the search engine
+   * reached by redirecting its first load is judged so whoever built it, and
+   * is degraded unless its results also hold the query plainly
+   * (`Topic.holdsQueryWords`). A page asked for as the server sends it is
+   * given as degraded, too, when it is no results page, so that a browser
+   * builds it in its place.
    *
    * A page asked for as the server sends it has its Fetch end by its share
    * of the Search's time, counted from when it is asked for, or from
@@ -1256,10 +1259,19 @@ export const make = Effect.fn("Searcher.make")(function*(
     }
     // A page none of whose results the Search would return is not judged
     // here: one that repeats the pages before it adds nothing, as on a page
-    // a browser built.
-    const degradation = mode === "http" && added.returned.length > 0
+    // a browser built. A page the search engine reached by redirecting its
+    // first load answers only when its results pass every judgment a page
+    // read as the server sent it does, whoever built it, and hold the query
+    // plainly (`Topic.holdsQueryWords`), which none do when the Search would
+    // return none of them; otherwise it is degraded for its redirect, as the
+    // backend reads one it cannot judge.
+    const redirected = reading.redirected === true
+    const degradation = (mode === "http" || redirected) && added.returned.length > 0
       ? Topic.degradationOf(query, added.returned, soFar.wanted)
       : undefined
+    if (redirected && (degradation !== undefined || !Topic.holdsQueryWords(query.query, added.returned))) {
+      return yield* escalated("redirected")
+    }
     if (degradation !== undefined) return yield* escalated(degradation)
     // A page read as the server sent it answers only a Search it fills, or
     // one that reads no later page. It can hold other results than the page

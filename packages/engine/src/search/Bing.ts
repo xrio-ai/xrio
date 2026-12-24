@@ -136,6 +136,19 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
 }
 
 /**
+ * Whether a first results page of a query that uses no search syntax shows,
+ * in its search box, the query asked: what a page the engine reached by
+ * redirecting its first load needs before its results are judged. As
+ * measured, every such page a browser built showed it, though most held
+ * results for another query from one address.
+ */
+const showsQueryAsked = (document: Document, { page, query }: PageQuery) => {
+  if (page > 0 || usesSyntax(query)) return false
+  const echoed = document.querySelector("#sb_form_q")?.getAttribute("value")
+  return echoed !== null && echoed !== undefined && sameQuery(query, echoed)
+}
+
+/**
  * A results page of `query`: its organic results are the list's `li.b_algo`,
  * which an advertisement (`li.b_ad`) or a block of videos, images or news
  * (`li.b_ans`) never is, so those are left out; its questions people also
@@ -144,17 +157,22 @@ const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
  * (`.b_rs`), in the results' column or beside it.
  *
  * A page the engine reached by redirecting its first load, whose URL then
- * carries `rdr=1`, is degraded: as measured, most such pages held results
- * for a shortened query or another query altogether, or none of the page's
- * other parts, while their markup showed the query asked, so that the page
- * shows nothing that tells the few that answer from the rest; and no page
- * whose URL lacked the mark held results for another query in a browser.
- * A page read as the server sent it is also degraded when, for a query
- * that uses no search syntax, its search box shows another query
+ * carries `rdr=1`, is read as `redirected`, so that its results answer only
+ * once the Searcher finds that they hold the query plainly: as measured,
+ * from one address most such pages held results for a shortened query, and
+ * from others most held results for the query asked, as a page without the
+ * mark did, with nothing else on the page to tell the two apart. It is
+ * degraded instead when its results cannot be judged so: when it is a later
+ * page, which was the first page again on some; when its query uses search
+ * syntax, whose results are never judged on its words; when its search box
+ * does not show the query asked (`showsQueryAsked`); or when it shows no
+ * results. A page read as the server sent it is also degraded when, for a
+ * query that uses no search syntax, its search box shows another query
  * (`answersAnotherQuery`).
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
-  if (url.searchParams.get("rdr") === "1") return { _tag: "Degraded", reason: "redirected" }
+  const redirected = url.searchParams.get("rdr") === "1"
+  if (redirected && !showsQueryAsked(document, query)) return { _tag: "Degraded", reason: "redirected" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
     answerBox: answerBoxOf(document),
@@ -162,6 +180,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
     relatedSearches: textsOf(document, ".b_rs li a")
   }
   const [first, ...rest] = results
+  if (redirected && first === undefined) return { _tag: "Degraded", reason: "redirected" }
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
   if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
   if (first === undefined) return { _tag: "NoResults", extras }
@@ -169,7 +188,8 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
     _tag: "Results",
     results: [first, ...rest],
     extras,
-    hasNextPage: document.querySelector("a.sb_pagN[href]") !== null
+    hasNextPage: document.querySelector("a.sb_pagN[href]") !== null,
+    ...(redirected ? { redirected: true as const } : {})
   }
 }
 

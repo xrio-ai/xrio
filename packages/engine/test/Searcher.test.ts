@@ -712,6 +712,45 @@ describe("Searcher", () => {
       assert.include(error.message, "did not answer the query asked")
     }))
 
+  describe("a first page the engine reached by redirecting its first load", () => {
+    it.effect("answers with it when its search box shows the query asked and its results plainly hold the query", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherAnswering(() => ({
+          results: aboutTrains(10),
+          echo: "night trains",
+          redirected: true
+        }))
+        const { data } = yield* searcher.search(search())
+        assert.strictEqual(requests.length, 1)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
+      }))
+
+    it.effect("fetches it once more, then ends with Blocked, when its results do not plainly hold the query", () =>
+      Effect.gen(function*() {
+        // Results about night buses whose links alone name the trains, which the topic check takes on a page
+        // without the mark, and results about something else.
+        const buses = results(10).map((result, index) => ({
+          ...result,
+          title: `Night buses, ${result.title}`,
+          snippet: "About night buses.",
+          url: `https://example.com/trains/${index + 1}`
+        }))
+        for (const shown of [buses, aboutGardens(10)]) {
+          const { requests, searcher } = searcherAnswering(() => ({
+            results: shown,
+            echo: "night trains",
+            redirected: true
+          }))
+          const error = yield* searcher.search(search()).pipe(Effect.flip)
+          assert.strictEqual(requests.length, 2)
+          assert.strictEqual(error._tag, "Blocked")
+        }
+        // Without the mark, the same results are read as they always were.
+        const unmarked = searcherAnswering(() => ({ results: buses, echo: "night trains" }))
+        assert.strictEqual((yield* unmarked.searcher.search(search())).data.results[0]?.title, "Night buses, Result 1")
+      }))
+  })
+
   describe("a page read as the server sent it", () => {
     it.effect("fetches once more a page whose results are not about the query asked", () =>
       Effect.gen(function*() {
