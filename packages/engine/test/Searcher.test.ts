@@ -282,17 +282,18 @@ const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> 
 
 /**
  * A Searcher whose first Fetch of a results page answers, at a redirected
- * URL, with a page of results whose Verdict is `empty`, and so does every
- * later one when `always`.
+ * URL, with a page of results about the query whose Verdict is `empty`, and
+ * so does every later one when `always`; its search box shows the query
+ * asked when `echoed`.
  */
-const emptyRedirecting = (always: boolean) => {
+const emptyRedirecting = (always: boolean, echoed = false) => {
   let asked = 0
   return searcherOver((request) => {
     asked++
     const redirected = asked === 1 || always
     const response = answered(
       request,
-      bingPage({ results: results(10) }),
+      bingPage({ results: results(10), ...(echoed ? { echo: "night trains" } : {}) }),
       redirected ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
     )
     return Effect.succeed(redirected ? { ...response, meta: { ...response.meta, verdict: "empty" } } : response)
@@ -985,9 +986,12 @@ describe("Searcher", () => {
 
   it.effect("fetches once more a page that did not answer the query asked whatever its Verdict", () =>
     Effect.gen(function*() {
-      assert.strictEqual((yield* emptyRedirecting(false).search(search())).data.results.length, 10)
-      const error = yield* emptyRedirecting(true).search(search()).pipe(Effect.flip)
-      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+      // Whether the backend refuses it, or leaves its results for the Searcher to judge.
+      for (const echoed of [false, true]) {
+        assert.strictEqual((yield* emptyRedirecting(false, echoed).search(search())).data.results.length, 10)
+        const error = yield* emptyRedirecting(true, echoed).search(search()).pipe(Effect.flip)
+        assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+      }
     }))
 
   it.effect("reads no results from a page whose Verdict is not ok, though it shows some, and names the Verdict", () =>

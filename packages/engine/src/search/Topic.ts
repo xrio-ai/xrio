@@ -444,12 +444,20 @@ const functionWords: ReadonlySet<string> = new Set([
  * The words of `query` its results must show plainly (`holdsQueryWords`):
  * its word-like segments, normalized, each once, leaving out the stop words
  * and the short words that say nothing of what it is about
- * (`functionWords`). Unlike `queryWords`, a short word counts, as `uk` in
- * `visas uk`: it is looked for only as a whole word of a title or snippet,
- * where a text holds it by chance far less than anywhere in a result.
+ * (`functionWords`), but for one the query writes in capitals, as an
+ * abbreviation is, as `IT` in `IT certification` or `ME` in `Portland, ME`.
+ * Unlike `queryWords`, a short word counts, as `uk` in `visas uk`: it is
+ * looked for only as a whole word of a title or snippet, where a text holds
+ * it by chance far less than anywhere in a result.
  */
 const plainWords = (query: string): ReadonlySet<string> =>
-  new Set(wordsOf(normalized(query)).filter((word) => !stopWords.has(word) && !functionWords.has(word)))
+  new Set(
+    wordsOf(query.normalize("NFKC")).flatMap((word) => {
+      const plain = normalized(word)
+      const capitals = plain !== word && word === word.toUpperCase()
+      return capitals || (!stopWords.has(plain) && !functionWords.has(plain)) ? [plain] : []
+    })
+  )
 
 /**
  * Whether `returned`, the results a first page of `query` adds that a Search

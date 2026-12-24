@@ -1225,6 +1225,13 @@ export const make = Effect.fn("Searcher.make")(function*(
       ).pipe(Effect.withSpan("Searcher.parse"))
     const reading = read !== undefined && Result.isSuccess(read) ? read.success : undefined
     if (reading?._tag === "Degraded") return yield* escalated(reading.reason)
+    // A page reached by a redirect whose results are left for the Searcher to
+    // judge is degraded for its redirect whatever its Verdict too, as the
+    // backend's refusal of every such page was, so that a Verdict that is not
+    // `ok` has it asked for once more rather than end the Search.
+    if (reading?._tag === "Results" && reading.redirected === true && verdict !== "ok") {
+      return yield* escalated("redirected")
+    }
     // A Fetch ends a block with `Blocked`, but answers with a page that is
     // no block and not `ok` either, as one with nothing to read or a site's
     // own error page, which is no results page.

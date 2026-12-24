@@ -455,8 +455,12 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isTrue(holds(holding(10, { title: "UK visas and travel documents" }), "visas uk"))
     // A short word is no word inside another.
     assert.isFalse(holds(holding(10, { title: "Ukraine visas" }), "visas uk"))
-    // Articles and prepositions need not be there.
+    // Articles and prepositions need not be there, but for one the query writes in capitals, as an abbreviation.
     assert.isTrue(holds(holding(10, { title: "Night trains to Vienna" }), "night trains in vienna"))
+    assert.isFalse(holds(holding(10, { title: "Food safety certification" }), "IT certification"))
+    assert.isTrue(holds(holding(10, { title: "IT certification courses" }), "IT certification"))
+    assert.isFalse(holds(holding(10, { title: "Portland, Oregon city guide" }), "Portland, ME"))
+    assert.isTrue(holds(holding(10, { title: "Portland, ME city guide" }), "Portland, ME"))
   })
 
   it("refuses the results of a query with no word to judge them by", () => {

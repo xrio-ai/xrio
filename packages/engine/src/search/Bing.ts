@@ -126,30 +126,24 @@ const echoOf = (document: Document) => document.querySelector("#sb_form_q")?.get
 
 /**
  * Whether a results page read as the server sent it shows, in its search
- * box, that it answered another query than `query`: as measured, such a
+ * box (`echoed`), that it answered another query than `query`: as measured, such a
  * page came back with results for another query under the very URL a clean
  * page had, while a page a browser built did not. Never for a query that
  * uses search syntax (`usesSyntax`), which the engine may write back in its
  * own form, as a connector in another case.
  */
-const answersAnotherQuery = (document: Document, { query }: PageQuery) => {
-  if (usesSyntax(query)) return false
-  const echoed = echoOf(document)
-  return echoed !== undefined && !sameQuery(query, echoed)
-}
+const answersAnotherQuery = (echoed: string | undefined, { query }: PageQuery) =>
+  !usesSyntax(query) && echoed !== undefined && !sameQuery(query, echoed)
 
 /**
  * Whether a first results page of a query that uses no search syntax shows,
- * in its search box, the query asked: what a page the engine reached by
+ * in its search box (`echoed`), the query asked: what a page the engine reached by
  * redirecting its first load needs before its results are judged. As
  * measured, every such page a browser built showed it, though most held
  * results for another query from one address.
  */
-const showsQueryAsked = (document: Document, { page, query }: PageQuery) => {
-  if (page > 0 || usesSyntax(query)) return false
-  const echoed = echoOf(document)
-  return echoed !== undefined && sameQuery(query, echoed)
-}
+const showsQueryAsked = (echoed: string | undefined, { page, query }: PageQuery) =>
+  page === 0 && !usesSyntax(query) && echoed !== undefined && sameQuery(query, echoed)
 
 /**
  * A results page of `query`: its organic results are the list's `li.b_algo`,
@@ -175,7 +169,8 @@ const showsQueryAsked = (document: Document, { page, query }: PageQuery) => {
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   const redirected = url.searchParams.get("rdr") === "1"
-  if (redirected && !showsQueryAsked(document, query)) return { _tag: "Degraded", reason: "redirected" }
+  const echoed = echoOf(document)
+  if (redirected && !showsQueryAsked(echoed, query)) return { _tag: "Degraded", reason: "redirected" }
   const results = [...document.querySelectorAll("#b_results > li.b_algo")].flatMap((item) => resultOf(item) ?? [])
   const extras = {
     answerBox: answerBoxOf(document),
@@ -185,7 +180,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   const [first, ...rest] = results
   if (redirected && first === undefined) return { _tag: "Degraded", reason: "redirected" }
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
-  if (!scripting && answersAnotherQuery(document, query)) return { _tag: "Degraded", reason: "otherQuery" }
+  if (!scripting && answersAnotherQuery(echoed, query)) return { _tag: "Degraded", reason: "otherQuery" }
   if (first === undefined) return { _tag: "NoResults", extras }
   return {
     _tag: "Results",
