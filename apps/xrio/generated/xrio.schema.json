@@ -113,6 +113,20 @@
       "maximum": 9007199254740991,
       "description": "How many bytes the Engine keeps free on its state directory's disk for its own writes: 1073741824, 1 GiB, by default, and 0 for none. Short of it, the Engine starts no page of a job and caches no result whose file would not fit"
     },
+    "completeReadsInAuto": {
+      "type": "string",
+      "enum": [
+        "off",
+        "strict",
+        "high",
+        "balanced",
+        "eager",
+        "high-body-end",
+        "balanced-body-end",
+        "eager-body-end"
+      ],
+      "description": "Whether a page auto loads in headless may be returned before the browser has read it, from its main document read as http Mode reads one, none of its scripts run, when a score is confident that read holds the page: off, the default; strict, high, balanced or eager, strictest first, which decide as the document's body ends and, but for strict, once more about 500 ms after it; or high-body-end, balanced-body-end or eager-body-end, which decide as it ends alone. Such a page says mode http in its meta, and can hold less than the browser's read: measured on 2026-12-23 on pages of sites the score was not fitted on, the share of the answers returned so that held at least half of a browser's read of the same page, with its 95% interval, and the share of pages answered so, was 99.30% (98.72% to 99.62%) of 6.4% at strict, 98.78% (98.36% to 99.09%) of 15.7% at high-body-end, 98.15% (97.77% to 98.47%) of 26.1% at balanced-body-end, 96.35% (95.98% to 96.69%) of 47.3% at eager-body-end, 97.64% (97.19% to 98.02%) of 50.2% at high, 96.27% (95.79% to 96.70%) of 65.1% at balanced and 94.27% (93.74% to 94.76%) of 78.1% at eager. Nothing is returned so through a Proxy Source. Each value keeps its cached results apart"
+    },
     "allow": {
       "type": "array",
       "items": {

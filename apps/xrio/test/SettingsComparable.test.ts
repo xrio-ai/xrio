@@ -74,7 +74,8 @@ const textSettings = new Set([
   "proxy",
   "webhookSecret",
   "playbooks.pinnedModes",
-  "search.backend"
+  "search.backend",
+  "completeReadsInAuto"
 ])
 
 const isDigest = Schema.is(Schema.Struct({ digest: Schema.String }))
@@ -227,6 +228,28 @@ describe("comparable's Search Backend", () => {
       assert.deepStrictEqual(differingSettings(bing, duckduckgo), ["search.backend"])
       assert.deepStrictEqual(differingSettings(bing, yield* backendOf([], { XRIO_SEARCH_BACKEND: "bing" })), [])
       assert.notInclude(JSON.stringify(bing), "bing")
+    }))
+})
+
+describe("comparable's complete reads in auto", () => {
+  it.effect("names completeReadsInAuto where a running Engine's value differs, off included, and no value", () =>
+    Effect.gen(function*() {
+      const off = yield* backendOf([])
+      const high = yield* backendOf(["--complete-reads-in-auto", "high"])
+      const highAtBodyEnd = yield* backendOf([], { XRIO_COMPLETE_READS_IN_AUTO: "high-body-end" })
+      assert.isTrue(isDigest(high.values["completeReadsInAuto"]))
+      for (const [ours, theirs] of [[off, high], [high, off], [high, highAtBodyEnd]] as const) {
+        const differing = differingSettings(ours, theirs)
+        assert.deepStrictEqual(differing, ["completeReadsInAuto"])
+        assert.strictEqual(
+          new SettingsDiffer({ settings: differing }).message,
+          "The running Engine runs with other settings than this command's: completeReadsInAuto"
+        )
+      }
+      // The same value from a flag and from a variable is one setting.
+      assert.deepStrictEqual(differingSettings(high, yield* backendOf([], { XRIO_COMPLETE_READS_IN_AUTO: "high" })), [])
+      assert.deepStrictEqual(differingSettings(off, yield* backendOf(["--complete-reads-in-auto", "off"])), [])
+      assert.notInclude(JSON.stringify([high, highAtBodyEnd]), "body-end")
     }))
 })
 

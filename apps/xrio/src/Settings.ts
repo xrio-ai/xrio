@@ -804,6 +804,43 @@ const playbookSetting = <K extends keyof typeof Playbook.PlaybookSettings.fields
   Effect.map(defaultsOf(Playbook.PlaybookSettings, "Playbooks' settings"), (settings) => settings[name])
 
 /**
+ * A value of `completeReadsInAuto`, as the flag, the variable and the file
+ * write it: `off`; a level alone; or a level followed by `-body-end`
+ * (`completeReadsOptions`).
+ */
+export const CompleteReadsSetting = Schema.Literals([
+  "off",
+  "strict",
+  "high",
+  "balanced",
+  "eager",
+  "high-body-end",
+  "balanced-body-end",
+  "eager-body-end"
+])
+export type CompleteReadsSetting = typeof CompleteReadsSetting.Type
+
+/**
+ * What each value of `completeReadsInAuto` asks of the Engine
+ * (`EngineOptions.completeReadsInAuto`): `off`, nothing; a level alone, that
+ * level with the second look where the level has one, which `strict` has
+ * not; and a level followed by `-body-end`, that level at the body's end
+ * alone. One word for each, so that the running Engine's comparison of
+ * settings, which compares the word, never takes one setting for two.
+ */
+const completeReadsOptions: { readonly [Value in CompleteReadsSetting]: Engine.EngineOptions["completeReadsInAuto"] } =
+  {
+    off: undefined,
+    strict: { at: "bodyEnd", level: "strict" },
+    high: { at: "bodyEndAndHalfSecond", level: "high" },
+    balanced: { at: "bodyEndAndHalfSecond", level: "balanced" },
+    eager: { at: "bodyEndAndHalfSecond", level: "eager" },
+    "high-body-end": { at: "bodyEnd", level: "high" },
+    "balanced-body-end": { at: "bodyEnd", level: "balanced" },
+    "eager-body-end": { at: "bodyEnd", level: "eager" }
+  }
+
+/**
  * The settings of the Engine that `xrio` runs that have a flag, each also
  * read from its `XRIO_*` variable and from its key in `xrio.yaml`, in that
  * order. Each one's values are checked by the Engine's own schema of it, for
@@ -1220,6 +1257,28 @@ const flaggedSettings = {
       + "cheaper than the one its Playbook expects to succeed, so that it keeps learning how that Mode does there: "
       + "0.05, 1 in 20, by default"
   }, playbookSetting("probeShare")),
+  completeReadsInAuto: withDefault({
+    key: ["completeReadsInAuto"],
+    flag: "complete-reads-in-auto",
+    // It lets a Fetch return a read before the browser's, which can hold less of the page: a file someone else wrote
+    // may not choose that for the user.
+    kind: "relaxes",
+    variable: "XRIO_COMPLETE_READS_IN_AUTO",
+    metavar: "string",
+    schema: CompleteReadsSetting,
+    description: "Whether a page auto loads in headless may be returned before the browser has read it, from its "
+      + "main document read as http Mode reads one, none of its scripts run, when a score is confident that read "
+      + "holds the page: off, the default; strict, high, balanced or eager, strictest first, which decide as the "
+      + "document's body ends and, but for strict, once more about 500 ms after it; or high-body-end, "
+      + "balanced-body-end or eager-body-end, which decide as it ends alone. Such a page says mode http in its meta, "
+      + "and can hold less than the browser's read: measured on 2026-12-23 on pages of sites the score was not fitted "
+      + "on, the share of the answers returned so that held at least half of a browser's read of the same page, with "
+      + "its 95% interval, and the share of pages answered so, was 99.30% (98.72% to 99.62%) of 6.4% at strict, "
+      + "98.78% (98.36% to 99.09%) of 15.7% at high-body-end, 98.15% (97.77% to 98.47%) of 26.1% at "
+      + "balanced-body-end, 96.35% (95.98% to 96.69%) of 47.3% at eager-body-end, 97.64% (97.19% to 98.02%) of 50.2% "
+      + "at high, 96.27% (95.79% to 96.70%) of 65.1% at balanced and 94.27% (93.74% to 94.76%) of 78.1% at eager. "
+      + "Nothing is returned so through a Proxy Source. Each value keeps its cached results apart"
+  }, Effect.succeed("off" as const)),
   jobLeaseMs: withDefault({
     key: ["jobs", "leaseMs"],
     flag: "job-lease-ms",
@@ -2256,6 +2315,11 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     forgetAfterMs: settings.playbookForgetAfterMs,
     probeShare: settings.playbookProbeShare
   },
+  // Left out while off, so that the Engine reads no score and keys its cache as it did before there was a setting.
+  ...Option.match(Option.fromNullishOr(completeReadsOptions[settings.completeReadsInAuto]), {
+    onNone: () => ({}),
+    onSome: (completeReadsInAuto) => ({ completeReadsInAuto })
+  }),
   ...Option.match(settings.searchBackend, { onNone: () => ({}), onSome: (backend) => ({ search: { backend } }) }),
   jobs: {
     // A command that answers one Fetch leaves jobs to an Engine that serves them.

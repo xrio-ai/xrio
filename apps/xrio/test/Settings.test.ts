@@ -29,6 +29,7 @@ import {
 } from "../src/Settings.ts"
 import { nameRefused, unreadable } from "./HeaderReasons.ts"
 import { withVariable } from "./ProcessVariable.ts"
+import { settingsReadOrProblem } from "./ReadSettings.ts"
 
 /** Settings as read, each one given or at its default, whichever a test leaves alone. */
 const settings: Settings = {
@@ -64,6 +65,7 @@ const settings: Settings = {
   siteMaxRetryAfterMs: Option.none(),
   playbookForgetAfterMs: 1_000,
   playbookProbeShare: 0.05,
+  completeReadsInAuto: "off",
   jobLeaseMs: 30_000,
   jobKeepEndedForMs: 1_000,
   jobMaxSiteWaitMs: 600_000,
@@ -420,6 +422,27 @@ describe("engineOptions", () => {
     })
   })
 
+  it("gives the Engine complete reads in auto at each value's moment and level, and none while off", () => {
+    // Off, the Engine reads no score and keys its cache as it did before there was a setting.
+    assert.notProperty(engineOptions(settings, browser), "completeReadsInAuto")
+    assert.strictEqual(Engine.cachePartition(engineOptions(settings, browser)), Engine.cachePartition(
+      engineOptions({ ...settings, completeReadsInAuto: "off" }, browser)
+    ))
+    for (
+      const [value, option] of [
+        ["strict", { at: "bodyEnd", level: "strict" }],
+        ["high", { at: "bodyEndAndHalfSecond", level: "high" }],
+        ["balanced", { at: "bodyEndAndHalfSecond", level: "balanced" }],
+        ["eager", { at: "bodyEndAndHalfSecond", level: "eager" }],
+        ["high-body-end", { at: "bodyEnd", level: "high" }],
+        ["balanced-body-end", { at: "bodyEnd", level: "balanced" }],
+        ["eager-body-end", { at: "bodyEnd", level: "eager" }]
+      ] as const
+    ) {
+      assert.deepStrictEqual(engineOptions({ ...settings, completeReadsInAuto: value }, browser).completeReadsInAuto, option)
+    }
+  })
+
   it("gives the Engine the release check only when it is on, with the list it reads", () => {
     const list = Schema.decodeUnknownSync(ReleaseList.ReleaseListUrl)("https://releases.test/browsers.json")
     assert.deepStrictEqual(engineOptions({ ...settings, releaseList: list }, browser).releaseCheck, { list })
@@ -656,6 +679,7 @@ describe("settingKinds", () => {
       "browserLimits.maxMemoryMiB": "relaxes",
       "playbooks.forgetAfterMs": "state",
       "playbooks.probeShare": "relaxes",
+      completeReadsInAuto: "relaxes",
       "jobs.leaseMs": "relaxes",
       "jobs.keepEndedForMs": "state",
       "jobs.maxSiteWaitMs": "relaxes",
@@ -734,5 +758,64 @@ describe("telemetry", () => {
         return (yield* Metric.snapshot).map((metric) => metric.attributes?.["site"])
       }).pipe(Effect.provide(layer))
       assert.sameMembers(sites, ["one.example", Telemetry.otherSites])
+    }))
+})
+
+describe("completeReadsInAuto", () => {
+  /**
+   * The value `xrio` reads for it, and where from, with the command line
+   * `args` and the variables `env`, in and at the home `folder`, or the problem
+   * it is refused with.
+   */
+  const readIn = (folder: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+    settingsReadOrProblem({ workingDirectory: folder, platform: process.platform, home: folder }, args, env).pipe(
+      Effect.map(({ problem, reads }) => ({
+        read: Option.map(reads, ({ completeReadsInAuto }) => ({
+          value: completeReadsInAuto.value,
+          source: completeReadsInAuto.source._tag
+        })),
+        problem: Option.map(problem, ({ message }) => message)
+      })),
+      Effect.provide(NodeServices.layer)
+    )
+
+  // The user's own file is read from ~/.config on Linux and macOS, and from elsewhere on Windows.
+  it.effect.skipIf(process.platform === "win32")(
+    "is off by default, and read from its flag, then its variable, then the user's own file",
+    () =>
+      Effect.gen(function*() {
+        const fileSystem = yield* FileSystem.FileSystem
+        const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
+        const read = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+          Effect.map(readIn(folder, args, env), ({ read }) => Option.getOrThrow(read))
+        assert.deepStrictEqual(yield* read([]), { value: "off", source: "Default" })
+        yield* fileSystem.makeDirectory(join(folder, ".config", "xrio"), { recursive: true })
+        yield* fileSystem.writeFileString(join(folder, ".config", "xrio", "xrio.yaml"), "completeReadsInAuto: high\n")
+        assert.deepStrictEqual(yield* read([]), { value: "high", source: "File" })
+        const variable = { XRIO_COMPLETE_READS_IN_AUTO: "eager-body-end" }
+        assert.deepStrictEqual(yield* read([], variable), { value: "eager-body-end", source: "Variable" })
+        assert.deepStrictEqual(yield* read(["--complete-reads-in-auto", "strict"], variable), {
+          value: "strict",
+          source: "Flag"
+        })
+        // Off is a value, so that a flag or a variable turns off what a file turned on.
+        assert.deepStrictEqual(yield* read(["--complete-reads-in-auto", "off"]), { value: "off", source: "Flag" })
+        assert.deepStrictEqual(yield* read([], { XRIO_COMPLETE_READS_IN_AUTO: "off" }), {
+          value: "off",
+          source: "Variable"
+        })
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("refuses a value that is none of its eight, naming where it came from", () =>
+    Effect.gen(function*() {
+      // `true` and the moment written apart are not values, nor `strict-body-end`: `strict` is the body's end alone.
+      for (const value of ["true", "on", "High", "strictest", "strict-body-end", "body-end-high", "high,eager"]) {
+        const byFlag = yield* readIn(home, ["--complete-reads-in-auto", value])
+        assert.isTrue(Option.isNone(byFlag.read), value)
+        assert.match(Option.getOrThrow(byFlag.problem), /^--complete-reads-in-auto cannot be used: /u, value)
+        const byVariable = yield* readIn(home, [], { XRIO_COMPLETE_READS_IN_AUTO: value })
+        assert.match(Option.getOrThrow(byVariable.problem), /^XRIO_COMPLETE_READS_IN_AUTO cannot be used: /u, value)
+      }
     }))
 })

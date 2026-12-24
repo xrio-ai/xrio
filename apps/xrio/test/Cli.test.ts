@@ -1709,6 +1709,13 @@ describe("xrio's settings", () => {
             "relaxes a refusal or a bound",
             "--site-honor-retry-after, XRIO_SITE_HONOR_RETRY_AFTER"
           ],
+          // Nor let the Engine return a read before the browser's, which can hold less of the page.
+          [
+            "completeReadsInAuto: eager\n",
+            "completeReadsInAuto",
+            "relaxes a refusal or a bound",
+            "--complete-reads-in-auto, XRIO_COMPLETE_READS_IN_AUTO"
+          ],
           [
             "browserLimits:\n  maxMemoryMiB: 65536\n",
             "browserLimits.maxMemoryMiB",
