@@ -75,7 +75,13 @@ import * as Action from "./Action.ts"
 import { Cache } from "./Cache.ts"
 import * as CompleteReadInputs from "./CompleteReadInputs.ts"
 import * as CompleteReadSchedule from "./CompleteReadSchedule.ts"
-import { type CheckedScore, type CompleteReadScore, returnsAt } from "./CompleteReadScore.ts"
+import {
+  BodyEndLevel,
+  type CheckedScore,
+  type CompleteReadScore,
+  returnsAt,
+  returnsAtBodyEndAt
+} from "./CompleteReadScore.ts"
 import * as Cost from "./Cost.ts"
 import type { DiagnosticOptions, DiagnosticResult } from "./Diagnostic.ts"
 import * as DrawnPage from "./DrawnPage.ts"
@@ -4877,6 +4883,31 @@ export class InvalidMaxBodyBytes extends Schema.TaggedError<InvalidMaxBodyBytes>
  */
 const maxSnapshotAnswerBytes = Connection.MessageBytes.make(256 * mebibyte)
 
+/**
+ * The setting of `completeReadsInAuto` that decides at the body's end of a
+ * page's main document alone, by the body-end model's threshold at `level`
+ * (`returnsAtBodyEndAt`): the browser's DOM is never read for the decision,
+ * no layout snapshot is taken, and a read that is not returned then is left
+ * to the browser at once, at the cost of reading and scoring that one
+ * document.
+ */
+export const CompleteReadsAtBodyEnd = Schema.Struct({ at: Schema.Literal("bodyEnd"), level: BodyEndLevel })
+export type CompleteReadsAtBodyEnd = typeof CompleteReadsAtBodyEnd.Type
+
+/**
+ * The settings of `completeReadsInAuto`: off or on, at every moment, as
+ * booleans, or at the body's end alone, at a level (`CompleteReadsAtBodyEnd`).
+ */
+export const CompleteReadsInAuto = Schema.Union([Schema.Boolean, CompleteReadsAtBodyEnd])
+export type CompleteReadsInAuto = typeof CompleteReadsInAuto.Type
+
+/** `completeReadsInAuto` cannot be used: it is neither a boolean nor a body-end setting at a known level. */
+export class InvalidCompleteReadsInAuto
+  extends Schema.TaggedError<InvalidCompleteReadsInAuto>()("InvalidCompleteReadsInAuto", {
+    reason: Schema.String
+  })
+{}
+
 /** How to build the Fetcher. */
 export interface FetcherOptions {
   /**
@@ -4908,9 +4939,11 @@ export interface FetcherOptions {
    * reads one, none of its scripts having run, and its `meta.mode` is `http`;
    * a read of the DOM, which the page's scripts built, is returned in the
    * attempt's Mode, `headless`, its `rawHtml` the DOM's HTML at that read.
+   * As `CompleteReadsAtBodyEnd`, a read is returned only at the body's end,
+   * and nothing of the page is read or scored after it.
    * Off unless given, and with no score, nothing is returned early.
    */
-  readonly completeReadsInAuto?: boolean
+  readonly completeReadsInAuto?: CompleteReadsInAuto
   /**
    * The score `completeReadsInAuto` decides by (`CompleteReadScore`), as
    * `readScore` or `checkScore` has checked it (`CheckedScore`): the Engine
@@ -4976,12 +5009,13 @@ const seenByNone = (): Effect.Effect<void> => Effect.void
 
 /**
  * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
- * cannot keep, before it asks for any service, once, rather than on each
- * Fetch.
+ * cannot keep, and with `InvalidCompleteReadsInAuto` for a setting of
+ * complete reads that is none, before it asks for any service, once, rather
+ * than on each Fetch.
  */
 export const make = Effect.fn("Fetcher.make")(function*(
   {
-    completeReadsInAuto = false,
+    completeReadsInAuto: givenCompleteReads = false,
     completeReadScore,
     maxBodyBytes: given = defaultMaxBodyMiB * mebibyte,
     maxSnapshotAnswerBytes: maxSnapshotBytes = maxSnapshotAnswerBytes,
@@ -4993,6 +5027,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
   )
+  // Checked as the Engine checks it, for a Fetcher built with options read from elsewhere.
+  const completeReadsInAuto = yield* Schema.decodeUnknownEffect(CompleteReadsInAuto, { onExcessProperty: "error" })(
+    givenCompleteReads
+  ).pipe(
+    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` }))
+  )
+  // The level a read is returned at when the body's end is the only moment decided at, none for every moment.
+  const bodyEndLevel = typeof completeReadsInAuto === "object" ? completeReadsInAuto.level : undefined
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
@@ -6385,11 +6427,30 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * hide a main content that is a sliver of the page.
    */
   const readsCompleteAtBodyEnd = (request: FetchRequest, mode: ResolvedMode): CompleteReadScore | undefined =>
-    completeReadsInAuto && pool.direct && request.mode === "auto" && mode === "headless" &&
+    completeReadsInAuto !== false && pool.direct && request.mode === "auto" && mode === "headless" &&
       request.waitFor === undefined && request.actions === undefined && request.screenshot === undefined &&
       !request.fullPage
       ? completeReadScore
       : undefined
+
+  /**
+   * Watches `page` for a complete read's decision, as long as the calling
+   * scope lasts: its requests, into `requests`, as the page's own DevTools
+   * session reports them, its frames' that run in its process and none of a
+   * frame that runs in a process of its own, as a cross-site frame can, which
+   * reports on a session of its own, each with when it was received, which
+   * sets the browser's clock against the Engine's; and the body of the main
+   * document it goes on to as it arrives (`Page.streamDocument`), with the
+   * Network buffers that stream sets. Both in one scope, so that what ends the
+   * one ends the other. None when the browser refuses to stream the document.
+   */
+  const watchForDecision = Effect.fn("Fetcher.watchForDecision")(
+    function*(page: Page.Page, requests: CompleteReadInputs.RequestLog) {
+      const clock = yield* Clock.Clock
+      yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
+      return yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
+    }
+  )
 
   /**
    * Reads the body of the main document `page` goes on to as it arrives
@@ -6398,10 +6459,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * ended, the document read as `http` Mode reads a body; and at the reads
    * of the page's DOM about 1,000 and 2,000 ms after that
    * (`CompleteReadSchedule`), the longer of that read and the DOM's, read the
-   * same way (`scoredReadFrom`); each only while the page still shows that
+   * same way (`scoredReadFrom`), unless the body's end alone is decided at
+   * (`CompleteReadsAtBodyEnd`), when the schedule never starts; each only
+   * while the page still shows that
    * document at its address, with no navigation to another under way, as
    * `snapshot` says (`stillShown`). The page's requests are watched from now
-   * on, for the score's inputs. Gives the wait for that decision, which
+   * on, for the score's inputs, until the decision is made or abandoned, as
+   * the document's stream is. Gives the wait for that decision, which
    * never fails: the read to return, or none; `abandon`, which an attempt
    * that returns the browser's read of the page runs, as the calling scope's
    * close also does, and which stops the DOM's reads; and the attempt's
@@ -6425,14 +6489,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
-    const clock = yield* Clock.Clock
     const requests = new CompleteReadInputs.RequestLog()
-    // As the page's own DevTools session reports them: its frames' that run in its process, and none of a frame that
-    // runs in a process of its own, as a cross-site frame can, which reports on a session of its own. Each with when
-    // it was received, which sets the browser's clock against the Engine's.
-    yield* page.observe(requestEvents, (event) => requests.add(event, Monotonic.nowExactOf(clock)))
-    const streaming = yield* Effect.option(Page.streamDocument(page, { maxBodyBytes }))
+    // What watches the page for the decision, its requests and its main document's stream with the Network buffers
+    // that stream sets, closed once the decision is made or abandoned, so that a page left to the browser is watched
+    // no longer, as it loads on.
+    const watching = yield* Scope.make()
+    const stopWatching = Scope.close(watching, Exit.void)
+    yield* Effect.addFinalizer(() => stopWatching)
+    const streaming = yield* watchForDecision(page, requests).pipe(Scope.provide(watching))
     if (Option.isNone(streaming)) {
+      yield* stopWatching
       yield* logRecord("The page's main document could not be streamed, so the browser reads the page", {})
       return undefined
     }
@@ -6449,13 +6515,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const abandon = Effect.suspend(() => {
       const release = held
       held = Effect.void
-      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release)
+      return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release).pipe(
+        Effect.andThen(stopWatching)
+      )
     })
     yield* Effect.addFinalizer(() => abandon)
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
-        const schedule = yield* CompleteReadSchedule.startSchedule({
+        // At the body's end alone, nothing of the page is read after it.
+        const schedule = bodyEndLevel !== undefined ? undefined : yield* CompleteReadSchedule.startSchedule({
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
           // that fails gives none.
           html: Page.contentWithin(page, maxHtmlAnswerBytes),
@@ -6486,14 +6555,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
               gated ? () => CompleteReadInputs.widestGateOpen(requests.records(), Number.POSITIVE_INFINITY) : undefined
             ),
           requests: () => requests.records(),
-          scheduled: schedule.at,
+          ...(schedule === undefined ? {} : { scheduled: schedule.at }),
           bodyAfterFetchMs: Math.round(bodyEndedAt - loadStartedAt),
           // The requests' times count from the body's end as the browser timed it, which the Engine may receive
           // hundreds of milliseconds later, and the schedule's from when the Engine had the body, later still by the
           // time it took to read a body the stream did not carry. Read with the records the gate reads, so that it
           // sets the two clocks by every event they hold.
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
-        }).pipe(Effect.ensuring(stopReads))
+        }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
           ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),
@@ -6571,9 +6640,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * Whether a page should return a read before the browser's, by `score`,
    * and which. At the body's end of its main document, `document`, read as
    * `http` Mode reads a body (`measuredRead`), it is returned when it is
-   * judged `ok` and the score at the body's end reaches its threshold. If not,
-   * the DOM's reads about 1,000 and 2,000 ms after the body's end are taken
-   * as `scheduled` gives them, each read the same way, and at each the
+   * judged `ok` and the score at the body's end reaches its threshold, the
+   * threshold of the level the body's end alone is decided at
+   * (`CompleteReadsAtBodyEnd`) when that is set. Without `scheduled`, as at
+   * such a level, nothing more is read, and a read not returned then is not
+   * returned at all (`notConfident`). With it, the DOM's reads about 1,000
+   * and 2,000 ms after the body's end are taken next, as `scheduled` gives
+   * them, each read the same way, and at each the
    * longer of the document's read and the DOM's, in 5-word runs, is returned
    * when the score there reaches its threshold, the DOM's read is judged
    * `ok`, and no document, script or fetch is pending but those to
@@ -6583,14 +6656,15 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * (`CompleteReadInputs.widestGateOpen`). The inputs count the page's
    * `requests` as they stood as each read ended. A read that would be
    * returned at 1,000 or 2,000 ms is not, and nothing is returned, when a
-   * request that gate counts was pending as the DOM's read ended, on the
-   * requests' clock, which counts from the body's end as the browser timed
-   * it, `requestsAheadMs` before the schedule's, read with the requests the
-   * gate reads, though it may have
-   * ended since: the gate, at its moment as the score was measured, can leave
-   * out a request that started after that moment and before the DOM was read
-   * when the body was read only after its load ended, and whose answer the
-   * DOM read may not hold (`pending`). A read to
+   * request that gate counts was pending at any moment of the DOM's read,
+   * on the requests' clock, which counts from the body's end as the browser
+   * timed it, `requestsAheadMs` before the schedule's, read with the requests
+   * the gate reads, though it may have ended since
+   * (`CompleteReadInputs.widestGateOpenThroughRead`): the gate, at its
+   * moment as the score was measured, can leave out a request that started
+   * after that moment and before the DOM was read when the body was read
+   * only after its load ended, and whose answer the DOM read may not hold
+   * (`pending`). A read to
    * be returned is then `serving`, told whether the gate holds it, as it
    * does at 1,000 and 2,000 ms, which says whether it is, or why not: a
    * request the gate counts pending as it is served holds it (`pending`).
@@ -6598,7 +6672,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * held apart (`KeepRead.apart`); otherwise `Incomplete`, with why: the
    * document's load failed or its body could not be read, as one past
    * `maxBodyBytes`; it is no page; it was judged otherwise than `ok`, by that
-   * Verdict; the score did not return it at any moment (`notConfident`); a
+   * Verdict; at the body's end alone, its Formats are longer than one result
+   * holds, so that no moment could return it, and nothing of it is scored
+   * (`tooLong`); the score did not return it at any moment (`notConfident`); a
    * request was pending (`pending`); the page no longer shows its document at
    * its address (`replaced`); Content could not read it, by its error; or it
    * was no longer wanted as a step's turn came (`abandoned`). Every parse not
@@ -6613,7 +6689,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
-      readonly scheduled: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
+      readonly scheduled?: (moment: CompleteReadSchedule.ScoredMoment) => Effect.Effect<
         CompleteReadSchedule.ScheduledRead | undefined
       >
       readonly bodyAfterFetchMs: number
@@ -6685,6 +6761,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const { inspected, verdict, measured, warnings } = read.value
       if (verdict !== "ok") return verdict
       const { completeness, tooLong } = measured
+      // A read whose Formats one result cannot hold is returned at no moment: at the body's end alone, nothing more of
+      // it is read.
+      if (tooLong && scheduled === undefined) return "tooLong" as const
       const documentMarkdown = measured.rendered.markdown ?? ""
       // The page's requests as they stand as the read has ended, before its text is read.
       const documentRequests = CompleteReadInputs.documentRequestInputs({
@@ -6699,9 +6778,14 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
-      if (!measured.tooLong && returnsAt(score, "bodyEnd", documentInputs)) {
+      if (
+        !tooLong && (bodyEndLevel === undefined
+          ? returnsAt(score, "bodyEnd", documentInputs)
+          : returnsAtBodyEndAt(score, bodyEndLevel, documentInputs))
+      ) {
         return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
       }
+      if (scheduled === undefined) return "notConfident" as const
       const inputs = { ...documentInputs }
       // The Markdown of the read the next DOM read sets itself against, none while that is the document's.
       let previousMarkdown: string | undefined

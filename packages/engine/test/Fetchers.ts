@@ -808,7 +808,7 @@ export const engineLayer = (options: {
   readonly browserLimits?: BrowserLimitsSettings
   readonly startTimeout?: Duration.Input
   readonly directExitIpMaxAgeMs?: number
-  readonly completeReadsInAuto?: boolean
+  readonly completeReadsInAuto?: Engine.EngineOptions["completeReadsInAuto"]
   readonly completeReadScore?: CompleteReadScore
   readonly launch?: SessionPoolOptions["launch"]
 }) =>

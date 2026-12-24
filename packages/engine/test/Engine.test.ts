@@ -71,6 +71,13 @@ const looping: CompleteReadScore.CompleteReadScore = {
   }]
 }
 
+/** A score of one body-end model with no tree, returning at `strict` when it is 0 or less. */
+const scoreAt = (strict: number): CompleteReadScore.CompleteReadScore => ({
+  inputs: [],
+  models: [{ moment: "bodyEnd", threshold: 0, trees: [] }],
+  levels: { strict }
+})
+
 describe("Engine.layer", () => {
   it.effect("refuses job settings it cannot use before it starts anything", () =>
     Effect.gen(function*() {
@@ -144,6 +151,55 @@ describe("Engine.layer", () => {
       for (
         const others of [{ completeReadScore: looping }, { completeReadsInAuto: true }] as const
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses a setting at the body's end alone at a level its score has no threshold for", () =>
+    Effect.gen(function*() {
+      const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      for (
+        const [completeReadScore, why] of [
+          [{ inputs: [], models: [bodyEnd], levels: { high: 1, balanced: 1, eager: 1 } }, "strict"],
+          [{ inputs: [], models: [], levels: { strict: 1 } }, "body-end model"]
+        ] as const
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, { ...atStrict, completeReadScore })
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error._tag === "UnreadableScore" ? error.reason : "", why)
+      }
+      // With a body-end model and a threshold at that level, and the Engine's own score, the state directory, a
+      // file, is what stops it.
+      for (
+        const others of [
+          { ...atStrict, completeReadScore: { inputs: [], models: [bodyEnd], levels: { strict: 1 } } },
+          atStrict,
+          { completeReadsInAuto: { at: "bodyEnd", level: "eager" } }
+        ] as const
+      ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
+    Effect.gen(function*() {
+      for (
+        const completeReadsInAuto of [
+          { at: "bodyStart", level: "strict" },
+          { at: "bodyEnd", level: "strictest" },
+          { at: "bodyEnd", level: "strict", moments: 3 },
+          { at: "bodyEnd" },
+          null,
+          "true"
+        ]
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, {
+          // As a program that reads its settings from JSON can give it, which the option's type rules out.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          completeReadsInAuto: completeReadsInAuto as unknown as NonNullable<
+            Engine.EngineOptions["completeReadsInAuto"]
+          >,
+          completeReadScore: looping
+        })
+        assert.strictEqual(error._tag, "InvalidCompleteReadsInAuto", JSON.stringify(completeReadsInAuto))
+      }
     }))
 
   it("gives the Fetcher no score but one checked, which a score given straight to it must be", () => {
@@ -358,6 +414,22 @@ describe("cacheSettings", () => {
     })
     assert.deepStrictEqual(Engine.cacheSettings(options()), { partition: Engine.cachePartition(options()) })
   })
+
+  it("keys a score given in place of the Engine's own by the score it checked, not by the value the options hold", () => {
+    const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+    // The options' score was changed to 1 after the Engine checked it at 0, which the Fetcher decides by.
+    const changed = options({ ...atStrict, completeReadScore: scoreAt(1) })
+    assert.strictEqual(
+      Engine.cacheSettings(changed, scoreAt(0)).partition,
+      Engine.cachePartition(options({ ...atStrict, completeReadScore: scoreAt(0) }))
+    )
+    assert.notStrictEqual(Engine.cacheSettings(changed, scoreAt(0)).partition, Engine.cachePartition(changed))
+    // The Engine's own score, read from its file, adds nothing to the key, as before.
+    assert.strictEqual(
+      Engine.cacheSettings(options(atStrict), scoreAt(0)).partition,
+      Engine.cachePartition(options(atStrict))
+    )
+  })
 })
 
 describe("cachePartition", () => {
@@ -424,6 +496,51 @@ describe("cachePartition", () => {
     const base = Engine.cachePartition(options())
     assert.notStrictEqual(Engine.cachePartition(options({ completeReadsInAuto: true })), base)
     assert.strictEqual(Engine.cachePartition(options({ completeReadsInAuto: false })), base)
+  })
+
+  it("parts the results of each setting of complete reads in auto from every other's", () => {
+    const keys = [
+      options(),
+      options({ completeReadsInAuto: true }),
+      ...(["strict", "high", "balanced", "eager"] as const).map((level) =>
+        options({ completeReadsInAuto: { at: "bodyEnd", level } })
+      )
+    ].map(Engine.cachePartition)
+    assert.strictEqual(new Set(keys).size, keys.length)
+    // The three moments keep the key they had before there were levels.
+    assert.include(keys[1], `"completeReadsInAuto":true`)
+  })
+
+  it("parts the results of complete reads at a level by a score given in place of the Engine's own", () => {
+    const atStrict = { at: "bodyEnd", level: "strict" } as const
+    const keyOf = (others: Partial<Engine.EngineOptions>) => Engine.cachePartition(options(others))
+    // Two scores at the same level keep apart, and from the Engine's own; the same score keeps its key.
+    const keys = [
+      keyOf({ completeReadsInAuto: atStrict }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(0) }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) })
+    ]
+    assert.strictEqual(new Set(keys).size, keys.length)
+    assert.strictEqual(keyOf({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) }), keys[2])
+    // By what the score's fields hold, whatever its value says of itself as JSON.
+    const claimingZero = (strict: number) => Object.assign(scoreAt(strict), { toJSON: () => scoreAt(0) })
+    assert.notStrictEqual(
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: claimingZero(0) }),
+      keyOf({ completeReadsInAuto: atStrict, completeReadScore: claimingZero(1) })
+    )
+    // A score given with the switch off reads nothing, and parts nothing.
+    assert.strictEqual(keyOf({ completeReadScore: scoreAt(0) }), Engine.cachePartition(options()))
+  })
+
+  it("keeps the key of complete reads at every moment, with a score given or not", () => {
+    const base = Engine.cachePartition(options({ completeReadsInAuto: true }))
+    assert.strictEqual(
+      Engine.cachePartition(options({ completeReadsInAuto: true, completeReadScore: scoreAt(0) })),
+      base
+    )
+    const key: unknown = JSON.parse(base)
+    assert.deepInclude(key, { completeReadsInAuto: true })
+    assert.notProperty(key, "completeReadScore")
   })
 
   it("differs by browser, by route and by the private destinations allowed, in any order", () => {

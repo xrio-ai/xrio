@@ -10,9 +10,13 @@
  * minute. Each moment at which a read may be returned has a model of its own,
  * a sum of trees over named inputs (`CompleteReadInputs`), and a threshold. A
  * read is returned at a moment only when its model's score there is at least
- * that threshold, which was set so that, of the reads returned early, at
- * least 99% held at least half of the browser's read. Below it, the browser
- * reads on.
+ * that threshold. Below it, the browser reads on. The three moments'
+ * thresholds were set for at least 99% of the reads returned early to hold at
+ * least half of the browser's read: measured on 2026-12-21 on 3,402 pages of
+ * sites the score was not fitted on, 99.28% of the reads they decided to
+ * return early did (1,101 of 1,109; 95% interval 98.58% to 99.63%). The
+ * body-end model's thresholds at each level (`BodyEndLevel`) are set for
+ * other shares, each measured apart.
  *
  * The trees are data, in the file `completeReadScoreFile` names, read once
  * when the Engine starts with the switch on. They are walked here as the
@@ -59,10 +63,28 @@ export const ScoreModel = Schema.Struct({
 })
 export type ScoreModel = typeof ScoreModel.Type
 
-/** The whole score: the names of the inputs its trees read, in order, and a model for each moment, in order. */
+/**
+ * How sure the score must be for a read of a page's main document to be
+ * returned at its body's end, when that is the only moment it decides at
+ * (`FetcherOptions.completeReadsInAuto`), strictest first in the Engine's
+ * own score, which a score given in its place need not keep: each a threshold
+ * of the body-end model of its own. A stricter level's threshold is higher,
+ * so it returns a part of the reads a looser one returns, those the score is
+ * surer of.
+ */
+export const BodyEndLevel = Schema.Literals(["strict", "high", "balanced", "eager"])
+export type BodyEndLevel = typeof BodyEndLevel.Type
+
+/**
+ * The whole score: the names of the inputs its trees read, in order, a
+ * model for each moment, in order, and the body-end model's threshold at
+ * each level it has (`BodyEndLevel`), for a score that decides at the
+ * body's end alone.
+ */
 export const CompleteReadScore = Schema.Struct({
   inputs: Schema.Array(Schema.String),
-  models: Schema.Array(ScoreModel)
+  models: Schema.Array(ScoreModel),
+  levels: Schema.optionalKey(Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite)))
 })
 export type CompleteReadScore = typeof CompleteReadScore.Type
 
@@ -118,9 +140,33 @@ export const returnsAt = (
   score: CompleteReadScore,
   moment: ScoreMoment,
   inputs: Readonly<Record<string, number>>
+): boolean => scoreReaches(score, moment, (model) => model.threshold, inputs)
+
+/**
+ * Whether the read of a page's main document may be returned at its body's
+ * end at `level`: the body-end model's score on `inputs` reaches the
+ * level's threshold. A score with no body-end model, or no threshold at that
+ * level, returns nothing.
+ */
+export const returnsAtBodyEndAt = (
+  score: CompleteReadScore,
+  level: BodyEndLevel,
+  inputs: Readonly<Record<string, number>>
+): boolean => scoreReaches(score, "bodyEnd", () => score.levels?.[level], inputs)
+
+/**
+ * Whether the score of `moment`'s model on `inputs` reaches the threshold
+ * `thresholdOf` gives it; never with no model there, or no threshold.
+ */
+const scoreReaches = (
+  score: CompleteReadScore,
+  moment: ScoreMoment,
+  thresholdOf: (model: ScoreModel) => number | undefined,
+  inputs: Readonly<Record<string, number>>
 ): boolean => {
   const model = score.models.find((each) => each.moment === moment)
-  return model !== undefined && scoreOf(model, valuesOf(score, inputs)) >= model.threshold
+  const threshold = model === undefined ? undefined : thresholdOf(model)
+  return model !== undefined && threshold !== undefined && scoreOf(model, valuesOf(score, inputs)) >= threshold
 }
 
 /**

@@ -13,7 +13,7 @@ import {
   checkScore,
   type CompleteReadScore,
   readScore,
-  type UnreadableScore
+  UnreadableScore
 } from "./CompleteReadScore.ts"
 import * as CoreSizeLimit from "./CoreSizeLimit.ts"
 import * as Cost from "./Cost.ts"
@@ -411,9 +411,31 @@ export interface EngineOptions {
    * `headless` read gives it. Any other page is read by the
    * browser in the same navigation, as without this, and so is every page
    * through a Proxy Source, a request with a wait condition, actions, a
-   * Screenshot or `fullPage`, and an attempt in `headed`. Off unless given.
+   * Screenshot or `fullPage`, and an attempt in `headed`.
+   *
+   * Given as `{ at: "bodyEnd", level }` (`Fetcher.CompleteReadsAtBodyEnd`),
+   * the Engine decides at the main document's body end alone: it reads that
+   * document as `http` Mode reads a body, scores it once, and returns it when
+   * the body-end score reaches the threshold of `level`, `strict`, `high`,
+   * `balanced` or `eager`, strictest first in the Engine's own score.
+   * Nothing of the page is read after that: no DOM read, no layout snapshot,
+   * no score, and a page not returned then is the browser's to read, as with
+   * this off. A stricter level returns a part of the pages a looser one
+   * returns, those the score is surer of. Measured on 2026-12-23 on 22,430
+   * pages of sites the score was not fitted on, each read twice by a browser
+   * that agreed with itself, the share of early reads that held at least half
+   * of a browser's read of the same page, with its 95% interval and the share
+   * of pages the level decided to answer early, was (how many a live Fetch
+   * returns early is fewer, where the browser's read comes first):
+   *
+   * - `strict`: 99.30% (1,425 of 1,435; 98.72% to 99.62%), 6.4% of pages;
+   * - `high`: 98.78% (3,489 of 3,532; 98.36% to 99.09%), 15.7% of pages;
+   * - `balanced`: 98.15% (5,738 of 5,846; 97.77% to 98.47%), 26.1% of pages;
+   * - `eager`: 96.35% (10,215 of 10,602; 95.98% to 96.69%), 47.3% of pages.
+   *
+   * Off unless given.
    */
-  readonly completeReadsInAuto?: boolean
+  readonly completeReadsInAuto?: Fetcher.CompleteReadsInAuto
   /**
    * The score `completeReadsInAuto` decides by: the Engine's own
    * (`completeReadScoreFile`) unless given.
@@ -495,11 +517,22 @@ export interface EngineOptions {
   readonly search?: Searcher.SearcherSettings
 }
 
-/** The cache's settings, from the Engine's: its maximum age, how long it keeps results, and its partition. */
-export const cacheSettings = (options: EngineOptions): Cache.CacheSettings => ({
+/**
+ * The cache's settings, from the Engine's: its maximum age, how long it
+ * keeps results, and its partition. With `checkedScore`, the score the
+ * Fetcher decides by as the Engine checked it, the partition keys a score
+ * given in place of the Engine's own by that score, not by the value
+ * `options` holds, so that what the cache keys results by is what decided
+ * them, even if that value changed after it was checked.
+ */
+export const cacheSettings = (options: EngineOptions, checkedScore?: CompleteReadScore): Cache.CacheSettings => ({
   ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
   ...(options.keepCachedForMs === undefined ? {} : { keepCachedForMs: options.keepCachedForMs }),
-  partition: cachePartition(options)
+  partition: cachePartition(
+    checkedScore === undefined || options.completeReadScore === undefined
+      ? options
+      : { ...options, completeReadScore: checkedScore }
+  )
 })
 
 /**
@@ -512,6 +545,7 @@ export type EngineUnavailable =
   | InvalidContentWorkers
   | InvalidMaxBodyMiB
   | Fetcher.InvalidMaxBodyBytes
+  | Fetcher.InvalidCompleteReadsInAuto
   | UnreadableScore
   | BrowserHealth.InvalidBrowserLimits
   | Politeness.InvalidSiteLimits
@@ -641,6 +675,32 @@ const webhookPost = (settings: WebhookSettings = {}) => WebhookPost.layer({ allo
 /** Sends Crawls' deliveries in the background, on the outbox, the post and the Crawler, until the Engine closes. */
 const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSender.layer))
 
+/** The complete reads' setting with the score it decides by, when the switch is on. */
+interface CompleteReads {
+  readonly setting: true | Fetcher.CompleteReadsAtBodyEnd
+  readonly score: CheckedScore
+}
+
+/**
+ * `score`, refused when `setting` decides at the body's end alone and the
+ * score has no body-end model or no threshold at its level, so that the
+ * Engine never starts with a setting under which no page could be returned
+ * early.
+ */
+const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
+  score: CheckedScore,
+  setting: true | Fetcher.CompleteReadsAtBodyEnd
+) {
+  if (setting === true) return score
+  if (!score.models.some((model) => model.moment === "bodyEnd")) {
+    return yield* new UnreadableScore({ reason: "the score has no body-end model" })
+  }
+  if (score.levels?.[setting.level] === undefined) {
+    return yield* new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` })
+  }
+  return score
+})
+
 /**
  * The Engine: its Guard, its Relay, the location database, the Session
  * Pool, which starts the browser, the politeness limits, its Storage in the
@@ -717,8 +777,8 @@ export const layer = (
   // reads, and the state directory as it opened it.
   const storage = Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(options.stateDirectory)))
   const playbooks = (floor: Storage.Floor | undefined) => Playbook.layer(options.playbooks, floor)
-  const cache = (directory: string, floor: Storage.Floor | undefined) =>
-    Cache.layer(directory, { ...cacheSettings(options), ...(floor === undefined ? {} : { floor }) })
+  const cache = (directory: string, floor: Storage.Floor | undefined, checkedScore: CheckedScore | undefined) =>
+    Cache.layer(directory, { ...cacheSettings(options, checkedScore), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
   const fetcher = (
@@ -726,14 +786,18 @@ export const layer = (
     rates: Cost.Rates,
     maxBodyMiB: number,
     floor: Storage.Floor | undefined,
-    completeReadScore: CheckedScore | undefined
+    completeReads: CompleteReads | undefined
   ) =>
     Fetcher.layer({
       rates,
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
-      ...(completeReadScore === undefined ? {} : { completeReadsInAuto: true, completeReadScore })
+      ...(completeReads === undefined ? {} : {
+        completeReadsInAuto: completeReads.setting,
+        completeReadScore: completeReads.score
+      })
     }).pipe(
-      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor))),
+      // Keyed by the score the Fetcher is given, as the Engine checked it.
+      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor, completeReads?.score))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
@@ -763,15 +827,25 @@ export const layer = (
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
       ),
-      // Read only with the switch on, so that an Engine without it reads nothing more as it starts; a score given
-      // is checked as the file is.
-      options.completeReadsInAuto !== true
-        ? Effect.succeed(undefined)
-        : options.completeReadScore === undefined
-        ? readScore(completeReadScoreFile)
-        : checkScore(options.completeReadScore, "completeReadScore")
+      // The switch, then its score, read only with it on, so that an Engine without it reads nothing more as it
+      // starts; a score given is checked as the file is.
+      Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
+        options.completeReadsInAuto
+      ).pipe(
+        Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })),
+        Effect.flatMap((setting) =>
+          setting === undefined || setting === false
+            ? Effect.succeed(undefined)
+            : (options.completeReadScore === undefined
+              ? readScore(completeReadScoreFile)
+              : checkScore(options.completeReadScore, "completeReadScore")).pipe(
+                Effect.flatMap((score) => scoreAtLevel(score, setting)),
+                Effect.map((score): CompleteReads => ({ setting, score }))
+              )
+        )
+      )
     ]).pipe(
-      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReadScore]) =>
+      Effect.map(([settings, rates, maxBodyMiB, minFreeBytes, , completeReads]) =>
         Layer.unwrap(Effect.gen(function*() {
           const room = yield* Storage.StorageRoom
           const stateDirectory = yield* Storage.StateDirectory
@@ -788,7 +862,7 @@ export const layer = (
             Searcher.layer(options.search, rates).pipe(Layer.provide(Layer.merge(guard, relay))),
             Mapper.layer.pipe(Layer.provide(guard))
           ).pipe(
-            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReadScore)),
+            Layer.provideMerge(fetcher(stateDirectory.path, rates, maxBodyMiB, floor, completeReads)),
             Layer.provideMerge(Layer.succeed(Storage.StateDirectory, stateDirectory))
           )
           // On the Fetcher's own pool, which the build shares, so that it
