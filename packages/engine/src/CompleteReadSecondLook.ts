@@ -61,7 +61,7 @@ export interface LookPage {
  * body's end, to a tenth, and its answer, none when it failed or took longer
  * than it may.
  */
-export interface Command<A> {
+interface Command<A> {
   readonly sentMs: number
   readonly answeredMs: number
   readonly answer?: A
