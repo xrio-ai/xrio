@@ -842,16 +842,20 @@ export const engineLayer = (options: {
 /**
  * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
  * `options` and the Engine's other services as the tests' Engine has them
- * but for Content, read in the calling process, and its cache, empty: for
- * an option the Engine does not let its settings give.
+ * but for Content, `content`, or else read in the calling process, and its
+ * cache, empty: for an option the Engine does not let its settings give.
  */
-export const fetcherOver = <S>(engine: Context.Context<S>, options: Fetcher.FetcherOptions) =>
+export const fetcherOver = <S>(
+  engine: Context.Context<S>,
+  options: Fetcher.FetcherOptions,
+  content: Layer.Layer<Content.Content> = Content.layer
+) =>
   Effect.gen(function*() {
     const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
     const built = yield* Layer.build(
       Fetcher.layer(options).pipe(
         Layer.provide(Layer.mergeAll(
-          Content.layer,
+          content,
           Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
           Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
           Politeness.layer(unlimited),
