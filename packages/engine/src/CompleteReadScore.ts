@@ -16,7 +16,9 @@
  * sites the score was not fitted on, 99.28% of the reads they decided to
  * return early did (1,101 of 1,109; 95% interval 98.58% to 99.63%). The
  * body-end model's thresholds at each level (`BodyEndLevel`) are set for
- * other shares, each measured apart.
+ * other shares, each measured apart. A second look (`SecondLookModel`)
+ * scores a page the body's end at a level did not return once more, about
+ * half a second after the body's end, from what the page showed by then.
  *
  * The trees are data, in the file `completeReadScoreFile` names, read once
  * when the Engine starts with the switch on. They are walked here as the
@@ -76,15 +78,39 @@ export const BodyEndLevel = Schema.Literals(["strict", "high", "balanced", "eage
 export type BodyEndLevel = typeof BodyEndLevel.Type
 
 /**
+ * The levels a second look decides at (`SecondLookModel`): those of the
+ * body's end (`BodyEndLevel`) but `strict`, for which no second look was
+ * found that kept its share.
+ */
+export const SecondLookLevel = Schema.Literals(["high", "balanced", "eager"])
+export type SecondLookLevel = typeof SecondLookLevel.Type
+
+/**
+ * The model of a second look, which scores a page the body's end did not
+ * return at a level once more, about 500 ms after the body's end, from the
+ * page's requests, metrics, layout and load events by then and a read of
+ * its HTML then, set against its served document: its trees, over the
+ * score's inputs as the moments' models' are, and the score at or over which
+ * the served document's read is returned at each level it has.
+ */
+export const SecondLookModel = Schema.Struct({
+  trees: Schema.Array(ScoreTree),
+  levels: Schema.Record(SecondLookLevel, Schema.optionalKey(Schema.Finite))
+})
+export type SecondLookModel = typeof SecondLookModel.Type
+
+/**
  * The whole score: the names of the inputs its trees read, in order, a
- * model for each moment, in order, and the body-end model's threshold at
- * each level it has (`BodyEndLevel`), for a score that decides at the
- * body's end alone.
+ * model for each moment, in order, the body-end model's threshold at each
+ * level it has (`BodyEndLevel`), for a score that decides at the body's end
+ * alone, and the model of a second look after it, if it has one
+ * (`SecondLookModel`).
  */
 export const CompleteReadScore = Schema.Struct({
   inputs: Schema.Array(Schema.String),
   models: Schema.Array(ScoreModel),
-  levels: Schema.optionalKey(Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite)))
+  levels: Schema.optionalKey(Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite))),
+  secondLook: Schema.optionalKey(SecondLookModel)
 })
 export type CompleteReadScore = typeof CompleteReadScore.Type
 
@@ -121,7 +147,7 @@ const leafOf = (tree: ScoreTree, values: Float64Array): number => {
 }
 
 /** A model's score: the sum of its trees' leaves, added in order. */
-export const scoreOf = (model: ScoreModel, values: Float64Array): number => {
+export const scoreOf = (model: { readonly trees: ReadonlyArray<ScoreTree> }, values: Float64Array): number => {
   let sum = 0
   for (const tree of model.trees) sum += leafOf(tree, values)
   return sum
@@ -155,6 +181,34 @@ export const returnsAtBodyEndAt = (
 ): boolean => scoreReaches(score, "bodyEnd", () => score.levels?.[level], inputs)
 
 /**
+ * The body-end model's score on `inputs`, which a second look reads among
+ * its inputs, or none when the score has no body-end model.
+ */
+export const bodyEndScoreOf = (
+  score: CompleteReadScore,
+  inputs: Readonly<Record<string, number>>
+): number | undefined => {
+  const model = score.models.find((each) => each.moment === "bodyEnd")
+  return model === undefined ? undefined : scoreOf(model, valuesOf(score, inputs))
+}
+
+/**
+ * Whether the served document's read of a page may be returned at a second
+ * look at `level` (`SecondLookModel`): the second look's score on `inputs`
+ * reaches the level's threshold. A score with no second look, or no
+ * threshold at that level, returns nothing.
+ */
+export const returnsAtSecondLookAt = (
+  score: CompleteReadScore,
+  level: SecondLookLevel,
+  inputs: Readonly<Record<string, number>>
+): boolean => {
+  const look = score.secondLook
+  const threshold = look?.levels[level]
+  return look !== undefined && threshold !== undefined && scoreOf(look, valuesOf(score, inputs)) >= threshold
+}
+
+/**
  * Whether the score of `moment`'s model on `inputs` reaches the threshold
  * `thresholdOf` gives it; never with no model there, or no threshold.
  */
@@ -177,7 +231,11 @@ const scoreReaches = (
  * ends.
  */
 const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
-  for (const model of score.models) {
+  const models = [
+    ...score.models.map((model) => ({ name: `the ${model.moment} model`, trees: model.trees })),
+    ...(score.secondLook === undefined ? [] : [{ name: "the second look", trees: score.secondLook.trees }])
+  ]
+  for (const model of models) {
     for (const [index, tree] of model.trees.entries()) {
       const nodes = tree.feature.length
       const sameLength = [tree.threshold, tree.defaultLeft, tree.missing, tree.left, tree.right].every((array) =>
@@ -189,7 +247,7 @@ const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
         !sameLength || leaves !== (nodes === 0 ? 1 : nodes + 1) ||
         tree.feature.some((input) => input < 0 || input >= score.inputs.length) ||
         !tree.left.every(reaches) || !tree.right.every(reaches) || !isOneTree(tree)
-      ) return `the ${model.moment} model's tree ${index} cannot be walked`
+      ) return `${model.name}'s tree ${index} cannot be walked`
     }
   }
   return undefined

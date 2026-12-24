@@ -15,16 +15,19 @@ import { Schema } from "effect"
 import { readFileSync } from "node:fs"
 import {
   documentInputs,
+  lookRequestsAheadMs,
   markInputs,
   type RequestEvent,
   RequestLog,
   type RequestRecord,
   requestsAheadMs,
   safeGateOpen,
+  secondLookInputs,
   widestGateOpen,
   widestGateOpenThroughRead
 } from "../src/CompleteReadInputs.ts"
 import { CompleteReadScore } from "../src/CompleteReadScore.ts"
+import type { Probe } from "../src/CompleteReadSecondLook.ts"
 import { completeReadScoreFile } from "../src/Files.ts"
 
 const utf8 = new TextEncoder()
@@ -480,7 +483,35 @@ describe("the inputs", () => {
     const shipped = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteReadScore))(
       readFileSync(completeReadScoreFile, "utf8")
     )
-    const names = Object.keys({ ...document.inputs, ...at1000.inputs, ...at2000.inputs })
+    // A second look whose every probe and event is in by its moment.
+    const metrics = Object.fromEntries(
+      [
+        "Nodes",
+        "LayoutObjects",
+        "LayoutCount",
+        "RecalcStyleCount",
+        "ScriptDuration",
+        "TaskDuration",
+        "JSHeapUsedSize",
+        "Documents",
+        "Frames",
+        "JSEventListeners"
+      ].map((name) => [name, 10])
+    )
+    const looked = secondLookInputs({
+      ...look,
+      probes: [100, 250, 500].map((moment) => {
+        const probe = lookProbe(moment, moment + 2, 10, 10)
+        return { ...probe, metrics: { ...probe.metrics, answer: metrics } }
+      }),
+      lifecycle: Object.fromEntries(
+        ["DOMContentLoaded", "firstContentfulPaint", "load", "networkAlmostIdle"].map((name) => [
+          name,
+          { atMs: 50, receivedMs: 60 }
+        ])
+      )
+    })
+    const names = Object.keys({ ...document.inputs, ...at1000.inputs, ...at2000.inputs, ...looked })
     assert.deepStrictEqual(names.toSorted(), shipped.inputs.toSorted())
   })
 
@@ -623,4 +654,128 @@ describe("the Markdown's links", () => {
     assert.strictEqual(inputs["t_doc_link_density"], 6 / lengthOf(markdown))
     assert.strictEqual(inputs["t_doc_link_lines"], 1 / 3)
   }, 5_000)
+})
+
+/** A probe at `moment` whose commands answered at `answeredMs`, with `nodes` nodes and a content `height`. */
+const lookProbe = (moment: number, answeredMs: number, nodes: number, height: number): Probe => ({
+  moment,
+  metrics: {
+    sentMs: moment,
+    answeredMs,
+    answer: { Nodes: nodes, LayoutObjects: nodes / 2, LayoutCount: 3, Timestamp: 7 + moment / 1000 }
+  },
+  layout: { sentMs: moment, answeredMs, answer: { width: 1280, height } }
+})
+
+/** A second look at a made-up page: 40 ms of lag, deciding at 620 ms, after a document of 20 KiB scored 0.5. */
+const look = {
+  records: [
+    // The main document, ended at the body's end.
+    request({ type: "Document", startMs: -300, endMs: 0 }),
+    // A script from before the body's end, pending at 540 ms on the requests' clock; another ended at 520.
+    request({ startMs: -100 }),
+    request({ startMs: 10, endMs: 520 }),
+    // A fetch that ends after 540 ms, so pending then; an image started after 540 ms, so neither started nor pending.
+    request({ type: "Fetch", startMs: 200, endMs: 700 }),
+    request({ type: "Image", startMs: 560 }),
+    // A failed font, ended as its failure shows; a stylesheet pending; a media file pending, counted as an image.
+    request({ type: "Font", startMs: 50, endMs: 300, failed: "net::ERR_FAILED" }),
+    request({ type: "Stylesheet", startMs: -50 }),
+    request({ type: "Media", startMs: 100 }),
+    // An analytics script and an advertising image, pending, counted nowhere; a WebSocket, open, counted nowhere.
+    request({ url: "https://www.google-analytics.com/analytics.js", sameSite: false, startMs: 20 }),
+    request({ url: "https://ad.doubleclick.net/pixel.gif", sameSite: false, type: "Image", startMs: 30 }),
+    request({ type: "WebSocket", startMs: 40 })
+  ],
+  requestsAheadMs: 40,
+  probes: [
+    lookProbe(100, 103, 400, 900),
+    // Answered after the moment the look decides at: none of it is read.
+    lookProbe(250, 700, 600, 1_500),
+    lookProbe(500, 510, 1_000, 2_700)
+  ],
+  lifecycle: {
+    DOMContentLoaded: { atMs: 80.5, receivedMs: 90 },
+    // Received without the browser's clock, and after the moment the look decides at.
+    firstContentfulPaint: { receivedMs: 300 },
+    load: { atMs: 640, receivedMs: 650 }
+  },
+  decidedMs: 620,
+  documentBytes: 20 * 1024,
+  documentScore: 0.5,
+  runs: { read: 150, document: 120 },
+  characters: { read: 30_000, document: 24_000 }
+}
+
+describe("a second look's inputs", () => {
+  it("reads the requests at 500 ms on their clock, the probes and events by its moment, and its HTML read", () => {
+    assert.deepStrictEqual(secondLookInputs(look), {
+      doc_score: 0.5,
+      // Pending at 540 ms: the early script, the fetch, the stylesheet and the media file.
+      r500_pending: 4,
+      // Started after the body's end and by 540 ms: the later script, the fetch, the font and the media file.
+      r500_started: 4,
+      // Ended so: the later script and the failed font.
+      r500_ended: 2,
+      // A script and a fetch are pending, which the widest gate counts.
+      r500_gate_widest: 0,
+      r500_pending_script: 1,
+      r500_pending_fetch: 1,
+      r500_pending_stylesheet: 1,
+      r500_pending_image: 1,
+      r500_pending_font: 0,
+      r500_pending_document: 0,
+      g100_Nodes: 400,
+      g100_LayoutObjects: 200,
+      g100_LayoutCount: 3,
+      l100_height: 900,
+      l100_width: 1280,
+      g500_Nodes: 1_000,
+      g500_LayoutObjects: 500,
+      g500_LayoutCount: 3,
+      l500_height: 2_700,
+      l500_width: 1280,
+      g_nodes_growth: 2.5,
+      l_height_growth: 3,
+      g_nodes_per_kb: 50,
+      e_DOMContentLoaded_in: 1,
+      e_DOMContentLoaded_ms: 80.5,
+      e_firstContentfulPaint_in: 1,
+      e_load_in: 0,
+      e_networkAlmostIdle_in: 0,
+      h_runs: 1.25,
+      h_html: 1.25
+    })
+  })
+
+  it("leaves out a share whose denominator is 0, and gives only names the Engine's own second look reads", () => {
+    const inputs = secondLookInputs({
+      ...look,
+      probes: [lookProbe(100, 103, 0, 0), lookProbe(500, 510, 1_000, 2_700)],
+      documentBytes: 0,
+      runs: { read: 150, document: 0 },
+      characters: { read: 30_000, document: 0 }
+    })
+    for (const name of ["g_nodes_growth", "l_height_growth", "g_nodes_per_kb", "h_runs", "h_html"]) {
+      assert.notProperty(inputs, name)
+    }
+    const shipped = Schema.decodeUnknownSync(Schema.fromJsonString(CompleteReadScore))(
+      readFileSync(completeReadScoreFile, "utf8")
+    )
+    const lookInputs = new Set(shipped.inputs.slice(308))
+    for (const name of Object.keys(secondLookInputs(look))) assert.isTrue(lookInputs.has(name), name)
+  })
+
+  it("sets the requests' clock against the look's by the browser's, none under 0, and none without either", () => {
+    const log = new RequestLog()
+    log.add(sent("doc", 7, "https://orchard.example/", "Document"))
+    log.add(finished("doc", 7.25, 5000))
+    // The browser timed the body's end at 7,250 ms, and the Engine had it at 7,312.34 ms on the browser's clock.
+    assert.strictEqual(lookRequestsAheadMs(log, 7_312.34), 62.3)
+    // The two clocks within their error, the body's end after the Engine had it: the least the lead can be.
+    assert.strictEqual(lookRequestsAheadMs(log, 7_249), 0)
+    // Without either, the requests cannot be read at the second look's moment.
+    assert.isUndefined(lookRequestsAheadMs(log, undefined))
+    assert.isUndefined(lookRequestsAheadMs(new RequestLog(), 7_312))
+  })
 })

@@ -3,11 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Content } from "@xrio-ai/content"
 import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
 import { Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { maxFormatsLength } from "xrio-contract"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
@@ -54,8 +56,58 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
 
+/**
+ * The product page whose main content leaves out its details and reviews,
+ * with an HTML comment of `pad` characters, which a read's `rawHtml` holds and
+ * no other Format does, and a script that takes every comment out of the page
+ * as it loads, so that only its served document holds it; with the picture
+ * the site holds, which keeps the browser's read of the page from ending
+ * before the Engine's read of that long document is decided.
+ */
+const paddedProduct = (pad: number) =>
+  productBesideItsReviews.replace(
+    "</main>",
+    `<img src="/held.png" alt=""><!--${
+      "x".repeat(pad)
+    }--><script>const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);`
+      + "for (let node = comments.nextNode(); node !== null; node = comments.nextNode()) node.remove()</script></main>"
+  )
+
+/** Where the site serves `paddedProduct(pad)`, its length the same for every pad up to a billion characters. */
+const paddedPath = (pad: number) => `/padded-product?pad=${String(pad).padStart(9, "0")}`
+
+/** A read's Formats' length as one result counts it: each Format as `JSON.stringify` writes it. */
+const formatsLengthOf = (rendered: Content.Rendered): number =>
+  [rendered.rawHtml, rendered.html, rendered.markdown, rendered.text].reduce(
+    (length, format) => length + (format === undefined ? 0 : JSON.stringify(format).length),
+    (rendered.links === undefined ? 0 : JSON.stringify(rendered.links).length) +
+      (rendered.metadata === undefined ? 0 : JSON.stringify(rendered.metadata).length)
+  )
+
+/** The setting that decides at the body's end and at a second look after it, at `high`. */
+const lookingAgain = { at: "bodyEndAndHalfSecond", level: "high" } as const
+
+/**
+ * A made-up score whose body-end model and second look each give every page
+ * 0.5, with the threshold at `high` `bodyEnd` at the body's end and `look` at
+ * the second look: 0 returns every read there, and 1 none.
+ */
+const scoreLookingAgain = (bodyEnd: number, look: number): CompleteReadScore => ({
+  ...scoreReturningAt(),
+  levels: { high: bodyEnd },
+  secondLook: {
+    trees: [{ feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }],
+    levels: { high: look }
+  }
+})
+
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
+
+// The document of the frame `/framed` fills the page with, which its served document does not hold.
+const harbors = `<h1>Harbors of the North</h1>${
+  "<p>The harbor shelters fishing boats, ferries and old wooden piers from the winter storms.</p>".repeat(8)
+}`
 
 /**
  * The local site: `/complete`, the article with a picture the site holds for
@@ -83,12 +135,16 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * picture it answers once `releasePicture` is run, so that the page's load,
  * and with it the browser's read of the page, waits for what the test waits
  * on, as the complete read's decision;
+ * `/released`, the article with the picture `releasePicture` answers;
+ * `/framed`, the article, which its script replaces with a frame that fills
+ * the page, its document written with `srcdoc`, `harbors`;
  * `/canvas-shell` and `/noscript-shell`, an app's header and menu with a
  * paragraph of fallback, a `<canvas>`'s or a `<noscript>`'s, which a browser
  * that runs the page's scripts does not show, whose script adds one short
  * line, with the picture `/short` has; `/storm-lantern`, a product's page
  * whose main content leaves out its details and reviews, with the picture
- * the site holds; and the IP echo endpoint.
+ * the site holds; `/padded-product?pad=<n>`, `paddedProduct` of that pad;
+ * and the IP echo endpoint.
  * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -110,6 +166,8 @@ const completeSite = Effect.gen(function*() {
       response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
     } else if (pathname === "/complete") {
       answer(page(`${article}<img src="/held.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/padded-product") {
+      answer(paddedProduct(Number(new URL(incoming.url ?? "/", "http://127.0.0.1").searchParams.get("pad"))))
     } else if (pathname === "/storm-lantern") {
       answer(productBesideItsReviews.replace("</main>", `<img src="/held.png" alt=""></main>`))
     } else if (pathname === "/shell") {
@@ -146,6 +204,18 @@ const completeSite = Effect.gen(function*() {
       )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/released") {
+      answer(page(`${article}<img src="/released.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/framed") {
+      answer(
+        page(
+          `<div id="served">${article}</div><script>document.getElementById("served").remove();`
+            + ` const frame = document.createElement("iframe"); frame.srcdoc = ${JSON.stringify(harbors)};`
+            + ` frame.style.cssText = "display: block; width: 100%; height: 100%; border: 0";`
+            + " document.body.append(frame)</script>",
+          "<title>Rivers of Europe</title><style>html, body { height: 100%; margin: 0 }</style>"
+        )
+      )
     } else if (pathname === "/short") {
       answer(
         page(
@@ -664,6 +734,360 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             "notConfident"
           ])
           assert.isFalse(endedAsUnset)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "at the body's end alone, scores no read whose Formats pass the bound only with the text its main content left out",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 0 } }
+          })
+          // The Formats the read at the body's end is rendered in, as the Engine reads the served document, with no
+          // padding and then with the left-out text: the padding is sized so that the first is under the bound a
+          // result's Formats have and the second over it.
+          const formats = ["markdown", "rawHtml", "metadata", "text"] as const
+          const lengths = yield* Effect.gen(function*() {
+            const content = yield* Content.Content
+            const source = { html: paddedProduct(0), url: `${origin}${paddedPath(0)}` }
+            const inspected = yield* content.inspect(source, { mode: "http" })
+            const { rendered } = yield* inspected.render({ formats: [...formats], fullPage: false }, {
+              _tag: "NoBrowser"
+            })
+            const { markdown, metadata } = rendered
+            if (markdown === undefined || metadata === undefined) return yield* Effect.die("no Markdown")
+            const measured = yield* content.measureRead(source, { ...rendered, markdown, metadata })
+            return { rendered: formatsLengthOf(rendered), withLeftOut: formatsLengthOf(measured.rendered) }
+          }).pipe(Effect.provide(Content.layer))
+          const leftOut = lengths.withLeftOut - lengths.rendered
+          assert.isAbove(leftOut, 100)
+          const pad = maxFormatsLength - lengths.rendered - Math.ceil(leftOut / 2)
+          const { read, result } = yield* fetchLogged(origin, paddedPath(pad), { formats: ["markdown", "rawHtml"] })
+            .pipe(Effect.provide(engine))
+          // Left at once, though the score would return it: its inputs are never read.
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "tooLong"])
+          // The browser's read, whose DOM the page's script has taken the comment out of.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, disables the page's metrics as the browser's read comes first, before the decision ends, and gives that read at once",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Each written before its command is passed on, so before the browser answers it: the id of the probe at
+          // 500 ms, the third `Performance.getMetrics`; and the disabling's id, with when it was sent, in
+          // milliseconds since the epoch.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "use Time::HiRes;",
+              put,
+              "my $probes = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  put("$ARGV[0].probe", $id) if $message =~ /"method":"Performance\.getMetrics"/ && ++$probes == 3;`,
+              String
+                .raw`  put("$ARGV[0].disable", sprintf("%d %.0f", $id, Time::HiRes::time() * 1000)) if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The probe's answer, held, so that the second look's decision waits for it, until the disabling has been
+            // sent, which marks it sent while the decision waited; the disabling's answer never passed on.
+            [
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my ($probe, $disable, $held, $released);",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $probe = got("$ARGV[0].probe") if !defined $probe && -e "$ARGV[0].probe";`,
+              String
+                .raw`  ($disable) = split(/ /, got("$ARGV[0].disable")) if !defined $disable && -e "$ARGV[0].disable";`,
+              "  if (defined $held && defined $disable && !$released) {",
+              "    $released = 1;",
+              String.raw`    mark("$ARGV[0].disabled-while-held");`,
+              "    print $held;",
+              "  }",
+              String.raw`  if (defined $probe && !defined $held && $message =~ /^\{"id":\Q$probe\E,"result":/) {`,
+              "    $held = $message;",
+              String.raw`    mark("$ARGV[0].held");`,
+              "    next;",
+              "  }",
+              String.raw`  next if defined $disable && $message =~ /^\{"id":\Q$disable\E,/;`,
+              "  print $message;",
+              "}"
+            ]
+          )
+          // The page's picture, and with it the page's load and the browser's read, held until the probe's answer is:
+          // the browser's read comes first while the second look, which would return the page, waits for its probe.
+          const { engine, origin, releasePicture } = yield* engineBeside(lookingAgain, {
+            browser,
+            score: scoreLookingAgain(1, 0)
+          })
+          yield* Effect.forkScoped(Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.held`))) yield* Effect.sleep("5 millis")
+            releasePicture()
+          }))
+          const { result } = yield* fetchLogged(origin, "/released").pipe(Effect.provide(engine))
+          const answeredAt = Date.now()
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disabled-while-held`))
+          // Given without waiting for the browser's answer to the disabling, which never comes: well within the five
+          // seconds the Engine would wait for it.
+          const disabledAt = Number((yield* fileSystem.readFileString(`${marker}.disable`)).split(" ")[1])
+          assert.isBelow(answeredAt - disabledAt, 2_500)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, reads no HTML of the page while the browser reads the frame that fills it",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // The browser's read of the page begins about half a second after the Engine has the body, as late as the
+          // second look's read of 500 ms: the Engine's body is held instead until the browser's read of the frame is,
+          // so that the second look's moment falls within that read, as on a page whose body reaches the Engine late.
+          // The page's document is not streamed, so that the Engine reads its body by `Network.getResponseBody` once
+          // its load has ended. Written before its command is passed on: that read's id, and the id of the first
+          // owner the browser's read of the filling frame asks for; marked, the disabling of the page's metrics,
+          // which the second look's decision sends once it has passed its read of 500 ms, and any read of the page's
+          // DOM sent while the owner's answer is held: the frame's read sends its commands one after another, so that
+          // one can only be the second look's.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              put,
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+              String
+                .raw`  put("$ARGV[0].body", $id) if !-e "$ARGV[0].body" && $message =~ /"method":"Network\.getResponseBody"/;`,
+              String
+                .raw`  mark("$ARGV[0].overlap") if -e "$ARGV[0].held" && !-e "$ARGV[0].released" && $message =~ /"method":"DOM\./;`,
+              String
+                .raw`  put("$ARGV[0].owner", $id) if !-e "$ARGV[0].owner" && $message =~ /"method":"DOM\.getFrameOwner"/;`,
+              String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The body's answer held until the owner's is; the owner's held, unless the decision has passed its read of
+            // 500 ms already, until it has.
+            [
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my ($body, $owner, $heldBody, $heldOwner);",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $body = got("$ARGV[0].body") if !defined $body && -e "$ARGV[0].body";`,
+              String.raw`  $owner = got("$ARGV[0].owner") if !defined $owner && -e "$ARGV[0].owner";`,
+              String.raw`  if (defined $heldOwner && -e "$ARGV[0].disable") {`,
+              String.raw`    mark("$ARGV[0].released");`,
+              "    print $heldOwner;",
+              "    undef $heldOwner;",
+              "  }",
+              String
+                .raw`  if (defined $body && !defined $heldBody && !-e "$ARGV[0].held" && $message =~ /^\{"id":\Q$body\E,/) {`,
+              "    $heldBody = $message;",
+              "    next;",
+              "  }",
+              String
+                .raw`  if (defined $owner && !-e "$ARGV[0].held" && !-e "$ARGV[0].disable" && $message =~ /^\{"id":\Q$owner\E,"result":/) {`,
+              "    $heldOwner = $message;",
+              String.raw`    mark("$ARGV[0].held");`,
+              "    print $heldBody if defined $heldBody;",
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          // A score that returns the page neither at the body's end nor at the second look, which reads its HTML.
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 1) })
+          const { read, result } = yield* fetchLogged(origin, "/framed").pipe(Effect.provide(engine))
+          // The browser's read of the frame's document.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.include(result.data.markdown ?? "", "wooden piers")
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          // The frame's read was under way at the second look's moment, which read nothing of the page's DOM beside it.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.held`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.overlap`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, stops its read of the page's HTML once the browser's read asks for the page's DOM",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Written before its command is passed on: the id of the second look's read of the page's HTML, the first
+          // `DOM.getOuterHTML` after the probe of 500 ms, the third `Performance.getMetrics`; and the disabling, with
+          // when it was sent. Marked, any `Performance` command or layout probe after the disabling.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "use Time::HiRes;",
+              put,
+              "my $probes = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  mark("$ARGV[0].after-disable") if -e "$ARGV[0].disable" && $message =~ /"method":"(Performance\.|Page\.getLayoutMetrics)/;`,
+              String.raw`  $probes++ if $message =~ /"method":"Performance\.getMetrics"/;`,
+              String
+                .raw`  put("$ARGV[0].html", $id) if $probes >= 3 && !-e "$ARGV[0].html" && $message =~ /"method":"DOM\.getOuterHTML"/;`,
+              String
+                .raw`  put("$ARGV[0].disable", sprintf("%.0f", Time::HiRes::time() * 1000)) if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The answer to the second look's read held for good, with when it was held.
+            [
+              "use Time::HiRes;",
+              put,
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my $html;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $html = got("$ARGV[0].html") if !defined $html && -e "$ARGV[0].html";`,
+              String.raw`  if (defined $html && $message =~ /^\{"id":\Q$html\E,/) {`,
+              String.raw`    put("$ARGV[0].held", sprintf("%.0f", Time::HiRes::time() * 1000));`,
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          // The page's picture, and with it the page's load and the browser's read, held until the second look's read
+          // is: the browser's read then asks for the page's DOM while the look's read holds it. The second look's score
+          // would return the page from that read.
+          const { engine, origin, releasePicture } = yield* engineBeside(lookingAgain, {
+            browser,
+            score: scoreLookingAgain(1, 0)
+          })
+          yield* Effect.forkScoped(Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.held`))) yield* Effect.sleep("5 millis")
+            releasePicture()
+          }))
+          const { read, result } = yield* fetchLogged(origin, "/released").pipe(Effect.provide(engine))
+          const answeredAt = Date.now()
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          // The browser's read, without the look's answer, which never comes: well within the five seconds the look
+          // would wait for it.
+          const heldAt = Number(yield* fileSystem.readFileString(`${marker}.held`))
+          assert.isBelow(answeredAt - heldAt, 2_500)
+          // The look, stopped, still disables the page's metrics, and probes nothing after.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.after-disable`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, returns the document's read at it when the body's end did not and its score is reached",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin, pictureEnded } = yield* engineBeside(lookingAgain, { score: scoreLookingAgain(1, 0) })
+          const { read, result, returned } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          // Returned while the page still loads the picture the site holds, so before the browser's read.
+          assert.isFalse(pictureEnded())
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["http", "ok", 1])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
+          assert.isDefined(returned)
+          // Decided once the probe and the read of the page's HTML at 500 ms after the body's end were in.
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, leaves a page its score does not return to the browser, with no layout snapshot",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks the page's metrics enabled, read and disabled, and each layout snapshot, which only the scheduled
+          // reads take.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
+            String.raw`  mark("$ARGV[0].metrics") if $message =~ /"method":"Performance\.getMetrics"/;`,
+            String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
+            String.raw`  mark("$ARGV[0].snapshot") if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 1) })
+          const { read, result, returned } = yield* fetchLogged(origin, "/short").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // The browser's read, which holds the article the page's script wrote beside the served paragraph.
+          assert.isAbove(
+            result.data.markdown?.split("old stone bridges").length ?? 0,
+            paragraph.split("old stone bridges").length
+          )
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isUndefined(returned)
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
+          assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
+          assert.isTrue(yield* fileSystem.exists(`${marker}.metrics`))
+          // Left to the browser, the page no longer has its metrics counted.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.snapshot`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, probes nothing after the body's end has returned the page",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks the page's metrics enabled, as the body ends, and each of the second look's probes of them, at 100,
+          // 250 and 500 ms after the body's end, by their count.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $probes = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
+            String.raw`  mark("$ARGV[0].probe" . ++$probes) if $message =~ /"method":"Performance\.getMetrics"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(0, 0) })
+          const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "bodyEnd"])
+          // Past the moment of the second look's last probe.
+          yield* Effect.sleep("1 second")
+          assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
+          // A probe goes out only at a moment that came before the page was returned: none, unless the body-end
+          // decision itself took 100 ms or more.
+          const decidedMs = Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"])
+          const probes = (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("marker.probe"))
+          assert.isAtMost(probes.length, [100, 250, 500].filter((moment) => moment <= decidedMs).length)
         }),
       60_000 * timeScale
     )

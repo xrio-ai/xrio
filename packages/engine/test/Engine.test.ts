@@ -178,6 +178,39 @@ describe("Engine.layer", () => {
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
     }))
 
+  it.effect("refuses a setting with a second look at a level its score has no second look at", () =>
+    Effect.gen(function*() {
+      const atHigh = { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "high" } } as const
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      const levels = { strict: 1, high: 1, balanced: 1, eager: 1 }
+      for (
+        const completeReadScore of [
+          { inputs: [], models: [bodyEnd], levels },
+          { inputs: [], models: [bodyEnd], levels, secondLook: { trees: [], levels: { balanced: 1, eager: 1 } } }
+        ]
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, { ...atHigh, completeReadScore })
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error._tag === "UnreadableScore" ? error.reason : "", "second look at the level high")
+      }
+      // With a second look at that level, and the Engine's own score, the state directory, a file, is what stops it.
+      for (
+        const others of [
+          {
+            ...atHigh,
+            completeReadScore: {
+              inputs: [],
+              models: [bodyEnd],
+              levels,
+              secondLook: { trees: [], levels: { high: 1, balanced: 1, eager: 1 } }
+            }
+          },
+          atHigh,
+          { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "eager" } }
+        ] as const
+      ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
   it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
     Effect.gen(function*() {
       for (
@@ -185,6 +218,7 @@ describe("Engine.layer", () => {
           { at: "bodyStart", level: "strict" },
           { at: "bodyEnd", level: "strictest" },
           { at: "bodyEnd", level: "strict", moments: 3 },
+          { at: "bodyEndAndHalfSecond", level: "strict" },
           { at: "bodyEnd" },
           null,
           "true"
@@ -416,18 +450,34 @@ describe("cacheSettings", () => {
   })
 
   it("keys a score given in place of the Engine's own by the score it checked, not by the value the options hold", () => {
-    const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+    const atStrict = { at: "bodyEnd", level: "strict" } as const
     // The options' score was changed to 1 after the Engine checked it at 0, which the Fetcher decides by.
-    const changed = options({ ...atStrict, completeReadScore: scoreAt(1) })
+    const changed = options({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) })
+    const checked = { setting: atStrict, score: scoreAt(0), given: true }
     assert.strictEqual(
-      Engine.cacheSettings(changed, scoreAt(0)).partition,
-      Engine.cachePartition(options({ ...atStrict, completeReadScore: scoreAt(0) }))
+      Engine.cacheSettings(changed, checked).partition,
+      Engine.cachePartition(options({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(0) }))
     )
-    assert.notStrictEqual(Engine.cacheSettings(changed, scoreAt(0)).partition, Engine.cachePartition(changed))
+    assert.notStrictEqual(Engine.cacheSettings(changed, checked).partition, Engine.cachePartition(changed))
     // The Engine's own score, read from its file, adds nothing to the key, as before.
     assert.strictEqual(
-      Engine.cacheSettings(options(atStrict), scoreAt(0)).partition,
-      Engine.cachePartition(options(atStrict))
+      Engine.cacheSettings(options({ completeReadsInAuto: atStrict }), { ...checked, given: false }).partition,
+      Engine.cachePartition(options({ completeReadsInAuto: atStrict }))
+    )
+  })
+
+  it("keys complete reads by the setting the Engine decoded, not by the options as they hold it after", () => {
+    const eager = { at: "bodyEndAndHalfSecond", level: "eager" } as const
+    const checked = { setting: eager, score: scoreAt(0), given: true }
+    const decided = Engine.cachePartition(options({ completeReadsInAuto: eager, completeReadScore: scoreAt(0) }))
+    // The options were reused with the switch off, or with no score of their own, after the Engine read them.
+    for (const reused of [options(), options({ completeReadsInAuto: eager })]) {
+      assert.strictEqual(Engine.cacheSettings(reused, checked).partition, decided)
+    }
+    // And with the switch on in options the Engine read with it off.
+    assert.strictEqual(
+      Engine.cacheSettings(options({ completeReadsInAuto: eager, completeReadScore: scoreAt(0) })).partition,
+      Engine.cachePartition(options())
     )
   })
 })
@@ -504,6 +554,9 @@ describe("cachePartition", () => {
       options({ completeReadsInAuto: true }),
       ...(["strict", "high", "balanced", "eager"] as const).map((level) =>
         options({ completeReadsInAuto: { at: "bodyEnd", level } })
+      ),
+      ...(["high", "balanced", "eager"] as const).map((level) =>
+        options({ completeReadsInAuto: { at: "bodyEndAndHalfSecond", level } })
       )
     ].map(Engine.cachePartition)
     assert.strictEqual(new Set(keys).size, keys.length)

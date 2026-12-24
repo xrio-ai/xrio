@@ -4,7 +4,15 @@ import { Rpc, RpcGroup } from "effect/rpc"
 import { Transferable } from "effect/workers"
 import { ResolvedMode } from "xrio-contract"
 import { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
-import { DocumentBody, DocumentInputsRead, Mark, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+import {
+  DocumentBody,
+  DocumentInputsRead,
+  LookInputsAsked,
+  LookInputsRead,
+  Mark,
+  MarkInputsAsked,
+  MarkInputsRead
+} from "./CompleteReadText.ts"
 import { ReadFailure, UnreadablePdf } from "./Errors.ts"
 import { RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { PageSignals } from "./Signals.ts"
@@ -55,6 +63,11 @@ export class ContentRpcs extends RpcGroup.make(
   Rpc.make("ReadMarkInputs", {
     payload: { mark: Mark, asked: MarkInputsAsked },
     success: MarkInputsRead,
+    error: ReadFailure
+  }),
+  Rpc.make("ReadLookInputs", {
+    payload: { asked: LookInputsAsked },
+    success: LookInputsRead,
     error: ReadFailure
   }),
   // As bytes: `Schema.Uint8Array` would cross as base64, a third longer, and as
