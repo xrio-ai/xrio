@@ -60,12 +60,16 @@ const atStrict = { at: "bodyEnd", level: "strict" } as const
  * The product page whose main content leaves out its details and reviews,
  * with an HTML comment of `pad` characters, which a read's `rawHtml` holds and
  * no other Format does, and a script that takes every comment out of the page
- * as it loads, so that only its served document holds it.
+ * as it loads, so that only its served document holds it; with the picture
+ * the site holds, which keeps the browser's read of the page from ending
+ * before the Engine's read of that long document is decided.
  */
 const paddedProduct = (pad: number) =>
   productBesideItsReviews.replace(
     "</main>",
-    `<!--${"x".repeat(pad)}--><script>const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);`
+    `<img src="/held.png" alt=""><!--${
+      "x".repeat(pad)
+    }--><script>const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);`
       + "for (let node = comments.nextNode(); node !== null; node = comments.nextNode()) node.remove()</script></main>"
   )
 

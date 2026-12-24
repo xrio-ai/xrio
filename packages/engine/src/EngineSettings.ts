@@ -188,8 +188,8 @@ const scoreDigest = (score: CompleteReadScore): string =>
  * that a page read there under a pin is never returned to a request in `auto`
  * without `httpInAuto` once the pin is gone; and whether a request in `auto`
  * takes a complete read of a page's main document at its body's end
- * (`completeReadsInAuto`), and at which moments and level, and at the body's
- * end alone by a score given in place of the Engine's own, so that such a
+ * (`completeReadsInAuto`), and at which moments and level, and at a level by
+ * a score given in place of the Engine's own, so that such a
  * page is never returned once it is off, nor under another setting of it or
  * another score at a level. A change to any of them keeps
  * apart the results of every Site.
@@ -247,10 +247,10 @@ export const cachePartition = (options: EngineOptions): string => {
       : typeof options.completeReadsInAuto === "object"
       ? { completeReadsInAuto: { at: options.completeReadsInAuto.at, level: options.completeReadsInAuto.level } }
       : {}),
-    // At the body's end alone, a score given in place of the Engine's own, by the digest of what its fields hold, as
-    // the score's Schema encodes them, whatever else the value carries: a read one score returned is never returned
-    // under another, which might not return it. Left out for the Engine's own, and for `true`, whose key stays as it
-    // was before there were levels.
+    // At a level, at the body's end alone or with a second look, a score given in place of the Engine's own, by the
+    // digest of what its fields hold, as the score's Schema encodes them, whatever else the value carries: a read one
+    // score returned is never returned under another, which might not return it. Left out for the Engine's own, and
+    // for `true`, whose key stays as it was before there were levels.
     ...(typeof options.completeReadsInAuto === "object" && options.completeReadScore !== undefined
       ? { completeReadScore: scoreDigest(options.completeReadScore) }
       : {})
