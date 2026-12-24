@@ -132,7 +132,10 @@ describe("a second look's read of a page's text", () => {
     for (const each of [markdown, markdown2000, linked]) {
       assert.strictEqual(lookInputsRead({ html, markdown: each }).runs, documentInputsRead(body, each).runs)
     }
-    assert.isAbove(lookInputsRead({ html, markdown: linked }).runs, lookInputsRead({ html, markdown: markdown2000 }).runs)
+    assert.isAbove(
+      lookInputsRead({ html, markdown: linked }).runs,
+      lookInputsRead({ html, markdown: markdown2000 }).runs
+    )
     assert.strictEqual(lookInputsRead({ html: "<p>Tides</p>", markdown: "Tides rise" }).runs, 0)
   })
 

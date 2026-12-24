@@ -4,13 +4,16 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Schema } from "effect"
 import { readFileSync } from "node:fs"
 import {
+  bodyEndScoreOf,
   checkScore,
   CompleteReadScore,
   readScore,
   returnsAt,
   returnsAtBodyEndAt,
+  returnsAtSecondLookAt,
   ScoreMoment,
   scoreOf,
+  SecondLookLevel,
   valuesOf
 } from "../src/CompleteReadScore.ts"
 import { completeReadScoreFile } from "../src/Files.ts"
@@ -59,6 +62,20 @@ const Recorded = Schema.Struct({
 })
 const recorded = Schema.decodeUnknownSync(Schema.fromJsonString(Recorded))(
   readFileSync(new URL("./CompleteReadScore.recorded.json", import.meta.url), "utf8")
+)
+
+/**
+ * Pages read at a second look, as numeric inputs alone, by the Engine's own
+ * score's names, each with the score the trainer gives it on the second
+ * look's trees: at each level's threshold, the two nearest scores at or over
+ * it and the two nearest under it, the lowest and the highest score, and the
+ * two pages with the most inputs missing. A missing input is left out.
+ */
+const Looked = Schema.Struct({
+  cases: Schema.Array(Schema.Struct({ inputs: Schema.Record(Schema.String, Schema.Number), score: Schema.Number }))
+})
+const looked = Schema.decodeUnknownSync(Schema.fromJsonString(Looked))(
+  readFileSync(new URL("./CompleteReadScore.secondLook.json", import.meta.url), "utf8")
 )
 
 /**
@@ -160,6 +177,67 @@ describe("CompleteReadScore", () => {
       assert.strictEqual(shipped.levels?.strict, shipped.models[0]!.threshold)
     }).pipe(Effect.provide(NodeServices.layer)))
 
+  it.effect("reads the Engine's own second look, after the moments' inputs, at every level but the strictest", () =>
+    Effect.gen(function*() {
+      const shipped = yield* readScore(completeReadScoreFile)
+      assert.strictEqual(shipped.secondLook?.trees.length, 200)
+      assert.deepStrictEqual(shipped.secondLook?.levels, {
+        high: 1.8145995188558375,
+        balanced: 1.2497835851935757,
+        eager: 0.7194796086883382
+      })
+      // Its inputs follow the moments' 308, whose trees index them as before.
+      assert.strictEqual(shipped.inputs.length, 368)
+      assert.deepStrictEqual(shipped.inputs.slice(308, 311), ["doc_score", "r500_pending", "r500_started"])
+      assert.deepStrictEqual(shipped.inputs.slice(-2), ["h_runs", "h_html"])
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("gives the trainer's score at the second look, and returns the read at a level only when it is reached", () =>
+    Effect.gen(function*() {
+      const shipped = yield* readScore(completeReadScoreFile)
+      const look = shipped.secondLook!
+      const names = new Set(shipped.inputs)
+      for (const [index, testCase] of looked.cases.entries()) {
+        for (const name of Object.keys(testCase.inputs)) assert.isTrue(names.has(name), name)
+        const given = scoreOf(look, valuesOf(shipped, testCase.inputs))
+        assert.isAtMost(Math.abs(given - testCase.score), 1e-9, String(index))
+        assert.isTrue(Object.is(given, scoreOf(look, valuesOf(shipped, testCase.inputs))))
+        for (const level of SecondLookLevel.literals) {
+          assert.strictEqual(
+            returnsAtSecondLookAt(shipped, level, testCase.inputs),
+            given >= look.levels[level]!,
+            `${index} ${level}`
+          )
+        }
+      }
+      // Each level returns some of the pages and leaves others.
+      for (const level of SecondLookLevel.literals) {
+        assert.sameMembers([
+          ...new Set(looked.cases.map((testCase) => returnsAtSecondLookAt(shipped, level, testCase.inputs)))
+        ], [true, false])
+      }
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it("returns nothing at a second look the score does not have, or at a level it has no threshold for", () => {
+    const leaf = { feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }
+    const highAlone = { ...score, secondLook: { trees: [leaf], levels: { high: 0 } } }
+    for (const testCase of fixture.cases) {
+      assert.isTrue(returnsAtSecondLookAt(highAlone, "high", testCase.inputs))
+      assert.isFalse(returnsAtSecondLookAt(highAlone, "eager", testCase.inputs))
+      assert.isFalse(returnsAtSecondLookAt(score, "high", testCase.inputs))
+    }
+  })
+
+  it("gives the body-end score a second look reads, none without a body-end model", () => {
+    const bodyEnd = score.models.find((model) => model.moment === "bodyEnd")!
+    for (const testCase of fixture.cases) {
+      assert.strictEqual(bodyEndScoreOf(score, testCase.inputs), scoreOf(bodyEnd, valuesOf(score, testCase.inputs)))
+      assert.isUndefined(
+        bodyEndScoreOf({ ...score, models: score.models.filter((model) => model !== bodyEnd) }, testCase.inputs)
+      )
+    }
+  })
+
   it.effect("decides on real reads as the score was measured to, by their inputs at each moment", () =>
     Effect.gen(function*() {
       const shipped = yield* readScore(completeReadScoreFile)
@@ -204,6 +282,9 @@ describe("CompleteReadScore", () => {
         { ...score, models: [{ ...first!, trees: [treeOf([1, -2, -3], [1, -1, -4])] }] },
         // A node no branch reaches.
         { ...score, models: [{ ...first!, trees: [treeOf([-1, -2], [-3, -1])] }] },
+        // A second look's tree whose walk would not end, and a second look at a level there is none of.
+        { ...score, secondLook: { trees: [looping], levels: { high: 0 } } },
+        { ...score, secondLook: { trees: [], levels: { strict: 0 } } },
         // Not a score at all, as a caller's own value can be.
         { ...score, models: [{ ...first!, moment: "500" }] },
         { ...score, extra: true }

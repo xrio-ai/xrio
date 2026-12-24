@@ -948,26 +948,28 @@ export const secondLookInputs = (look: LookRead): Inputs => {
   const waiting = counted.filter((record) => isPendingAt(record, at))
   inputs["r500_pending"] = waiting.length
   inputs["r500_started"] = counted.filter((record) => record.startMs > 0 && record.startMs <= at).length
-  inputs["r500_ended"] = counted.filter((record) =>
-    record.endMs !== undefined && record.endMs > 0 && record.endMs <= at
-  ).length
+  inputs["r500_ended"] =
+    counted.filter((record) => record.endMs !== undefined && record.endMs > 0 && record.endMs <= at).length
   inputs["r500_gate_widest"] = Number(widestGateOpen(look.records, at))
   for (const [kind, types] of lookKinds) {
-    inputs[`r500_pending_${kind}`] = waiting.filter((record) => (types as ReadonlyArray<string>).includes(record.type ?? ""))
+    inputs[`r500_pending_${kind}`] = waiting.filter((record) =>
+      (types as ReadonlyArray<string>).includes(record.type ?? "")
+    )
       .length
   }
   const taken = new Map<number, { readonly nodes?: number; readonly height?: number }>()
   for (const moment of probeMoments) {
     const probe = look.probes.find((each) => each.moment === moment)
-    const answered = probe !== undefined && Math.max(probe.metrics.answeredMs, probe.layout.answeredMs) <= look.decidedMs
+    const answered = probe !== undefined &&
+      Math.max(probe.metrics.answeredMs, probe.layout.answeredMs) <= look.decidedMs
     const metrics = answered ? probe.metrics.answer ?? {} : {}
-    const size = answered ? probe.layout.answer?.["cssContentSize"] ?? {} : {}
+    const size = answered ? probe.layout.answer : undefined
     for (const name of lookMetrics) inputs[`g${moment}_${name}`] = metrics[name]
-    inputs[`l${moment}_height`] = size["height"]
-    inputs[`l${moment}_width`] = size["width"]
+    inputs[`l${moment}_height`] = size?.height
+    inputs[`l${moment}_width`] = size?.width
     taken.set(moment, {
       ...(metrics["Nodes"] === undefined ? {} : { nodes: metrics["Nodes"] }),
-      ...(size["height"] === undefined ? {} : { height: size["height"] })
+      ...(size === undefined ? {} : { height: size.height })
     })
   }
   const last = taken.get(lookMoment)

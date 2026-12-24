@@ -54,6 +54,23 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
 
+/** The setting that decides at the body's end and at a second look after it, at `high`. */
+const lookingAgain = { at: "bodyEndAndHalfSecond", level: "high" } as const
+
+/**
+ * A made-up score whose body-end model and second look each give every page
+ * 0.5, with the threshold at `high` `bodyEnd` at the body's end and `look` at
+ * the second look: 0 returns every read there, and 1 none.
+ */
+const scoreLookingAgain = (bodyEnd: number, look: number): CompleteReadScore => ({
+  ...scoreReturningAt(),
+  levels: { high: bodyEnd },
+  secondLook: {
+    trees: [{ feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }],
+    levels: { high: look }
+  }
+})
+
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
 
@@ -664,6 +681,85 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             "notConfident"
           ])
           assert.isFalse(endedAsUnset)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, returns the document's read at it when the body's end did not and its score is reached",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin, pictureEnded } = yield* engineBeside(lookingAgain, { score: scoreLookingAgain(1, 0) })
+          const { read, result, returned } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          // Returned while the page still loads the picture the site holds, so before the browser's read.
+          assert.isFalse(pictureEnded())
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["http", "ok", 1])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
+          assert.isDefined(returned)
+          // Decided once the probe and the read of the page's HTML at 500 ms after the body's end were in.
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, leaves a page its score does not return to the browser, with no layout snapshot",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks the page's metrics enabled and read, and each layout snapshot, which only the scheduled reads take.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
+            String.raw`  mark("$ARGV[0].metrics") if $message =~ /"method":"Performance\.getMetrics"/;`,
+            String.raw`  mark("$ARGV[0].snapshot") if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 1) })
+          const { read, result, returned } = yield* fetchLogged(origin, "/short").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // The browser's read, which holds the article the page's script wrote beside the served paragraph.
+          assert.isAbove(
+            result.data.markdown?.split("old stone bridges").length ?? 0,
+            paragraph.split("old stone bridges").length
+          )
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          assert.isUndefined(returned)
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
+          assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
+          assert.isTrue(yield* fileSystem.exists(`${marker}.metrics`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.snapshot`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, reads no HTML for it once the body's end has returned the page",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Marks the page's metrics enabled, as the body ends, and each read of the page's HTML, which the second
+          // look takes at 500 ms after the body's end, and the browser's read of the page takes too.
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
+            String.raw`  mark("$ARGV[0].html") if $message =~ /"method":"DOM\.getOuterHTML"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(0, 0) })
+          const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "bodyEnd"])
+          // Past the moment of the second look's read, which the page returned at the body's end never takes.
+          yield* Effect.sleep("1 second")
+          assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.html`))
         }),
       60_000 * timeScale
     )

@@ -178,6 +178,39 @@ describe("Engine.layer", () => {
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
     }))
 
+  it.effect("refuses a setting with a second look at a level its score has no second look at", () =>
+    Effect.gen(function*() {
+      const atHigh = { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "high" } } as const
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      const levels = { strict: 1, high: 1, balanced: 1, eager: 1 }
+      for (
+        const completeReadScore of [
+          { inputs: [], models: [bodyEnd], levels },
+          { inputs: [], models: [bodyEnd], levels, secondLook: { trees: [], levels: { balanced: 1, eager: 1 } } }
+        ]
+      ) {
+        const error = yield* startWith({}, {}, undefined, undefined, { ...atHigh, completeReadScore })
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error._tag === "UnreadableScore" ? error.reason : "", "second look at the level high")
+      }
+      // With a second look at that level, and the Engine's own score, the state directory, a file, is what stops it.
+      for (
+        const others of [
+          {
+            ...atHigh,
+            completeReadScore: {
+              inputs: [],
+              models: [bodyEnd],
+              levels,
+              secondLook: { trees: [], levels: { high: 1, balanced: 1, eager: 1 } }
+            }
+          },
+          atHigh,
+          { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "eager" } }
+        ] as const
+      ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
   it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
     Effect.gen(function*() {
       for (
@@ -185,6 +218,7 @@ describe("Engine.layer", () => {
           { at: "bodyStart", level: "strict" },
           { at: "bodyEnd", level: "strictest" },
           { at: "bodyEnd", level: "strict", moments: 3 },
+          { at: "bodyEndAndHalfSecond", level: "strict" },
           { at: "bodyEnd" },
           null,
           "true"
@@ -504,6 +538,9 @@ describe("cachePartition", () => {
       options({ completeReadsInAuto: true }),
       ...(["strict", "high", "balanced", "eager"] as const).map((level) =>
         options({ completeReadsInAuto: { at: "bodyEnd", level } })
+      ),
+      ...(["high", "balanced", "eager"] as const).map((level) =>
+        options({ completeReadsInAuto: { at: "bodyEndAndHalfSecond", level } })
       )
     ].map(Engine.cachePartition)
     assert.strictEqual(new Set(keys).size, keys.length)

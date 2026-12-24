@@ -27,6 +27,7 @@
  * for every page the driver opens, are kept as they arrive
  * (`LifecycleLog`): observing them sends the browser nothing.
  */
+import type { Protocol } from "@xrio-ai/driver"
 import { Clock, Deferred, Duration, Effect, Fiber, Result, Scope } from "effect"
 import * as Monotonic from "./Monotonic.ts"
 
@@ -48,8 +49,8 @@ const commandLimit = Duration.seconds(5)
  */
 export interface LookPage {
   readonly enable: Effect.Effect<unknown, unknown>
-  readonly metrics: Effect.Effect<unknown, unknown>
-  readonly layoutMetrics: Effect.Effect<unknown, unknown>
+  readonly metrics: Effect.Effect<Protocol.Performance.GetMetricsResult, unknown>
+  readonly layoutMetrics: Effect.Effect<Pick<Protocol.Page.GetLayoutMetricsResult, "cssContentSize">, unknown>
   readonly html: Effect.Effect<string, unknown>
   readonly ended: Effect.Effect<void>
   readonly hasEnded: () => boolean
@@ -66,39 +67,22 @@ export interface Command<A> {
   readonly answer?: A
 }
 
-/** The layout's sizes, as `Page.getLayoutMetrics` gives them, each with its numbers alone. */
-export type LayoutMetrics = Readonly<Record<string, Readonly<Record<string, number>>>>
-
-/** One moment's probe, once both its commands have answered. */
+/**
+ * One moment's probe, once both its commands have answered: the page's
+ * metrics, by name, and the CSS size of its content.
+ */
 export interface Probe {
   readonly moment: number
   readonly metrics: Command<Readonly<Record<string, number>>>
-  readonly layout: Command<LayoutMetrics>
+  readonly layout: Command<{ readonly width: number; readonly height: number }>
 }
 
 /** A milliseconds' count to a tenth, as the second look's times were measured. */
 export const tenths = (ms: number): number => Math.round(ms * 10) / 10
 
 /** `Performance.getMetrics`'s answer as one record, by metric name. */
-export const metricsOf = (answer: unknown): Record<string, number> => {
-  const metrics = (answer as { readonly metrics?: ReadonlyArray<{ readonly name?: unknown; readonly value?: unknown }> })
-    ?.metrics ?? []
-  const kept: Record<string, number> = {}
-  for (const { name, value } of metrics) if (typeof name === "string" && typeof value === "number") kept[name] = value
-  return kept
-}
-
-/** `Page.getLayoutMetrics`'s answer, each of its sizes with its numbers alone. */
-export const layoutMetricsOf = (answer: unknown): LayoutMetrics => {
-  const kept: Record<string, Record<string, number>> = {}
-  for (const [name, size] of Object.entries((answer ?? {}) as Record<string, unknown>)) {
-    if (size === null || typeof size !== "object") continue
-    const numbers: Record<string, number> = {}
-    for (const [key, value] of Object.entries(size)) if (typeof value === "number") numbers[key] = value
-    kept[name] = numbers
-  }
-  return kept
-}
+const metricsOf = (answer: Protocol.Performance.GetMetricsResult): Record<string, number> =>
+  Object.fromEntries(answer.metrics.map(({ name, value }) => [name, value]))
 
 /**
  * The second look's reads of `page` from `bodyEndedAt`, in the calling
@@ -120,12 +104,12 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
   const probes: Array<Probe> = []
   const htmlRead = yield* Deferred.make<string | undefined>()
   const lookProbed = yield* Deferred.make<boolean>()
-  const command = <A>(effect: Effect.Effect<unknown, unknown>, read: (answer: unknown) => A) =>
+  const command = <A>(effect: Effect.Effect<A, unknown>) =>
     Effect.gen(function*() {
       const sentMs = sinceBodyEnd()
       const result = yield* Effect.result(effect.pipe(Effect.timeout(commandLimit)))
       const answered: Command<A> = Result.isSuccess(result)
-        ? { sentMs, answeredMs: sinceBodyEnd(), answer: read(result.success) }
+        ? { sentMs, answeredMs: sinceBodyEnd(), answer: result.success }
         : { sentMs, answeredMs: sinceBodyEnd() }
       return answered
     })
@@ -141,12 +125,16 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
       return !page.hasEnded()
     })
   const probe = (moment: number) =>
-    Effect.all([command(page.metrics, metricsOf), command(page.layoutMetrics, layoutMetricsOf)], {
-      concurrency: "unbounded"
-    }).pipe(Effect.map(([metrics, layout]) => {
+    Effect.all([
+      command(Effect.map(page.metrics, metricsOf)),
+      command(Effect.map(page.layoutMetrics, ({ cssContentSize }) => ({
+        width: cssContentSize.width,
+        height: cssContentSize.height
+      })))
+    ], { concurrency: "unbounded" }).pipe(Effect.map(([metrics, layout]) => {
       probes.push({ moment, metrics, layout })
     }))
-  const readHtml = command(page.html, (html) => html as string).pipe(
+  const readHtml = command(page.html).pipe(
     Effect.flatMap((read) => Deferred.succeed(htmlRead, read.answer))
   )
   const atMoment = (moment: number) =>
@@ -215,7 +203,12 @@ interface LoggedEvent {
 
 /** The fields of a `Page.lifecycleEvent` the log reads. */
 export interface LifecycleEvent {
-  readonly params: { readonly name: string; readonly frameId: string; readonly loaderId: string; readonly timestamp: number }
+  readonly params: {
+    readonly name: string
+    readonly frameId: string
+    readonly loaderId: string
+    readonly timestamp: number
+  }
 }
 
 /**

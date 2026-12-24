@@ -3119,7 +3119,14 @@ describe("Fetcher.make", () => {
   it.effect("refuses with InvalidCompleteReadsInAuto a setting of complete reads that is none", () =>
     Effect.gen(function*() {
       for (
-        const setting of [{ at: "bodyStart", level: "strict" }, { at: "bodyEnd", level: "strictest" }, null, "true"]
+        const setting of [
+          { at: "bodyStart", level: "strict" },
+          { at: "bodyEnd", level: "strictest" },
+          // A second look has no `strict` level.
+          { at: "bodyEndAndHalfSecond", level: "strict" },
+          null,
+          "true"
+        ]
       ) {
         const exit = yield* madeReadingCompletely(setting)
         assert.isTrue(
@@ -3128,7 +3135,9 @@ describe("Fetcher.make", () => {
           JSON.stringify(setting)
         )
       }
-      for (const setting of [true, false, { at: "bodyEnd", level: "eager" }]) {
+      for (
+        const setting of [true, false, { at: "bodyEnd", level: "eager" }, { at: "bodyEndAndHalfSecond", level: "high" }]
+      ) {
         const exit = yield* madeReadingCompletely(setting)
         assert.isTrue(Exit.isFailure(exit) && Exit.hasDies(exit), JSON.stringify(setting))
       }
