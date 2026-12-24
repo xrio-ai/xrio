@@ -5,8 +5,8 @@ import { TestClock } from "effect/testing"
 import { browserClockOf, LifecycleLog, type LookPage, type Probe, startLook } from "../src/CompleteReadSecondLook.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 
-// The body's end left the page to the second look.
-const lookingAgain = Effect.succeed(true)
+// The body's end left the page to the second look before 500 ms.
+const lookingAgain = () => true
 
 // The browser's monotonic clock, in seconds, when the Engine had the body in the stand-in below: the stand-in's
 // clock, in milliseconds after the body's end, plus this.
@@ -131,21 +131,24 @@ describe("CompleteReadSecondLook", () => {
       assert.deepStrictEqual(look.probes().map((probe) => probe.moment), [100, 250, 500])
     }).pipe(Effect.scoped))
 
-  it.effect("reads the page's HTML only once the body's end has left the page to it, and never when it decided it", () =>
+  it.effect("reads the page's HTML at 500 ms only when the body's end has left the page to it by then", () =>
     Effect.gen(function*() {
-      for (const leftAt of [700, undefined]) {
+      // The body's end left the page at 300 ms, at 700 ms, after the read's moment, or never, as for a page it returned.
+      for (const [leftAt, readAt] of [[300, 500], [700, undefined], [undefined, undefined]] as const) {
         const { bodyEndedAt, page, sent } = yield* standIn()
-        const decided = yield* Deferred.make<boolean>()
-        const look = yield* startLook(page, bodyEndedAt, Deferred.await(decided))
-        // The body-end decision ends at 700 ms, leaving the page to the second look, or returns the page then.
-        yield* TestClock.adjust(Duration.millis(700))
-        yield* Deferred.succeed(decided, leftAt !== undefined)
+        let left = false
+        const look = yield* startLook(page, bodyEndedAt, () => left)
+        if (leftAt !== undefined) {
+          yield* TestClock.adjust(Duration.millis(leftAt))
+          left = true
+        }
         yield* TestClock.adjust(Duration.seconds(1))
         assert.deepStrictEqual(
           sent.filter(([command]) => command === "html"),
-          leftAt === undefined ? [] : [["html", leftAt]]
+          readAt === undefined ? [] : [["html", readAt]],
+          String(leftAt)
         )
-        assert.strictEqual(yield* look.htmlRead, leftAt === undefined ? undefined : "<p>Tides</p>")
+        assert.strictEqual(yield* look.htmlRead, readAt === undefined ? undefined : "<p>Tides</p>")
         // The probe at 500 ms went out at its moment all the same.
         assert.isTrue(yield* look.lookProbed)
       }

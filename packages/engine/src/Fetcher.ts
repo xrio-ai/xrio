@@ -3658,6 +3658,12 @@ interface OpenedPage {
    */
   readonly contentTurn?: ContentTurn | undefined
   /**
+   * Runs a read of the page's DOM apart from a second look's read of its
+   * HTML, when one races the attempt's reads: each document read takes away
+   * the node ids the other read was given (`completeReadOf`).
+   */
+  readonly domReads?: (<A, E, R>(read: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>) | undefined
+  /**
    * The request's deadline for its page, at which a read of the page that
    * the page is still taking away ends (`keptTakingAwayBy`); none where the
    * request's time alone ends it.
@@ -5180,8 +5186,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const judged = Effect.fn("Fetcher.judged")(
     function*(
       request: FetchRequest,
-      { actionsToRun: actionsToRunNow, bodies, contentTurn, frameTarget, inputBegan, page, readBy, snapshot }:
-        OpenedPage,
+      {
+        actionsToRun: actionsToRunNow,
+        bodies,
+        contentTurn,
+        domReads,
+        frameTarget,
+        inputBegan,
+        page,
+        readBy,
+        snapshot
+      }: OpenedPage,
       keep: KeepRead
     ) {
       // A Content call in the attempt's Content turn, when it has one.
@@ -5195,8 +5210,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.gen(function*() {
           for (let tries = 0;; tries++) {
             yield* Page.paceReadAgain(tries)
+            const pageRead = readJudged(page, snapshot, maxHtmlAnswerBytes, readAgain)
             const { drawnSizes, html, navigation } = yield* HeldRead.untilAnswered(
-              readJudged(page, snapshot, maxHtmlAnswerBytes, readAgain)
+              domReads === undefined ? pageRead : domReads(pageRead)
             )
             const { networkError, response } = navigation
             if (networkError !== undefined) return yield* couldNotLoad(navigation.url, networkError)
@@ -6557,19 +6573,27 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // The parse of a complete read until it is kept or let go.
     let held: Effect.Effect<void> = Effect.void
     const wanted = () => !Deferred.isDoneUnsafe(abandoned)
+    // The browser's read of the page and the second look's read of its HTML, one at a time.
+    const domReads = yield* Semaphore.make(1)
+    // A second look's metrics, disabled once the page is left to the browser, by the decision or by the browser's
+    // read coming first; never for a page returned early.
+    let disableMetrics: Effect.Effect<void> = Effect.void
+    let metricsDisabled = false
+    let returned = false
     const abandon = Effect.suspend(() => {
       const release = held
       held = Effect.void
       return Effect.andThen(Effect.andThen(Deferred.succeed(abandoned, undefined), stopReads), release).pipe(
-        Effect.andThen(stopWatching)
+        Effect.andThen(stopWatching),
+        Effect.andThen(Effect.suspend(() => disableMetrics))
       )
     })
     yield* Effect.addFinalizer(() => abandon)
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
-        // Told that the body's end left the page to the second look, which reads the page's HTML only then.
-        const lookingAgain = yield* Deferred.make<boolean>()
+        // Done once the body's end has left the page to the second look, which reads the page's HTML only then.
+        const lookingAgain = yield* Deferred.make<void>()
         // A second look's reads, from now, as its inputs were measured, beside the body-end decision; stopped with the
         // DOM's reads once the page is returned or left to the browser.
         const look = lifecycle === undefined ? undefined : yield* CompleteReadSecondLook.startLook(
@@ -6577,14 +6601,29 @@ export const make = Effect.fn("Fetcher.make")(function*(
             enable: page.send("Performance.enable", { timeDomain: "timeTicks" }),
             metrics: page.send("Performance.getMetrics"),
             layoutMetrics: page.send("Page.getLayoutMetrics"),
-            // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML.
-            html: Page.contentWithin(page, maxHtmlAnswerBytes),
+            // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML. Never while
+            // the browser's own read of the page reads its DOM, whose node ids its document's read would take away:
+            // the browser then answers, and the second look reads nothing.
+            html: domReads.withPermitsIfAvailable(1)(Page.contentWithin(page, maxHtmlAnswerBytes)).pipe(
+              Effect.flatMap(Option.match({
+                onNone: () => Effect.fail("the browser's read of the page holds its DOM"),
+                onSome: Effect.succeed
+              }))
+            ),
             ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
             hasEnded: () => page.hasEnded()
           },
           bodyEndedAt,
-          Deferred.await(lookingAgain)
+          () => Deferred.isDoneUnsafe(lookingAgain)
         ).pipe(Scope.provide(reads))
+        if (look !== undefined) {
+          // Once, and only for a page left to the browser: one returned early is the Fetch's answer already.
+          disableMetrics = Effect.suspend(() => {
+            if (metricsDisabled || returned || page.hasEnded()) return Effect.void
+            metricsDisabled = true
+            return Effect.ignore(page.send("Performance.disable").pipe(Effect.timeout(Duration.seconds(5))))
+          })
+        }
         // At the body's end, alone or before a second look, nothing of the page is read on the schedule.
         const schedule = bodyEndLevel !== undefined ? undefined : yield* CompleteReadSchedule.startSchedule({
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
@@ -6621,7 +6660,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ...(look === undefined || lifecycle === undefined ? {} : {
             secondLook: {
               look,
-              lookAgain: Deferred.succeed(lookingAgain, true),
+              lookAgain: Deferred.succeed(lookingAgain, undefined),
               inputsAt: (decidedMs: number) => {
                 const probes = look.probes()
                 // The browser's clock, set by the probes, times the main document's lifecycle events and the
@@ -6652,9 +6691,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
         }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
         // A page left to the browser no longer has its metrics counted for a second look that is over.
-        if (look !== undefined && outcome._tag !== "Complete" && !page.hasEnded()) {
-          yield* Effect.ignore(page.send("Performance.disable").pipe(Effect.timeout(Duration.seconds(5))))
-        }
+        if (outcome._tag === "Complete") returned = true
+        else yield* disableMetrics
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
           ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),
@@ -6684,7 +6722,12 @@ export const make = Effect.fn("Fetcher.make")(function*(
         Effect.flatMap((read) => Deferred.succeed(decided, read))
       )
     yield* Effect.forkIn(decide, stoppedLoads)
-    return { decided: Deferred.await(decided), abandon, turn }
+    return {
+      decided: Deferred.await(decided),
+      abandon,
+      turn,
+      domReads: <A, E, R>(read: Effect.Effect<A, E, R>) => domReads.withPermits(1)(read)
+    }
   })
 
   /**
@@ -7183,7 +7226,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
             responded: watched.responded,
             drawnFirst,
             completeRead,
-            contentTurn: completeRead?.turn
+            contentTurn: completeRead?.turn,
+            domReads: completeRead?.domReads
           }
         }),
         browserLost(session, snapshot)

@@ -15,8 +15,8 @@
  * - at 100, 250 and 500 ms, `Performance.getMetrics`, all its metrics, and
  *   `Page.getLayoutMetrics`, both sent at once;
  * - at 500 ms, after that moment's probe is sent, one read of the page's
- *   HTML, with no layout snapshot, once the body's end has left the page to
- *   the second look.
+ *   HTML, with no layout snapshot, if the body's end has left the page to
+ *   the second look by then.
  *
  * Each moment runs on a fiber of its own, from its own time after the body's
  * end: a probe is never moved by the one before it. When the page is busy
@@ -91,20 +91,22 @@ const metricsOf = (answer: Protocol.Performance.GetMetricsResult): Record<string
  * returned early any more: the `Performance` domain enabled at once, a probe
  * at each of `probeMoments`, each sent at its moment whether the enabling has
  * been answered or not, since the page takes a session's commands in the
- * order they come, and the page's HTML read at `lookMoment`, once
- * `lookingAgain` has said the body's end left the page for the second look,
- * and never when it says the page was decided there, so that a page decided
- * after `lookMoment` is never read. Gives the probes answered so far, in the
- * order they were answered; the read of the HTML once it has ended, none
- * when the page had gone by its moment, the body's end decided it, or the
- * read gave none; whether the probe at `lookMoment` was answered, once it
- * was, or the page had gone by then; and the milliseconds since the body's
- * end, to a tenth. A probe or read the scope stopped is given as none.
+ * order they come, and the page's HTML read at `lookMoment`, only when
+ * `leftToLook` says by then that the body's end has left the page to the
+ * second look: a page still being decided at the body's end then is never
+ * read, neither then, which a page returned at the body's end would not
+ * need, nor later, outside the moment the second look was measured at.
+ * Gives the probes answered so far, in the order they were answered; the
+ * read of the HTML once it has ended, none when the page had gone by its
+ * moment, was not yet left to the second look, or the read gave none;
+ * whether the probe at `lookMoment` was answered, once it was, or the page
+ * had gone by then; and the milliseconds since the body's end, to a tenth. A
+ * probe or read the scope stopped is given as none.
  */
 export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*(
   page: LookPage,
   bodyEndedAt: Monotonic.Moment,
-  lookingAgain: Effect.Effect<boolean>
+  leftToLook: () => boolean
 ) {
   const clock = yield* Clock.Clock
   const sinceBodyEnd = () => tenths(Monotonic.nowExactOf(clock) - bodyEndedAt)
@@ -142,7 +144,7 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
     probes.push({ moment, metrics, layout })
   })
   const readHtml = Effect.fn("CompleteReadSecondLook.readHtml")(function*() {
-    const read = (yield* lookingAgain) && !page.hasEnded() ? (yield* command(page.html)).answer : undefined
+    const read = leftToLook() && !page.hasEnded() ? (yield* command(page.html)).answer : undefined
     yield* Deferred.succeed(htmlRead, read)
   })
   const atMoment = (moment: number) =>

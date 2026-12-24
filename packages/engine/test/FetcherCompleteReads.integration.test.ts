@@ -3,11 +3,13 @@
 // the `redis` client we leave out (see pnpm-workspace.yaml).
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, layer } from "@effect/vitest"
+import { Content } from "@xrio-ai/content"
 import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
 import { Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { maxFormatsLength } from "xrio-contract"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import type { PlaybookSettingsInput } from "../src/Playbook.ts"
@@ -53,6 +55,30 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
+
+/**
+ * The product page whose main content leaves out its details and reviews,
+ * with an HTML comment of `pad` characters, which a read's `rawHtml` holds and
+ * no other Format does, and a script that takes every comment out of the page
+ * as it loads, so that only its served document holds it.
+ */
+const paddedProduct = (pad: number) =>
+  productBesideItsReviews.replace(
+    "</main>",
+    `<!--${"x".repeat(pad)}--><script>const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);`
+      + "for (let node = comments.nextNode(); node !== null; node = comments.nextNode()) node.remove()</script></main>"
+  )
+
+/** Where the site serves `paddedProduct(pad)`, its length the same for every pad up to a billion characters. */
+const paddedPath = (pad: number) => `/padded-product?pad=${String(pad).padStart(9, "0")}`
+
+/** A read's Formats' length as one result counts it: each Format as `JSON.stringify` writes it. */
+const formatsLengthOf = (rendered: Content.Rendered): number =>
+  [rendered.rawHtml, rendered.html, rendered.markdown, rendered.text].reduce(
+    (length, format) => length + (format === undefined ? 0 : JSON.stringify(format).length),
+    (rendered.links === undefined ? 0 : JSON.stringify(rendered.links).length) +
+      (rendered.metadata === undefined ? 0 : JSON.stringify(rendered.metadata).length)
+  )
 
 /** The setting that decides at the body's end and at a second look after it, at `high`. */
 const lookingAgain = { at: "bodyEndAndHalfSecond", level: "high" } as const
@@ -105,7 +131,8 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * that runs the page's scripts does not show, whose script adds one short
  * line, with the picture `/short` has; `/storm-lantern`, a product's page
  * whose main content leaves out its details and reviews, with the picture
- * the site holds; and the IP echo endpoint.
+ * the site holds; `/padded-product?pad=<n>`, `paddedProduct` of that pad;
+ * and the IP echo endpoint.
  * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -127,6 +154,8 @@ const completeSite = Effect.gen(function*() {
       response.writeHead(200, { "content-type": "text/plain" }).end("ip=93.184.216.34\nloc=de\n")
     } else if (pathname === "/complete") {
       answer(page(`${article}<img src="/held.png" alt="">`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/padded-product") {
+      answer(paddedProduct(Number(new URL(incoming.url ?? "/", "http://127.0.0.1").searchParams.get("pad"))))
     } else if (pathname === "/storm-lantern") {
       answer(productBesideItsReviews.replace("</main>", `<img src="/held.png" alt=""></main>`))
     } else if (pathname === "/shell") {
@@ -681,6 +710,63 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             "notConfident"
           ])
           assert.isFalse(endedAsUnset)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "at the body's end alone, scores no read whose Formats pass the bound only with the text its main content left out",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 0 } }
+          })
+          // The Formats the read at the body's end is rendered in, as the Engine reads the served document, with no
+          // padding and then with the left-out text: the padding is sized so that the first is under the bound a
+          // result's Formats have and the second over it.
+          const formats = ["markdown", "rawHtml", "metadata", "text"] as const
+          const lengths = yield* Effect.gen(function*() {
+            const content = yield* Content.Content
+            const source = { html: paddedProduct(0), url: `${origin}${paddedPath(0)}` }
+            const inspected = yield* content.inspect(source, { mode: "http" })
+            const { rendered } = yield* inspected.render({ formats: [...formats], fullPage: false }, {
+              _tag: "NoBrowser"
+            })
+            const { markdown, metadata } = rendered
+            if (markdown === undefined || metadata === undefined) return yield* Effect.die("no Markdown")
+            const measured = yield* content.measureRead(source, { ...rendered, markdown, metadata })
+            return { rendered: formatsLengthOf(rendered), withLeftOut: formatsLengthOf(measured.rendered) }
+          }).pipe(Effect.provide(Content.layer))
+          const leftOut = lengths.withLeftOut - lengths.rendered
+          assert.isAbove(leftOut, 100)
+          const pad = maxFormatsLength - lengths.rendered - Math.ceil(leftOut / 2)
+          const { read, result } = yield* fetchLogged(origin, paddedPath(pad), { formats: ["markdown", "rawHtml"] })
+            .pipe(Effect.provide(engine))
+          // Left at once, though the score would return it: its inputs are never read.
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "tooLong"])
+          // The browser's read, whose DOM the page's script has taken the comment out of.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, disables the page's metrics when the browser's read comes first",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          const browser = yield* browserReadingThrough(directory, [
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          // A page that loads at once, read by the browser before the second look's moment, which would return it.
+          const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(1, 0) })
+          const { result } = yield* fetchLogged(origin, "/plain").pipe(Effect.provide(engine))
+          if (result.meta.mode === "headless") assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
         }),
       60_000 * timeScale
     )
