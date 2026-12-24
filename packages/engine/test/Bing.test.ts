@@ -18,19 +18,21 @@ const onTopic = (count: number) => ({
 })
 
 /**
- * `page`, written by hand, as the backend reads it for the first page of a
- * search for night trains, from the results page's URL `url`, once a
- * browser has built it, unless `served`, as the server sent it.
+ * `page`, written by hand, as the backend reads it for the page of a search
+ * for night trains numbered `at`, the first by default, from the results
+ * page's URL `url`, once a browser has built it, unless `served`, as the
+ * server sent it.
  */
 const readingOf = (
   page: Page,
-  { query = "night trains", served, url = pageUrl }: {
+  { page: at = 0, query = "night trains", served, url = pageUrl }: {
     readonly served: boolean
     readonly url?: URL
     readonly query?: string
+    readonly page?: number
   }
 ) => {
-  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, { query, page: 0 })
+  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, { query, page: at })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
@@ -196,16 +198,53 @@ describe("The Bing backend", () => {
     assert.deepStrictEqual(read.extras.relatedSearches, ["night trains europe", "sleeper cabins", "rail passes"])
   })
 
-  it("reads a page the engine reached by redirecting its first load as degraded, whoever built it", () => {
-    const page = { results: [{ title: "Shortened", url: "https://example.org/" }] }
-    const redirected = new URL("https://www.bing.com/search?q=the+query&rdr=1&rdrig=5D2F0A")
-    assert.deepStrictEqual(reading(page, redirected), { _tag: "Degraded", reason: "redirected" })
-    assert.deepStrictEqual(readingOf(onTopic(10), { served: true, url: redirected }), {
-      _tag: "Degraded",
-      reason: "redirected"
+  describe("a page the engine reached by redirecting its first load", () => {
+    const redirected = new URL("https://www.bing.com/search?q=night+trains&rdr=1&rdrig=5D2F0A")
+    const degraded = { _tag: "Degraded", reason: "redirected" } as const
+
+    it("reads a first page whose search box shows the query asked as results the Searcher must judge, whoever built it", () => {
+      for (const served of [false, true]) {
+        const read = readingOf({ ...onTopic(10), echo: "Night  Trains" }, { served, url: redirected })
+        assert.strictEqual(read._tag, "Results")
+        if (read._tag !== "Results") return
+        assert.isTrue(read.redirected)
+        assert.lengthOf(read.results, 10)
+      }
     })
-    // Another value of the parameter is no such redirect.
-    assert.strictEqual(reading(page, new URL("https://www.bing.com/search?q=the+query&rdr=0"))._tag, "Results")
+
+    it("reads a page without the mark as results the Searcher need not judge for it", () => {
+      for (const url of [pageUrl, new URL("https://www.bing.com/search?q=night+trains&rdr=0")]) {
+        const read = readingOf({ ...onTopic(10), echo: "night trains" }, { served: false, url })
+        assert.strictEqual(read._tag, "Results")
+        if (read._tag !== "Results") return
+        assert.isUndefined(read.redirected)
+      }
+    })
+
+    it("reads it as degraded when it is a later page, which can be the first page again", () => {
+      const read = readingOf({ ...onTopic(10), echo: "night trains" }, { served: false, url: redirected, page: 1 })
+      assert.deepStrictEqual(read, degraded)
+    })
+
+    it("reads it as degraded for a query that uses the engine's syntax, whose words its results are not judged by", () => {
+      const read = readingOf({ ...onTopic(10), echo: "\"night trains\"" }, {
+        served: false,
+        url: redirected,
+        query: "\"night trains\""
+      })
+      assert.deepStrictEqual(read, degraded)
+    })
+
+    it("reads it as degraded when its search box shows another query, or no query", () => {
+      assert.deepStrictEqual(readingOf({ ...onTopic(10), echo: "night" }, { served: false, url: redirected }), degraded)
+      assert.deepStrictEqual(readingOf(onTopic(10), { served: false, url: redirected }), degraded)
+    })
+
+    it("reads it as degraded when it shows no results, whatever it says", () => {
+      for (const page of [{ nothingFound: true, echo: "night trains" }, { echo: "night trains" }]) {
+        assert.deepStrictEqual(readingOf(page, { served: false, url: redirected }), degraded)
+      }
+    })
   })
 
   describe("a page read as the server sent it", () => {

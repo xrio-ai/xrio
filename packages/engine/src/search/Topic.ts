@@ -411,3 +411,106 @@ export const degradationOf = (
   const held = new Set(heldByEach.flatMap((each) => Array.from(each)))
   return held.size * 2 <= words.size ? "offTopic" : undefined
 }
+
+/**
+ * Short words that say nothing of what a query is about, left out of the
+ * words a page reached by a redirect must show (`plainWords`) beside the
+ * stop words: articles, prepositions, pronouns and the like.
+ */
+const functionWords: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "as",
+  "at",
+  "be",
+  "by",
+  "do",
+  "i",
+  "if",
+  "in",
+  "is",
+  "it",
+  "me",
+  "my",
+  "of",
+  "on",
+  "or",
+  "so",
+  "to",
+  "we"
+])
+
+/** The words a query's results must show plainly, as `plainWords` gives them. */
+interface PlainWords {
+  /** Words found in any case, normalized. */
+  readonly words: ReadonlySet<string>
+  /** Abbreviations, found only as written, in capitals, NFKC-normalized. */
+  readonly abbreviations: ReadonlySet<string>
+}
+
+/**
+ * The words of `query` its results must show plainly (`holdsQueryWords`):
+ * its word-like segments, normalized, each once, leaving out the stop words
+ * and the short words that say nothing of what it is about
+ * (`functionWords`). One of those the query writes in capitals, as an
+ * abbreviation is, as `IT` in `IT certification` or `ME` in `Portland, ME`,
+ * is kept as an abbreviation, which a text holds only where it writes it in
+ * capitals too, since the pronoun `it` would hold it otherwise. A query with
+ * no lowercase letter has none, since its capitals say nothing. Unlike
+ * `queryWords`, a short word counts, as `uk` in `visas uk`: it is looked for
+ * only as a whole word of a title or snippet, where a text holds it by
+ * chance far less than anywhere in a result.
+ *
+ * A limit: in a query written in lowercase, a two-letter code that is also
+ * a pronoun or preposition, as `me` in `portland, me`, cannot be told from
+ * it and is left out, since requiring it would refuse the results of
+ * queries that end in "near me". Such a page must still show the query in
+ * its search box, and its results pass the topic check.
+ */
+const plainWords = (query: string): PlainWords => {
+  const segments = wordsOf(query.normalize("NFKC"))
+  const hasLowercase = segments.some((word) => word !== word.toUpperCase())
+  const words = new Set<string>()
+  const abbreviations = new Set<string>()
+  for (const word of segments) {
+    const plain = normalized(word)
+    if (!stopWords.has(plain) && !functionWords.has(plain)) words.add(plain)
+    else if (hasLowercase && plain !== word && word === word.toUpperCase()) abbreviations.add(word)
+  }
+  return { words, abbreviations }
+}
+
+/**
+ * Whether `returned`, the results a first page of `query` adds that a Search
+ * would return, hold the query plainly enough to answer it from a page the
+ * search engine reached by redirecting its first load: the first of them,
+ * and at least half of them, hold each of the query's plain words
+ * (`plainWords`) in their title or snippet, or all but one of them for a
+ * query of three or more. False for a query with no such word, and for no
+ * results.
+ *
+ * Such a page needs more than `degradationOf`, which takes results that
+ * hold a word of the query anywhere, their destination included. As
+ * measured on the pages one search engine reached so: from an address where
+ * most of them answered a shortened query, `degradationOf` took pages of
+ * results for the query's first word alone, whose destinations held the
+ * other word and whose titles and snippets did not, and this rule took none
+ * of them; from that address and from addresses where most such pages
+ * answered the query asked, every page this rule took was on the query, read
+ * by hand.
+ */
+export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedResult>) => {
+  const { abbreviations, words } = plainWords(query)
+  const wanted = words.size + abbreviations.size
+  if (wanted === 0 || returned.length === 0) return false
+  const allowedMissing = wanted >= 3 ? 1 : 0
+  const holding = returned.map((result) => {
+    const texts = [result.title, result.snippet]
+    const written = wordsOf(texts.filter((part) => part !== undefined).join(" ").normalize("NFKC"))
+    const abbreviationsHeld = [...abbreviations].filter((abbreviation) =>
+      written.some((word) => isWord(abbreviation, word))
+    )
+    return heldIn(words, readTexts(texts)).size + abbreviationsHeld.length >= wanted - allowedMissing
+  })
+  return holding[0] === true && holding.filter(Boolean).length * 2 >= holding.length
+}

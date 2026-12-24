@@ -282,17 +282,18 @@ const search = (fields: Partial<ConstructorParameters<typeof SearchRequest>[0]> 
 
 /**
  * A Searcher whose first Fetch of a results page answers, at a redirected
- * URL, with a page of results whose Verdict is `empty`, and so does every
- * later one when `always`.
+ * URL, with a page of results about the query whose Verdict is `empty`, and
+ * so does every later one when `always`; its search box shows the query
+ * asked when `echoed`.
  */
-const emptyRedirecting = (always: boolean) => {
+const emptyRedirecting = (always: boolean, echoed = false) => {
   let asked = 0
   return searcherOver((request) => {
     asked++
     const redirected = asked === 1 || always
     const response = answered(
       request,
-      bingPage({ results: results(10) }),
+      bingPage({ results: results(10), ...(echoed ? { echo: "night trains" } : {}) }),
       redirected ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
     )
     return Effect.succeed(redirected ? { ...response, meta: { ...response.meta, verdict: "empty" } } : response)
@@ -712,6 +713,62 @@ describe("Searcher", () => {
       assert.include(error.message, "did not answer the query asked")
     }))
 
+  describe("a first page the engine reached by redirecting its first load", () => {
+    it.effect("answers with it when its search box shows the query asked and its results plainly hold the query", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherAnswering(() => ({
+          results: aboutTrains(10),
+          echo: "night trains",
+          redirected: true
+        }))
+        const { data } = yield* searcher.search(search())
+        assert.strictEqual(requests.length, 1)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
+      }))
+
+    it.effect("fetches it once more, then ends with Blocked, when its results do not plainly hold the query", () =>
+      Effect.gen(function*() {
+        // Results about night buses whose links alone name the trains, which the topic check takes on a page
+        // without the mark, and results about something else.
+        const buses = results(10).map((result, index) => ({
+          ...result,
+          title: `Night buses, ${result.title}`,
+          snippet: "About night buses.",
+          url: `https://example.com/trains/${index + 1}`
+        }))
+        for (const shown of [buses, aboutGardens(10)]) {
+          const { requests, searcher } = searcherAnswering(() => ({
+            results: shown,
+            echo: "night trains",
+            redirected: true
+          }))
+          const error = yield* searcher.search(search()).pipe(Effect.flip)
+          assert.strictEqual(requests.length, 2)
+          assert.strictEqual(error._tag, "Blocked")
+        }
+        // Fewer results than a first page adds, though each holds the query, fail the topic check; and results
+        // whose every link leads nowhere a result may are none the Search would return.
+        const nowhere = aboutTrains(10).map((result, index) => ({
+          ...result,
+          url: `ftp://example.com/${index}`,
+          direct: true
+        }))
+        for (const shown of [aboutTrains(3), nowhere]) {
+          const { requests, searcher } = searcherAnswering(() => ({
+            results: shown,
+            echo: "night trains",
+            redirected: true
+          }))
+          const error = yield* searcher.search(search()).pipe(Effect.flip)
+          assert.strictEqual(requests.length, 2)
+          assert.strictEqual(error._tag, "Blocked")
+        }
+        // Without the mark, the same results are read as they always were.
+        const unmarked = searcherAnswering(() => ({ results: buses, echo: "night trains" }))
+        assert.strictEqual((yield* unmarked.searcher.search(search())).data.results[0]?.title, "Night buses, Result 1")
+      }))
+  })
+
   describe("a page read as the server sent it", () => {
     it.effect("fetches once more a page whose results are not about the query asked", () =>
       Effect.gen(function*() {
@@ -929,9 +986,12 @@ describe("Searcher", () => {
 
   it.effect("fetches once more a page that did not answer the query asked whatever its Verdict", () =>
     Effect.gen(function*() {
-      assert.strictEqual((yield* emptyRedirecting(false).search(search())).data.results.length, 10)
-      const error = yield* emptyRedirecting(true).search(search()).pipe(Effect.flip)
-      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+      // Whether the backend refuses it, or leaves its results for the Searcher to judge.
+      for (const echoed of [false, true]) {
+        assert.strictEqual((yield* emptyRedirecting(false, echoed).search(search())).data.results.length, 10)
+        const error = yield* emptyRedirecting(true, echoed).search(search()).pipe(Effect.flip)
+        assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked" })
+      }
     }))
 
   it.effect("reads no results from a page whose Verdict is not ok, though it shows some, and names the Verdict", () =>

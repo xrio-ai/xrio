@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { SearchLanguage } from "xrio-contract"
 import {
   degradationOf,
+  holdsQueryWords,
   inOtherScripts,
   type JudgedResult,
   normalized,
@@ -408,5 +409,82 @@ describe("Judging the results a page adds", () => {
     }))
     assert.isUndefined(judged(tokyo, "東京 天気"))
     assert.strictEqual(judged(tokyo, "大阪 地図"), "offTopic")
+  })
+})
+
+/** Whether a Search that wants ten would take `results` of the first page of `query`, reached by a redirect. */
+const holds = (results: ReadonlyArray<JudgedResult>, query = "night trains") =>
+  holdsQueryWords(query, results.slice(0, 10))
+
+describe("Judging the results of a page the search engine reached by redirecting its first load", () => {
+  it("takes results whose first one, and at least half, hold every word of the query in a title or snippet", () => {
+    assert.isTrue(holds(onTopic(10)))
+    assert.isTrue(holds(holding(10, { snippet: "Night trains leave every evening." })))
+    // A word with a short ending is that word.
+    assert.isTrue(holds(holding(10, { title: "The night train to the coast" })))
+    // Half is enough, with the first among them.
+    assert.isTrue(holds([...onTopic(1), ...elsewhere(5), ...onTopic(4)]))
+  })
+
+  it("refuses results whose first one does not hold the query's words, or fewer than half of which do", () => {
+    assert.isFalse(holds([...elsewhere(1), ...onTopic(9)]))
+    assert.isFalse(holds([...onTopic(4), ...elsewhere(6)]))
+    assert.isFalse(holds([]))
+  })
+
+  it("refuses results about a shortened query, which the topic check takes when their links hold the other words", () => {
+    // Each result names night buses, and only its destination and displayed URL the trains.
+    const shortened = holding(10, {
+      title: "Night buses of the city",
+      url: "https://example.org/trains/timetable",
+      displayedUrl: "https://example.org › trains"
+    })
+    assert.isUndefined(judged(shortened))
+    assert.isFalse(holds(shortened))
+  })
+
+  it("lets a result of a query of three words or more lack one of them, and no more", () => {
+    assert.isTrue(holds(onTopic(10), "night trains vienna"))
+    assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
+  })
+
+  it("counts a short word of the query as a whole word, but not the short words that say nothing", () => {
+    // Results about visas for any country, for a query that names one.
+    const visas = holding(10, { title: "Visas and travel documents" })
+    assert.isFalse(holds(visas, "visas uk"))
+    assert.isTrue(holds(holding(10, { title: "UK visas and travel documents" }), "visas uk"))
+    // A short word is no word inside another.
+    assert.isFalse(holds(holding(10, { title: "Ukraine visas" }), "visas uk"))
+    // Articles and prepositions need not be there, but for one the query writes in capitals, as an abbreviation.
+    assert.isTrue(holds(holding(10, { title: "Night trains to Vienna" }), "night trains in vienna"))
+    assert.isFalse(holds(holding(10, { title: "Food safety certification" }), "IT certification"))
+    assert.isTrue(holds(holding(10, { title: "IT certification courses" }), "IT certification"))
+    assert.isFalse(holds(holding(10, { title: "Portland, Oregon city guide" }), "Portland, ME"))
+    assert.isTrue(holds(holding(10, { title: "Portland, ME city guide" }), "Portland, ME"))
+  })
+
+  it("counts a short word the query keeps for its capitals only where a title or snippet writes it in capitals too", () => {
+    // The pronoun is not the abbreviation, at a sentence's start or inside it.
+    assert.isFalse(
+      holds(holding(10, { title: "Food safety certification: What it takes to pass" }), "IT certification")
+    )
+    assert.isFalse(
+      holds(holding(10, { title: "First aid certification", snippet: "It takes a day." }), "IT certification")
+    )
+    assert.isFalse(holds(holding(10, { title: "Portland city guide", snippet: "Show me around." }), "Portland, ME"))
+    assert.isTrue(holds(holding(10, { title: "Certification", snippet: "Courses for IT staff." }), "IT certification"))
+    // A word the query keeps in any case counts in any case, as an acronym that some texts write as a name.
+    assert.isTrue(holds(holding(10, { title: "Nasa moves the launch" }), "NASA launch"))
+    assert.isFalse(holds(holding(10, { title: "The launch moves" }), "NASA launch"))
+  })
+
+  it("takes no word of a query written all in capitals as an abbreviation", () => {
+    const reset = holding(10, { title: "Reset your iPhone", snippet: "Erase all content and settings." })
+    assert.isTrue(holds(reset, "HOW TO RESET IPHONE"))
+    assert.isTrue(holds(reset, "how to reset iphone"))
+  })
+
+  it("refuses the results of a query with no word to judge them by", () => {
+    assert.isFalse(holds(onTopic(10), "who is it"))
   })
 })

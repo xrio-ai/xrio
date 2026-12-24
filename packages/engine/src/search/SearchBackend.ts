@@ -71,16 +71,22 @@ export interface FetchedPage {
 
 /**
  * Why a backend read a results page as degraded by what the page shows of
- * itself: the search engine reached it by redirecting its first load
- * (`redirected`), or it shows it answered another query than the one asked
- * (`otherQuery`). Its results are judged apart, by the Searcher
- * (`Topic.ResultsDegradation`).
+ * itself: the search engine reached it by redirecting its first load, and
+ * it shows nothing its results could be judged by, as the backend reads
+ * it, or the Searcher did not take it, since its Fetch's Verdict was not
+ * `ok` or its results failed `Topic.degradationOf` or
+ * `Topic.holdsQueryWords` (`redirected`); or it shows it answered another
+ * query than the one asked (`otherQuery`). Its results are otherwise judged
+ * apart, by the Searcher (`Topic.ResultsDegradation`).
  */
 export type PageDegradation = "redirected" | "otherQuery"
 
 /**
  * What a backend read on a results page: its organic results, at least
- * one, with the page's extras and whether another page follows; that the
+ * one, with the page's extras and whether another page follows, and, when
+ * the search engine reached the page by redirecting its first load, that it
+ * did (`redirected`), so that its results answer only once the Searcher
+ * finds that they hold the query plainly (`Topic.holdsQueryWords`); that the
  * page says the search found nothing, with what it shows beside that, as
  * related searches; that the page cannot be trusted to answer the query
  * asked, for the reason given, as one the search engine answered for
@@ -96,6 +102,7 @@ export type PageReading =
     readonly results: readonly [PageResult, ...Array<PageResult>]
     readonly extras: PageExtras
     readonly hasNextPage: boolean
+    readonly redirected?: true
   }
   | { readonly _tag: "NoResults"; readonly extras: PageExtras }
   | { readonly _tag: "Degraded"; readonly reason: PageDegradation }
