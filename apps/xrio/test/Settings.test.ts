@@ -425,9 +425,12 @@ describe("engineOptions", () => {
   it("gives the Engine complete reads in auto at each value's moment and level, and none while off", () => {
     // Off, the Engine reads no score and keys its cache as it did before there was a setting.
     assert.notProperty(engineOptions(settings, browser), "completeReadsInAuto")
-    assert.strictEqual(Engine.cachePartition(engineOptions(settings, browser)), Engine.cachePartition(
-      engineOptions({ ...settings, completeReadsInAuto: "off" }, browser)
-    ))
+    assert.strictEqual(
+      Engine.cachePartition(engineOptions(settings, browser)),
+      Engine.cachePartition(
+        engineOptions({ ...settings, completeReadsInAuto: "off" }, browser)
+      )
+    )
     for (
       const [value, option] of [
         ["strict", { at: "bodyEnd", level: "strict" }],
@@ -439,7 +442,10 @@ describe("engineOptions", () => {
         ["eager-body-end", { at: "bodyEnd", level: "eager" }]
       ] as const
     ) {
-      assert.deepStrictEqual(engineOptions({ ...settings, completeReadsInAuto: value }, browser).completeReadsInAuto, option)
+      assert.deepStrictEqual(
+        engineOptions({ ...settings, completeReadsInAuto: value }, browser).completeReadsInAuto,
+        option
+      )
     }
   })
 
@@ -761,24 +767,24 @@ describe("telemetry", () => {
     }))
 })
 
-describe("completeReadsInAuto", () => {
-  /**
-   * The value `xrio` reads for it, and where from, with the command line
-   * `args` and the variables `env`, in and at the home `folder`, or the problem
-   * it is refused with.
-   */
-  const readIn = (folder: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-    settingsReadOrProblem({ workingDirectory: folder, platform: process.platform, home: folder }, args, env).pipe(
-      Effect.map(({ problem, reads }) => ({
-        read: Option.map(reads, ({ completeReadsInAuto }) => ({
-          value: completeReadsInAuto.value,
-          source: completeReadsInAuto.source._tag
-        })),
-        problem: Option.map(problem, ({ message }) => message)
+/**
+ * The value `xrio` reads for `completeReadsInAuto`, and where from, with the
+ * command line `args` and the variables `env`, in and at the home `folder`,
+ * or the problem it is refused with.
+ */
+const completeReadsIn = (folder: string, args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+  settingsReadOrProblem({ workingDirectory: folder, platform: process.platform, home: folder }, args, env).pipe(
+    Effect.map(({ problem, reads }) => ({
+      read: Option.map(reads, ({ completeReadsInAuto }) => ({
+        value: completeReadsInAuto.value,
+        source: completeReadsInAuto.source._tag
       })),
-      Effect.provide(NodeServices.layer)
-    )
+      problem: Option.map(problem, ({ message }) => message)
+    })),
+    Effect.provide(NodeServices.layer)
+  )
 
+describe("completeReadsInAuto", () => {
   // The user's own file is read from ~/.config on Linux and macOS, and from elsewhere on Windows.
   it.effect.skipIf(process.platform === "win32")(
     "is off by default, and read from its flag, then its variable, then the user's own file",
@@ -787,7 +793,7 @@ describe("completeReadsInAuto", () => {
         const fileSystem = yield* FileSystem.FileSystem
         const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const read = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
-          Effect.map(readIn(folder, args, env), ({ read }) => Option.getOrThrow(read))
+          Effect.map(completeReadsIn(folder, args, env), (found) => Option.getOrThrow(found.read))
         assert.deepStrictEqual(yield* read([]), { value: "off", source: "Default" })
         yield* fileSystem.makeDirectory(join(folder, ".config", "xrio"), { recursive: true })
         yield* fileSystem.writeFileString(join(folder, ".config", "xrio", "xrio.yaml"), "completeReadsInAuto: high\n")
@@ -811,10 +817,10 @@ describe("completeReadsInAuto", () => {
     Effect.gen(function*() {
       // `true` and the moment written apart are not values, nor `strict-body-end`: `strict` is the body's end alone.
       for (const value of ["true", "on", "High", "strictest", "strict-body-end", "body-end-high", "high,eager"]) {
-        const byFlag = yield* readIn(home, ["--complete-reads-in-auto", value])
+        const byFlag = yield* completeReadsIn(home, ["--complete-reads-in-auto", value])
         assert.isTrue(Option.isNone(byFlag.read), value)
         assert.match(Option.getOrThrow(byFlag.problem), /^--complete-reads-in-auto cannot be used: /u, value)
-        const byVariable = yield* readIn(home, [], { XRIO_COMPLETE_READS_IN_AUTO: value })
+        const byVariable = yield* completeReadsIn(home, [], { XRIO_COMPLETE_READS_IN_AUTO: value })
         assert.match(Option.getOrThrow(byVariable.problem), /^XRIO_COMPLETE_READS_IN_AUTO cannot be used: /u, value)
       }
     }))
