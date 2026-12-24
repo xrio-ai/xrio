@@ -841,10 +841,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const answeredAt = Date.now()
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.isTrue(yield* fileSystem.exists(`${marker}.disabled-while-held`))
-          // Given without waiting for the browser's answer to the disabling, which never comes: within the five seconds
-          // the Engine gives that answer.
+          // Given without waiting for the browser's answer to the disabling, which never comes: well within the five
+          // seconds the Engine would wait for it.
           const disabledAt = Number((yield* fileSystem.readFileString(`${marker}.disable`)).split(" ")[1])
-          assert.isBelow(answeredAt - disabledAt, 5_000)
+          assert.isBelow(answeredAt - disabledAt, 2_500)
         }),
       60_000 * timeScale
     )
