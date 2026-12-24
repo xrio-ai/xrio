@@ -2222,6 +2222,28 @@ const fell = () => {
   return { answered: next, backends: [first, first, next] }
 }
 
+/**
+ * A Searcher whose Fetch answers the Engine's first backend's results page asked
+ * for in `http` Mode with `sent`, one asked for in a browser with ten
+ * results about the query, and every other backend's with ten results,
+ * and keeps the backend and Mode of each Fetch, in order. Its pages are
+ * written as Bing's are, so it holds `first` to that backend.
+ */
+const sendingOnFirst = (sent: ModeAnswer) => {
+  const [first] = backendsByDefault
+  assert.strictEqual(first, "bing")
+  const fetched: Array<readonly [SearchBackendName, FetchRequest["mode"]]> = []
+  const searcher = searcherOver((request) => {
+    const backend = backendOf(request)
+    fetched.push([backend, request.mode])
+    if (backend !== first) return Effect.succeed(answered(request, pageWriters[backend](resultsOn(backend, 10))))
+    const answer = request.mode === "http" ? sent : builtPage
+    if ("_tag" in answer) return Effect.fail(answer)
+    return Effect.succeed(answered(request, bingPage(answer)))
+  })
+  return { fetched, searcher }
+}
+
 describe("Searcher's second try", () => {
   const [first, next] = backendsByDefault
 
@@ -2273,6 +2295,76 @@ describe("Searcher's second try", () => {
       assert.deepStrictEqual(data.results.map((result) => result.url), resultsOn(next, 10).map((result) => result.url))
       assert.deepStrictEqual(meta.cost, { bytes: 3_000, browserMs: 30, price: 0.3 })
     }))
+
+  describe("a first page as the server sent it that answers another query", () => {
+    const answeringAnother = [
+      ["about something else", { results: aboutGardens(10) }],
+      ["whose search box shows another query", { results: aboutTrains(10), echo: "night creams" }],
+      [
+        "of titles in another script",
+        { results: aboutTrains(10).map((result) => ({ ...result, title: "Ночные поезда" })) }
+      ]
+    ] as const
+
+    for (const [degradation, sent] of answeringAnother) {
+      it.effect(`goes on to the next backend at once for one ${degradation}, asking no page of a browser`, () =>
+        Effect.gen(function*() {
+          const { fetched, searcher } = sendingOnFirst(sent)
+          const { data, meta } = yield* searcher.search(searchNamingNone())
+          assert.deepStrictEqual(fetched, [[first, "http"], [next, backends[next].mode]])
+          assert.strictEqual(meta.backend, next)
+          assert.deepStrictEqual(
+            data.results.map((result) => result.url),
+            resultsOn(next, 10).map((result) => result.url)
+          )
+          // Its cost counts the first backend's page as well.
+          assert.deepStrictEqual(meta.cost, { bytes: 2_000, browserMs: 20, price: 0.2 })
+        }))
+
+      it.effect(`asks for the page a browser builds in place of one ${degradation} on a Search that names its backend`, () =>
+        Effect.gen(function*() {
+          const { fetched, searcher } = sendingOnFirst(sent)
+          const { data, meta } = yield* searcher.search(searchNamingNone({ backend: first }))
+          assert.deepStrictEqual(fetched, [[first, "http"], [first, backends[first].mode]])
+          assert.strictEqual(meta.backend, first)
+          assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        }))
+    }
+
+    it.effect("logs that the Search goes on, with its backend and why, and never the query", () =>
+      Effect.gen(function*() {
+        const lines: Array<string> = []
+        const logger = Logger.make((options) => {
+          lines.push(JSON.stringify([options.message, options.fiber.getRef(References.CurrentLogAnnotations)]))
+        })
+        const { searcher } = sendingOnFirst({ results: aboutGardens(10) })
+        yield* searcher.search(searchNamingNone()).pipe(
+          Effect.provide(Logger.layer([logger])),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        const line = lines.find((each) => each.includes("answered another query")) ?? assert.fail("no line said so")
+        assert.include(line, JSON.stringify({ backend: first, reason: "offTopic" }).slice(1, -1))
+        for (const word of ["night", "trains"]) assert.notInclude(JSON.stringify(lines), word)
+      }))
+
+    it.effect("asks for the page a browser builds in place of a page as sent that falls short otherwise", () =>
+      Effect.gen(function*() {
+        const refused = new Blocked({
+          message: "The site refused the page",
+          verdict: "blocked",
+          status: 403,
+          attempts: 1
+        })
+        for (
+          const sent of [{ results: aboutTrains(3) }, { nothingFound: true }, {}, refused] satisfies Array<ModeAnswer>
+        ) {
+          const { fetched, searcher } = sendingOnFirst(sent)
+          const { meta } = yield* searcher.search(searchNamingNone())
+          assert.deepStrictEqual(fetched, [[first, "http"], [first, backends[first].mode]])
+          assert.strictEqual(meta.backend, first)
+        }
+      }))
+  })
 
   it.effect("puts the query on no log line and no span when it tries the next backend, and logs both backends", () =>
     Effect.gen(function*() {
@@ -4660,8 +4752,8 @@ describe("A Search that names no backend, asking the Engine's other backend besi
 
   it.live("takes the first backend's page a browser built only when it is about the query, while the other's client still reads", () =>
     Effect.scoped(Effect.gen(function*() {
-      // The first's client is refused, and its pages show garden furniture a moment in; the other's client reads
-      // train results half a second in.
+      // The first's client is refused, and so is its page as the server sends it, a moment in; its page a browser
+      // builds shows garden furniture. The other's client reads train results half a second in.
       const { withoutBrowser } = clientStandIn((backend, ask) =>
         backend === first ? refusedClient(true, ask) : Effect.andThen(Effect.sleep("500 millis"), clientRead(next))
       )
@@ -4670,7 +4762,9 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         (backend, request) =>
           Effect.andThen(
             Effect.sleep("50 millis"),
-            Effect.succeed(answered(request, pageWriters[backend](aboutGardens(10))))
+            request.mode === "http"
+              ? Effect.fail(refusal("Refused"))
+              : Effect.succeed(answered(request, pageWriters[backend](aboutGardens(10))))
           )
       )
       const { data, meta } = yield* searcher.search(searchNamingNone({ timeoutMs: 10_000 }))

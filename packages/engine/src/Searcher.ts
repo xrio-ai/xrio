@@ -287,6 +287,20 @@ type Escalation =
   | "navigationFailed"
   | "overdue"
 
+/**
+ * Why a page asked for as the server sends it shows that it answers another
+ * query than the one asked: by the query its search box shows
+ * (`otherQuery`), or by its results, about something else (`offTopic`) or
+ * titled in another script (`decoys`). On a Search with another backend,
+ * such a first page sends the Search on to that backend rather than to the
+ * page a browser builds: as measured through one proxy's exits, the page a
+ * browser built after it answered on some days and came back redirected on
+ * others, for every query alike, and nothing on the page as sent told the
+ * days apart, while the other backend answered in about the time the page a
+ * browser built took when it did answer.
+ */
+const answersAnotherQuery: ReadonlySet<Escalation> = new Set(["otherQuery", "offTopic", "decoys"])
+
 /** A Search's time: when it must end, on the monotonic clock, and the limit that gave it. */
 interface SearchTime {
   readonly deadline: Monotonic.Moment
@@ -308,6 +322,14 @@ interface SearchRun {
    * whose request gives no `limit` does, so that no later page follows it.
    */
   readonly firstPageOnly: boolean
+  /**
+   * Whether the Search has another backend to go on to should this try end
+   * without results, as the try a Search that names no backend starts on
+   * has, so that a first page as the server sent it that answers another
+   * query ends the try rather than being asked for as a browser builds it
+   * (`answersAnotherQuery`).
+   */
+  readonly nextBackend: boolean
   /** The cost of each of the try's results pages' Fetches, as it answered or failed. */
   readonly spent: Array<FetchCost>
   /**
@@ -437,7 +459,12 @@ export class Searcher extends Context.Service<Searcher, {
    * page, it holds fewer results than a Search that may read later pages
    * wants, or it is degraded,
    * as one that did not answer the query asked, or answered it with results
-   * for another. A page a browser built that is degraded is fetched once
+   * for another. But when neither the request nor the settings named the
+   * backend, a first page as the server sent it that answers another query,
+   * its results about something else or titled in another script, or the
+   * query it shows another, is not asked for again: the Search goes on to
+   * the Engine's next backend at once, since such a page's backend answered
+   * the next page a browser built no better when measured. A page a browser built that is degraded is fetched once
    * more so, in a new Session, unless it was itself the page asked for once
    * more in place of a page as the server sent it that the site refused,
    * that could not be read, or that was degraded, or whose Fetch could not
@@ -454,7 +481,8 @@ export class Searcher extends Context.Service<Searcher, {
    * backend with `Blocked`, as its Fetch does, whatever earlier pages found:
    * a block is never a result. When neither the request nor the settings
    * named the backend, a Search that ends with `Blocked` on the Engine's
-   * own, for a page the site refused or one that was twice degraded, with
+   * own, for a page the site refused, one that was twice degraded, or a
+   * first page as the server sent it that answered another query, with
    * {@link UnreadableResultsPage}, for a page it could not read as a browser
    * built it either, or with `Timeout` before its time ran out, for a page a
    * browser builds that had no attempt because its Site's limits, as a
@@ -869,7 +897,8 @@ const withAttempts = (refusal: Blocked, attempts: number) =>
 /**
  * Whether a Search's try on a backend, ended at `now`, ended so that the
  * next backend may answer: with `Blocked`, the site having refused it or its
- * page having twice not answered the query; with `UnreadableResultsPage`,
+ * page having twice not answered the query, or, read first as the server
+ * sent it, answered another (`answersAnotherQuery`); with `UnreadableResultsPage`,
  * its page being one the backend could not read in either of its forms; or
  * with `PageHeld` before the Search's deadline, its page having had no
  * attempt because its Site's limits, as a refusal's `Retry-After`, held it
@@ -1488,7 +1517,10 @@ export const make = Effect.fn("Searcher.make")(function*(
    * out of its own time, is asked for once more, as a browser builds it, in
    * a new Fetch and so a new Session, and one degraded again ends the Search
    * with `Blocked`, counting every page's attempts, as does the site's
-   * refusal of a page a browser builds. A page as the server sent it set
+   * refusal of a page a browser builds; but a page as the server sent it
+   * that answers another query (`answersAnotherQuery`), on a Search with
+   * another backend to go on to (`SearchRun.nextBackend`), ends the try with
+   * `Blocked` at once, counting its attempts. A page as the server sent it set
    * aside for holding fewer results than the Search wants is not degraded,
    * and one whose Fetch ended before an attempt began reached no site, so
    * the page a browser builds in place of either is asked for as a first
@@ -1650,6 +1682,19 @@ export const make = Effect.fn("Searcher.make")(function*(
     if (first._tag === "Read") return first
     // Every page's attempts, the page as the server sent it among them.
     const earlier = setAsideAttempts + first.attempts
+    // Only a page read as the server sent it is judged so, and only one
+    // that was read, which gives its status.
+    if (run.nextBackend && "status" in first && answersAnotherQuery.has(first.reason)) {
+      yield* Effect.logInfo(
+        "A results page as the server sent it answered another query, so the Search goes on to the Engine's other backend"
+      ).pipe(Effect.annotateLogs({ backend: backend.name, reason: first.reason }))
+      return yield* new Blocked({
+        message: "The search engine answered another query on the results page",
+        verdict: "blocked",
+        status: first.status,
+        attempts: earlier
+      })
+    }
     // The site's refusal of the page as sent in a Session, counting every attempt.
     const refusal = "refusal" in first && first.refusal !== undefined ? withAttempts(first.refusal, earlier) : undefined
     const second = yield* endingOnRefusal(built(earlier), refusal)
@@ -1723,14 +1768,15 @@ export const make = Effect.fn("Searcher.make")(function*(
     time: SearchTime,
     requestId: string,
     runs: Array<SearchRun>,
-    { beyondClient = Effect.succeed(false), clientSent = () => undefined }: Partial<
-      Pick<SearchRun, "beyondClient" | "clientSent">
+    { beyondClient = Effect.succeed(false), clientSent = () => undefined, nextBackend = false }: Partial<
+      Pick<SearchRun, "beyondClient" | "clientSent" | "nextBackend">
     > = {}
   ) {
     const run: SearchRun = {
       time,
       requestId,
       firstPageOnly: request.limit === undefined,
+      nextBackend,
       spent: [],
       beyondClient,
       clientSent
@@ -1844,6 +1890,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         return answered
       })
       const startedTry = tryOn(name, request, time, requestId, runs, {
+        nextBackend: true,
         beyondClient: Effect.as(Deferred.succeed(startedBeyondClient, undefined), false),
         clientSent: () => {
           startedSent = true

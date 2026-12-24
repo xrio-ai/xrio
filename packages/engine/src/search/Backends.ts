@@ -17,7 +17,8 @@ export const backends: { readonly [Name in SearchBackendName]: SearchBackend & {
  * The backends a Search takes when neither its request nor the Engine's
  * setting names one, in the order it takes them: the first, and the second
  * once, when the first's site refuses the Search, its results page twice
- * does not answer the query, it cannot read that page as a browser builds
+ * does not answer the query, its first page as the server sent it answers
+ * another query, it cannot read that page as a browser builds
  * it, or the site's limits, as a refusal's `Retry-After`, hold that page
  * past the time left, so that it gets no attempt; beside the first, where
  * the second's first page is read without a browser, once the first has not
