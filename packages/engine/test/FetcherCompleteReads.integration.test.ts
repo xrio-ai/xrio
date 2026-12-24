@@ -856,17 +856,27 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          // The id of the first owner the browser's read of the filling frame asks for, written before it is passed
-          // on; the disabling of the page's metrics, which the second look's decision sends once it has passed the
-          // read of 500 ms, marked; and any read of the page's DOM sent while that owner's answer is held, marked:
-          // the frame's read sends its commands one after another, so that one can only be the second look's.
+          // The browser's read of the page begins about half a second after the Engine has the body, as late as the
+          // second look's read of 500 ms: the Engine's body is held instead until the browser's read of the frame is,
+          // so that the second look's moment falls within that read, as on a page whose body reaches the Engine late.
+          // The page's document is not streamed, so that the Engine reads its body by `Network.getResponseBody` once
+          // its load has ended. Written before its command is passed on: that read's id, and the id of the first
+          // owner the browser's read of the filling frame asks for; marked, the disabling of the page's metrics,
+          // which the second look's decision sends once it has passed its read of 500 ms, and any read of the page's
+          // DOM sent while the owner's answer is held: the frame's read sends its commands one after another, so that
+          // one can only be the second look's.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
           const browser = yield* browserReadingThrough(
             directory,
             [
-              String
-                .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`,
+              put,
               "while (my $message = <STDIN>) {",
               String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  $message =~ s/"method":"Network\.streamResourceContent"/"method":"Network.streamResourceContentRefused"/;`,
+              String
+                .raw`  put("$ARGV[0].body", $id) if !-e "$ARGV[0].body" && $message =~ /"method":"Network\.getResponseBody"/;`,
               String
                 .raw`  mark("$ARGV[0].overlap") if -e "$ARGV[0].held" && !-e "$ARGV[0].released" && $message =~ /"method":"DOM\./;`,
               String
@@ -877,22 +887,29 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             ],
             marker,
             undefined,
-            // The owner's answer held, unless the decision has passed the read of 500 ms already, until it has: the
-            // browser's read of the frame is under way at the second look's moment.
+            // The body's answer held until the owner's is; the owner's held, unless the decision has passed its read of
+            // 500 ms already, until it has.
             [
               "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
-              "my ($owner, $held);",
+              "my ($body, $owner, $heldBody, $heldOwner);",
               "while (my $message = <STDIN>) {",
+              String.raw`  $body = got("$ARGV[0].body") if !defined $body && -e "$ARGV[0].body";`,
               String.raw`  $owner = got("$ARGV[0].owner") if !defined $owner && -e "$ARGV[0].owner";`,
-              String.raw`  if (defined $held && -e "$ARGV[0].disable") {`,
+              String.raw`  if (defined $heldOwner && -e "$ARGV[0].disable") {`,
               String.raw`    mark("$ARGV[0].released");`,
-              "    print $held;",
-              "    undef $held;",
+              "    print $heldOwner;",
+              "    undef $heldOwner;",
+              "  }",
+              String
+                .raw`  if (defined $body && !defined $heldBody && !-e "$ARGV[0].held" && $message =~ /^\{"id":\Q$body\E,/) {`,
+              "    $heldBody = $message;",
+              "    next;",
               "  }",
               String
                 .raw`  if (defined $owner && !-e "$ARGV[0].held" && !-e "$ARGV[0].disable" && $message =~ /^\{"id":\Q$owner\E,"result":/) {`,
-              "    $held = $message;",
+              "    $heldOwner = $message;",
               String.raw`    mark("$ARGV[0].held");`,
+              "    print $heldBody if defined $heldBody;",
               "    next;",
               "  }",
               "  print $message;",
