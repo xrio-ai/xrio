@@ -1,0 +1,5 @@
+---
+"xrio-ai": patch
+---
+
+`xrio fetch` without `--json` now says each of a result's warnings on standard error, one `xrio:` line each, with what it means and the flag that reads the page again for what it may lack: `--full-page` where the main content holds under half of the words the page shows under its own heading, and a wait where the page showed little but its frame. Until now only `--json` and the MCP server showed them. Standard output and the exit code are as before; `--json` keeps them in `meta.warnings` alone, as before.

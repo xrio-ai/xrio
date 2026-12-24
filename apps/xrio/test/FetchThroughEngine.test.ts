@@ -310,6 +310,42 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.strictEqual((yield* xrio(["fetch", ...urls, "--json"], { engine: { url: none.url, key } })).stderr, "")
     }))
 
+  it.effect("says each of a result's warnings on standard error, with standard output and the exit code unchanged", () =>
+    Effect.gen(function*() {
+      const warned = {
+        ...fetched,
+        meta: {
+          ...fetched.meta,
+          cached: true,
+          ageMs: 150_000,
+          warnings: ["headingContentLeftOut", "frameOnly", "later"]
+        }
+      }
+      const engine = yield* standIn(answering(200, warned))
+      const ran = yield* xrio(["fetch", "https://a.test/"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(ran.stdout, `${fetched.data.markdown}\n`)
+      assert.strictEqual(
+        ran.stderr,
+        "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
+          + "xrio: The main content given holds under half of the words the page shows under its own heading, as when "
+          + "only one block of a listing, a thread or an article was taken, though about three such pages in ten are "
+          + "whole; --full-page gives the whole page\n"
+          + "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an "
+          + "empty search, an error or a sign-in page does; if you expected more, --wait-for-selector or "
+          + "--wait-for-text waits for it\n"
+          + "xrio: The Engine gave a warning this xrio does not know, later; --json writes the result with it\n"
+      )
+      // With --json the warnings are in its meta alone, as before.
+      const json = yield* xrio(["fetch", "https://a.test/", "--json"], { engine: { url: engine.url, key } })
+      assert.strictEqual(json.code, 0, json.stderr)
+      assert.strictEqual(
+        json.stderr,
+        "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
+      )
+      assert.deepStrictEqual(JSON.parse(json.stdout), warned)
+    }))
+
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>
     Effect.gen(function*() {
       // That Engine refuses a field it does not know, and a running one is used whatever its version, so a field
