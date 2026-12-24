@@ -12,6 +12,7 @@ import {
   Internal,
   InvalidRequest,
   maxScreenshotSize,
+  type Mode,
   ScreenshotArea,
   toErrorBody,
   Warning,
@@ -311,15 +312,16 @@ const rememberedLine = (ageMs: number | undefined) =>
 
 /**
  * What `xrio fetch` says on standard error of each warning the contract
- * names (`Warning`), for a result read in `mode`: what it means, and the
- * flags that read the page again for what it may lack. A wait needs a Mode
- * that renders the page, which `http` Mode refuses, so a page read in it is
- * told to name one.
+ * names (`Warning`), for a command that asked for `asked`, its Mode: what it
+ * means, and the flags that read the page again for what it may lack. A
+ * wait needs a Mode that renders the page, which a command that asks for
+ * `http` must name instead; `auto` starts a Fetch with a wait in a browser,
+ * though it read the page in `http` without one, so it needs the wait alone.
  */
-const warningLines = (mode: string): Record<Warning, string> => ({
+const warningLines = (asked: Mode): Record<Warning, string> => ({
   frameOnly: "The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty "
     + "search, an error or a sign-in page does; if you expected more, "
-    + `${mode === "http" ? "--mode headless with " : ""}--wait-for-selector or --wait-for-text waits for it`,
+    + `${asked === "http" ? "--mode auto with " : ""}--wait-for-selector or --wait-for-text waits for it`,
   headingContentLeftOut: "The main content given holds under half of the words the page shows under its own heading, "
     + "as when only one block of a listing, a thread or an article was taken, though about three such pages in ten "
     + "are whole; --full-page gives the whole page"
@@ -329,13 +331,13 @@ const isKnownWarning = Schema.is(Warning)
 
 /**
  * What `xrio fetch` says on standard error of `warning`, a warning in the
- * `meta` of a result read in `mode`: its line (`warningLines`), or, for one
- * a newer Engine gives that this `xrio` does not know, its name and where to
- * read it.
+ * `meta` of a result a command that asked for `asked`, its Mode, was given:
+ * its line (`warningLines`), or, for one a newer Engine gives that this
+ * `xrio` does not know, its name and where to read it.
  */
-const warningLine = (warning: string, mode: string) =>
+const warningLine = (warning: string, asked: Mode) =>
   isKnownWarning(warning)
-    ? warningLines(mode)[warning]
+    ? warningLines(asked)[warning]
     : `The Engine gave a warning this xrio does not know, ${warning}; --json writes the result with it`
 
 /**
@@ -396,7 +398,7 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
     if (response.meta.cached) yield* warn(rememberedLine(response.meta.ageMs))
     if (!json) {
       for (const warning of response.meta.warnings ?? []) {
-        yield* warn(warningLine(warning, response.meta.mode)).pipe(Effect.catchTag("Exit", () => Effect.void))
+        yield* warn(warningLine(warning, asked.request.mode)).pipe(Effect.catchTag("Exit", () => Effect.void))
       }
     }
     return yield* writeFetched(response, asked.format, json)

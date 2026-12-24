@@ -53,6 +53,12 @@ const pageAged = (url: string, ageMs?: number) => ({
   meta: { ...fetched.meta, ...(ageMs === undefined ? {} : { cached: true, ageMs }) }
 })
 
+/** What `xrio fetch` says of a `frameOnly` warning, with `advice` before the wait flags it names. */
+const frameOnlyLine = (advice: string) =>
+  "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty "
+  + `search, an error or a sign-in page does; if you expected more, ${advice}--wait-for-selector or --wait-for-text `
+  + "waits for it\n"
+
 describe("xrio fetch through an Engine's REST API", () => {
   layer(listening.pipe(Layer.provideMerge(idleEngine)), { excludeTestServices: true })("of an Engine", (it) => {
     it.effect("exits with the code of the Engine's refusal, and writes it as the Engine gave it with --json", () =>
@@ -353,23 +359,21 @@ describe("xrio fetch through an Engine's REST API", () => {
       assert.strictEqual(refused.stdout, `${fetched.data.markdown}\n`)
       assert.notInclude(refused.stderr, "The main content given")
       assert.include(refused.stderr, "xrio: The page showed little but its header")
-      // A page read in `http` Mode is told to name a Mode that renders it, since a wait needs one.
-      const http = yield* xrio(["fetch", "https://a.test/"], {
-        engine: {
-          url: (yield* standIn(
-            answering(200, { ...fetched, meta: { ...fetched.meta, mode: "http", warnings: ["frameOnly"] } })
-          ))
-            .url,
-          key
-        }
-      })
-      assert.strictEqual(http.code, 0, http.stderr)
-      assert.strictEqual(
-        http.stderr,
-        "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an "
-          + "empty search, an error or a sign-in page does; if you expected more, --mode headless with "
-          + "--wait-for-selector or --wait-for-text waits for it\n"
+      // A command that asks for `http` is told to name a Mode that renders the page, since a wait needs one; one in
+      // `auto` that was read in `http`, as `--http-in-auto` allows, needs the wait alone, which starts it in a browser.
+      const readInHttp = yield* standIn(
+        answering(200, { ...fetched, meta: { ...fetched.meta, mode: "http", warnings: ["frameOnly"] } })
       )
+      for (
+        const [args, advice] of [
+          [["--mode", "http"], "--mode auto with "],
+          [["--http-in-auto"], ""]
+        ] as const
+      ) {
+        const inHttp = yield* xrio(["fetch", "https://a.test/", ...args], { engine: { url: readInHttp.url, key } })
+        assert.strictEqual(inHttp.code, 0, inHttp.stderr)
+        assert.strictEqual(inHttp.stderr, frameOnlyLine(advice), args.join(" "))
+      }
     }))
 
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>
