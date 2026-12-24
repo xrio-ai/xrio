@@ -463,6 +463,26 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isTrue(holds(holding(10, { title: "Portland, ME city guide" }), "Portland, ME"))
   })
 
+  it("counts a short word the query keeps for its capitals only where a title or snippet writes it in capitals too", () => {
+    // The pronoun is not the abbreviation, at a sentence's start or inside it.
+    assert.isFalse(
+      holds(holding(10, { title: "Food safety certification: What it takes to pass" }), "IT certification")
+    )
+    assert.isFalse(
+      holds(holding(10, { title: "First aid certification", snippet: "It takes a day." }), "IT certification")
+    )
+    assert.isFalse(holds(holding(10, { title: "Portland city guide", snippet: "Show me around." }), "Portland, ME"))
+    assert.isTrue(holds(holding(10, { title: "Certification", snippet: "Courses for IT staff." }), "IT certification"))
+    // A word the query keeps in any case counts in any case, as an acronym that some texts write as a name.
+    assert.isTrue(holds(holding(10, { title: "Nasa moves the Artemis launch" }), "NASA Artemis launch"))
+  })
+
+  it("takes no word of a query written all in capitals as an abbreviation", () => {
+    const reset = holding(10, { title: "Reset your iPhone", snippet: "Erase all content and settings." })
+    assert.isTrue(holds(reset, "HOW TO RESET IPHONE"))
+    assert.isTrue(holds(reset, "how to reset iphone"))
+  })
+
   it("refuses the results of a query with no word to judge them by", () => {
     assert.isFalse(holds(onTopic(10), "who is it"))
   })

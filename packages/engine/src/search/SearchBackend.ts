@@ -73,11 +73,11 @@ export interface FetchedPage {
  * Why a backend read a results page as degraded by what the page shows of
  * itself: the search engine reached it by redirecting its first load, and
  * it shows nothing its results could be judged by, as the backend reads
- * it, or the Searcher did not take its results (`Topic.degradationOf`,
- * `Topic.holdsQueryWords`) (`redirected`); or it shows it answered another
- * query than the one asked
- * (`otherQuery`). Its results are otherwise judged apart, by the Searcher
- * (`Topic.ResultsDegradation`).
+ * it, or the Searcher did not take it, since its Fetch's Verdict was not
+ * `ok` or its results failed `Topic.degradationOf` or
+ * `Topic.holdsQueryWords` (`redirected`); or it shows it answered another
+ * query than the one asked (`otherQuery`). Its results are otherwise judged
+ * apart, by the Searcher (`Topic.ResultsDegradation`).
  */
 export type PageDegradation = "redirected" | "otherQuery"
 
