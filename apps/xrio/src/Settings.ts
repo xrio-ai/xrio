@@ -808,7 +808,7 @@ const playbookSetting = <K extends keyof typeof Playbook.PlaybookSettings.fields
  * write it: `off`; a level alone; or a level followed by `-body-end`
  * (`completeReadsOptions`).
  */
-export const CompleteReadsSetting = Schema.Literals([
+const CompleteReadsSetting = Schema.Literals([
   "off",
   "strict",
   "high",
@@ -818,7 +818,7 @@ export const CompleteReadsSetting = Schema.Literals([
   "balanced-body-end",
   "eager-body-end"
 ])
-export type CompleteReadsSetting = typeof CompleteReadsSetting.Type
+type CompleteReadsSetting = typeof CompleteReadsSetting.Type
 
 /**
  * What each value of `completeReadsInAuto` asks of the Engine
