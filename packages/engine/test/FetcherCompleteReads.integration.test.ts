@@ -738,28 +738,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "with a second look, reads no HTML for it once the body's end has returned the page",
+      "with a second look, probes nothing after the body's end has returned the page",
       () =>
         Effect.gen(function*() {
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          // Marks the page's metrics enabled, as the body ends, and each read of the page's HTML, which the second
-          // look takes at 500 ms after the body's end, and the browser's read of the page takes too.
+          // Marks the page's metrics enabled, as the body ends, and each of the second look's probes of them, at 100,
+          // 250 and 500 ms after the body's end, by their count.
           const browser = yield* browserReadingThrough(directory, [
+            "my $probes = 0;",
             "while (my $message = <STDIN>) {",
             String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
-            String.raw`  mark("$ARGV[0].html") if $message =~ /"method":"DOM\.getOuterHTML"/;`,
+            String.raw`  mark("$ARGV[0].probe" . ++$probes) if $message =~ /"method":"Performance\.getMetrics"/;`,
             "  print $message;",
             "}"
           ], marker)
           const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score: scoreLookingAgain(0, 0) })
           const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
           assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "bodyEnd"])
-          // Past the moment of the second look's read, which the page returned at the body's end never takes.
+          // Past the moment of the second look's last probe.
           yield* Effect.sleep("1 second")
           assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
-          assert.isFalse(yield* fileSystem.exists(`${marker}.html`))
+          // A probe goes out only at a moment that came before the page was returned: none, unless the body-end
+          // decision itself took 100 ms or more.
+          const decidedMs = Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"])
+          const probes = (yield* fileSystem.readDirectory(directory)).filter((name) => name.startsWith("marker.probe"))
+          assert.isAtMost(probes.length, [100, 250, 500].filter((moment) => moment <= decidedMs).length)
         }),
       60_000 * timeScale
     )
