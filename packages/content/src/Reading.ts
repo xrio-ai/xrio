@@ -173,7 +173,8 @@ export const RenderedPage = Schema.Struct({
   /**
    * How many milliseconds of the render that check took, where it was made,
    * so that the render's span records it apart from what the render itself
-   * took. A render that wants what the browser drew makes no check.
+   * took. A render that wants what the browser drew reads the share of the
+   * page alone, and gives the time that took.
    */
   warningsMs: Schema.optionalKey(Schema.Number)
 })
@@ -809,12 +810,13 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? yield* Effect.timed(warningsOf({ format: warnedOf, made: given }, document, reading))
     : undefined
   const shareOnly = checkable && wantsDrawn
-    ? yield* smallShareWarningsOf({ format: warnedOf, made: given }, document, reading)
+    ? yield* Effect.timed(smallShareWarningsOf({ format: warnedOf, made: given }, document, reading))
     : undefined
-  const result = page(parsedHere, outcome, checked?.[1] ?? shareOnly ?? [])
+  const timedCheck = checked ?? shareOnly
+  const result = page(parsedHere, outcome, timedCheck?.[1] ?? [])
   return {
     ...result,
-    ...(checked === undefined ? {} : { warningsMs: Duration.toMillis(checked[0]) }),
+    ...(timedCheck === undefined ? {} : { warningsMs: Duration.toMillis(timedCheck[0]) }),
     ...(wantsDrawn ? { wantsDrawn: true as const } : {})
   }
 })

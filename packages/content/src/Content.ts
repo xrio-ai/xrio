@@ -151,7 +151,8 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const startedAt = yield* Clock.currentTimeMillis
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
-  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
+  // Without the time the first render took to read the share of the page, which the render again makes no more of.
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt - (first.warningsMs ?? 0)
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
   const notGiven = (why: string) =>
     Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))

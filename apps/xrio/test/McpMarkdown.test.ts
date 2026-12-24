@@ -329,9 +329,9 @@ describe("A tool's result in Markdown", () => {
     assert.include(
       small.text,
       "- Verdict: ok\n- Warning: smallShareOfPage: the main content given holds under 30% of the words the page shows "
-        + "outside its header, menus, side panels and footer, as when a listing's page gave prose beside its items and "
-        + "not the items, though a short article on a long page is flagged too; for the rest, fetch it again with "
-        + "\"fullPage\": true\n"
+        + "outside its header, menus, footer and side panels, a side panel counted where it holds the heading that names "
+        + "the page, as when a listing's page gave prose beside its items and not the items, though a short article on "
+        + "a long page is flagged too; for the rest, fetch it again with \"fullPage\": true\n"
     )
   })
 

@@ -326,8 +326,9 @@ const warningLines = (asked: Mode): Record<Warning, string> => ({
     + "as when only one block of a listing, a thread or an article was taken, though about three such pages in ten "
     + "are whole; --full-page gives the whole page",
   smallShareOfPage: "The main content given holds under 30% of the words the page shows outside its header, menus, "
-    + "side panels and footer, as when a listing's page gave prose beside its items and not the items, though a short "
-    + "article on a long page is flagged too; --full-page gives the whole page"
+    + "footer and side panels, a side panel counted where it holds the heading that names the page, as when a "
+    + "listing's page gave prose beside its items and not the items, though a short article on a long page is flagged "
+    + "too; --full-page gives the whole page"
 })
 
 const isKnownWarning = Schema.is(Warning)

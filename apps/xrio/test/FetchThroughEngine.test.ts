@@ -341,8 +341,9 @@ describe("xrio fetch through an Engine's REST API", () => {
           + "empty search, an error or a sign-in page does; if you expected more, --wait-for-selector or "
           + "--wait-for-text waits for it\n"
           + "xrio: The main content given holds under 30% of the words the page shows outside its header, menus, "
-          + "side panels and footer, as when a listing's page gave prose beside its items and not the items, though a "
-          + "short article on a long page is flagged too; --full-page gives the whole page\n"
+          + "footer and side panels, a side panel counted where it holds the heading that names the page, as when a "
+          + "listing's page gave prose beside its items and not the items, though a short article on a long page is "
+          + "flagged too; --full-page gives the whole page\n"
           + "xrio: The Engine gave a warning this xrio does not know, later; --json writes the result with it\n"
       )
       // With --json the warnings are in its meta alone, as before.

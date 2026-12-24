@@ -3225,6 +3225,8 @@ describe("Content.render, a main content that holds a small share of the page", 
         { formats: ["markdown"], fullPage: false, mode: "headless", warningsFor: ["markdown"], drawn: "unknown" }
       )
       assert.isTrue(unknown.wantsDrawn)
+      // It gives the time its share read took, which the time it took to render leaves out against the deadline.
+      assert.isNumber(unknown.warningsMs)
       const formattedAs = (drawing: Content.Drawing) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
