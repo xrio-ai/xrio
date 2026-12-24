@@ -179,6 +179,31 @@ describe.skipIf(executablePath === undefined)("a command of the CLI and the runn
     120_000
   )
 
+  it.live(
+    "refuses a running Engine whose complete reads in auto differ from the command's, off and the body's end alone among them",
+    () =>
+      Effect.gen(function*() {
+        const { note, run } = yield* placesWithEngine
+        const started = yield* run(["job", "show", noBatch, "--complete-reads-in-auto", "high", "--log-level", "debug"])
+        yield* note
+        assert.strictEqual(started.code, exitCodes.not_found, started.stderr)
+        const differing: ReadonlyArray<readonly [string, ReadonlyArray<string>, Readonly<Record<string, string>>]> = [
+          ["unset", [], {}],
+          ["off", ["--complete-reads-in-auto", "off"], {}],
+          ["another level by its flag", ["--complete-reads-in-auto", "eager"], {}],
+          ["the body's end alone by its variable", [], { XRIO_COMPLETE_READS_IN_AUTO: "high-body-end" }]
+        ]
+        for (const [given, flags, env] of differing) {
+          const ran = yield* run(["job", "show", noBatch, ...flags], env)
+          assert.strictEqual(ran.code, exitCodes.invalid_request, `${given}: ${ran.stderr}`)
+          assert.include(ran.stderr, "other settings than this command's: completeReadsInAuto", given)
+        }
+        const same = yield* run(["job", "show", noBatch], { XRIO_COMPLETE_READS_IN_AUTO: "high" })
+        assert.strictEqual(same.code, exitCodes.not_found, same.stderr)
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    120_000
+  )
+
   it.live("names a secret that differs without its value in what it writes", () =>
     Effect.gen(function*() {
       const { note, run } = yield* placesWithEngine

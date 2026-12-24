@@ -236,7 +236,7 @@ describe("Engine.layer", () => {
       }
     }))
 
-  it.effect("warns once as it starts that complete reads in auto return nothing through a Proxy Source, and starts", () =>
+  it.effect("warns once, before it opens its state directory, that complete reads in auto return nothing through a Proxy Source, and refuses nothing for it", () =>
     Effect.gen(function*() {
       const proxySource = { url: "http://proxy.test:8080" }
       const bodyEnd = { at: "bodyEnd", level: "strict" } as const
