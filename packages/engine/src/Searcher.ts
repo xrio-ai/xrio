@@ -97,8 +97,12 @@ export const marketHeldAfter = 2
  * answers, one the next answers with no results or ends with any error,
  * `Timeout` among them, one that fell only because its Site's limits held
  * its page past its time (`PageHeld`), which the Engine's own interval
- * between a Site's requests can do with no answer from the site, and one the
- * next answered while the first's client still waited for its Site's turn.
+ * between a Site's requests can do with no answer from the site, one the
+ * next answered while the first's client still waited for its Site's turn,
+ * and one whose first page as the server sent it answered another query
+ * (`answersAnotherQuery`), which went on without asking the first for the
+ * page a browser builds, so that it says nothing of whether that page would
+ * have answered.
  * One that ends once the first is held counts toward no later hold.
  */
 export const firstBackendHeldAfter = 2
@@ -324,13 +328,13 @@ interface SearchRun {
    */
   readonly firstPageOnly: boolean
   /**
-   * Whether the Search has another backend to go on to should this try end
+   * When the Search has another backend to go on to should this try end
    * without results, as the try a Search that names no backend starts on
-   * has, so that a first page as the server sent it that answers another
-   * query ends the try rather than being asked for as a browser builds it
-   * (`answersAnotherQuery`).
+   * has: told once the try's first page as the server sent it answered
+   * another query, which then ends the try rather than being asked for as a
+   * browser builds it (`answersAnotherQuery`). None for any other try.
    */
-  readonly nextBackend: boolean
+  readonly answeredAnotherQuery: (() => void) | undefined
   /** The cost of each of the try's results pages' Fetches, as it answered or failed. */
   readonly spent: Array<FetchCost>
   /**
@@ -519,8 +523,9 @@ export class Searcher extends Context.Service<Searcher, {
    * backend, its message naming no URL. Once `firstBackendHeldAfter`
    * Searches in a row that named none were answered with results in time by
    * the next backend, after the first ended so with `Blocked` or
-   * `UnreadableResultsPage`, not with a `Timeout` its Site's limits gave, or
-   * before the first answered, the first's request for its page read
+   * `UnreadableResultsPage`, not with a `Timeout` its Site's limits gave nor
+   * with `Blocked` for a first page as the server sent it that answered
+   * another query, or before the first answered, the first's request for its page read
    * without a browser having gone out to its site, Searches that name none
    * start on the next backend for `firstBackendHeldForMs`, but for a query
    * whose first page either backend reads only in a browser, and
@@ -1689,7 +1694,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     // read and set aside for no page a browser builds, and read: it gives
     // its status.
     const sentPageRead = sent && read?.page === undefined && setAside === undefined && "status" in first
-    if (run.nextBackend && sentPageRead && answersAnotherQuery.has(first.reason)) {
+    if (run.answeredAnotherQuery !== undefined && sentPageRead && answersAnotherQuery.has(first.reason)) {
+      run.answeredAnotherQuery()
       yield* Effect.logInfo(
         "A results page as the server sent it answered another query, so the Search goes on to the Engine's other backend"
       ).pipe(Effect.annotateLogs({ backend: backend.name, reason: first.reason }))
@@ -1773,15 +1779,15 @@ export const make = Effect.fn("Searcher.make")(function*(
     time: SearchTime,
     requestId: string,
     runs: Array<SearchRun>,
-    { beyondClient = Effect.succeed(false), clientSent = () => undefined, nextBackend = false }: Partial<
-      Pick<SearchRun, "beyondClient" | "clientSent" | "nextBackend">
+    { answeredAnotherQuery, beyondClient = Effect.succeed(false), clientSent = () => undefined }: Partial<
+      Pick<SearchRun, "answeredAnotherQuery" | "beyondClient" | "clientSent">
     > = {}
   ) {
     const run: SearchRun = {
       time,
       requestId,
       firstPageOnly: request.limit === undefined,
-      nextBackend,
+      answeredAnotherQuery,
       spent: [],
       beyondClient,
       clientSent
@@ -1816,7 +1822,8 @@ export const make = Effect.fn("Searcher.make")(function*(
    * did unless that page answers. Gives how the Search ended, the backend
    * whose try gave it, how `name`'s try ended, none when it was stopped for
    * `next`'s answer, whether `name`'s client had sent its request to its
-   * site, and whether `next` was asked.
+   * site, whether `name`'s first page as the server sent it answered another
+   * query (`answersAnotherQuery`), and whether `next` was asked.
    */
   const searchOnBoth = Effect.fn("Searcher.searchOnBoth")(function*(
     name: SearchBackendName,
@@ -1839,6 +1846,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const mayAskBeside = withoutBrowser !== undefined && backends[next].readsWithoutBrowser !== undefined &&
       backends[name].readsWithoutBrowser?.needsBrowser(request.query) !== true
     let startedSent = false
+    let startedOnAnotherQuery = false
     const tried = Effect.gen(function*() {
       // That `name`'s try went past its page read without a browser; whether
       // `next`'s may go past its own, settled by `name`'s end or by `next`
@@ -1895,7 +1903,9 @@ export const make = Effect.fn("Searcher.make")(function*(
         return answered
       })
       const startedTry = tryOn(name, request, time, requestId, runs, {
-        nextBackend: true,
+        answeredAnotherQuery: () => {
+          startedOnAnotherQuery = true
+        },
         beyondClient: Effect.as(Deferred.succeed(startedBeyondClient, undefined), false),
         clientSent: () => {
           startedSent = true
@@ -1951,7 +1961,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         : { answeredBy: name, ended: startedOn, startedOn, nextAsked: true }
     })
     const ended = yield* tried.pipe(Effect.onInterrupt(() => Fiber.interruptAll(forked)))
-    return { ...ended, startedSent }
+    return { ...ended, startedSent, startedOnAnotherQuery }
   })
 
   const search = Effect.fn("Searcher.search")(function*(request: SearchRequest, options: SearchOptions = {}) {
@@ -1981,12 +1991,13 @@ export const make = Effect.fn("Searcher.make")(function*(
     })
     // Each try's run, apart, since two can run at once.
     const runs: Array<SearchRun> = []
-    const { answeredBy, ended, nextAsked, startedOn, startedSent } = next === undefined
+    const { answeredBy, ended, nextAsked, startedOn, startedOnAnotherQuery, startedSent } = next === undefined
       ? {
         answeredBy: name,
         ended: yield* Effect.exit(tryOn(name, request, time, requestId, runs)),
         startedOn: undefined,
         startedSent: false,
+        startedOnAnotherQuery: false,
         nextAsked: false
       }
       : yield* searchOnBoth(
@@ -2037,9 +2048,12 @@ export const make = Effect.fn("Searcher.make")(function*(
     // or its page, or before it ended, the first's client having sent its
     // request to its site, counts; any other starts the count again. One
     // whose first try was stopped while its client waited for its Site's
-    // turn, its request never sent, says nothing of the site.
+    // turn, its request never sent, says nothing of the site; nor does one
+    // whose first page as the server sent it answered another query, which
+    // went on without asking the page a browser builds.
     if (named === undefined && !held && !(yield* firstHeld)) {
-      const firstAnsweredBadly = startedOn === undefined ? startedSent : !endedWith(startedOn, "PageHeld")
+      const firstAnsweredBadly = !startedOnAnotherQuery &&
+        (startedOn === undefined ? startedSent : !endedWith(startedOn, "PageHeld"))
       const answeredByNext = answeredBy === next && !late && firstAnsweredBadly && answeredWithResults(ended)
       firstFallen = answeredByNext ? firstFallen + 1 : 0
       if (firstFallen >= firstBackendHeldAfter) {

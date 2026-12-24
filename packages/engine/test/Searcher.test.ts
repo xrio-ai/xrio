@@ -2051,6 +2051,8 @@ const unansweredUrls: { readonly [Name in SearchBackendName]?: (url: string) => 
  * page with `answer` of its backend, of how many of that backend's pages
  * were asked for before and of the page, from 0: an error of its Fetch, a page the backend cannot
  * read, 10 results on a page that did not answer the query asked, a page
+ * about something else as the server sends it and of 10 results as a
+ * browser builds it, a page
  * its Site's limits hold past its time (`heldPage`, as `heldBy` ends it), or that
  * many results, on the backend's own page, numbered apart for each backend;
  * after the time `tookMs` gives, on the test's clock, none by default. It
@@ -2061,7 +2063,7 @@ const fetchOnBackends = (
     backend: SearchBackendName,
     asked: number,
     page: number
-  ) => number | "unreadable" | "unanswered" | "held" | "nothing" | FetchError,
+  ) => number | "unreadable" | "unanswered" | "elsewhere" | "held" | "nothing" | FetchError,
   tookMs: (backend: SearchBackendName, asked: number) => number = () => 0
 ) => {
   const fetched: Array<{ readonly backend: SearchBackendName; readonly request: FetchRequest }> = []
@@ -2079,6 +2081,13 @@ const fetchOnBackends = (
         return answered(
           request,
           backend === "bing" ? bingPage({ nothingFound: true }) : duckDuckGoPage({ nothingFound: true })
+        )
+      }
+      // About something else as the server sends it, and ten results as a browser builds it.
+      if (page === "elsewhere") {
+        return answered(
+          request,
+          pageWriters[backend](request.mode === "http" ? aboutGardens(10) : resultsOn(backend, 10))
         )
       }
       if (page === "unanswered") {
@@ -2644,6 +2653,15 @@ describe("Searcher's second try", () => {
         // Past the hold, the first is asked first again.
         yield* TestClock.adjust(1)
         assert.deepStrictEqual(yield* asked(), { answered: first, backends: [first] })
+      })))
+
+    it.effect("counts no Search whose first page as the server sent it answered another query toward a hold", () =>
+      Effect.scoped(Effect.gen(function*() {
+        const asked = yield* searcherKept((backend) => backend === first ? "elsewhere" : 10)
+        // Each goes on to the next backend at once, and the next still starts on the first.
+        for (let index = 0; index < 3; index++) {
+          assert.deepStrictEqual(yield* asked(), { answered: next, backends: [first, next] })
+        }
       })))
 
     it.effect("holds nothing after one, when a Search the first backend answered came between", () =>
