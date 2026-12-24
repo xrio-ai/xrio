@@ -526,6 +526,59 @@ const fetchingDuringRead = (earlierS: number) =>
     return { read, result, returned, answered: yield* fileSystem.exists(`${marker}.answered`) }
   })
 
+/**
+ * A Fetch of `/complete` with a second look at `high`, by a score that
+ * returns no page at the body's end and every page at the second look, and by
+ * a Fetcher of its own whose Content gives the body-end decision the inputs of
+ * the document's text 1,000 ms after it has read them, as a slow parse of a
+ * long document would: the body's end leaves the page to the second look only
+ * then, well after the second look's moment of 500 ms. The page's picture,
+ * which the site holds for `heldMs`, keeps the browser's read from ending
+ * meanwhile. Gives the Fetch's log and result, when the body-end decision had
+ * those inputs, and when each read of the page's HTML was sent, each in
+ * milliseconds since the epoch.
+ */
+const bodyEndDecidedLate = Effect.gen(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const directory = yield* fileSystem.makeTempDirectoryScoped()
+  const marker = `${directory}/marker`
+  // Each `DOM.getOuterHTML`, with when it was sent, before it is passed on.
+  const browser = yield* browserReadingThrough(directory, [
+    "use Time::HiRes;",
+    "while (my $message = <STDIN>) {",
+    String.raw`  if ($message =~ /"method":"DOM\.getOuterHTML"/) {`,
+    String
+      .raw`    open(my $file, '>>', "$ARGV[0].html"); printf $file "%.0f\n", Time::HiRes::time() * 1000; close($file);`,
+    "  }",
+    "  print $message;",
+    "}"
+  ], marker)
+  const score = scoreLookingAgain(1, 0)
+  const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score })
+  let bodyEndInputsAt: number | undefined
+  // Content as the Engine has it, but for the hold on the body-end decision's last input.
+  const slowDocumentInputs = Layer.effect(Content.Content)(Effect.gen(function*() {
+    const content = yield* Content.Content
+    return Content.Content.of({
+      ...content,
+      readDocumentInputs: (body, markdown) =>
+        content.readDocumentInputs(body, markdown).pipe(
+          Effect.tap(() => Effect.sleep("1 second")),
+          Effect.tap(() => Effect.sync(() => (bodyEndInputsAt = Date.now())))
+        )
+    })
+  })).pipe(Layer.provide(Content.layer))
+  const fetcher = yield* fetcherOver(engine, {
+    completeReadsInAuto: lookingAgain,
+    completeReadScore: yield* checkScore(score, "score")
+  }, slowDocumentInputs)
+  const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provideService(Fetcher.Fetcher, fetcher))
+  const htmlReadsSentAt = (yield* fileSystem.exists(`${marker}.html`))
+    ? (yield* fileSystem.readFileString(`${marker}.html`)).trim().split("\n").map(Number)
+    : []
+  return { read, result, bodyEndInputsAt, htmlReadsSentAt }
+})
+
 describe.skipIf(executablePath === undefined)("Fetcher with a browser and complete reads", () => {
   layer(NodeServices.layer, { excludeTestServices: true })("in auto", (it) => {
     it.effect(
@@ -1018,6 +1071,33 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.isDefined(returned)
           // Decided once the probe and the read of the page's HTML at 500 ms after the body's end were in.
           assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, returns the document's read at it when the body's end leaves the page to it only after 500 ms",
+      () =>
+        Effect.gen(function*() {
+          const { read, result } = yield* bodyEndDecidedLate
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["http", "ok"])
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
+          // Decided once the body's end had, past the hold on its last input.
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 1_000)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with a second look, decides on its read of the page's HTML at 500 ms, never on one after a later body-end decision",
+      () =>
+        Effect.gen(function*() {
+          const { bodyEndInputsAt, htmlReadsSentAt, read } = yield* bodyEndDecidedLate
+          assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
+          // The one read of the page's HTML, the second look's, sent before the body-end decision had its last input,
+          // a second after it began: none was read as that decision left the page to the second look, or after.
+          assert.lengthOf(htmlReadsSentAt, 1)
+          assert.isBelow(htmlReadsSentAt[0] ?? Number.POSITIVE_INFINITY, bodyEndInputsAt ?? 0)
         }),
       60_000 * timeScale
     )
