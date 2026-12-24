@@ -931,6 +931,80 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "with a second look, stops its read of the page's HTML once the browser's read asks for the page's DOM",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Written before its command is passed on: the id of the second look's read of the page's HTML, the first
+          // `DOM.getOuterHTML` after the probe of 500 ms, the third `Performance.getMetrics`; and the disabling, with
+          // when it was sent. Marked, any `Performance` command or layout probe after the disabling.
+          const put = String
+            .raw`sub put { open(my $file, '>', "$_[0].new"); print $file $_[1]; close($file); rename("$_[0].new", $_[0]); }`
+          const browser = yield* browserReadingThrough(
+            directory,
+            [
+              "use Time::HiRes;",
+              put,
+              "my $probes = 0;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  my ($id) = $message =~ /"id":(\d+)/;`,
+              String
+                .raw`  mark("$ARGV[0].after-disable") if -e "$ARGV[0].disable" && $message =~ /"method":"(Performance\.|Page\.getLayoutMetrics)/;`,
+              String.raw`  $probes++ if $message =~ /"method":"Performance\.getMetrics"/;`,
+              String
+                .raw`  put("$ARGV[0].html", $id) if $probes >= 3 && !-e "$ARGV[0].html" && $message =~ /"method":"DOM\.getOuterHTML"/;`,
+              String
+                .raw`  put("$ARGV[0].disable", sprintf("%.0f", Time::HiRes::time() * 1000)) if $message =~ /"method":"Performance\.disable"/;`,
+              "  print $message;",
+              "}"
+            ],
+            marker,
+            undefined,
+            // The answer to the second look's read held for good, with when it was held.
+            [
+              "use Time::HiRes;",
+              put,
+              "sub got { open(my $file, '<', $_[0]); my $line = <$file>; close($file); return $line; }",
+              "my $html;",
+              "while (my $message = <STDIN>) {",
+              String.raw`  $html = got("$ARGV[0].html") if !defined $html && -e "$ARGV[0].html";`,
+              String.raw`  if (defined $html && $message =~ /^\{"id":\Q$html\E,/) {`,
+              String.raw`    put("$ARGV[0].held", sprintf("%.0f", Time::HiRes::time() * 1000));`,
+              "    next;",
+              "  }",
+              "  print $message;",
+              "}"
+            ]
+          )
+          // The page's picture, and with it the page's load and the browser's read, held until the second look's read
+          // is: the browser's read then asks for the page's DOM while the look's read holds it. The second look's score
+          // would return the page from that read.
+          const { engine, origin, releasePicture } = yield* engineBeside(lookingAgain, {
+            browser,
+            score: scoreLookingAgain(1, 0)
+          })
+          yield* Effect.forkScoped(Effect.gen(function*() {
+            while (!(yield* fileSystem.exists(`${marker}.held`))) yield* Effect.sleep("5 millis")
+            releasePicture()
+          }))
+          const { read, result } = yield* fetchLogged(origin, "/released").pipe(Effect.provide(engine))
+          const answeredAt = Date.now()
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          // The browser's read, without the look's answer, which never comes: well within the five seconds the look
+          // would wait for it.
+          const heldAt = Number(yield* fileSystem.readFileString(`${marker}.held`))
+          assert.isBelow(answeredAt - heldAt, 2_500)
+          // The look, stopped, still disables the page's metrics, and probes nothing after.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
+          assert.isFalse(yield* fileSystem.exists(`${marker}.after-disable`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "with a second look, returns the document's read at it when the body's end did not and its score is reached",
       () =>
         Effect.gen(function*() {

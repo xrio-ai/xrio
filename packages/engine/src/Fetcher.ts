@@ -3660,7 +3660,9 @@ interface OpenedPage {
   /**
    * Runs a read of the page's DOM apart from a second look's read of its
    * HTML, when one races the attempt's reads: each document read takes away
-   * the node ids the other read was given (`completeReadOf`).
+   * the node ids the other read was given (`completeReadOf`). The first such
+   * read stops the look's read under way and every later one, so that it
+   * never waits for one.
    */
   readonly domReads?: (<A, E, R>(read: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>) | undefined
   /**
@@ -6575,6 +6577,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const wanted = () => !Deferred.isDoneUnsafe(abandoned)
     // The browser's read of the page and the second look's read of its HTML, one at a time.
     const domReads = yield* Semaphore.make(1)
+    // Done once the browser's read of the page first asks for its DOM: from then on the second look's read gives way,
+    // the one under way stopped and none begun, so that the browser's read, which the Fetch may need by its deadline,
+    // never waits for a read that can only make it unneeded.
+    const browserReadsDom = yield* Deferred.make<void>()
     // Whether a second look's reads have started, which enable the page's metrics.
     let looking = false
     let metricsDisabled = false
@@ -6613,14 +6619,26 @@ export const make = Effect.fn("Fetcher.make")(function*(
             enable: page.send("Performance.enable", { timeDomain: "timeTicks" }),
             metrics: page.send("Performance.getMetrics"),
             layoutMetrics: page.send("Page.getLayoutMetrics"),
-            // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML. Never while
-            // the browser's own read of the page reads its DOM, whose node ids its document's read would take away:
-            // the browser then answers, and the second look reads nothing.
-            html: domReads.withPermitsIfAvailable(1)(Page.contentWithin(page, maxHtmlAnswerBytes)).pipe(
-              Effect.flatMap(Option.match({
-                onNone: () => Effect.fail("the browser's read of the page holds its DOM"),
-                onSome: Effect.succeed
-              }))
+            // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML. Never once
+            // the browser's own read of the page has asked for its DOM, whose node ids its document's read would take
+            // away: the read under way then stops, and the second look reads nothing.
+            html: Effect.suspend(() =>
+              Deferred.isDoneUnsafe(browserReadsDom)
+                ? Effect.fail("the browser's read of the page reads its DOM")
+                : domReads.withPermitsIfAvailable(1)(
+                  Effect.raceFirst(
+                    Page.contentWithin(page, maxHtmlAnswerBytes),
+                    Effect.andThen(
+                      Deferred.await(browserReadsDom),
+                      Effect.fail("the browser's read of the page reads its DOM")
+                    )
+                  )
+                ).pipe(
+                  Effect.flatMap(Option.match({
+                    onNone: () => Effect.fail("the browser's read of the page holds its DOM"),
+                    onSome: Effect.succeed
+                  }))
+                )
             ),
             ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
             hasEnded: () => page.hasEnded()
@@ -6729,7 +6747,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       decided: Deferred.await(decided),
       abandon,
       turn,
-      domReads: <A, E, R>(read: Effect.Effect<A, E, R>) => domReads.withPermits(1)(read)
+      domReads: <A, E, R>(read: Effect.Effect<A, E, R>) =>
+        Effect.andThen(Deferred.succeed(browserReadsDom, undefined), domReads.withPermits(1)(read))
     }
   })
 
