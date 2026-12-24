@@ -104,6 +104,47 @@ const scoreLookingAgain = (bodyEnd: number, look: number): CompleteReadScore => 
 // An article long enough to be a complete read, its title's words in it.
 const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repeat(5)}</article>`
 
+// When `growing`'s script adds the second part of its paragraphs, about as long after its body's end: well after the
+// second look's moment of 500 ms, and well before the body-end decision `bodyEndDecidedLate` holds ends.
+const growsAgainAfterMs = 1_200
+
+/**
+ * The article, with the picture the site holds, whose script adds five of
+ * its paragraphs as it runs, at the body's end, and fifteen more
+ * `growsAgainAfterMs` later: its HTML is about twice the served document's
+ * at 500 ms, and over four times once it grows again.
+ */
+const growing = page(
+  `${article}<div id="more"></div><img src="/held.png" alt=""><script>const add = (count) =>`
+    + ` document.getElementById("more").insertAdjacentHTML("beforeend", Array(count).fill(${
+      JSON.stringify(`<p>${paragraph}</p>`)
+    }).join("")); add(5); setTimeout(() => add(15), ${growsAgainAfterMs})</script>`,
+  "<title>Rivers of Europe</title>"
+)
+
+/**
+ * A made-up score that returns no page at the body's end, at `high`, and at
+ * the second look only a page whose HTML read is between 1.4 and 3 times as
+ * long as its served document: `growing` at 500 ms, and neither its served
+ * document nor its HTML once it has grown again.
+ */
+const scoreOfGrowingAtLook: CompleteReadScore = {
+  ...scoreLookingAgain(1, 0),
+  inputs: ["h_html"],
+  secondLook: {
+    trees: [{
+      feature: [0, 0],
+      threshold: [1.4, 3],
+      defaultLeft: [1, 1],
+      missing: [0, 0],
+      left: [-1, -2],
+      right: [1, -3],
+      leaf: [-1, 1, -1]
+    }],
+    levels: { high: 0 }
+  }
+}
+
 // The document of the frame `/framed` fills the page with, which its served document does not hold.
 const harbors = `<h1>Harbors of the North</h1>${
   "<p>The harbor shelters fishing boats, ferries and old wooden piers from the winter storms.</p>".repeat(8)
@@ -144,7 +185,7 @@ const harbors = `<h1>Harbors of the North</h1>${
  * line, with the picture `/short` has; `/storm-lantern`, a product's page
  * whose main content leaves out its details and reviews, with the picture
  * the site holds; `/padded-product?pad=<n>`, `paddedProduct` of that pad;
- * and the IP echo endpoint.
+ * `/growing`, `growing`; and the IP echo endpoint.
  * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -168,6 +209,8 @@ const completeSite = Effect.gen(function*() {
       answer(page(`${article}<img src="/held.png" alt="">`, "<title>Rivers of Europe</title>"))
     } else if (pathname === "/padded-product") {
       answer(paddedProduct(Number(new URL(incoming.url ?? "/", "http://127.0.0.1").searchParams.get("pad"))))
+    } else if (pathname === "/growing") {
+      answer(growing)
     } else if (pathname === "/storm-lantern") {
       answer(productBesideItsReviews.replace("</main>", `<img src="/held.png" alt=""></main>`))
     } else if (pathname === "/shell") {
@@ -527,14 +570,13 @@ const fetchingDuringRead = (earlierS: number) =>
   })
 
 /**
- * A Fetch of `/complete` with a second look at `high`, by a score that
- * returns no page at the body's end and every page at the second look, and by
- * a Fetcher of its own whose Content gives the body-end decision the inputs of
- * the document's text 1,000 ms after it has read them, as a slow parse of a
- * long document would: the body's end leaves the page to the second look only
- * then, well after the second look's moment of 500 ms. The page's picture,
- * which the site holds for `heldMs`, keeps the browser's read from ending
- * meanwhile. Gives the Fetch's log and result, when the body-end decision had
+ * A Fetch of `/growing` with a second look at `high`, by
+ * `scoreOfGrowingAtLook`, and by a Fetcher of its own whose Content gives the
+ * body-end decision the inputs of the document's text 2,000 ms after it has
+ * read them, as a slow parse of a long document would: the body's end leaves
+ * the page to the second look only then, well after the second look's moment
+ * of 500 ms and after the page has grown again. The page's picture, which the
+ * site holds for `heldMs`, keeps the browser's read from ending meanwhile. Gives the Fetch's log and result, when the body-end decision had
  * those inputs, and when each read of the page's HTML after the body's end
  * was sent, each in milliseconds since the epoch.
  */
@@ -556,7 +598,7 @@ const bodyEndDecidedLate = Effect.gen(function*() {
     "  print $message;",
     "}"
   ], marker)
-  const score = scoreLookingAgain(1, 0)
+  const score = scoreOfGrowingAtLook
   const { engine, origin } = yield* engineBeside(lookingAgain, { browser, score })
   let bodyEndInputsAt: number | undefined
   // Content as the Engine has it, but for the hold on the body-end decision's last input.
@@ -566,7 +608,7 @@ const bodyEndDecidedLate = Effect.gen(function*() {
       ...content,
       readDocumentInputs: (body, markdown) =>
         content.readDocumentInputs(body, markdown).pipe(
-          Effect.tap(() => Effect.sleep("1 second")),
+          Effect.tap(() => Effect.sleep("2 seconds")),
           Effect.tap(() => Effect.sync(() => (bodyEndInputsAt = Date.now())))
         )
     })
@@ -575,7 +617,7 @@ const bodyEndDecidedLate = Effect.gen(function*() {
     completeReadsInAuto: lookingAgain,
     completeReadScore: yield* checkScore(score, "score")
   }, slowDocumentInputs)
-  const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provideService(Fetcher.Fetcher, fetcher))
+  const { read, result } = yield* fetchLogged(origin, "/growing").pipe(Effect.provideService(Fetcher.Fetcher, fetcher))
   const htmlReadsSentAt = (yield* fileSystem.exists(`${marker}.html`))
     ? (yield* fileSystem.readFileString(`${marker}.html`)).trim().split("\n").map(Number)
     : []
@@ -1086,7 +1128,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["http", "ok"])
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
           // Decided once the body's end had, past the hold on its last input.
-          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 1_000)
+          assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 2_000)
         }),
       60_000 * timeScale
     )
@@ -1096,10 +1138,12 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       () =>
         Effect.gen(function*() {
           const { bodyEndInputsAt, htmlReadsSentAt, read } = yield* bodyEndDecidedLate
+          // Returned by a score that only the page's HTML as it stood at 500 ms reaches: not its served document,
+          // nor its HTML once it had grown again, before the body-end decision ended.
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
           // The one read of the page's HTML after the body's end, the second look's, sent before the body-end decision
-          // had its last input, a second after it began: none was read as that decision left the page to the second
-          // look, or after.
+          // had its last input, two seconds after it began: none was read as that decision left the page to the
+          // second look, or after.
           assert.lengthOf(htmlReadsSentAt, 1)
           assert.isBelow(htmlReadsSentAt[0] ?? Number.POSITIVE_INFINITY, bodyEndInputsAt ?? 0)
         }),
