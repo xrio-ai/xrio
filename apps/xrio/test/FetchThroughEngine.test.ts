@@ -344,6 +344,32 @@ describe("xrio fetch through an Engine's REST API", () => {
         "xrio: This page is from the cache, read 2 minutes ago and not loaded again; --fresh reads it live\n"
       )
       assert.deepStrictEqual(JSON.parse(json.stdout), warned)
+      // A warning's line that standard error refuses changes neither the result nor the exit code.
+      const refused = yield* xrio(["fetch", "https://a.test/"], {
+        engine: { url: engine.url, key },
+        failingStderrWith: "The main content given"
+      })
+      assert.strictEqual(refused.code, 0, refused.stderr)
+      assert.strictEqual(refused.stdout, `${fetched.data.markdown}\n`)
+      assert.notInclude(refused.stderr, "The main content given")
+      assert.include(refused.stderr, "xrio: The page showed little but its header")
+      // A page read in `http` Mode is told to name a Mode that renders it, since a wait needs one.
+      const http = yield* xrio(["fetch", "https://a.test/"], {
+        engine: {
+          url: (yield* standIn(
+            answering(200, { ...fetched, meta: { ...fetched.meta, mode: "http", warnings: ["frameOnly"] } })
+          ))
+            .url,
+          key
+        }
+      })
+      assert.strictEqual(http.code, 0, http.stderr)
+      assert.strictEqual(
+        http.stderr,
+        "xrio: The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an "
+          + "empty search, an error or a sign-in page does; if you expected more, --mode headless with "
+          + "--wait-for-selector or --wait-for-text waits for it\n"
+      )
     }))
 
   it.effect("sends the Retry Rules of a plain fetch with only the fields an Engine of the previous release takes", () =>

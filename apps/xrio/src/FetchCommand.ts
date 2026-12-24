@@ -311,28 +311,31 @@ const rememberedLine = (ageMs: number | undefined) =>
 
 /**
  * What `xrio fetch` says on standard error of each warning the contract
- * names (`Warning`): what it means, and the flag that reads the page again
- * for what it may lack.
+ * names (`Warning`), for a result read in `mode`: what it means, and the
+ * flags that read the page again for what it may lack. A wait needs a Mode
+ * that renders the page, which `http` Mode refuses, so a page read in it is
+ * told to name one.
  */
-const warningLines: Record<Warning, string> = {
+const warningLines = (mode: string): Record<Warning, string> => ({
   frameOnly: "The page showed little but its header, menus, side panels and footer, as an app not yet drawn, an empty "
-    + "search, an error or a sign-in page does; if you expected more, --wait-for-selector or --wait-for-text waits "
-    + "for it",
+    + "search, an error or a sign-in page does; if you expected more, "
+    + `${mode === "http" ? "--mode headless with " : ""}--wait-for-selector or --wait-for-text waits for it`,
   headingContentLeftOut: "The main content given holds under half of the words the page shows under its own heading, "
     + "as when only one block of a listing, a thread or an article was taken, though about three such pages in ten "
     + "are whole; --full-page gives the whole page"
-}
+})
 
 const isKnownWarning = Schema.is(Warning)
 
 /**
- * What `xrio fetch` says on standard error of `warning`, a warning in a
- * result's `meta`: its line (`warningLines`), or, for one a newer Engine
- * gives that this `xrio` does not know, its name and where to read it.
+ * What `xrio fetch` says on standard error of `warning`, a warning in the
+ * `meta` of a result read in `mode`: its line (`warningLines`), or, for one
+ * a newer Engine gives that this `xrio` does not know, its name and where to
+ * read it.
  */
-const warningLine = (warning: string) =>
+const warningLine = (warning: string, mode: string) =>
   isKnownWarning(warning)
-    ? warningLines[warning]
+    ? warningLines(mode)[warning]
     : `The Engine gave a warning this xrio does not know, ${warning}; --json writes the result with it`
 
 /**
@@ -393,7 +396,7 @@ const writeAnswer = Effect.fn("xrio.fetch.writeAnswer")(
     if (response.meta.cached) yield* warn(rememberedLine(response.meta.ageMs))
     if (!json) {
       for (const warning of response.meta.warnings ?? []) {
-        yield* warn(warningLine(warning)).pipe(Effect.catchTag("Exit", () => Effect.void))
+        yield* warn(warningLine(warning, response.meta.mode)).pipe(Effect.catchTag("Exit", () => Effect.void))
       }
     }
     return yield* writeFetched(response, asked.format, json)
@@ -658,6 +661,6 @@ export const fetchCommand = Command.make("fetch", fetchFlags, (input) =>
       `Fetch one page, or up to 10, and write their content to standard output: a page read in the last ${
         durationInWords(agentMaxAgeMs)
       } with the same options is written as it was read then, unless the maxAge setting is set; --fresh reads it live; `
-        + "a warning of what a page may lack is said on standard error, and with --json in meta.warnings"
+        + "a warning of what a page may lack is said on standard error, or with --json only in meta.warnings"
     )
   )
