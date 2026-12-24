@@ -122,12 +122,13 @@ const MetaSession = Schema.Struct({
  *   its HTML, so text a stylesheet hides counts as shown.
  * - `smallShareOfPage`: Markdown or text of the page's main content hold
  *   under 30% of the words the page shows outside its header, menus, side
- *   panels and footer, whatever its heading: as when a listing's page gave a
+ *   panels and footer, a side panel counted where it holds the `<h1>` that
+ *   names the page, as for `headingContentLeftOut`, whatever its heading: as when a listing's page gave a
  *   block of prose beside its items, and not the items. A short article on
  *   a page of long surroundings is flagged too. A caller that wants the rest
  *   can fetch the page again with `fullPage`. Checked as
  *   `headingContentLeftOut` is, on the Markdown or text of the main content
- *   a request asks for, never those of a whole page, and not where the
+ *   a request asks for, never those of a whole page, and also where the
  *   Engine would render a page again with what the browser drew and could
  *   not; a page may carry both.
  *
@@ -193,7 +194,7 @@ export const Meta = Schema.Struct({
   warnings: Schema.optionalKey(
     described(
       Schema.Array(Warning),
-      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it (it reads what the page shows when it is read, so a page that draws its content only once it is scrolled into view can be flagged even when its text is in the result); headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage; smallShareOfPage, the main content given holds under 30% of the words the page shows outside its header, menus, side panels and footer, whatever its heading, as when a listing's page gave prose beside its items and not the items, which a caller that wants the rest can fetch again with fullPage"
+      "What the Engine noticed about the page that its ok does not say: frameOnly, the page showed little but its header, menus, side panels and footer, which a caller that expected more can fetch again with a wait for it (it reads what the page shows when it is read, so a page that draws its content only once it is scrolled into view can be flagged even when its text is in the result); headingContentLeftOut, the main content given holds under half of the words the page shows under its own heading, content in an aside counted as the page's frame unless the aside holds the heading that names the page, which a caller that wants the rest can fetch again with fullPage; smallShareOfPage, the main content given holds under 30% of the words the page shows outside its header, menus, side panels and footer, a side panel counted where it holds the heading that names the page, whatever its heading, as when a listing's page gave prose beside its items and not the items, which a caller that wants the rest can fetch again with fullPage"
     )
   )
 })

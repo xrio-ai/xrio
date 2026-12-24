@@ -43,9 +43,9 @@ const shareGivenOf = (text: string, given: ReadonlyArray<string>): number => {
  * main content a person picked, any share from 26% to 41% flags the same six,
  * five whose main content held under a third of the words the person picked
  * and one short article on a page of long surroundings; of 2,629 main
- * contents found on pages a browser read, 30% flags 7.0% and 40% 13.3%, so
- * the lowest share at which those 49 pages no longer change keeps the flags
- * fewest.
+ * contents found on pages a browser read, 20% flags 3.2%, 30% 7.0% and 40%
+ * 13.3%. Of those three, 30% is the lowest inside that range, so it flags
+ * those six with the fewest flags elsewhere.
  */
 const leastShareOfPage = 0.3
 

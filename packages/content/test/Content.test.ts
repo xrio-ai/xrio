@@ -3212,6 +3212,32 @@ describe("Content.render, a main content that holds a small share of the page", 
       }
     }))
 
+  it.effect("warns of a small share of the page where the render with what the browser drew is not given in the first's place", () =>
+    Effect.gen(function*() {
+      // The event's page with a shorter seat map note, so that the block taken holds under 30% of what the page shows,
+      // and is still not too little to be taken.
+      const page = eventWithHeldNotice.replace(
+        Pages.seatMapNote,
+        "Seats are not shown online; all are sold at the box office."
+      )
+      const unknown = yield* renderPage(
+        { html: page, url: pageUrl },
+        { formats: ["markdown"], fullPage: false, mode: "headless", warningsFor: ["markdown"], drawn: "unknown" }
+      )
+      assert.isTrue(unknown.wantsDrawn)
+      const formattedAs = (drawing: Content.Drawing) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html: page, url: pageUrl }, { mode: "headless" })
+          return yield* inspected.render({ formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] }, drawing)
+        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+      // The first render wants what the browser drew; a browser that cannot say gives that first render.
+      const first = yield* formattedAs(browserGiving(undefined))
+      assert.notInclude(first.rendered.markdown, "12 Pier Street, Fernvale")
+      assert.strictEqual(first.rendered.markdown, unknown.rendered.markdown)
+      assert.deepStrictEqual(first.warnings, ["smallShareOfPage"])
+    }))
+
   it.effect("does not warn where the Markdown is the whole page, or a main content that holds most of the page", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
@@ -3449,7 +3475,7 @@ describe("Content.render, a main content that leaves out what stands under the p
       assert.strictEqual(yield* secondSearches(Pages.productBesideItsReviews), 1)
     }))
 
-  it.effect("does not search a page of more elements than its bound a second time, and warns of nothing there", () =>
+  it.effect("does not search a page of more elements than its bound a second time, and warns of no left-out heading content there", () =>
     Effect.gen(function*() {
       const options = { formats: ["markdown"], fullPage: false, mode: "headless", warningsFor: ["markdown"] } as const
       const elements = parseHTML(Pages.productBesideItsReviews).document.querySelectorAll("*").length

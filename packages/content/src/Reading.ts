@@ -793,23 +793,25 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     rendered
   )
   // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
-  // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
-  // render given, after the time for asking the browser, so that it spends none of that time.
+  // A render that wants what the browser drew, which a render with it is to replace, makes no search for the part
+  // under the heading, so that it spends none of the time for asking the browser; it reads the share of the page alone,
+  // which needs no search, so that it warns of that where it is given in the other's place.
   const warnedOf = options.warningsFor?.includes("markdown") === true
     ? "markdown"
     : options.warningsFor?.includes("text") === true
     ? "text"
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
-  const checked = !wantsDrawn && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
-      outcome.outcome === "found"
-    ? yield* Effect.timed(warningsOf(
-      { format: warnedOf, made: given },
-      document,
-      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
-    ))
+  const reading = { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
+  const checkable = given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+    outcome.outcome === "found"
+  const checked = checkable && !wantsDrawn
+    ? yield* Effect.timed(warningsOf({ format: warnedOf, made: given }, document, reading))
     : undefined
-  const result = page(parsedHere, outcome, checked?.[1] ?? [])
+  const shareOnly = checkable && wantsDrawn
+    ? yield* smallShareWarningsOf({ format: warnedOf, made: given }, document, reading)
+    : undefined
+  const result = page(parsedHere, outcome, checked?.[1] ?? shareOnly ?? [])
   return {
     ...result,
     ...(checked === undefined ? {} : { warningsMs: Duration.toMillis(checked[0]) }),
@@ -980,13 +982,7 @@ const warningsOf = Effect.fn("Content.warningsOf")(function*(
 ) {
   const gated = Effect.try({
     try: () => {
-      const neverDrawn = unshownWhere(reading.shownScriptsRan)
-      const unseenByReader = unseenByReaderIn(
-        page,
-        (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
-      )
-      const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
-      const share = shareOfPageGiven(words, bodyOf(page), unseenByReader, reading.title)
+      const { share, unseenByReader, words } = shareRead(given, page, reading)
       return {
         words,
         unseenByReader,
@@ -1005,6 +1001,43 @@ const warningsOf = Effect.fn("Content.warningsOf")(function*(
           ...(small ? ["smallShareOfPage" as const] : [])
         ])
       )).pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<Warning>>([])))
+})
+
+/**
+ * The words of `given`, the main content as Markdown or text, what a reader
+ * of `page` sees (`unseenByReaderIn`), given what a browser never draws as
+ * `reading.shownScriptsRan` says (`unshownWhere`) and what
+ * `reading.unshownFallbacks` holds, and the share of the words the page
+ * shows outside its frame that the main content holds (`shareOfPageGiven`).
+ */
+const shareRead = (
+  given: { readonly format: "markdown" | "text"; readonly made: string },
+  page: Document,
+  reading: LeftOutReading
+) => {
+  const neverDrawn = unshownWhere(reading.shownScriptsRan)
+  const unseenByReader = unseenByReaderIn(page, (node) => neverDrawn(node) || reading.unshownFallbacks.has(node))
+  const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
+  return { words, unseenByReader, share: shareOfPageGiven(words, bodyOf(page), unseenByReader, reading.title) }
+}
+
+/**
+ * What `warningsOf` warns of without its search for the part under the
+ * heading: `smallShareOfPage` alone, where the share is small
+ * (`holdsSmallShare`), for a render that wants what the browser drew and may
+ * be given where the render with it is not; none where the share cannot be
+ * read.
+ */
+const smallShareWarningsOf = Effect.fn("Content.smallShareWarningsOf")(function*(
+  given: { readonly format: "markdown" | "text"; readonly made: string },
+  page: Document,
+  reading: LeftOutReading
+) {
+  return yield* Effect.try({
+    try: (): ReadonlyArray<Warning> =>
+      holdsSmallShare(shareRead(given, page, reading).share) ? ["smallShareOfPage"] : [],
+    catch: unreadable
+  }).pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<Warning>>([])))
 })
 
 /**
