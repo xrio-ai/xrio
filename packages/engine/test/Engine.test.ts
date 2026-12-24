@@ -4,7 +4,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Browser } from "@xrio-ai/driver"
-import { Cause, Effect, Exit, FileSystem, Option, Schema } from "effect"
+import { Cause, Effect, Exit, FileSystem, Logger, Option, Schema } from "effect"
 import { maxBatchPageResultBytes } from "xrio-contract"
 import type * as CompleteReadScore from "../src/CompleteReadScore.ts"
 import * as Engine from "../src/Engine.ts"
@@ -27,7 +27,7 @@ const startWith = (
   rates: Engine.EngineOptions["rates"] = {},
   maxBodyMiB?: number,
   minFreeBytes?: number,
-  others: Pick<Engine.EngineOptions, "completeReadsInAuto" | "completeReadScore"> = {}
+  others: Pick<Engine.EngineOptions, "completeReadsInAuto" | "completeReadScore" | "proxySource"> = {}
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
@@ -233,6 +233,38 @@ describe("Engine.layer", () => {
           completeReadScore: looping
         })
         assert.strictEqual(error._tag, "InvalidCompleteReadsInAuto", JSON.stringify(completeReadsInAuto))
+      }
+    }))
+
+  it.effect("warns once, before it opens its state directory, that complete reads in auto return nothing through a Proxy Source, and refuses nothing for it", () =>
+    Effect.gen(function*() {
+      const proxySource = { url: "http://proxy.test:8080" }
+      const bodyEnd = { at: "bodyEnd", level: "strict" } as const
+      const secondLook = { at: "bodyEndAndHalfSecond", level: "high" } as const
+      for (
+        const [others, warned] of [
+          [{ proxySource, completeReadsInAuto: bodyEnd }, 1],
+          [{ proxySource, completeReadsInAuto: secondLook }, 1],
+          [{ proxySource, completeReadsInAuto: true }, 1],
+          [{ proxySource, completeReadsInAuto: false }, 0],
+          [{ proxySource }, 0],
+          [{ completeReadsInAuto: secondLook }, 0]
+        ] as const
+      ) {
+        const warnings: Array<string> = []
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(String(message))
+        })
+        const error = yield* startWith({}, {}, undefined, undefined, others).pipe(
+          Effect.provide(Logger.layer([logger]))
+        )
+        // Not refused: the state directory, a file, is what stops it.
+        assert.strictEqual(error._tag, "StorageUnavailable", JSON.stringify(others))
+        assert.deepStrictEqual(
+          warnings.filter((warning) => warning === Engine.proxiedCompleteReads).length,
+          warned,
+          JSON.stringify(others)
+        )
       }
     }))
 

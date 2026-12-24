@@ -169,6 +169,14 @@ const contentLayer = (workers: number | undefined) =>
     return Content.layerWorkers({ size, heapMb: plan.heapMb })
   }))
 
+/**
+ * The warning the Engine logs once as it starts, with `completeReadsInAuto` on and a Proxy Source: no page is returned
+ * before the browser's read of it through a Proxy Source, and every Session of the Engine leaves through it, so the
+ * setting returns nothing early.
+ */
+export const proxiedCompleteReads =
+  "completeReadsInAuto is set, and every Session leaves through the Proxy Source, through which no page is returned early"
+
 /** The longest body cannot be used. */
 export class InvalidMaxBodyMiB extends Schema.TaggedError<InvalidMaxBodyMiB>()("InvalidMaxBodyMiB", {
   reason: Schema.String
@@ -871,6 +879,13 @@ export const layer = (
         options.completeReadsInAuto
       ).pipe(
         Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })),
+        // Kept, not refused, so that a user who keeps the setting and names a Proxy Source for one run is not stopped,
+        // but told once that it does nothing there.
+        Effect.tap((setting) =>
+          setting === undefined || setting === false || options.proxySource === undefined
+            ? Effect.void
+            : Effect.logWarning(proxiedCompleteReads)
+        ),
         Effect.flatMap((setting) =>
           setting === undefined || setting === false
             ? Effect.succeed(undefined)
