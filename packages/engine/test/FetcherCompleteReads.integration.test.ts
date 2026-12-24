@@ -535,18 +535,21 @@ const fetchingDuringRead = (earlierS: number) =>
  * then, well after the second look's moment of 500 ms. The page's picture,
  * which the site holds for `heldMs`, keeps the browser's read from ending
  * meanwhile. Gives the Fetch's log and result, when the body-end decision had
- * those inputs, and when each read of the page's HTML was sent, each in
- * milliseconds since the epoch.
+ * those inputs, and when each read of the page's HTML after the body's end
+ * was sent, each in milliseconds since the epoch.
  */
 const bodyEndDecidedLate = Effect.gen(function*() {
   const fileSystem = yield* FileSystem.FileSystem
   const directory = yield* fileSystem.makeTempDirectoryScoped()
   const marker = `${directory}/marker`
-  // Each `DOM.getOuterHTML`, with when it was sent, before it is passed on.
+  // Each `DOM.getOuterHTML` sent after the body's end, as the enabling of the page's metrics marks it, with when it was
+  // sent, before it is passed on: the Engine reads the page's DOM as it opens it too.
   const browser = yield* browserReadingThrough(directory, [
     "use Time::HiRes;",
+    "my $ended = 0;",
     "while (my $message = <STDIN>) {",
-    String.raw`  if ($message =~ /"method":"DOM\.getOuterHTML"/) {`,
+    String.raw`  $ended = 1 if $message =~ /"method":"Performance\.enable"/;`,
+    String.raw`  if ($ended && $message =~ /"method":"DOM\.getOuterHTML"/) {`,
     String
       .raw`    open(my $file, '>>', "$ARGV[0].html"); printf $file "%.0f\n", Time::HiRes::time() * 1000; close($file);`,
     "  }",
@@ -1094,8 +1097,9 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
         Effect.gen(function*() {
           const { bodyEndInputsAt, htmlReadsSentAt, read } = yield* bodyEndDecidedLate
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "secondLook"])
-          // The one read of the page's HTML, the second look's, sent before the body-end decision had its last input,
-          // a second after it began: none was read as that decision left the page to the second look, or after.
+          // The one read of the page's HTML after the body's end, the second look's, sent before the body-end decision
+          // had its last input, a second after it began: none was read as that decision left the page to the second
+          // look, or after.
           assert.lengthOf(htmlReadsSentAt, 1)
           assert.isBelow(htmlReadsSentAt[0] ?? Number.POSITIVE_INFINITY, bodyEndInputsAt ?? 0)
         }),
