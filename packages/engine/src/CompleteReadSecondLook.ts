@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * What a second look at a page reads of it (`CompleteReadScore`'s second
+ * look), at the moments after its main document's body end that the second
+ * look's inputs were measured at, with nothing slower beside them.
+ *
+ * On the clock the Engine's decision counts from, the moment it has the
+ * body:
+ *
+ * - at once, the `Performance` domain is enabled, its clock the browser's
+ *   monotonic one, as the `Network` and lifecycle events' is. It counts the
+ *   page's layouts, style recalculations and script and task time from the
+ *   moment it is enabled, so the inputs that read them hold only when it is
+ *   enabled then, as they were measured;
+ * - at 100, 250 and 500 ms, `Performance.getMetrics`, all its metrics, and
+ *   `Page.getLayoutMetrics`, both sent at once;
+ * - at 500 ms, after that moment's probe is sent, one read of the page's
+ *   HTML, with no layout snapshot.
+ *
+ * Each moment runs on a fiber of its own, from its own time after the body's
+ * end: a probe is never moved by the one before it. When the page is busy
+ * with an earlier command, a later probe is sent on time and answered late,
+ * and its times say so. No script runs in the page, and the `Runtime` domain
+ * is never used.
+ *
+ * Beside them, the main frame's lifecycle events, which the browser sends
+ * for every page the driver opens, are kept as they arrive
+ * (`LifecycleLog`): observing them sends the browser nothing.
+ */
+import { Clock, Deferred, Duration, Effect, Fiber, Result, Scope } from "effect"
+import * as Monotonic from "./Monotonic.ts"
+
+/** The moments of the probes, in milliseconds after the body's end. */
+export const probeMoments = [100, 250, 500] as const
+
+/** The moment of the one read of the page's HTML, and of the probe the second look waits for, in milliseconds. */
+export const lookMoment = 500
+
+/** How long one command may take before it is given up. */
+const commandLimit = Duration.seconds(5)
+
+/**
+ * What the second look reads of a page, narrow so that it can be tested
+ * without a browser: the enabling of the `Performance` domain, on the
+ * browser's monotonic clock; the answers of `Performance.getMetrics` and
+ * `Page.getLayoutMetrics`; the page's HTML, bounded as the browser's read of
+ * it is; and the page's end.
+ */
+export interface LookPage {
+  readonly enable: Effect.Effect<unknown, unknown>
+  readonly metrics: Effect.Effect<unknown, unknown>
+  readonly layoutMetrics: Effect.Effect<unknown, unknown>
+  readonly html: Effect.Effect<string, unknown>
+  readonly ended: Effect.Effect<void>
+  readonly hasEnded: () => boolean
+}
+
+/**
+ * One command: when it was sent and answered, in milliseconds after the
+ * body's end, to a tenth, and its answer, none when it failed or took longer
+ * than it may.
+ */
+export interface Command<A> {
+  readonly sentMs: number
+  readonly answeredMs: number
+  readonly answer?: A
+}
+
+/** The layout's sizes, as `Page.getLayoutMetrics` gives them, each with its numbers alone. */
+export type LayoutMetrics = Readonly<Record<string, Readonly<Record<string, number>>>>
+
+/** One moment's probe, once both its commands have answered. */
+export interface Probe {
+  readonly moment: number
+  readonly metrics: Command<Readonly<Record<string, number>>>
+  readonly layout: Command<LayoutMetrics>
+}
+
+/** A milliseconds' count to a tenth, as the second look's times were measured. */
+export const tenths = (ms: number): number => Math.round(ms * 10) / 10
+
+/** `Performance.getMetrics`'s answer as one record, by metric name. */
+export const metricsOf = (answer: unknown): Record<string, number> => {
+  const metrics = (answer as { readonly metrics?: ReadonlyArray<{ readonly name?: unknown; readonly value?: unknown }> })
+    ?.metrics ?? []
+  const kept: Record<string, number> = {}
+  for (const { name, value } of metrics) if (typeof name === "string" && typeof value === "number") kept[name] = value
+  return kept
+}
+
+/** `Page.getLayoutMetrics`'s answer, each of its sizes with its numbers alone. */
+export const layoutMetricsOf = (answer: unknown): LayoutMetrics => {
+  const kept: Record<string, Record<string, number>> = {}
+  for (const [name, size] of Object.entries((answer ?? {}) as Record<string, unknown>)) {
+    if (size === null || typeof size !== "object") continue
+    const numbers: Record<string, number> = {}
+    for (const [key, value] of Object.entries(size)) if (typeof value === "number") numbers[key] = value
+    kept[name] = numbers
+  }
+  return kept
+}
+
+/**
+ * The second look's reads of `page` from `bodyEndedAt`, in the calling
+ * scope, and ending with it, so that nothing more is sent once nothing can be
+ * returned early any more: the `Performance` domain enabled at once, a probe
+ * at each of `probeMoments`, and the page's HTML read at `lookMoment`. Gives
+ * the probes answered so far, in the order they were answered; the read of
+ * the HTML once it has ended, none when the page had gone by its moment or
+ * the read gave none; whether the probe at `lookMoment` was answered, once it
+ * was, or the page had gone by then; and the milliseconds since the body's
+ * end, to a tenth. A probe or read the scope stopped is given as none.
+ */
+export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*(
+  page: LookPage,
+  bodyEndedAt: Monotonic.Moment
+) {
+  const clock = yield* Clock.Clock
+  const sinceBodyEnd = () => tenths(Monotonic.nowExactOf(clock) - bodyEndedAt)
+  const probes: Array<Probe> = []
+  const htmlRead = yield* Deferred.make<string | undefined>()
+  const lookProbed = yield* Deferred.make<boolean>()
+  const command = <A>(effect: Effect.Effect<unknown, unknown>, read: (answer: unknown) => A) =>
+    Effect.gen(function*() {
+      const sentMs = sinceBodyEnd()
+      const result = yield* Effect.result(effect.pipe(Effect.timeout(commandLimit)))
+      const answered: Command<A> = Result.isSuccess(result)
+        ? { sentMs, answeredMs: sinceBodyEnd(), answer: read(result.success) }
+        : { sentMs, answeredMs: sinceBodyEnd() }
+      return answered
+    })
+  // Until `moment` after the body's end, or the page's end; whether the page is still there. A timer can fire a
+  // little early, so the wait is taken again until the moment has passed.
+  const until = (moment: number) =>
+    Effect.gen(function*() {
+      for (;;) {
+        const wait = moment - sinceBodyEnd()
+        if (wait <= 0 || page.hasEnded()) break
+        yield* Effect.raceFirst(Effect.sleep(Duration.millis(wait)), page.ended)
+      }
+      return !page.hasEnded()
+    })
+  const probe = (moment: number) =>
+    Effect.all([command(page.metrics, metricsOf), command(page.layoutMetrics, layoutMetricsOf)], {
+      concurrency: "unbounded"
+    }).pipe(Effect.map(([metrics, layout]) => {
+      probes.push({ moment, metrics, layout })
+    }))
+  const readHtml = command(page.html, (html) => html as string).pipe(
+    Effect.flatMap((read) => Deferred.succeed(htmlRead, read.answer))
+  )
+  const atMoment = (moment: number) =>
+    Effect.gen(function*() {
+      const there = yield* until(moment)
+      if (moment !== lookMoment) {
+        if (there) yield* probe(moment)
+        return
+      }
+      if (!there) {
+        yield* Deferred.succeed(htmlRead, undefined)
+        yield* Deferred.succeed(lookProbed, false)
+        return
+      }
+      // The probe's commands are sent first, and the HTML read after them, neither waiting for the other's answer.
+      yield* Effect.all([
+        Effect.andThen(probe(moment), Deferred.succeed(lookProbed, true)),
+        Effect.andThen(Effect.yieldNow, readHtml)
+      ], { concurrency: "unbounded", discard: true })
+    })
+  const look = Effect.andThen(
+    Effect.ignore(page.enable),
+    Effect.forEach(probeMoments, atMoment, { concurrency: "unbounded", discard: true })
+  )
+  const scope = yield* Scope.Scope
+  const running = yield* Effect.forkIn(look, scope)
+  // A look stopped early gives no read and no probe it had not taken.
+  yield* Scope.addFinalizer(
+    scope,
+    Effect.andThen(
+      Fiber.interrupt(running),
+      Effect.all([Deferred.succeed(htmlRead, undefined), Deferred.succeed(lookProbed, false)])
+    )
+  )
+  return {
+    probes: (): ReadonlyArray<Probe> => probes,
+    htmlRead: Deferred.await(htmlRead),
+    lookProbed: Deferred.await(lookProbed),
+    sinceBodyEnd
+  }
+})
+
+/** A second look's reads of a page, as `startLook` gives them. */
+export type Look = Effect.Success<ReturnType<typeof startLook>>
+
+/** The lifecycle events the second look reads, in the order a page usually gives them. */
+export const lifecycleNames = ["DOMContentLoaded", "firstContentfulPaint", "load", "networkAlmostIdle"] as const
+
+/** One lifecycle event of a page's main document, as the second look reads it. */
+export interface LifecycleTimes {
+  /** Its time after the body's end, through the browser's clock (`browserClockOf`), none without that clock. */
+  readonly atMs?: number
+  /** When the Engine received it, after the body's end. */
+  readonly receivedMs: number
+}
+
+interface LoggedEvent {
+  readonly name: string
+  readonly frameId: string
+  readonly loaderId: string
+  // On the browser's monotonic clock, in seconds.
+  readonly timestamp: number
+  // On the Engine's monotonic clock, in milliseconds.
+  readonly receivedAt: number
+}
+
+/** The fields of a `Page.lifecycleEvent` the log reads. */
+export interface LifecycleEvent {
+  readonly params: { readonly name: string; readonly frameId: string; readonly loaderId: string; readonly timestamp: number }
+}
+
+/**
+ * A page's lifecycle events, as its own DevTools session reports them, each
+ * with when the Engine received it, from before the navigation, so that
+ * those of the main document's loader are all seen.
+ */
+export class LifecycleLog {
+  private readonly events: Array<LoggedEvent> = []
+
+  /** Records one event, which the Engine received at `receivedAt`, in milliseconds on its monotonic clock. */
+  add(event: LifecycleEvent, receivedAt: number): void {
+    const { frameId, loaderId, name, timestamp } = event.params
+    this.events.push({ name, frameId, loaderId, timestamp, receivedAt })
+  }
+
+  /**
+   * For each of `lifecycleNames`, the first of the main document's, of the
+   * main frame `frameId` and the loader `loaderId`, the main document's
+   * navigation request's id, its times after `bodyEndedAt`, to a tenth; none
+   * for one not received. `bodyEndOnBrowserMs` is `bodyEndedAt` on the
+   * browser's clock (`browserClockOf`), without which no event has an `atMs`.
+   */
+  firsts(
+    { bodyEndedAt, bodyEndOnBrowserMs, frameId, loaderId }: {
+      readonly frameId: string
+      readonly loaderId: string
+      readonly bodyEndedAt: number
+      readonly bodyEndOnBrowserMs: number | undefined
+    }
+  ): Readonly<Partial<Record<typeof lifecycleNames[number], LifecycleTimes>>> {
+    const firsts: Partial<Record<typeof lifecycleNames[number], LifecycleTimes>> = {}
+    for (const name of lifecycleNames) {
+      const event = this.events.find((each) =>
+        each.frameId === frameId && each.loaderId === loaderId && each.name === name
+      )
+      if (event === undefined) continue
+      firsts[name] = {
+        ...(bodyEndOnBrowserMs === undefined ? {} : { atMs: tenths(event.timestamp * 1000 - bodyEndOnBrowserMs) }),
+        receivedMs: tenths(event.receivedAt - bodyEndedAt)
+      }
+    }
+    return firsts
+  }
+}
+
+/**
+ * The moment the Engine had the body, on the browser's monotonic clock, in
+ * milliseconds, from `probes`' `Performance.getMetrics` answers, whose
+ * `Timestamp` is the browser's when they were taken: the probe answered
+ * fastest, its timestamp set against the middle of its sent and answered
+ * times, so that half its round trip bounds the error. None without a probe
+ * whose answer has a timestamp.
+ */
+export const browserClockOf = (probes: ReadonlyArray<Probe>): number | undefined => {
+  let best: { readonly bodyEndMs: number; readonly withinMs: number } | undefined
+  for (const { metrics } of probes) {
+    const timestamp = metrics.answer?.["Timestamp"]
+    if (timestamp === undefined) continue
+    const withinMs = (metrics.answeredMs - metrics.sentMs) / 2
+    if (best !== undefined && withinMs >= best.withinMs) continue
+    best = { bodyEndMs: timestamp * 1000 - (metrics.sentMs + metrics.answeredMs) / 2, withinMs }
+  }
+  return best === undefined ? undefined : tenths(best.bodyEndMs)
+}

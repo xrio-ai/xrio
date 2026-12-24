@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber } from "effect"
-import { type DocumentBody, documentInputsRead, markInputsRead } from "../src/CompleteReadText.ts"
+import { type DocumentBody, documentInputsRead, lookInputsRead, markInputsRead } from "../src/CompleteReadText.ts"
 import * as Content from "../src/Content.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -47,16 +47,23 @@ describe("the complete reads' inputs read from a page's text", () => {
         const document = documentInputsRead(body, markdown)
         const asked1000 = { html: html1000, markdown: markdown1000, document: { markdown, length: document.length } }
         const asked2000 = { ...asked1000, html: html2000, markdown: markdown2000, previous: markdown1000 }
-        const [inAWorker, at1000, at2000] = yield* Effect.gen(function*() {
+        const looked = { html: html1000, markdown: markdown1000 }
+        const [inAWorker, at1000, at2000, look] = yield* Effect.gen(function*() {
           const content = yield* Content.Content
           return [
             yield* content.readDocumentInputs(body, markdown),
             yield* content.readMarkInputs("1000", asked1000),
-            yield* content.readMarkInputs("2000", asked2000)
+            yield* content.readMarkInputs("2000", asked2000),
+            yield* content.readLookInputs(looked)
           ] as const
         }).pipe(Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 })))
         sameNumbers(inAWorker.inputs, document.inputs)
-        assert.deepStrictEqual([inAWorker.length, inAWorker.runs], [document.length, document.runs])
+        assert.deepStrictEqual([inAWorker.length, inAWorker.runs, inAWorker.characters], [
+          document.length,
+          document.runs,
+          document.characters
+        ])
+        assert.deepStrictEqual(look, lookInputsRead(looked))
         for (
           const [given, expected] of [[at1000, markInputsRead("1000", asked1000)], [
             at2000,
@@ -115,4 +122,30 @@ describe("the complete reads' inputs read from a page's text", () => {
       }).pipe(Effect.provide(Content.layerWorkers({ size: 1 }))),
     60_000
   )
+})
+
+describe("a second look's read of a page's text", () => {
+  it("counts its read's runs as a document's read's are counted", () => {
+    const body = { _tag: "Decoded", text: html } satisfies DocumentBody
+    // With a link, read as its text, and line breaks written as `\r\n`.
+    const linked = `${markdown2000}\r\n\r\nSee the [tide tables for the old stone quay](https://example.com/tides).`
+    for (const each of [markdown, markdown2000, linked]) {
+      assert.strictEqual(lookInputsRead({ html, markdown: each }).runs, documentInputsRead(body, each).runs)
+    }
+    assert.isAbove(lookInputsRead({ html, markdown: linked }).runs, lookInputsRead({ html, markdown: markdown2000 }).runs)
+    assert.strictEqual(lookInputsRead({ html: "<p>Tides</p>", markdown: "Tides rise" }).runs, 0)
+  })
+
+  it("counts characters in code points, a line break written as \\r\\n as one, alike in the document and the read", () => {
+    // A harbor emoji, two UTF-16 code units and one code point, and a line break written as `\r\n`.
+    const markup = "<p>Tides \u{1F6A2}</p>\r\n<p>Quay</p>"
+    const counted = "<p>Tides x</p>\n<p>Quay</p>".length
+    assert.strictEqual(lookInputsRead({ html: markup, markdown: "" }).characters, counted)
+    for (
+      const body of [
+        { _tag: "Served", bytes: new TextEncoder().encode(markup) },
+        { _tag: "Decoded", text: markup }
+      ] satisfies ReadonlyArray<DocumentBody>
+    ) assert.strictEqual(documentInputsRead(body, "").characters, counted)
+  })
 })

@@ -433,6 +433,25 @@ export interface EngineOptions {
    * - `balanced`: 98.15% (5,738 of 5,846; 97.77% to 98.47%), 26.1% of pages;
    * - `eager`: 96.35% (10,215 of 10,602; 95.98% to 96.69%), 47.3% of pages.
    *
+   * Given as `{ at: "bodyEndAndHalfSecond", level }`
+   * (`Fetcher.CompleteReadsWithSecondLook`), at `high`, `balanced` or
+   * `eager`, the Engine decides at the body's end as above, and takes a
+   * second look about 500 ms after it at a page not returned there: from the
+   * page's requests, its metrics and layout size at 100, 250 and 500 ms, its
+   * load events by then and one read of its HTML at 500 ms, it returns the
+   * served document's read when the second look's score reaches the level's
+   * threshold. It reads nothing more of the page after that. As the body
+   * ends, it enables the page's metrics, which count from then; the reads
+   * that follow are made only while the page has not been returned or left
+   * to the browser. Measured on 2026-12-23 on 10,206 such pages, of sites
+   * none of the score's parts was fitted or chosen on, the share of early
+   * reads that held at least half of a browser's read, with its 95%
+   * interval and the share of pages answered early at either moment, was:
+   *
+   * - `high`: 97.64% (5,002 of 5,123; 97.19% to 98.02%), 50.2% of pages;
+   * - `balanced`: 96.27% (6,399 of 6,647; 95.79% to 96.70%), 65.1% of pages;
+   * - `eager`: 94.27% (7,515 of 7,972; 93.74% to 94.76%), 78.1% of pages.
+   *
    * Off unless given.
    */
   readonly completeReadsInAuto?: Fetcher.CompleteReadsInAuto
@@ -677,19 +696,20 @@ const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSende
 
 /** The complete reads' setting with the score it decides by, when the switch is on. */
 interface CompleteReads {
-  readonly setting: true | Fetcher.CompleteReadsAtBodyEnd
+  readonly setting: Exclude<Fetcher.CompleteReadsInAuto, false>
   readonly score: CheckedScore
 }
 
 /**
- * `score`, refused when `setting` decides at the body's end alone and the
- * score has no body-end model or no threshold at its level, so that the
- * Engine never starts with a setting under which no page could be returned
- * early.
+ * `score`, refused when `setting` decides at the body's end at a level and
+ * the score has no body-end model or no threshold at its level, or when it
+ * takes a second look after it and the score has no second look or none at
+ * its level, so that the Engine never starts with a setting under which a
+ * moment it decides at could return no page.
  */
 const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   score: CheckedScore,
-  setting: true | Fetcher.CompleteReadsAtBodyEnd
+  setting: Exclude<Fetcher.CompleteReadsInAuto, false>
 ) {
   if (setting === true) return score
   if (!score.models.some((model) => model.moment === "bodyEnd")) {
@@ -697,6 +717,9 @@ const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   }
   if (score.levels?.[setting.level] === undefined) {
     return yield* new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` })
+  }
+  if (setting.at === "bodyEndAndHalfSecond" && score.secondLook?.levels[setting.level] === undefined) {
+    return yield* new UnreadableScore({ reason: `the score has no second look at the level ${setting.level}` })
   }
   return score
 })

@@ -13,14 +13,22 @@
  * - at the reads of the page's DOM about 1,000 and 2,000 ms after the body
  *   end (`markInputs`): the DOM's HTML, its read's Markdown and lengths, set
  *   against the document's read and the read before, and the page's requests
- *   by the moment the DOM's read ended.
+ *   by the moment the DOM's read ended;
+ * - at a second look about 500 ms after the body end (`secondLookInputs`):
+ *   the body-end score, the page's requests then, its metrics and layout
+ *   size at 100, 250 and 500 ms, its main document's lifecycle events by
+ *   then, and a read of its HTML at 500 ms set against the served document.
  *
  * Each family of inputs shares a prefix: `s_` the document's markup, read
  * and requests, `h_` its headers, `t_` a read's structure, `p_` the
  * placeholders in a page's markup, `n_` its requests by class, `c_` the
  * requests that bring a page's content, `m_` a DOM read against the reads
- * before it, `k_` its main content against the document's. A moment the
- * Engine did not reach has no inputs, and the score reads them as missing.
+ * before it, `k_` its main content against the document's. The second
+ * look's keep the names they were measured by: `doc_score` the body-end
+ * score, `r500_` the requests, `g` and `l` the metrics and layout size by
+ * moment, `e_` the lifecycle events, and `h_runs` and `h_html` its HTML read
+ * against the served document, which are not headers. A moment the Engine
+ * did not reach has no inputs, and the score reads them as missing.
  *
  * Each input is computed exactly as the score was fitted on it, to the last
  * unit. The inputs read from the page's text, its markup, its DOM's HTML and
@@ -42,6 +50,14 @@ import {
 } from "@xrio-ai/content/CompleteReadText"
 import type { Page, Protocol } from "@xrio-ai/driver"
 import { getDomain } from "tldts"
+import {
+  lifecycleNames,
+  type LifecycleTimes,
+  lookMoment,
+  type Probe,
+  probeMoments,
+  tenths
+} from "./CompleteReadSecondLook.ts"
 
 /**
  * One request of the page's, as `RequestLog` records it: its URL without its
@@ -228,6 +244,14 @@ export class RequestLog {
     return this.bodyEnd === undefined || this.receiptAhead === undefined
       ? undefined
       : this.bodyEnd * 1000 + this.receiptAhead
+  }
+
+  /**
+   * When the body's load ended by the browser's own report, on the browser's
+   * monotonic clock, in milliseconds; none without a body end.
+   */
+  bodyEndedOnBrowserMs(): number | undefined {
+    return this.bodyEnd === undefined ? undefined : this.bodyEnd * 1000
   }
 
   /**
@@ -822,4 +846,144 @@ export const markInputs = (
 ): { readonly inputs: Inputs; readonly runs: Runs } => {
   const { inputs, runs } = markTextInputs(mark, read)
   return { inputs: { ...inputs, ...markRequestInputs(mark, read) }, runs }
+}
+
+// The kinds of request a second look counts pending, each with the resource types it counts: a WebSocket or an event
+// stream, which can stay open for the page's life, says nothing of whether the page is still loading.
+const lookKinds = [
+  ["script", ["Script"]],
+  ["fetch", ["XHR", "Fetch"]],
+  ["stylesheet", ["Stylesheet"]],
+  ["image", ["Image", "Media"]],
+  ["font", ["Font"]],
+  ["document", ["Document"]]
+] as const
+const lookTypes: ReadonlySet<string> = new Set(lookKinds.flatMap(([, types]) => types))
+
+// The metrics of `Performance.getMetrics` a second look reads, by name.
+const lookMetrics = [
+  "Nodes",
+  "LayoutObjects",
+  "LayoutCount",
+  "RecalcStyleCount",
+  "ScriptDuration",
+  "TaskDuration",
+  "JSHeapUsedSize",
+  "Documents",
+  "Frames",
+  "JSEventListeners"
+] as const
+
+/**
+ * How far the requests' clock runs ahead of a second look's, in
+ * milliseconds: from the body's end as the browser timed it to when the
+ * Engine had the body, both on the browser's clock, the second by
+ * `bodyEndOnBrowserMs` (`CompleteReadSecondLook.browserClockOf`), to a tenth,
+ * as the second look's inputs were measured. One the two clocks put under 0,
+ * within their error, is 0, the least it can be; so is one without either.
+ */
+export const lookRequestsAheadMs = (log: RequestLog, bodyEndOnBrowserMs: number | undefined): number => {
+  const bodyEnd = log.bodyEndedOnBrowserMs()
+  return bodyEnd === undefined || bodyEndOnBrowserMs === undefined
+    ? 0
+    : Math.max(0, -tenths(bodyEnd - bodyEndOnBrowserMs))
+}
+
+/**
+ * A second look, as `secondLookInputs` reads it: the page's requests; how
+ * far their clock runs ahead of the look's (`lookRequestsAheadMs`); the
+ * probes answered (`CompleteReadSecondLook.startLook`); the main document's
+ * lifecycle events (`CompleteReadSecondLook.LifecycleLog`); the moment the
+ * look decides at, after its HTML read and that read's render have ended
+ * and its last probe has answered, in milliseconds after the body's end, to a
+ * tenth; the served document's length in bytes and its body-end score
+ * (`CompleteReadScore.bodyEndScoreOf`); and the runs and characters of the
+ * HTML read's read and of the document's, as Content counts them.
+ */
+export interface LookRead {
+  readonly records: ReadonlyArray<RequestRecord>
+  readonly requestsAheadMs: number
+  readonly probes: ReadonlyArray<Probe>
+  readonly lifecycle: Readonly<Partial<Record<typeof lifecycleNames[number], LifecycleTimes>>>
+  readonly decidedMs: number
+  readonly documentBytes: number
+  readonly documentScore: number
+  readonly runs: { readonly read: number; readonly document: number }
+  readonly characters: { readonly read: number; readonly document: number }
+}
+
+/** `of` over `by`, none when `of` is missing or `by` is 0 or missing. */
+const ratioOf = (of: number | undefined, by: number | undefined): number | undefined =>
+  of === undefined || by === undefined || by === 0 ? undefined : of / by
+
+/**
+ * The inputs of a second look (`CompleteReadScore.SecondLookModel`), as it
+ * was measured. A missing one is left out, so that the score reads it as
+ * missing.
+ *
+ * - `doc_score`: the body-end score.
+ * - `r500_`: the page's requests at 500 ms on the requests' clock, 500 ms
+ *   and `requestsAheadMs` after the body's end, of the kinds `lookKinds`
+ *   names in any frame, none to a beacon, analytics or advertising host,
+ *   whatever its kind: how many are pending then, in all and by kind, how
+ *   many started after the body's end and by then, and how many ended so,
+ *   a failed one when its failure shows; and whether the widest gate is open
+ *   then (`widestGateOpen`), 1 or 0.
+ * - `g<moment>_` and `l<moment>_`: each probe answered by `decidedMs`, its
+ *   metrics (`lookMetrics`) and its content's CSS height and width; with
+ *   `g_nodes_growth` and `l_height_growth`, the nodes and height at 500 ms
+ *   over those at 100 ms, and `g_nodes_per_kb`, the nodes at 500 ms per
+ *   kilobyte of the served document.
+ * - `e_<name>_in` and `e_<name>_ms`, for each lifecycle event the look
+ *   reads: whether the main document's first event of that name was
+ *   received by `decidedMs`, 1 or 0, and if so its time after the body's
+ *   end.
+ * - `h_runs` and `h_html`: the HTML read's runs over the document's, and
+ *   its characters over the document's.
+ */
+export const secondLookInputs = (look: LookRead): Inputs => {
+  const inputs: Record<string, number | undefined> = { doc_score: look.documentScore }
+  const at = lookMoment + look.requestsAheadMs
+  const counted = look.records.filter((record) => lookTypes.has(record.type ?? "") && !isBeacon(record.url))
+  const waiting = counted.filter((record) => isPendingAt(record, at))
+  inputs["r500_pending"] = waiting.length
+  inputs["r500_started"] = counted.filter((record) => record.startMs > 0 && record.startMs <= at).length
+  inputs["r500_ended"] = counted.filter((record) =>
+    record.endMs !== undefined && record.endMs > 0 && record.endMs <= at
+  ).length
+  inputs["r500_gate_widest"] = Number(widestGateOpen(look.records, at))
+  for (const [kind, types] of lookKinds) {
+    inputs[`r500_pending_${kind}`] = waiting.filter((record) => (types as ReadonlyArray<string>).includes(record.type ?? ""))
+      .length
+  }
+  const taken = new Map<number, { readonly nodes?: number; readonly height?: number }>()
+  for (const moment of probeMoments) {
+    const probe = look.probes.find((each) => each.moment === moment)
+    const answered = probe !== undefined && Math.max(probe.metrics.answeredMs, probe.layout.answeredMs) <= look.decidedMs
+    const metrics = answered ? probe.metrics.answer ?? {} : {}
+    const size = answered ? probe.layout.answer?.["cssContentSize"] ?? {} : {}
+    for (const name of lookMetrics) inputs[`g${moment}_${name}`] = metrics[name]
+    inputs[`l${moment}_height`] = size["height"]
+    inputs[`l${moment}_width`] = size["width"]
+    taken.set(moment, {
+      ...(metrics["Nodes"] === undefined ? {} : { nodes: metrics["Nodes"] }),
+      ...(size["height"] === undefined ? {} : { height: size["height"] })
+    })
+  }
+  const last = taken.get(lookMoment)
+  const first = taken.get(probeMoments[0])
+  inputs["g_nodes_growth"] = ratioOf(last?.nodes, first?.nodes)
+  inputs["l_height_growth"] = ratioOf(last?.height, first?.height)
+  inputs["g_nodes_per_kb"] = ratioOf(last?.nodes, look.documentBytes / 1024)
+  for (const name of lifecycleNames) {
+    const event = look.lifecycle[name]
+    const received = event !== undefined && event.receivedMs <= look.decidedMs
+    inputs[`e_${name}_in`] = Number(received)
+    inputs[`e_${name}_ms`] = received ? event.atMs : undefined
+  }
+  inputs["h_runs"] = ratioOf(look.runs.read, look.runs.document)
+  inputs["h_html"] = ratioOf(look.characters.read, look.characters.document)
+  return Object.fromEntries(
+    Object.entries(inputs).flatMap(([name, value]) => value === undefined ? [] : [[name, value]])
+  )
 }

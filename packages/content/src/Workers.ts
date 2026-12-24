@@ -18,7 +18,15 @@ import { type ChildProcess, spawn as spawnProcess } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
 import type { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
-import type { DocumentBody, DocumentInputsRead, Mark, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+import type {
+  DocumentBody,
+  DocumentInputsRead,
+  LookInputsAsked,
+  LookInputsRead,
+  Mark,
+  MarkInputsAsked,
+  MarkInputsRead
+} from "./CompleteReadText.ts"
 import type { Drawn } from "./Drawn.ts"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { workerScript } from "./Files.ts"
@@ -98,6 +106,8 @@ interface Workers {
   readonly readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.Effect<DocumentInputsRead, ReadFailure>
   /** The inputs of the complete reads' score read from a DOM read's text, as `CompleteReadText.markInputsRead` reads them. */
   readonly readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.Effect<MarkInputsRead, ReadFailure>
+  /** What a second look reads of its HTML read's text, as `CompleteReadText.lookInputsRead` reads it. */
+  readonly readLookInputs: (asked: LookInputsAsked) => Effect.Effect<LookInputsRead, ReadFailure>
   /**
    * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
    * A PDF that runs its worker out of memory, its heap or its budget, is
@@ -754,6 +764,9 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const readMarkInputs = (mark: Mark, asked: MarkInputsAsked) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.ReadMarkInputs({ mark, asked })))
 
+  const readLookInputs = (asked: LookInputsAsked) =>
+    callOn(leastBusy, (worker) => read(worker, worker.client.ReadLookInputs({ asked })))
+
   const inspect = (source: Source, mode: ResolvedMode, scriptsRan: boolean) =>
     callOn(leastBusy, (worker, slot) =>
       Effect.gen(function*() {
@@ -844,6 +857,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     measureRead,
     readDocumentInputs,
     readMarkInputs,
+    readLookInputs,
     readPdf,
     wouldWait: () => {
       const slot = leastBusy()

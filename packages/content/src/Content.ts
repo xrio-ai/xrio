@@ -12,6 +12,9 @@ import {
   type DocumentBody,
   type DocumentInputsRead,
   documentInputsRead,
+  type LookInputsAsked,
+  type LookInputsRead,
+  lookInputsRead,
   type Mark,
   type MarkInputsAsked,
   type MarkInputsRead,
@@ -34,7 +37,14 @@ import * as Workers from "./Workers.ts"
 
 export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
-export type { DocumentBody, DocumentInputsRead, MarkInputsAsked, MarkInputsRead } from "./CompleteReadText.ts"
+export type {
+  DocumentBody,
+  DocumentInputsRead,
+  LookInputsAsked,
+  LookInputsRead,
+  MarkInputsAsked,
+  MarkInputsRead
+} from "./CompleteReadText.ts"
 export { type Drawing, DrawnPage, namesHashOf, renderedAttributesOf, textsHashOf, type WalkedText } from "./Drawn.ts"
 export {
   FormatsTooLong,
@@ -248,7 +258,8 @@ export class Content extends Context.Service<Content, {
    * a read early that are read from the text of a page's main document: its
    * body, as the Engine read it, and its read's Markdown as `measureRead`
    * gives it (`CompleteReadText.documentTextInputs`), as numbers alone, with
-   * its markup's length and its read's count of runs. Read where a page's
+   * its markup's length, its read's count of runs and its markup's count of
+   * characters. Read where a page's
    * read is, in a worker for a page that would hold the calling thread.
    */
   readonly readDocumentInputs: (body: DocumentBody, markdown: string) => Effect.Effect<DocumentInputsRead, ReadFailure>
@@ -260,6 +271,14 @@ export class Content extends Context.Service<Content, {
    * is, as `readDocumentInputs` is.
    */
   readonly readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.Effect<MarkInputsRead, ReadFailure>
+  /**
+   * What a second look of that score, about 500 ms after a page's body
+   * end, reads of its read of the page's HTML then: its read's count of runs
+   * and its HTML's count of characters (`CompleteReadText.lookInputsRead`),
+   * as numbers alone. Read where a page's read is, as `readDocumentInputs`
+   * is.
+   */
+  readonly readLookInputs: (asked: LookInputsAsked) => Effect.Effect<LookInputsRead, ReadFailure>
   /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its
@@ -386,6 +405,9 @@ const inTheCallingProcess = {
   ),
   readMarkInputs: Effect.fn("Content.readMarkInputs")((mark: Mark, asked: MarkInputsAsked) =>
     Effect.sync(() => markInputsRead(mark, asked))
+  ),
+  readLookInputs: Effect.fn("Content.readLookInputs")((asked: LookInputsAsked) =>
+    Effect.sync(() => lookInputsRead(asked))
   ),
   inspect: (source: Source, { mode, scriptsRan = mode !== "http" }: InspectOptions) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
@@ -537,6 +559,13 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
           asked.html.length + asked.markdown.length + (asked.previous?.length ?? 0) + asked.document.markdown.length,
           Effect.andThen(ranIn("thread"), Effect.sync(() => markInputsRead(mark, asked))),
           Effect.andThen(ranIn("worker"), workers.readMarkInputs(mark, asked))
+        )
+      ),
+      readLookInputs: Effect.fn("Content.readLookInputs")((asked: LookInputsAsked) =>
+        hereOrInAWorker(
+          asked.html.length + asked.markdown.length,
+          Effect.andThen(ranIn("thread"), Effect.sync(() => lookInputsRead(asked))),
+          Effect.andThen(ranIn("worker"), workers.readLookInputs(asked))
         )
       ),
       inspect: (source, { mode, scriptsRan = mode !== "http" }) =>

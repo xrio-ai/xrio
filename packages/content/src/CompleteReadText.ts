@@ -305,10 +305,17 @@ const InputValues = Schema.Record(Schema.String, Schema.Number)
 /**
  * The inputs at the main document's body end read from its text
  * (`documentTextInputs`), with what the Engine keeps of its context: the
- * length of its markup, as a DOM read's inputs set themselves against it, and
- * how many runs its read has.
+ * length of its markup, as a DOM read's inputs set themselves against it, how
+ * many runs its read has, and how many characters its markup has as read, in
+ * code points, as a second look's HTML read sets itself against it
+ * (`lookInputsRead`).
  */
-export const DocumentInputsRead = Schema.Struct({ inputs: InputValues, length: Schema.Number, runs: Schema.Number })
+export const DocumentInputsRead = Schema.Struct({
+  inputs: InputValues,
+  length: Schema.Number,
+  runs: Schema.Number,
+  characters: Schema.Number
+})
 export type DocumentInputsRead = typeof DocumentInputsRead.Type
 
 /**
@@ -328,6 +335,22 @@ export type MarkInputsAsked = typeof MarkInputsAsked.Type
 /** The inputs at a DOM read read from its text (`markTextInputs`), and how many runs its read has. */
 export const MarkInputsRead = Schema.Struct({ inputs: InputValues, runs: Schema.Number })
 export type MarkInputsRead = typeof MarkInputsRead.Type
+
+/**
+ * A second look's read of a page's HTML, whose inputs are to be read from its
+ * text (`lookInputsRead`): the HTML, and its read's Markdown, read as `http`
+ * Mode reads a document, with the shown text its main content left out.
+ */
+export const LookInputsAsked = Schema.Struct({ html: Schema.String, markdown: Schema.String })
+export type LookInputsAsked = typeof LookInputsAsked.Type
+
+/**
+ * What a second look reads of its HTML read's text (`lookInputsRead`): how
+ * many runs its read has, and how many characters its HTML has as read, in
+ * code points.
+ */
+export const LookInputsRead = Schema.Struct({ runs: Schema.Number, characters: Schema.Number })
+export type LookInputsRead = typeof LookInputsRead.Type
 
 /** The moments a DOM read's inputs are read at. */
 export const Mark = Schema.Literals(["1000", "2000"])
@@ -367,13 +390,14 @@ export const documentContextOf = (markdown: string, length: number): DocumentCon
 /**
  * The inputs at the main document's body end that are read from its text:
  * from its body, `body`, and its read's Markdown with the left-out text,
- * `markdown`; and what a DOM read's inputs set against the document's
- * (`markTextInputs`).
+ * `markdown`; what a DOM read's inputs set against the document's
+ * (`markTextInputs`); and its markup's characters as read, in code points,
+ * which a second look's HTML read sets against it (`lookInputsRead`).
  */
 export const documentTextInputs = (
   body: DocumentBody,
   given: string
-): { readonly inputs: Inputs; readonly context: DocumentContext } => {
+): { readonly inputs: Inputs; readonly context: DocumentContext; readonly characters: number } => {
   const served = body._tag === "Served" ? body.bytes : utf8.encode(body.text)
   const html = bytesAsRead(served)
   const markup = readMarkup(html)
@@ -454,7 +478,11 @@ export const documentTextInputs = (
     ...prefixed("t_doc", structureOf(markdown)),
     ...prefixed("p_doc", placeholdersOf(markup))
   }
-  return { inputs, context: { length: htmlLength, runs, main, mainRuns, heading: headingOf(main) } }
+  return {
+    inputs,
+    context: { length: htmlLength, runs, main, mainRuns, heading: headingOf(main) },
+    characters: lengthOf(html)
+  }
 }
 
 /**
@@ -514,9 +542,20 @@ export const markTextInputs = (
  * again of the document's Markdown (`markInputsRead`).
  */
 export const documentInputsRead = (body: DocumentBody, markdown: string): DocumentInputsRead => {
-  const { context, inputs } = documentTextInputs(body, markdown)
-  return { inputs, length: context.length, runs: context.runs.size }
+  const { characters, context, inputs } = documentTextInputs(body, markdown)
+  return { inputs, length: context.length, runs: context.runs.size, characters }
 }
+
+/**
+ * What a second look reads of its HTML read's text, `asked`: the runs of
+ * its read's Markdown, as a document's read's are counted
+ * (`documentInputsRead`), and its HTML's code points as read, as a
+ * document's markup's are, so that the two set against each other alike.
+ */
+export const lookInputsRead = (asked: LookInputsAsked): LookInputsRead => ({
+  runs: runsOf(textAsRead(asked.markdown)).size,
+  characters: lengthOf(textAsRead(asked.html))
+})
 
 /**
  * `markTextInputs` of the DOM read `asked`, as numbers alone, as a worker
