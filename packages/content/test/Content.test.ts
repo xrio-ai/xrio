@@ -3212,7 +3212,7 @@ describe("Content.render, a main content that holds a small share of the page", 
       }
     }))
 
-  it.effect("warns of a small share of the page where the render with what the browser drew is not given in the first's place", () =>
+  it.effect("spends no time before the browser is asked what it drew, so a first render given in the drawn one's place warns of nothing", () =>
     Effect.gen(function*() {
       // The event's page with a shorter seat map note, so that the block taken holds under 30% of what the page shows,
       // and is still not too little to be taken.
@@ -3225,19 +3225,24 @@ describe("Content.render, a main content that holds a small share of the page", 
         { formats: ["markdown"], fullPage: false, mode: "headless", warningsFor: ["markdown"], drawn: "unknown" }
       )
       assert.isTrue(unknown.wantsDrawn)
-      // It gives the time its share read took, which the time it took to render leaves out against the deadline.
-      assert.isNumber(unknown.warningsMs)
+      // It reads no share, so that the time for asking the browser is spent on nothing.
+      assert.isUndefined(unknown.warningsMs)
       const formattedAs = (drawing: Content.Drawing) =>
         Effect.gen(function*() {
           const content = yield* Content.Content
           const inspected = yield* content.inspect({ html: page, url: pageUrl }, { mode: "headless" })
           return yield* inspected.render({ formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] }, drawing)
         }).pipe(Effect.scoped, Effect.provide(Content.layer))
-      // The first render wants what the browser drew; a browser that cannot say gives that first render.
+      // The first render wants what the browser drew; a browser that cannot say gives that first render, which carries
+      // no warning, as for a left-out heading's content, though it holds under 30% of the page.
       const first = yield* formattedAs(browserGiving(undefined))
       assert.notInclude(first.rendered.markdown, "12 Pier Street, Fernvale")
       assert.strictEqual(first.rendered.markdown, unknown.rendered.markdown)
-      assert.deepStrictEqual(first.warnings, ["smallShareOfPage"])
+      assert.deepStrictEqual(first.warnings, [])
+      // Read in http Mode, which asks the browser nothing, the same Markdown carries both.
+      const read = yield* inspectThenRender(page, ["markdown"], { mode: "http" })
+      assert.strictEqual(read.rendered.markdown, first.rendered.markdown)
+      assert.deepStrictEqual(read.warnings, ["headingContentLeftOut", "smallShareOfPage"])
     }))
 
   it.effect("does not warn where the Markdown is the whole page, or a main content that holds most of the page", () =>

@@ -123,14 +123,16 @@ const MetaSession = Schema.Struct({
  * - `smallShareOfPage`: Markdown or text of the page's main content hold
  *   under 30% of the words the page shows outside its header, menus, side
  *   panels and footer, a side panel counted where it holds the `<h1>` that
- *   names the page, as for `headingContentLeftOut`, whatever its heading: as when a listing's page gave a
- *   block of prose beside its items, and not the items. A short article on
- *   a page of long surroundings is flagged too. A caller that wants the rest
- *   can fetch the page again with `fullPage`. Checked as
- *   `headingContentLeftOut` is, on the Markdown or text of the main content
- *   a request asks for, never those of a whole page, and also where the
- *   Engine would render a page again with what the browser drew and could
- *   not; a page may carry both.
+ *   names the page, as for `headingContentLeftOut`, whatever its heading: as
+ *   when a listing's page gave a block of prose beside its items, and not
+ *   the items. A short article on a page of long surroundings is flagged
+ *   too. A caller that wants the rest can fetch the page again with
+ *   `fullPage`. Checked as `headingContentLeftOut` is, on the Markdown or
+ *   text of the main content a request asks for, never those of a whole
+ *   page; a page may carry both. Like `headingContentLeftOut`, it is not
+ *   given where the Engine would render a page a browser read again with
+ *   what the browser drew, and could not, as when too little time was left:
+ *   the result then carries neither, whatever share of the page it holds.
  *
  * A newer Engine may give a warning this list does not name yet.
  */

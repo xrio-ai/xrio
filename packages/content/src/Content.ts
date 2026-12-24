@@ -136,10 +136,9 @@ const secondRenderTimes = 4
  * more than `secondRenderTimes` what the first render took is left of
  * `drawing.msLeft` once it has, and where that time runs out first, which
  * stops the ask and a render in a worker. A first render that wants what the
- * browser drew makes no search for the part under the page's heading, so
- * that the search spends none of that time: the render with what the
- * browser drew makes it, and a first render given in its place warns of a
- * small share of the page alone, which needs no search. Each ask
+ * browser drew makes no check for what its Formats warn of, so that the
+ * check spends none of that time: the render with what the browser drew
+ * makes it, and a first render given in its place warns of nothing. Each ask
  * is logged, and each page whose region is then not given, with why, so that
  * how often each happens can be read.
  */
@@ -151,8 +150,7 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const startedAt = yield* Clock.currentTimeMillis
   const first = yield* renderWith("unknown")
   if (first.wantsDrawn !== true) return first
-  // Without the time the first render took to read the share of the page, which the render again makes no more of.
-  const firstMs = (yield* Clock.currentTimeMillis) - startedAt - (first.warningsMs ?? 0)
+  const firstMs = (yield* Clock.currentTimeMillis) - startedAt
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
   const notGiven = (why: string) =>
     Effect.logInfo(`${why}, so the region around the page's heading is not given`).pipe(Effect.as(first))
