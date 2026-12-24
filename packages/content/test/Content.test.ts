@@ -964,6 +964,21 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("gives every item of a listing whose links show no text and are named by their aria-label", () =>
+    Effect.gen(function*() {
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const { markdown = "" } = yield* render(
+            Pages.listingWithLongItem(shape, { titleIn: "label" }),
+            ["markdown"],
+            { mode }
+          )
+          for (const title of Pages.listedTitles) assert.include(markdown, title, label)
+        }
+      }
+    }))
+
   it.effect("gives a listing whose items are each one link around a whole card as title links above their text", () =>
     Effect.gen(function*() {
       for (const shape of Pages.listingShapes) {

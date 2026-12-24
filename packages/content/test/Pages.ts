@@ -1124,8 +1124,12 @@ export interface ListingOptions {
   readonly title?: string
   /** The page's own heading in its header: an `<h1>`, by default, an `<h2>`, or none. */
   readonly pageHeading?: "h1" | "h2" | "none"
-  /** Each item's title link in an `<h3>`, by default, or in a `<div>` styled as a title. */
-  readonly titleIn?: "heading" | "div"
+  /**
+   * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
+   * as a title; or, with `label`, its link a picture that shows no text,
+   * named by its `aria-label`, and its title plain text in a `<div>` beside it.
+   */
+  readonly titleIn?: "heading" | "div" | "label"
 }
 
 /**
@@ -1168,7 +1172,12 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const titled = options.titleIn === "div" ? `<div class="title">${link}</div>` : `<h3>${link}</h3>`
+    const titled = options.titleIn === "label"
+      ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
+        `<div class="title">${title}</div>`
+      : options.titleIn === "div"
+      ? `<div class="title">${link}</div>`
+      : `<h3>${link}</h3>`
     return `${titled}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"

@@ -61,12 +61,15 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is a title's link: a link that shows text, by
- * `lengthOf`, outside any paragraph. A listed item's title links to the item;
- * a link in a paragraph's text is the prose's own, as an article's is.
+ * Whether an element is a title's link: a link outside any paragraph that
+ * shows text, by `lengthOf`, or that shows none and is named by its
+ * `aria-label`, as a card's picture is when the card writes its title beside
+ * it as plain text. A listed item's title links to the item; a link in a
+ * paragraph's text is the prose's own, as an article's is.
  */
 const isTitleLink = (link: Element, lengthOf: (element: Element) => number): boolean =>
-  link.localName === "a" && link.hasAttribute("href") && lengthOf(link) > 0 && link.closest("p") === null
+  link.localName === "a" && link.hasAttribute("href") && link.closest("p") === null &&
+  (lengthOf(link) > 0 || (link.getAttribute("aria-label") ?? "").trim() !== "")
 
 /** Whether an element is, or holds, a title's link (`isTitleLink`). */
 const holdsTitleLink = (element: Element, lengthOf: (element: Element) => number): boolean =>
