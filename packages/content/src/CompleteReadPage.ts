@@ -94,19 +94,24 @@ export const prefixOf = (text: string, count: number): string => {
   return text.slice(0, index)
 }
 
-/** The length of well-formed `text` in UTF-8 bytes. */
-export const utf8LengthOf = (text: string): number => {
-  let length = 0
+/**
+ * The length of well-formed `text` in UTF-8 bytes and in code points, in
+ * one pass, so that the second count costs a long text no second scan.
+ */
+export const lengthsOf = (text: string): { readonly utf8: number; readonly codePoints: number } => {
+  let utf8 = 0
+  let pairs = 0
   for (let index = 0; index < text.length; index++) {
     const code = text.charCodeAt(index)
-    if (code < 0x80) length += 1
-    else if (code < 0x800) length += 2
+    if (code < 0x80) utf8 += 1
+    else if (code < 0x800) utf8 += 2
     else if (isHighSurrogate(code) && isLowSurrogate(text.charCodeAt(index + 1))) {
-      length += 4
+      utf8 += 4
+      pairs++
       index++
-    } else length += 3
+    } else utf8 += 3
   }
-  return length
+  return { utf8, codePoints: text.length - pairs }
 }
 
 // A line break written as `\r\n` or a lone `\r`.

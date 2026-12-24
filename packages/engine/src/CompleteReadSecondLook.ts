@@ -15,7 +15,8 @@
  * - at 100, 250 and 500 ms, `Performance.getMetrics`, all its metrics, and
  *   `Page.getLayoutMetrics`, both sent at once;
  * - at 500 ms, after that moment's probe is sent, one read of the page's
- *   HTML, with no layout snapshot.
+ *   HTML, with no layout snapshot, once the body's end has left the page to
+ *   the second look.
  *
  * Each moment runs on a fiber of its own, from its own time after the body's
  * end: a probe is never moved by the one before it. When the page is busy
@@ -88,16 +89,22 @@ const metricsOf = (answer: Protocol.Performance.GetMetricsResult): Record<string
  * The second look's reads of `page` from `bodyEndedAt`, in the calling
  * scope, and ending with it, so that nothing more is sent once nothing can be
  * returned early any more: the `Performance` domain enabled at once, a probe
- * at each of `probeMoments`, and the page's HTML read at `lookMoment`. Gives
- * the probes answered so far, in the order they were answered; the read of
- * the HTML once it has ended, none when the page had gone by its moment or
- * the read gave none; whether the probe at `lookMoment` was answered, once it
+ * at each of `probeMoments`, each sent at its moment whether the enabling has
+ * been answered or not, since the page takes a session's commands in the
+ * order they come, and the page's HTML read at `lookMoment`, once
+ * `lookingAgain` has said the body's end left the page for the second look,
+ * and never when it says the page was decided there, so that a page decided
+ * after `lookMoment` is never read. Gives the probes answered so far, in the
+ * order they were answered; the read of the HTML once it has ended, none
+ * when the page had gone by its moment, the body's end decided it, or the
+ * read gave none; whether the probe at `lookMoment` was answered, once it
  * was, or the page had gone by then; and the milliseconds since the body's
  * end, to a tenth. A probe or read the scope stopped is given as none.
  */
 export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*(
   page: LookPage,
-  bodyEndedAt: Monotonic.Moment
+  bodyEndedAt: Monotonic.Moment,
+  lookingAgain: Effect.Effect<boolean>
 ) {
   const clock = yield* Clock.Clock
   const sinceBodyEnd = () => tenths(Monotonic.nowExactOf(clock) - bodyEndedAt)
@@ -124,19 +131,20 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
       }
       return !page.hasEnded()
     })
-  const probe = (moment: number) =>
-    Effect.all([
+  const probe = Effect.fn("CompleteReadSecondLook.probe")(function*(moment: number) {
+    const [metrics, layout] = yield* Effect.all([
       command(Effect.map(page.metrics, metricsOf)),
       command(Effect.map(page.layoutMetrics, ({ cssContentSize }) => ({
         width: cssContentSize.width,
         height: cssContentSize.height
       })))
-    ], { concurrency: "unbounded" }).pipe(Effect.map(([metrics, layout]) => {
-      probes.push({ moment, metrics, layout })
-    }))
-  const readHtml = command(page.html).pipe(
-    Effect.flatMap((read) => Deferred.succeed(htmlRead, read.answer))
-  )
+    ], { concurrency: "unbounded" })
+    probes.push({ moment, metrics, layout })
+  })
+  const readHtml = Effect.fn("CompleteReadSecondLook.readHtml")(function*() {
+    const read = (yield* lookingAgain) && !page.hasEnded() ? (yield* command(page.html)).answer : undefined
+    yield* Deferred.succeed(htmlRead, read)
+  })
   const atMoment = (moment: number) =>
     Effect.gen(function*() {
       const there = yield* until(moment)
@@ -152,13 +160,14 @@ export const startLook = Effect.fn("CompleteReadSecondLook.startLook")(function*
       // The probe's commands are sent first, and the HTML read after them, neither waiting for the other's answer.
       yield* Effect.all([
         Effect.andThen(probe(moment), Deferred.succeed(lookProbed, true)),
-        Effect.andThen(Effect.yieldNow, readHtml)
+        Effect.andThen(Effect.yieldNow, readHtml())
       ], { concurrency: "unbounded", discard: true })
     })
-  const look = Effect.andThen(
+  // The enabling is sent first, and no probe waits for its answer.
+  const look = Effect.all([
     Effect.ignore(page.enable),
     Effect.forEach(probeMoments, atMoment, { concurrency: "unbounded", discard: true })
-  )
+  ], { concurrency: "unbounded", discard: true })
   const scope = yield* Scope.Scope
   const running = yield* Effect.forkIn(look, scope)
   // A look stopped early gives no read and no probe it had not taken.

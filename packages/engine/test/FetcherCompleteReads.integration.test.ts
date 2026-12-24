@@ -105,7 +105,9 @@ const article = `<article><h1>Rivers of Europe</h1>${`<p>${paragraph}</p>`.repea
  * that runs the page's scripts does not show, whose script adds one short
  * line, with the picture `/short` has; `/storm-lantern`, a product's page
  * whose main content leaves out its details and reviews, with the picture
- * the site holds; and the IP echo endpoint.
+ * the site holds; `/linked-far`, the article with links against a long base,
+ * whose links Format is longer than one result holds, which its script takes
+ * out of the page as it loads; and the IP echo endpoint.
  * `pictureEnded` says whether the held picture's response has ended.
  */
 const completeSite = Effect.gen(function*() {
@@ -163,6 +165,16 @@ const completeSite = Effect.gen(function*() {
       )
     } else if (pathname === "/plain") {
       answer(page(article, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/linked-far") {
+      // Links read against a long base, whose links Format alone passes the bound a result's Formats have, which
+      // the page's script takes out as it loads, so that only its served document is that long.
+      const links = Array.from({ length: 4_300 }, (_, index) => `<a href=${index.toString(36)}>`).join("")
+      answer(
+        page(
+          `${article}<div id="far">${links}</div><script>document.getElementById("far").remove()</script>`,
+          `<title>Rivers of Europe</title><base href="https://far.example/${"x".repeat(8_000)}/">`
+        )
+      )
     } else if (pathname === "/short") {
       answer(
         page(
@@ -686,6 +698,24 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "at the body's end alone, scores no read whose Formats are longer than one result holds",
+      () =>
+        Effect.gen(function*() {
+          // A score that would return the document's read at the level, were it scored.
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 0 } }
+          })
+          const { read, result } = yield* fetchLogged(origin, "/linked-far", { formats: ["markdown", "links"] }).pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "tooLong"])
+          // The browser's read, which the page's script has made short.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "with a second look, returns the document's read at it when the body's end did not and its score is reached",
       () =>
         Effect.gen(function*() {
@@ -710,11 +740,13 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const fileSystem = yield* FileSystem.FileSystem
           const directory = yield* fileSystem.makeTempDirectoryScoped()
           const marker = `${directory}/marker`
-          // Marks the page's metrics enabled and read, and each layout snapshot, which only the scheduled reads take.
+          // Marks the page's metrics enabled, read and disabled, and each layout snapshot, which only the scheduled
+          // reads take.
           const browser = yield* browserReadingThrough(directory, [
             "while (my $message = <STDIN>) {",
             String.raw`  mark("$ARGV[0].enable") if $message =~ /"method":"Performance\.enable"/;`,
             String.raw`  mark("$ARGV[0].metrics") if $message =~ /"method":"Performance\.getMetrics"/;`,
+            String.raw`  mark("$ARGV[0].disable") if $message =~ /"method":"Performance\.disable"/;`,
             String.raw`  mark("$ARGV[0].snapshot") if $message =~ /"method":"DOMSnapshot\.captureSnapshot"/;`,
             "  print $message;",
             "}"
@@ -732,6 +764,8 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.isAtLeast(Number(read?.["decidedAfterMs"]) - Number(read?.["bodyEndedAfterMs"]), 500)
           assert.isTrue(yield* fileSystem.exists(`${marker}.enable`))
           assert.isTrue(yield* fileSystem.exists(`${marker}.metrics`))
+          // Left to the browser, the page no longer has its metrics counted.
+          assert.isTrue(yield* fileSystem.exists(`${marker}.disable`))
           assert.isFalse(yield* fileSystem.exists(`${marker}.snapshot`))
         }),
       60_000 * timeScale

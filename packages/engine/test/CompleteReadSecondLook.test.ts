@@ -5,6 +5,9 @@ import { TestClock } from "effect/testing"
 import { browserClockOf, LifecycleLog, type LookPage, type Probe, startLook } from "../src/CompleteReadSecondLook.ts"
 import * as Monotonic from "../src/Monotonic.ts"
 
+// The body's end left the page to the second look.
+const lookingAgain = Effect.succeed(true)
+
 // The browser's monotonic clock, in seconds, when the Engine had the body in the stand-in below: the stand-in's
 // clock, in milliseconds after the body's end, plus this.
 const browserBodyEnd = 7_000
@@ -48,7 +51,7 @@ describe("CompleteReadSecondLook", () => {
   it.effect("enables the page's metrics at once, probes at 100, 250 and 500 ms, and reads its HTML after the last", () =>
     Effect.gen(function*() {
       const { bodyEndedAt, page, sent } = yield* standIn()
-      const look = yield* startLook(page, bodyEndedAt)
+      const look = yield* startLook(page, bodyEndedAt, lookingAgain)
       yield* TestClock.adjust(Duration.seconds(1))
       assert.deepStrictEqual(sent, [
         ["enable", 0],
@@ -72,11 +75,11 @@ describe("CompleteReadSecondLook", () => {
 
   it.effect("sends each probe at its moment, though the page answers the one before it late", () =>
     Effect.gen(function*() {
-      // The first metrics answer 300 ms late, after the moments of 250 and 500 ms.
+      // The first metrics answer 300 ms late, at 400 ms, after the moment of 250 ms and before that of 500 ms.
       const { bodyEndedAt, page, sent } = yield* standIn({
         answerMs: (command, n) => command === "metrics" && n === 1 ? 300 : 2
       })
-      const look = yield* startLook(page, bodyEndedAt)
+      const look = yield* startLook(page, bodyEndedAt, lookingAgain)
       yield* TestClock.adjust(Duration.seconds(1))
       assert.deepStrictEqual(sent.filter(([command]) => command === "metrics").map(([, ms]) => ms), [100, 250, 500])
       // Each probe is given once both its commands have answered, in the order they answered.
@@ -90,7 +93,7 @@ describe("CompleteReadSecondLook", () => {
   it.effect("gives no HTML read and no last probe when the page has gone before 500 ms", () =>
     Effect.gen(function*() {
       const { bodyEndedAt, end, page, sent } = yield* standIn()
-      const look = yield* startLook(page, bodyEndedAt)
+      const look = yield* startLook(page, bodyEndedAt, lookingAgain)
       yield* TestClock.adjust(Duration.millis(300))
       yield* end
       yield* TestClock.adjust(Duration.seconds(1))
@@ -104,7 +107,7 @@ describe("CompleteReadSecondLook", () => {
     Effect.gen(function*() {
       const { bodyEndedAt, page, sent } = yield* standIn()
       const scope = yield* Scope.make()
-      const look = yield* startLook(page, bodyEndedAt).pipe(Scope.provide(scope))
+      const look = yield* startLook(page, bodyEndedAt, lookingAgain).pipe(Scope.provide(scope))
       yield* TestClock.adjust(Duration.millis(150))
       yield* Scope.close(scope, Exit.void)
       yield* TestClock.adjust(Duration.seconds(1))
@@ -113,10 +116,49 @@ describe("CompleteReadSecondLook", () => {
       assert.isFalse(yield* look.lookProbed)
     }))
 
+  it.effect("sends each probe at its moment, though the page answers the enabling of its metrics late", () =>
+    Effect.gen(function*() {
+      const { bodyEndedAt, page, sent } = yield* standIn({ answerMs: (command) => command === "enable" ? 650 : 2 })
+      const look = yield* startLook(page, bodyEndedAt, lookingAgain)
+      yield* TestClock.adjust(Duration.seconds(1))
+      assert.deepStrictEqual(sent.filter(([command]) => command !== "layout"), [
+        ["enable", 0],
+        ["metrics", 100],
+        ["metrics", 250],
+        ["metrics", 500],
+        ["html", 500]
+      ])
+      assert.deepStrictEqual(look.probes().map((probe) => probe.moment), [100, 250, 500])
+    }).pipe(Effect.scoped))
+
+  it.effect("reads the page's HTML only once the body's end has left the page to it, and never when it decided it", () =>
+    Effect.gen(function*() {
+      for (const leftAt of [700, undefined]) {
+        const { bodyEndedAt, page, sent } = yield* standIn()
+        const decided = yield* Deferred.make<boolean>()
+        const look = yield* startLook(page, bodyEndedAt, Deferred.await(decided))
+        // The body-end decision ends at 700 ms, leaving the page to the second look, or returns the page then.
+        yield* TestClock.adjust(Duration.millis(700))
+        yield* Deferred.succeed(decided, leftAt !== undefined)
+        yield* TestClock.adjust(Duration.seconds(1))
+        assert.deepStrictEqual(
+          sent.filter(([command]) => command === "html"),
+          leftAt === undefined ? [] : [["html", leftAt]]
+        )
+        assert.strictEqual(yield* look.htmlRead, leftAt === undefined ? undefined : "<p>Tides</p>")
+        // The probe at 500 ms went out at its moment all the same.
+        assert.isTrue(yield* look.lookProbed)
+      }
+    }).pipe(Effect.scoped))
+
   it.effect("gives an HTML read that failed as none, and the last probe as answered", () =>
     Effect.gen(function*() {
       const { bodyEndedAt, page } = yield* standIn()
-      const look = yield* startLook({ ...page, html: Effect.fail("DOM.getOuterHTML failed") }, bodyEndedAt)
+      const look = yield* startLook(
+        { ...page, html: Effect.fail("DOM.getOuterHTML failed") },
+        bodyEndedAt,
+        lookingAgain
+      )
       yield* TestClock.adjust(Duration.seconds(1))
       assert.isUndefined(yield* look.htmlRead)
       assert.isTrue(yield* look.lookProbed)

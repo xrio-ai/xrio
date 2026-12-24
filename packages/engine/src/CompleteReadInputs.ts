@@ -880,12 +880,14 @@ const lookMetrics = [
  * Engine had the body, both on the browser's clock, the second by
  * `bodyEndOnBrowserMs` (`CompleteReadSecondLook.browserClockOf`), to a tenth,
  * as the second look's inputs were measured. One the two clocks put under 0,
- * within their error, is 0, the least it can be; so is one without either.
+ * within their error, is 0, the least it can be. None without either: the
+ * requests then cannot be read at the second look's moment, and it answers
+ * nothing.
  */
-export const lookRequestsAheadMs = (log: RequestLog, bodyEndOnBrowserMs: number | undefined): number => {
+export const lookRequestsAheadMs = (log: RequestLog, bodyEndOnBrowserMs: number | undefined): number | undefined => {
   const bodyEnd = log.bodyEndedOnBrowserMs()
   return bodyEnd === undefined || bodyEndOnBrowserMs === undefined
-    ? 0
+    ? undefined
     : Math.max(0, -tenths(bodyEnd - bodyEndOnBrowserMs))
 }
 

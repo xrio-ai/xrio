@@ -766,7 +766,7 @@ describe("a second look's inputs", () => {
     for (const name of Object.keys(secondLookInputs(look))) assert.isTrue(lookInputs.has(name), name)
   })
 
-  it("sets the requests' clock against the look's by the browser's, none under 0, and 0 without either", () => {
+  it("sets the requests' clock against the look's by the browser's, none under 0, and none without either", () => {
     const log = new RequestLog()
     log.add(sent("doc", 7, "https://orchard.example/", "Document"))
     log.add(finished("doc", 7.25, 5000))
@@ -774,7 +774,8 @@ describe("a second look's inputs", () => {
     assert.strictEqual(lookRequestsAheadMs(log, 7_312.34), 62.3)
     // The two clocks within their error, the body's end after the Engine had it: the least the lead can be.
     assert.strictEqual(lookRequestsAheadMs(log, 7_249), 0)
-    assert.strictEqual(lookRequestsAheadMs(log, undefined), 0)
-    assert.strictEqual(lookRequestsAheadMs(new RequestLog(), 7_312), 0)
+    // Without either, the requests cannot be read at the second look's moment.
+    assert.isUndefined(lookRequestsAheadMs(log, undefined))
+    assert.isUndefined(lookRequestsAheadMs(new RequestLog(), 7_312))
   })
 })

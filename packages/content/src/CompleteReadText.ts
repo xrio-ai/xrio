@@ -19,14 +19,14 @@ import {
   bytesAsRead,
   caseless,
   lengthOf,
+  lengthsOf,
   type Markup,
   prefixOf,
   readMarkup,
   space,
   textAsRead,
   trim,
-  trimStart,
-  utf8LengthOf
+  trimStart
 } from "./CompleteReadPage.ts"
 import { comparableWordsOf } from "./Words.ts"
 
@@ -401,7 +401,7 @@ export const documentTextInputs = (
   const served = body._tag === "Served" ? body.bytes : utf8.encode(body.text)
   const html = bytesAsRead(served)
   const markup = readMarkup(html)
-  const htmlLength = utf8LengthOf(html)
+  const { codePoints: characters, utf8: htmlLength } = lengthsOf(html)
   const { main, mainRuns, markdown, runs } = markdownOf(given)
 
   const strings = Object.fromEntries(
@@ -481,7 +481,7 @@ export const documentTextInputs = (
   return {
     inputs,
     context: { length: htmlLength, runs, main, mainRuns, heading: headingOf(main) },
-    characters: lengthOf(html)
+    characters
   }
 }
 

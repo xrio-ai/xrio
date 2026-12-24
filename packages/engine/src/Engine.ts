@@ -537,22 +537,38 @@ export interface EngineOptions {
 }
 
 /**
- * The cache's settings, from the Engine's: its maximum age, how long it
- * keeps results, and its partition. With `checkedScore`, the score the
- * Fetcher decides by as the Engine checked it, the partition keys a score
- * given in place of the Engine's own by that score, not by the value
- * `options` holds, so that what the cache keys results by is what decided
- * them, even if that value changed after it was checked.
+ * The complete reads' setting with the score it decides by, when the switch
+ * is on, as the Engine decoded and checked them as it started, and whether
+ * that score was given in place of the Engine's own.
  */
-export const cacheSettings = (options: EngineOptions, checkedScore?: CompleteReadScore): Cache.CacheSettings => ({
-  ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
-  ...(options.keepCachedForMs === undefined ? {} : { keepCachedForMs: options.keepCachedForMs }),
-  partition: cachePartition(
-    checkedScore === undefined || options.completeReadScore === undefined
-      ? options
-      : { ...options, completeReadScore: checkedScore }
-  )
-})
+export interface CompleteReads {
+  readonly setting: Exclude<Fetcher.CompleteReadsInAuto, false>
+  readonly score: CompleteReadScore
+  readonly given: boolean
+}
+
+/**
+ * The cache's settings, from the Engine's: its maximum age, how long it
+ * keeps results, and its partition. The partition keys complete reads by
+ * `completeReads`, the setting and the score the Fetcher decides by as the
+ * Engine decoded and checked them, none with the switch off, not by the
+ * values `options` holds, so that what the cache keys results by is what
+ * decided them, even if those values changed after they were read.
+ */
+export const cacheSettings = (options: EngineOptions, completeReads?: CompleteReads): Cache.CacheSettings => {
+  const { completeReadScore: _score, completeReadsInAuto: _setting, ...others } = options
+  return {
+    ...(options.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
+    ...(options.keepCachedForMs === undefined ? {} : { keepCachedForMs: options.keepCachedForMs }),
+    partition: cachePartition({
+      ...others,
+      ...(completeReads === undefined ? {} : {
+        completeReadsInAuto: completeReads.setting,
+        ...(completeReads.given ? { completeReadScore: completeReads.score } : {})
+      })
+    })
+  }
+}
 
 /**
  * Why the Engine could not start: its settings, its state, the browser, the
@@ -694,9 +710,8 @@ const webhookPost = (settings: WebhookSettings = {}) => WebhookPost.layer({ allo
 /** Sends Crawls' deliveries in the background, on the outbox, the post and the Crawler, until the Engine closes. */
 const webhookSender = WebhookSender.sending.pipe(Layer.provideMerge(WebhookSender.layer))
 
-/** The complete reads' setting with the score it decides by, when the switch is on. */
-interface CompleteReads {
-  readonly setting: Exclude<Fetcher.CompleteReadsInAuto, false>
+/** The complete reads as the Engine checked them, with the score the Fetcher takes (`CheckedScore`). */
+interface CheckedReads extends CompleteReads {
   readonly score: CheckedScore
 }
 
@@ -800,8 +815,8 @@ export const layer = (
   // reads, and the state directory as it opened it.
   const storage = Storage.roomLayer().pipe(Layer.provideMerge(Storage.layer(options.stateDirectory)))
   const playbooks = (floor: Storage.Floor | undefined) => Playbook.layer(options.playbooks, floor)
-  const cache = (directory: string, floor: Storage.Floor | undefined, checkedScore: CheckedScore | undefined) =>
-    Cache.layer(directory, { ...cacheSettings(options, checkedScore), ...(floor === undefined ? {} : { floor }) })
+  const cache = (directory: string, floor: Storage.Floor | undefined, completeReads: CheckedReads | undefined) =>
+    Cache.layer(directory, { ...cacheSettings(options, completeReads), ...(floor === undefined ? {} : { floor }) })
   // One set of politeness limits, so that the job queue reads the limits
   // the Fetcher keeps to.
   const fetcher = (
@@ -809,7 +824,7 @@ export const layer = (
     rates: Cost.Rates,
     maxBodyMiB: number,
     floor: Storage.Floor | undefined,
-    completeReads: CompleteReads | undefined
+    completeReads: CheckedReads | undefined
   ) =>
     Fetcher.layer({
       rates,
@@ -819,8 +834,8 @@ export const layer = (
         completeReadScore: completeReads.score
       })
     }).pipe(
-      // Keyed by the score the Fetcher is given, as the Engine checked it.
-      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor, completeReads?.score))),
+      // Keyed by the setting and the score the Fetcher is given, as the Engine decoded and checked them.
+      Layer.provide(Layer.mergeAll(content, guard, cache(directory, floor, completeReads))),
       // The Session Pool is given beside the Fetcher, so that the raw CDP endpoint's Sessions share its browsers.
       Layer.provideMerge(Layer.mergeAll(pool, playbooks(floor), Politeness.layer(options.siteLimits))),
       Layer.provide(CoreSizeLimit.layer)
@@ -859,12 +874,14 @@ export const layer = (
         Effect.flatMap((setting) =>
           setting === undefined || setting === false
             ? Effect.succeed(undefined)
-            : (options.completeReadScore === undefined
-              ? readScore(completeReadScoreFile)
-              : checkScore(options.completeReadScore, "completeReadScore")).pipe(
-                Effect.flatMap((score) => scoreAtLevel(score, setting)),
-                Effect.map((score): CompleteReads => ({ setting, score }))
-              )
+            : Effect.suspend(() => {
+              const given = options.completeReadScore
+              return (given === undefined ? readScore(completeReadScoreFile) : checkScore(given, "completeReadScore"))
+                .pipe(
+                  Effect.flatMap((score) => scoreAtLevel(score, setting)),
+                  Effect.map((score): CheckedReads => ({ setting, score, given: given !== undefined }))
+                )
+            })
         )
       )
     ]).pipe(

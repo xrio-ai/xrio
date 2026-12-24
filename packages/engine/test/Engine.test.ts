@@ -450,18 +450,34 @@ describe("cacheSettings", () => {
   })
 
   it("keys a score given in place of the Engine's own by the score it checked, not by the value the options hold", () => {
-    const atStrict = { completeReadsInAuto: { at: "bodyEnd", level: "strict" } } as const
+    const atStrict = { at: "bodyEnd", level: "strict" } as const
     // The options' score was changed to 1 after the Engine checked it at 0, which the Fetcher decides by.
-    const changed = options({ ...atStrict, completeReadScore: scoreAt(1) })
+    const changed = options({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(1) })
+    const checked = { setting: atStrict, score: scoreAt(0), given: true }
     assert.strictEqual(
-      Engine.cacheSettings(changed, scoreAt(0)).partition,
-      Engine.cachePartition(options({ ...atStrict, completeReadScore: scoreAt(0) }))
+      Engine.cacheSettings(changed, checked).partition,
+      Engine.cachePartition(options({ completeReadsInAuto: atStrict, completeReadScore: scoreAt(0) }))
     )
-    assert.notStrictEqual(Engine.cacheSettings(changed, scoreAt(0)).partition, Engine.cachePartition(changed))
+    assert.notStrictEqual(Engine.cacheSettings(changed, checked).partition, Engine.cachePartition(changed))
     // The Engine's own score, read from its file, adds nothing to the key, as before.
     assert.strictEqual(
-      Engine.cacheSettings(options(atStrict), scoreAt(0)).partition,
-      Engine.cachePartition(options(atStrict))
+      Engine.cacheSettings(options({ completeReadsInAuto: atStrict }), { ...checked, given: false }).partition,
+      Engine.cachePartition(options({ completeReadsInAuto: atStrict }))
+    )
+  })
+
+  it("keys complete reads by the setting the Engine decoded, not by the options as they hold it after", () => {
+    const eager = { at: "bodyEndAndHalfSecond", level: "eager" } as const
+    const checked = { setting: eager, score: scoreAt(0), given: true }
+    const decided = Engine.cachePartition(options({ completeReadsInAuto: eager, completeReadScore: scoreAt(0) }))
+    // The options were reused with the switch off, or with no score of their own, after the Engine read them.
+    for (const reused of [options(), options({ completeReadsInAuto: eager })]) {
+      assert.strictEqual(Engine.cacheSettings(reused, checked).partition, decided)
+    }
+    // And with the switch on in options the Engine read with it off.
+    assert.strictEqual(
+      Engine.cacheSettings(options({ completeReadsInAuto: eager, completeReadScore: scoreAt(0) })).partition,
+      Engine.cachePartition(options())
     )
   })
 })

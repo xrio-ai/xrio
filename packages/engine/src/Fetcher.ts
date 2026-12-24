@@ -6568,17 +6568,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
+        // Told that the body's end left the page to the second look, which reads the page's HTML only then.
+        const lookingAgain = yield* Deferred.make<boolean>()
         // A second look's reads, from now, as its inputs were measured, beside the body-end decision; stopped with the
         // DOM's reads once the page is returned or left to the browser.
-        const look = lifecycle === undefined ? undefined : yield* CompleteReadSecondLook.startLook({
-          enable: page.send("Performance.enable", { timeDomain: "timeTicks" }),
-          metrics: page.send("Performance.getMetrics"),
-          layoutMetrics: page.send("Page.getLayoutMetrics"),
-          // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML.
-          html: Page.contentWithin(page, maxHtmlAnswerBytes),
-          ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
-          hasEnded: () => page.hasEnded()
-        }, bodyEndedAt).pipe(Scope.provide(reads))
+        const look = lifecycle === undefined ? undefined : yield* CompleteReadSecondLook.startLook(
+          {
+            enable: page.send("Performance.enable", { timeDomain: "timeTicks" }),
+            metrics: page.send("Performance.getMetrics"),
+            layoutMetrics: page.send("Page.getLayoutMetrics"),
+            // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML.
+            html: Page.contentWithin(page, maxHtmlAnswerBytes),
+            ended: Effect.ignore(page.ended("Fetcher.completeReadOf")),
+            hasEnded: () => page.hasEnded()
+          },
+          bodyEndedAt,
+          Deferred.await(lookingAgain)
+        ).pipe(Scope.provide(reads))
         // At the body's end, alone or before a second look, nothing of the page is read on the schedule.
         const schedule = bodyEndLevel !== undefined ? undefined : yield* CompleteReadSchedule.startSchedule({
           // Bounded as the browser's read of the page's HTML is: a DOM longer than that gives no HTML, as a read
@@ -6615,14 +6621,17 @@ export const make = Effect.fn("Fetcher.make")(function*(
           ...(look === undefined || lifecycle === undefined ? {} : {
             secondLook: {
               look,
+              lookAgain: Deferred.succeed(lookingAgain, true),
               inputsAt: (decidedMs: number) => {
                 const probes = look.probes()
                 // The browser's clock, set by the probes, times the main document's lifecycle events and the
-                // requests' lead, as the second look's inputs were measured.
+                // requests' lead, as the second look's inputs were measured: without it, there are none.
                 const bodyEndOnBrowserMs = CompleteReadSecondLook.browserClockOf(probes)
+                const requestsAheadMs = CompleteReadInputs.lookRequestsAheadMs(requests, bodyEndOnBrowserMs)
+                if (requestsAheadMs === undefined) return undefined
                 return {
                   records: requests.records(),
-                  requestsAheadMs: CompleteReadInputs.lookRequestsAheadMs(requests, bodyEndOnBrowserMs),
+                  requestsAheadMs,
                   probes,
                   lifecycle: lifecycle.firsts({
                     frameId: page.targetId,
@@ -6642,6 +6651,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // sets the two clocks by every event they hold.
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
         }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
+        // A page left to the browser no longer has its metrics counted for a second look that is over.
+        if (look !== undefined && outcome._tag !== "Complete" && !page.hasEnded()) {
+          yield* Effect.ignore(page.send("Performance.disable").pipe(Effect.timeout(Duration.seconds(5))))
+        }
         yield* logRecord("The page's main document was read at its body's end", {
           complete: outcome._tag === "Complete",
           ...(outcome._tag !== "Complete" ? { why: outcome.why } : { returnedAt: outcome.at }),
@@ -6730,8 +6743,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
    * document's read is returned when the second look's score
    * (`CompleteReadInputs.secondLookInputs`) reaches the level's threshold,
    * and otherwise at no moment; one whose document has no runs or no
-   * characters, whose HTML read gave no HTML or could not be read, or whose
-   * page had gone by 500 ms, is not returned either. With `scheduled`, the DOM's reads about 1,000
+   * characters, whose HTML read gave no HTML or could not be read, whose
+   * page had gone by 500 ms, or whose probes give no timestamp to set the
+   * browser's clock by, is not returned either. With `scheduled`, the DOM's reads about 1,000
    * and 2,000 ms after the body's end are taken next, as `scheduled` gives
    * them, each read the same way, and at each the
    * longer of the document's read and the DOM's, in 5-word runs, is returned
@@ -6781,10 +6795,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       >
       readonly secondLook?: {
         readonly look: CompleteReadSecondLook.Look
-        readonly inputsAt: (decidedMs: number) => Pick<
-          CompleteReadInputs.LookRead,
-          "records" | "requestsAheadMs" | "probes" | "lifecycle" | "decidedMs"
-        >
+        readonly lookAgain: Effect.Effect<unknown>
+        readonly inputsAt: (decidedMs: number) =>
+          | Pick<CompleteReadInputs.LookRead, "records" | "requestsAheadMs" | "probes" | "lifecycle" | "decidedMs">
+          | undefined
       }
       readonly bodyAfterFetchMs: number
       readonly requestsAheadMs: () => number
@@ -6873,20 +6887,25 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
+      // With a second look, the body-end score is computed once, for the level and as the second look's input.
+      const documentScore = secondLook === undefined ? undefined : bodyEndScoreOf(score, documentInputs)
+      const bodyEndThreshold = bodyEndLevel === undefined ? undefined : score.levels?.[bodyEndLevel]
       if (
         !tooLong && (bodyEndLevel === undefined
           ? returnsAt(score, "bodyEnd", documentInputs)
-          : returnsAtBodyEndAt(score, bodyEndLevel, documentInputs))
+          : secondLook === undefined
+          ? returnsAtBodyEndAt(score, bodyEndLevel, documentInputs)
+          : documentScore !== undefined && bodyEndThreshold !== undefined && documentScore >= bodyEndThreshold)
       ) {
         return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
       }
       if (scheduled === undefined) {
         if (secondLook === undefined || secondLookLevel === undefined) return "notConfident" as const
-        const documentScore = bodyEndScoreOf(score, documentInputs)
         // A document with no runs, or no characters, sets no HTML read against it: the second look has no moment.
         if (documentScore === undefined || documentText.runs === 0 || documentText.characters === 0) {
           return "notConfident" as const
         }
+        yield* secondLook.lookAgain
         const html = yield* secondLook.look.htmlRead
         if (html === undefined) return "notConfident" as const
         // The HTML read rendered as the document's read was, none of its scripts having run, as the score was measured.
@@ -6905,8 +6924,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           markdown: typeof lookRead.value === "string" ? "" : lookRead.value.measured.rendered.markdown ?? ""
         }))
         if (typeof lookText === "string") return lookText
+        const looked = secondLook.inputsAt(decidedMs)
+        if (looked === undefined) return "notConfident" as const
         const lookInputs = CompleteReadInputs.secondLookInputs({
-          ...secondLook.inputsAt(decidedMs),
+          ...looked,
           documentBytes: documentText.inputs["s_doc_bytes"] ?? 0,
           documentScore,
           runs: { read: lookText.runs, document: documentText.runs },
