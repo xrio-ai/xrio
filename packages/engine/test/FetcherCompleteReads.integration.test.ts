@@ -111,8 +111,8 @@ const growsAgainAfterMs = 1_200
 /**
  * The article, with the picture the site holds, whose script adds five of
  * its paragraphs as it runs, at the body's end, and fifteen more
- * `growsAgainAfterMs` later: its HTML is about twice the served document's
- * at 500 ms, and over four times once it grows again.
+ * `growsAgainAfterMs` later: its markup is about 1.75 times the served
+ * document's at 500 ms, and about 4 times once it grows again.
  */
 const growing = page(
   `${article}<div id="more"></div><img src="/held.png" alt=""><script>const add = (count) =>`
