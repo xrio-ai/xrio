@@ -2000,14 +2000,16 @@ describe("Content.render, a listing's page", () => {
       // of the card's text for Readability, which keeps the section's heading alone. The first section's cards, which
       // each add a sentence, it keeps.
       // So too where each section is a `<section>` or a region, where the page hides a span inside each button's
-      // paragraph, and where a hidden link or an icon's link stands in a paragraph of its own before each button.
+      // paragraph, where a hidden link or an icon's link stands in a paragraph of its own before each button, and where
+      // each section holds its heading and its cards right inside it; the heading once in each.
       const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
         {},
         { section: "section" },
         { section: "region" },
         { hiddenInButton: true },
         { beforeButton: "hiddenLink" },
-        { beforeButton: "iconLink" }
+        { beforeButton: "iconLink" },
+        { section: "direct" }
       ]
       const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
       for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
@@ -2020,6 +2022,7 @@ describe("Content.render, a listing's page", () => {
             assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
             assert.strictEqual(occurrences(value, text), 1, `${label}: ${text}`)
           }
+          assert.strictEqual(occurrences(value, "Start with the gardening basics"), 1, `${label}: ${value}`)
           const heading = value.indexOf("Start with the gardening basics")
           assert.isAbove(heading, value.indexOf("Wildlife Garden Lab"), `${label}: ${value}`)
           for (const [guide, title, button] of Pages.guideBasics) {
@@ -2028,6 +2031,34 @@ describe("Content.render, a listing's page", () => {
             assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
             if (format === "markdown") assert.include(value, `[${button}](https://example.com/guides/${guide})`, label)
           }
+        }
+      }
+    }))
+
+  it.effect("reads the cards of a heading and a button by what the browser drew, where it is known", () =>
+    Effect.gen(function*() {
+      // A hint a stylesheet hides inside each button's paragraph leaves the button all a reader sees of it, so the
+      // cards are given; a second grid the browser drew nothing of, as a copy for other screens, is not given under its
+      // heading.
+      for (const section of [undefined, "section"] as const) {
+        const layout = section === undefined ? { hintInButton: true } : { hintInButton: true, section }
+        const hinted = Pages.guidesHub(layout)
+        const shown = yield* render(hinted, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(hinted, { undrawn: ".hint" })
+        })
+        const plain = section === undefined ? Pages.guidesHub() : Pages.guidesHub({ section })
+        const hidden = yield* render(plain, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(plain, { undrawn: ".basics" })
+        })
+        for (const format of ["markdown", "text"] as const) {
+          const label = `${section ?? "div"}, ${format}`
+          for (const [, title] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(shown[format] ?? "", title), 1, `${label}, hint: ${title}`)
+            assert.notInclude(hidden[format] ?? "", title, `${label}, hidden grid`)
+          }
+          assert.include(hidden[format] ?? "", "Wildlife Garden Lab", `${label}, hidden grid`)
         }
       }
     }))

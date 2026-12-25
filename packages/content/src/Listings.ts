@@ -124,6 +124,11 @@ const labelShownIn = (
 export interface Shown {
   readonly lengthOf: (element: Element) => number
   readonly isShown: (element: Element) => boolean
+  /**
+   * How much text each element shows of what the browser drew, where that is
+   * known: a span a stylesheet hides shows none.
+   */
+  readonly drawnLengthOf?: (element: Element) => number
 }
 
 /**
@@ -157,12 +162,13 @@ const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
 
 /**
  * Whether a link is a button's: all a reader sees of its paragraph, by
- * `shown`, as a card that shows a heading and a "Learn about" link writes
+ * `shown`, of what the browser drew where that is known, as a card that shows a heading and a "Learn about" link writes
  * it, or an icon's link alone in its paragraph, so no prose's.
  */
 const isButtonLink = (link: Element, shown: Shown): boolean => {
   const paragraph = link.closest("p")
-  return paragraph !== null && shown.lengthOf(paragraph) === shown.lengthOf(link)
+  const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
+  return paragraph !== null && lengthOf(paragraph) === lengthOf(link)
 }
 
 /**
@@ -451,15 +457,16 @@ const titleMark = "data-xrio-title"
 const headingMark = "data-xrio-heading"
 
 /**
- * The heading right before `container` in its section (`sectionAround`), with
- * no text a reader sees between them, by `lengthOf`: the element before it,
- * or before an element around it, that shows text, where that text is all a
- * heading's, as a section's heading in a wrapper of its own above the grid
- * of its cards. Undefined where text of another kind comes first, or none
- * does inside the section.
+ * The heading right before a listing's first item in its section
+ * (`sectionAround`), with no text a reader sees between them, by
+ * `lengthOf`: the element before the item, or before an element around it,
+ * that shows text, where that text is all a heading's, as a section's
+ * heading inside the listing's container above its first card, or in a
+ * wrapper of its own above the grid of its cards. Undefined where text of
+ * another kind comes first, or none does inside the section.
  */
-export const headingBefore = (container: Element, lengthOf: (element: Element) => number): Element | undefined => {
-  for (let node: Element | null = container; node !== null && !isSection(node); node = node.parentElement) {
+export const headingBefore = (listing: Listing, lengthOf: (element: Element) => number): Element | undefined => {
+  for (let node: Element | null = listing.items[0] ?? null; node !== null; node = node.parentElement) {
     for (let before = node.previousSibling; before !== null; before = before.previousSibling) {
       if (isText(before)) {
         if (before.data.trim() === "") continue
@@ -471,6 +478,7 @@ export const headingBefore = (container: Element, lengthOf: (element: Element) =
         : [...before.querySelectorAll("h1, h2, h3, h4, h5, h6")].at(-1)
       return heading !== undefined && lengthOf(heading) === lengthOf(before) ? heading : undefined
     }
+    if (isSection(node.parentElement ?? node)) return undefined
   }
   return undefined
 }
@@ -497,11 +505,20 @@ export const headingsIn = (root: Element): ReadonlyMap<number, Element> => {
   return found
 }
 
-/** Whether `root` holds any part of an item of the listing at `index` among those `markItems` marked. */
-export const holdsPartOf = (root: Element, index: number): boolean =>
-  [root, ...root.querySelectorAll(`[${itemsMark}]`)].some((element) =>
-    (element.getAttribute(itemsMark) ?? "").split(" ").some((key) => key.startsWith(`${index}.`))
-  )
+/**
+ * Whether `root` holds any part of an item of the listing at `index` among
+ * those `markItems` marked: a text that is not white space, a link or a
+ * picture inside one, as `titlesLeftOut` counts parts; an item Readability
+ * emptied, its element left, holds none.
+ */
+export const holdsPartOf = (root: Element, index: number): boolean => {
+  const isItems = (element: Element | null): boolean =>
+    (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ").some((key) =>
+      key.startsWith(`${index}.`)
+    )
+  return descendantsOf(root).some((node) => isText(node) && node.data.trim() !== "" && isItems(node.parentElement)) ||
+    [...root.querySelectorAll("a[href], img")].some(isItems)
+}
 
 /**
  * The place of each text of a listing's container outside its items, as a

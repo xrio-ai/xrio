@@ -1373,7 +1373,11 @@ const listingsIn = (
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  const shown = { lengthOf, isShown: (element: Element) => lengths.has(element) }
+  const shown = {
+    lengthOf,
+    isShown: (element: Element) => lengths.has(element),
+    ...(drawing === undefined ? {} : { drawnLengthOf: (element: Element) => drawnLengthOf(element, lengthOf, drawing) })
+  }
   const found = listingsOf(elements, shown).map(({ container, items }): Listing => {
     const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
     return { container, items: items.filter((item) => !holdsPageHeading(item, items, places, lengthOf)) }
@@ -1383,7 +1387,7 @@ const listingsIn = (
   )
   const drawn = drawing === undefined ? {} : { drawing }
   const headings = new Map(listings.flatMap((listing) => {
-    const heading = isNavigationListing(listing, lengthOf) ? undefined : headingBefore(listing.container, lengthOf)
+    const heading = isNavigationListing(listing, lengthOf) ? undefined : headingBefore(listing, lengthOf)
     return heading === undefined ? [] : [[listing, heading] as const]
   }))
   const largest = largestOf(listings, found, lengthOf, drawing)
@@ -1536,14 +1540,17 @@ const listedOrPicked = (
       const after = listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title)
       if (after !== undefined) return after
     } else {
-      titlesGivenBack(picked, page.listings, copies, marks)
+      titlesGivenBack(picked, page, copies, marks)
     }
-    itemsUnderHeadings(picked, page.listings, copies)
+    itemsUnderHeadings(picked, page, copies)
     return unmarkedPick(picked, pageUrl)
   }
   const copy = taken ? copies.get(found) : undefined
   if (copy === undefined) return unmarkedPick(picked, pageUrl)
-  const { items, listed, given } = readyItemsOf(copy)
+  const ready = readyItemsOf(copy)
+  const { listed } = ready
+  const items = drawnItemsOf(ready, copy, page.drawing)
+  const given = ready.given.filter((item) => items.includes(item))
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked, pageUrl)
   if (restoreItems(picked, page.listings, found, items, marks.besideTexts)) return unmarkedPick(picked, pageUrl)
@@ -1626,18 +1633,10 @@ const listingAfterPick = (
   const ready = readyItemsOf(copy)
   const { listed } = ready
   if (isMostlyAside(sharesIn(listed))) return undefined
-  // An item the browser drew nothing of, as one of a batch a stylesheet hides, is not given.
-  const items = ready.items.map((item, index) => {
-    const own = copy.byIndex[index]
-    if (item === undefined || own === undefined || page.drawing?.undrawn(own) !== true) return item
-    item.remove()
-    return undefined
-  })
+  // Nothing the browser drew nothing of, nor the site's navigation or a side panel that stands beside the items, as a
+  // menu in an entry of its own among them; a card that is an `<aside>`, or holds one, stays.
+  const items = drawnItemsOf(ready, copy, page.drawing)
   const given = ready.given.filter((item) => items.includes(item))
-  // Nor what it drew nothing of inside the items it drew, as a price for narrow screens, nor the site's navigation or
-  // a side panel that stands beside the items, as a menu in an entry of its own among them; a card that is an
-  // `<aside>`, or holds one, stays.
-  if (page.drawing !== undefined) leaveOutUndrawn(listed, page.drawing)
   for (const part of listed.querySelectorAll("nav, aside, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))
     if ((isNavigation(part) || isSidePanel(part)) && !holdsOrInItem) part.remove()
@@ -1690,6 +1689,29 @@ const readyItemsOf = (copy: ListingCopy) => {
 }
 
 /**
+ * The items of a listing's copy made ready (`readyItemsOf`), by their index,
+ * but those the browser drew nothing of, as one of a batch a stylesheet
+ * hides, which are taken out of the copy, and with what it drew nothing of
+ * inside the items it drew taken out too, as a price for narrow screens
+ * (`leaveOutUndrawn`), where what it drew is known (`drawing`).
+ */
+const drawnItemsOf = (
+  ready: ReturnType<typeof readyItemsOf>,
+  copy: ListingCopy,
+  drawing: CopyDrawing | undefined
+): ReadonlyArray<Element | undefined> => {
+  if (drawing === undefined) return ready.items
+  const items = ready.items.map((item, index) => {
+    const own = copy.byIndex[index]
+    if (item === undefined || own === undefined || !drawing.undrawn(own)) return item
+    item.remove()
+    return undefined
+  })
+  leaveOutUndrawn(ready.listed, drawing)
+  return items
+}
+
+/**
  * Gives `picked` back whole, in its place, each item of each listing whose
  * items it holds parts of without most of their titles (`titlesLeftOut`),
  * each listing once, but for a listing whose copy is mostly what stands
@@ -1702,10 +1724,11 @@ const readyItemsOf = (copy: ListingCopy) => {
  */
 const titlesGivenBack = (
   picked: Element,
-  listings: ReadonlyArray<Listing>,
+  page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks
 ): void => {
+  const { listings } = page
   const givenBack: Array<Element> = []
   for (const { listing, picked: parts } of titlesLeftOut(picked, listings, marks)) {
     const shared = copies.get(listing)
@@ -1713,9 +1736,10 @@ const titlesGivenBack = (
     if (givenBack.some((other) => other.contains(shared.container) || shared.container.contains(other))) continue
     const copy = ownCopyOf(shared)
     if (copy === undefined) continue
-    const { items, listed } = readyItemsOf(copy)
+    const ready = readyItemsOf(copy)
     // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
-    if (isMostlyAside(sharesOf(listed)) || losesParts(parts, items)) continue
+    if (isMostlyAside(sharesOf(ready.listed)) || losesParts(parts, ready.items)) continue
+    const items = drawnItemsOf(ready, copy, page.drawing)
     if (restoreItems(picked, listings, listing, items, marks.besideTexts)) givenBack.push(shared.container)
   }
 }
@@ -1728,25 +1752,28 @@ const titlesGivenBack = (
  * heading and leave out every card under it, as cards that show a heading
  * and a button, whose link is too much of their text. A listing whose copy
  * made ready is mostly what stands beside a page's content
- * (`isMostlyAside`) is left out; navigation has no heading marked
+ * (`isMostlyAside`) is left out, as is what the browser drew nothing of
+ * where that is known (`PageListings.drawing`), an item whole or a part of
+ * one, and the heading's own copy where the listing's container holds it;
+ * navigation has no heading marked
  * (`PageListings.headings`). A listing inside one given so, or around it, is
  * not given too. Each is made ready on a copy of its own (`ownCopyOf`).
  */
-const itemsUnderHeadings = (
-  picked: Element,
-  listings: ReadonlyArray<Listing>,
-  copies: ReadonlyMap<Listing, ListingCopy>
-): void => {
+const itemsUnderHeadings = (picked: Element, page: PageListings, copies: ReadonlyMap<Listing, ListingCopy>): void => {
   const given: Array<Element> = []
   for (const [index, heading] of headingsIn(picked)) {
-    const listing = listings[index]
+    const listing = page.listings[index]
     const shared = listing === undefined ? undefined : copies.get(listing)
     if (shared === undefined || holdsPartOf(picked, index)) continue
     if (given.some((other) => other.contains(shared.container) || shared.container.contains(other))) continue
     const copy = ownCopyOf(shared)
     if (copy === undefined) continue
-    const { listed } = readyItemsOf(copy)
-    if (isMostlyAside(sharesOf(listed))) continue
+    const ready = readyItemsOf(copy)
+    const { listed } = ready
+    const items = drawnItemsOf(ready, copy, page.drawing)
+    // The heading stands in the pick already, where the listing's container held it too.
+    headingsIn(listed).get(index)?.remove()
+    if (items.every((item) => item === undefined) || isMostlyAside(sharesOf(listed))) continue
     let anchor: Element = heading
     const text = shownTextOf(heading)
     for (let around = anchor.parentElement; around !== null && around !== picked; around = around.parentElement) {
