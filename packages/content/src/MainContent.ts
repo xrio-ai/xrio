@@ -52,9 +52,8 @@ export interface MainContent {
    * where the page's largest listing follows the pick (`listingAfterPick`),
    * the part before that listing, the pick with the listing's heading that
    * names the page, if it holds one. What tells whether the content shows a
-   * heading of its own, whether it is a dialog's menu, and whether the
-   * region of the page's heading may stand for it, which a listing added
-   * after it tells nothing of.
+   * heading of its own, and whether the region of the page's heading may
+   * stand for it, which a listing added after it tells nothing of.
    */
   readonly pick: Element
   readonly title: string | undefined
@@ -1434,7 +1433,7 @@ const listedOrPicked = (
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
-  return { content: listed, shares: listedShares, itemNames, pick: listed }
+  return { content: listed, shares: listedShares, itemNames, pick: listed, linksRead: listed }
 }
 
 /**
@@ -1447,6 +1446,13 @@ interface Taken {
   readonly itemNames: ItemNames
   /** Readability's pick as `content` holds it (`MainContent.pick`). */
   readonly pick: Element
+  /**
+   * What tells whether the content is a dialog's menu (`isMostlyLinks`):
+   * Readability's pick as it gave it, where the page's largest listing was
+   * added to it, after it or into it (`listingAfterPick`), since a
+   * listing's links tell nothing of a dialog; otherwise `pick`.
+   */
+  readonly linksRead: Element
 }
 
 // A pick that holds no part of a listed item and shows less than this share
@@ -1497,8 +1503,10 @@ const listingAfterPick = (
   if (copy === undefined) return undefined
   const { items, listed, given } = readyItemsOf(copy)
   if (isMostlyAside(sharesIn(listed))) return undefined
-  if (placeItemsBeside(picked, page.listings, largest.listing, items, marks.besideTexts)) {
-    return unmarkedPick(picked, pageUrl)
+  // The pick as Readability gave it, read for its links once the items are in it.
+  const asPicked = picked.cloneNode(true)
+  if (isElement(asPicked) && placeItemsBeside(picked, page.listings, largest.listing, items, marks.besideTexts)) {
+    return { ...unmarkedPick(picked, pageUrl), linksRead: asPicked }
   }
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
@@ -1511,7 +1519,7 @@ const listingAfterPick = (
   pick.append(...(heading === undefined ? [] : [heading]), picked)
   const content = document.createElement("div")
   content.append(pick, listed)
-  return { content, shares: sharesOf(content), itemNames, pick }
+  return { content, shares: sharesOf(content), itemNames, pick, linksRead: picked }
 }
 
 /**
@@ -1621,7 +1629,7 @@ const wrappedInPlace = (element: Element): Element => {
 const unmarkedPick = (picked: Element, pageUrl: URL): Taken => {
   const itemNames = itemNamesIn(picked, pageUrl)
   unmarkItems(picked)
-  return { content: picked, shares: sharesOf(picked), itemNames, pick: picked }
+  return { content: picked, shares: sharesOf(picked), itemNames, pick: picked, linksRead: picked }
 }
 
 // A box of links holds at least this many, as a box of related posts does.
@@ -1733,7 +1741,7 @@ export const mainContentOf = (
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
   const titleText = collapseWhiteSpace(article?.title ?? "")
   const title = titleText === "" ? undefined : titleText
-  const { content, shares, itemNames, pick } = listedOrPicked(
+  const { content, shares, itemNames, pick, linksRead } = listedOrPicked(
     picked,
     listings,
     listingCopies,
@@ -1743,7 +1751,7 @@ export const mainContentOf = (
     title
   )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
-  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(pick))
+  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(linksRead))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)

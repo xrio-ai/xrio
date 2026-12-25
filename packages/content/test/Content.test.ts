@@ -4020,26 +4020,29 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
-  it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing after it", () =>
+  it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing added to it", () =>
     Effect.gen(function*() {
       // An open delivery dialog, taken out before the search, and products named by long links with no comma, which
       // Readability does not score, so that the introduction and the grid together are mostly links, while the
-      // introduction alone is not.
-      const page = Pages.storeListing()
-        .replace(
-          "<body>",
-          `<body><div role="dialog" aria-modal="true"><h2>Choose a delivery day</h2><p>Deliveries run Tuesday to Saturday.</p></div>`
-        )
-        .replaceAll(
-          /(<div class="product-title"><a href="[^"]+">)([^<]+)(<\/a>)/g,
-          "$1$2 hand forged from recycled steel and oiled by hand$3"
-        )
-      for (const mode of ["http", "headless"] as const) {
-        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
-        assert.include(markdown, "tested by our own growers", mode)
-        assert.notInclude(markdown, "Choose a delivery day", mode)
-        assert.notInclude(markdown, "a made-up store", mode)
-        assert.strictEqual(wholeNames(markdown, Pages.storeProductName(59)), 1, mode)
+      // introduction alone is not: the grid after the introduction, or, in two batches, its items placed beside it.
+      for (const batches of [false, true]) {
+        const page = Pages.storeListing({ batches })
+          .replace(
+            "<body>",
+            `<body><div role="dialog" aria-modal="true"><h2>Choose a delivery day</h2><p>Deliveries run Tuesday to Saturday.</p></div>`
+          )
+          .replaceAll(
+            /(<div class="product-title"><a href="[^"]+">)([^<]+)(<\/a>)/g,
+            "$1$2 hand forged from recycled steel and oiled by hand$3"
+          )
+        for (const mode of ["http", "headless"] as const) {
+          const at = `${batches ? "in two batches, " : ""}${mode}`
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+          assert.include(markdown, "tested by our own growers", at)
+          assert.notInclude(markdown, "Choose a delivery day", at)
+          assert.notInclude(markdown, "a made-up store", at)
+          assert.strictEqual(wholeNames(markdown, Pages.storeProductName(59)), 1, at)
+        }
       }
     }))
 
