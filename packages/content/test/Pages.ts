@@ -2283,19 +2283,56 @@ export const storeProductPrice = (index: number): string =>
 /** The members' price that card `index` of `storeListing` shows on narrow screens alone, with `narrowPrices`. */
 export const storeNarrowPrice = (index: number): string => `Members pay $${4 + index % 9}.${index % 10}0`
 
+/** Where product `index` of `storeListing` is made, which its card shows with `parts`. */
+export const storeMaker = (index: number): string => `Made in ${townName(index)}`
+
+// The badge each card of `storeListing` shows beside where its product is made, with `parts`.
+export const storeBadge = "Workshop pick"
+
+// The letter that ends each product's model name on the cards of `storeListing`, with `parts`.
+export const storeVariant = "B"
+
+/**
+ * The parts of card `index` of `storeListing` after its picture, with
+ * `parts`: its name's link, the variant letter in an inline element of its
+ * own straight after the name (`storeVariant`), where the name runs on into
+ * it; then where it is made (`storeMaker`) in a block, and a badge
+ * (`storeBadge`) in an inline element inside the next block, and its price
+ * in bold in a block of its own, each written straight after the last with
+ * no space between, as a page whose stylesheet sets them apart can be.
+ */
+const storeCardParts = (index: number, path: string): string =>
+  `<div class="product-title"><a href="${path}">${
+    storeProductName(index)
+  }<span class="variant">${storeVariant}</span></a></div>` +
+  `<div class="card-foot"><div class="card-left"><div class="maker">${storeMaker(index)}</div></div>` +
+  `<div class="card-right"><div class="seller"><span>${storeBadge}</span></div></div></div>` +
+  `<div class="sale"><b>${storeProductPrice(index)}</b></div>`
+
 /**
  * Card `index` of `storeListing`: a picture's link, its name's link in a
  * `<div>`, a price and a rating; or, `labelOnly`, the picture's link named
  * by its `aria-label` alone, the only place the name appears; with
  * `compact`, no rating and no button, so that it shows its name and price
  * alone; with `narrowPrice`, a members' price (`storeNarrowPrice`) in an
- * element of its own after the price.
+ * element of its own after the price; with `parts`, the picture's link
+ * and the parts `storeCardParts` gives.
  */
 const storeCard = (
   index: number,
-  options: { readonly labelOnly: boolean; readonly compact: boolean; readonly narrowPrice: boolean }
+  options: {
+    readonly labelOnly: boolean
+    readonly compact: boolean
+    readonly narrowPrice: boolean
+    readonly parts: boolean
+  }
 ): string => {
   const path = `/products/${index + 1}`
+  if (options.parts) {
+    return `<li class="product-card"><a class="product-image" href="${path}"><img src="/images/${
+      index + 1
+    }.jpg" alt=""></a>${storeCardParts(index, path)}</li>`
+  }
   const rating = (3.5 + (index % 15) / 10).toFixed(1)
   const label = options.labelOnly ? ` aria-label="${storeProductName(index)}"` : ""
   const name = options.labelOnly
@@ -2352,6 +2389,7 @@ export interface StoreOptions {
   readonly guideAmongCards?: boolean
   readonly accessories?: boolean
   readonly sectionHeading?: string
+  readonly parts?: boolean
   readonly head?: string
 }
 
@@ -2380,7 +2418,9 @@ export interface StoreOptions {
  * 20 accessories (`storeAccessoryName`), each with a long description of
  * class `details`, follows the products; with `sectionHeading`, an `<h2>`
  * of that text stands above the gallery's photos and again as the grid's
- * first entry, above its cards;
+ * first entry, above its cards; with `parts`, each card holds the parts
+ * `storeCardParts` gives, pieces the page shows apart written with no space
+ * between them;
  * `head` is put in its `<head>`, as a declaration of what the page is.
  */
 export const storeListing = (options: StoreOptions = {}) => {
@@ -2388,7 +2428,8 @@ export const storeListing = (options: StoreOptions = {}) => {
   const card = {
     labelOnly: options.labelOnly === true,
     compact: options.compact === true,
-    narrowPrice: options.narrowPrices === true
+    narrowPrice: options.narrowPrices === true,
+    parts: options.parts === true
   }
   const guideBox = options.guideAmongCards === true
     ? [

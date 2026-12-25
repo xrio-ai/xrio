@@ -2844,6 +2844,22 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.deepStrictEqual(rendered, unknown)
     }))
 
+  it.effect("gives the region where the header writes in two blocks the line the event's block writes as one", () =>
+    Effect.gen(function*() {
+      // The venue's address in a button of two blocks in the header, and on one line above the event's status: with
+      // the two blocks written apart, the header's line in Markdown reads as the block's, which is no line given twice.
+      // Text gives the button's line as the block's on `main` too, so Markdown is asked for alone.
+      const html = eventWithHeldNotice.replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        `<h1>Harbor Lights Quartet</h1><button class="venue"><div>12 Pier Street,</div><div><span>Fernvale</span></div></button>`
+      ).replace(`<div class="status">`, `<p class="where">12 Pier Street, Fernvale</p><div class="status">`)
+      const { markdown = "" } = yield* render(html, ["markdown"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+      for (const expected of ["Doors open at 7:00 PM", "Step-free access", Pages.seatMapNote]) {
+        assert.include(markdown, expected)
+      }
+      assert.strictEqual(occurrences(markdown, "12 Pier Street, Fernvale"), 3)
+    }))
+
   it.effect("leaves out a hidden run of text though the block says the same", () =>
     Effect.gen(function*() {
       // An item of the header whose own text is hidden by `visibility: hidden` around a child shown, its text what a
@@ -3939,6 +3955,36 @@ describe("Content.render, a block picked beside a listing", () => {
             assert.isBelow(introduction, given.indexOf(Pages.storeProductPrice(0)), at)
             assert.notInclude(given, "a made-up store", at)
             assert.deepStrictEqual(warnings, [], at)
+          }
+        }
+      }
+    }))
+
+  it.effect("writes apart the parts of a card the page shows apart, and a name split across inline elements whole", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const fullPage of [false, true]) {
+          for (const format of ["markdown", "text"] as const) {
+            const { rendered } = yield* inspectThenRender(Pages.storeListing({ parts: true }), [format], {
+              mode,
+              fullPage
+            })
+            const given = rendered[format] ?? ""
+            const at = `${mode}, ${fullPage ? "the whole page" : "the main content"}, ${format}`
+            assert.include(given, "tested by our own growers", at)
+            for (let index = 0; index < 60; index++) {
+              const name = `${Pages.storeProductName(index)}${Pages.storeVariant}`
+              const price = Pages.storeProductPrice(index)
+              // Each part after the last, once, with a space or a line between, and the price in bold in Markdown.
+              const parts = format === "markdown"
+                ? [name, `${Pages.storeMaker(index)} ${Pages.storeBadge} **${price}**`]
+                : [name, `${Pages.storeMaker(index)}\n${Pages.storeBadge}\n${price}`]
+              for (const part of parts) {
+                assert.strictEqual(occurrences(given, part), 1, `${at}, product ${index}: ${part}`)
+              }
+              assert.isBelow(given.indexOf(parts[0] ?? ""), given.indexOf(parts[1] ?? ""), `${at}, product ${index}`)
+            }
+            assert.notInclude(given, `${Pages.storeBadge}${Pages.storeMaker(0)}`, at)
           }
         }
       }

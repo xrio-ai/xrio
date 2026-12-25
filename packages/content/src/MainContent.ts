@@ -2,6 +2,7 @@
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { type DrawnParts, isUndrawnIn, type Run, type UndrawnRun, undrawnRunsIn } from "./Drawn.ts"
+import { styleValueOf } from "./InlineStyle.ts"
 import {
   copiesOf,
   countKey,
@@ -135,31 +136,9 @@ export const notContentBecause = (main: MainContent): "dialog" | "footer" | "out
 // Readability.js), so the mark finds them again exactly.
 const topHeadingMark = "data-xrio-top-heading"
 
-// A comment in CSS, which a browser reads as nothing.
-const cssComment = /\/\*[\s\S]*?\*\//g
-
-/**
- * The value an element's inline style gives `property`, in lower case, as a
- * browser takes it: its comments read as nothing, and of its declarations
- * of `property` that give a value, the last, unless an earlier one is
- * `!important` and that one is not. A declaration with no value is one a
- * browser drops. Undefined when the style gives none.
- */
-const inlineValueOf = (element: Element, property: string): string | undefined => {
-  let value: string | undefined
-  let important = false
-  for (const declaration of (element.getAttribute("style") ?? "").replace(cssComment, " ").split(";")) {
-    const colon = declaration.indexOf(":")
-    if (colon === -1 || declaration.slice(0, colon).trim().toLowerCase() !== property) continue
-    const written = declaration.slice(colon + 1).trim().toLowerCase()
-    const isImportant = /!\s*important$/.test(written)
-    const given = written.replace(/!\s*important$/, "").trim()
-    if (given === "" || (important && !isImportant)) continue
-    value = given
-    important = isImportant
-  }
-  return value
-}
+/** The value an element's inline style gives `property`, as a browser takes it (`styleValueOf`). */
+const inlineValueOf = (element: Element, property: string): string | undefined =>
+  styleValueOf(element.getAttribute("style") ?? "", property)
 
 /** Whether an element has `aria-hidden="true"`. */
 const isAriaHidden = (element: Element): boolean => element.getAttribute("aria-hidden")?.trim().toLowerCase() === "true"

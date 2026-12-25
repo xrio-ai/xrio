@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { assert, describe, it } from "@effect/vitest"
+import { markdownFromHtml } from "../src/MarkdownSpacing.ts"
+
+describe("markdownFromHtml", () => {
+  it("writes apart the texts of two blocks inside a list item, a cell or a heading, whatever wraps the second", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // A card's town in one block, and its seller's badge in an inline element inside the next.
+      [
+        "<ul><li><div><div>Lindwick</div></div><div><div><span>Trusted seller</span></div></div></li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      // White space between the blocks, which the writer drops, changes nothing.
+      [
+        "<ul><li> <div><div>Lindwick</div></div> <div><span> Trusted seller</span></div> </li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      // A price in bold, or a picture, in a block of its own: the space goes before what opens it.
+      ["<ul><li><div>Seed tray</div><div><b>$4.50</b></div></li></ul>", "- Seed tray **$4.50**"],
+      ["<ul><li><div><b>New</b></div><div><b>Seed tray</b></div></li></ul>", "- **New** **Seed tray**"],
+      ["<ul><li><div>Seed tray</div><div><img src=\"tray.png\" alt=\"\"></div></li></ul>", "- Seed tray ![](tray.png)"],
+      [
+        "<ul><li><img src=\"tray.png\" alt=\"\"><div><span>Seed tray</span></div></li></ul>",
+        "- ![](tray.png) Seed tray"
+      ],
+      // Two pictures side by side in a block of their own: a space before the first, none between them.
+      [
+        "<ul><li><div>Seed tray</div><div><img src=\"a.png\" alt=\"\"><img src=\"b.png\" alt=\"\"></div></li></ul>",
+        "- Seed tray ![](a.png)![](b.png)"
+      ],
+      // A heading inside a list item, and what follows it.
+      [
+        "<ul><li><h2><a href=\"/tray\">Seed tray</a></h2><span>In stock</span></li></ul>",
+        "- ## [Seed tray](/tray) In stock"
+      ],
+      // A table's cell, a heading, and a link that wraps blocks.
+      [
+        "<table><tr><td><div>Lindwick</div><div><span>3 km</span></div></td></tr></table>",
+        "| Lindwick 3 km |\n| --- |"
+      ],
+      ["<h2><div>Seed tray</div><div><span>In stock</span></div></h2>", "## Seed tray In stock"],
+      [
+        "<ul><li><a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a></li></ul>",
+        "- [Seed tray In stock](/tray)"
+      ],
+      // An icon whose marker the writer takes back, or an empty element, before the second block's text.
+      [
+        "<ul><li><div>Lindwick</div><div><i class=\"seller-icon\"></i><span>Trusted seller</span></div></li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      ["<ul><li><div>Lindwick</div><div><span></span>Trusted seller</div></li></ul>", "- Lindwick Trusted seller"],
+      // A link or inline code after bold text, two code spans, and text after a `>` or an address the writer links.
+      [
+        "<ul><li><div><b>$8.00</b></div><div><a href=\"/offers\">See offers</a></div></li></ul>",
+        "- **$8.00** [See offers](/offers)"
+      ],
+      [
+        "<ul><li><div><b>Install with</b></div><div><code>npm install</code></div></li></ul>",
+        "- **Install with** `npm install`"
+      ],
+      [
+        "<table><tr><td><div><code>npm install</code></div><div><code>npm test</code></div></td></tr></table>",
+        "| `npm install` `npm test` |\n| --- |"
+      ],
+      [
+        "<table><tr><td><div>XS &gt;</div><div><span>Ships Friday</span></div></td></tr></table>",
+        "| XS > Ships Friday |\n| --- |"
+      ],
+      [
+        "<ul><li><div><a href=\"https://seller.example.test/\">https://seller.example.test/</a></div><div><span>Trusted seller</span></div></li></ul>",
+        "- <https://seller.example.test/> Trusted seller"
+      ],
+      // Bare text after a `>` the page shows, and after a tag's text the writer escaped.
+      [
+        "<table><tr><td><div>Sizes &gt;</div><div>Ships Friday</div></td></tr></table>",
+        "| Sizes > Ships Friday |\n| --- |"
+      ],
+      [
+        "<table><tr><td><div>Use &lt;name&gt;</div><div><span>then submit</span></div></td></tr></table>",
+        "| Use \\<name> then submit |\n| --- |"
+      ],
+      // An empty link around a block, between two inline elements: the block still parts them.
+      [
+        "<ul><li><span>Lindwick</span><a><div style=\"min-height: 8px\"></div></a><span>Trusted seller</span></li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      // Blocks inside a link.
+      ["<a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a>", "[Seed tray In stock](/tray)"],
+      // A link whose text starts with what follows a word, after a block and after a link in a block of its own.
+      ["<ul><li><div>Domains</div><div><a href=\"/de\">.de domain</a></div></li></ul>", "- Domains [.de domain](/de)"],
+      [
+        "<ul><li><div><a href=\"/de\">.de domain</a></div><div><a href=\"/com\">.com domain</a></div></li></ul>",
+        "- [.de domain](/de) [.com domain](/com)"
+      ],
+      // A code span or a bold link whose text starts with what follows a word: the space stays, as before any part but
+      // an emphasis marker.
+      ["<ul><li><div>Run</div><div><code>./fixtures</code></div></li></ul>", "- Run `./fixtures`"],
+      [
+        "<ul><li><div><code>mkdir</code></div><div><code>./fixtures</code></div></li></ul>",
+        "- `mkdir` `./fixtures`"
+      ],
+      [
+        "<ul><li><div>Domains</div><div><strong><a href=\"/de\">.de domain</a></strong></div></li></ul>",
+        "- Domains **[.de domain](/de)**"
+      ],
+      // Bare text the writer adds no space before, one that starts with `*`, `_` or a backtick, or that follows a `[`.
+      ["<ul><li><div>Made in Ashford</div><div>* Members only</div></li></ul>", "- Made in Ashford \\* Members only"],
+      [
+        "<table><tr><td><div>Category</div><div>_clearance</div></td></tr></table>",
+        "| Category \\_clearance |\n| --- |"
+      ],
+      ["<ul><li><div>Run</div><div>`npm test` first</div></li></ul>", "- Run \\`npm test\\` first"],
+      ["<table><tr><td><div>Use [</div><div>Example</div></td></tr></table>", "| Use \\[ Example |\n| --- |"],
+      // Blocks inside a box drawn inline with the text around it part each other, and not the box from that text.
+      [
+        "<ul><li><div>Seed tray</div><div style=\"display: inline-block\"><div><span>$4.50</span></div><div><span>In stock</span></div></div></li></ul>",
+        "- Seed tray $4.50 In stock"
+      ],
+      // Text a page hides that the writer still writes, as a closed tab's cards, is kept apart as if shown.
+      [
+        "<ul><li><div hidden><a href=\"/tray\"><div><div>Seed tray</div></div><div><b>$4.50</b><span>$9.00</span></div></a></div></li></ul>",
+        "- [Seed tray **$4.50**$9.00](/tray)"
+      ],
+      [
+        "<ul><li><span>Seed tray</span><div hidden><span>Sold out</span></div><span>In stock</span></li></ul>",
+        "- Seed tray Sold out In stock"
+      ],
+      // An empty hidden box drawn inline closes as it ends, and the block after it still parts.
+      [
+        "<ul><li><span>Lindwick</span><span hidden style=\"display: inline-block\"></span><div><span>Pickup</span></div></li></ul>",
+        "- Lindwick Pickup"
+      ],
+      // A figure's caption.
+      [
+        "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
+        "*Seed tray In stock*"
+      ],
+      // A button's label in a block of its own.
+      ["<ul><li><span>Seed tray</span><div><button><span>Save</span></button></div></li></ul>", "- Seed tray Save"]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("leaves joined what a page shows joined, and the rest as the writer gives it", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // A word split across inline elements, as a model name and its suffix letter.
+      ["<ul><li><span>No. 1</span><span>B</span></li></ul>", "- No. 1B"],
+      ["<ul><li><div>Seed tray No. 1<span>B</span></div></li></ul>", "- Seed tray No. 1B"],
+      // A block the page hides draws nothing, and parts nothing.
+      ["<ul><li><span>Seed tray No. 1</span><div hidden></div><span>B</span></li></ul>", "- Seed tray No. 1B"],
+      ["<ul><li><span>Seed tray No. 1</span><dialog></dialog><span>B</span></li></ul>", "- Seed tray No. 1B"],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: none\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // Nor does any block inside one, and a `display` marked important wins over a later one.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div hidden><div></div></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><dialog><div></div></dialog><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><span style=\"display:none\"><div></div></span><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:none !important; display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:none!important;display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // A comment in the style reads as nothing; and an empty hidden block inside a hidden tab that writes text.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: none /* until loaded */\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:/* placeholder */none !important; display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><div hidden><span>Seed tray No. 1</span><div hidden></div><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // A block whose own `display` draws no box of its own, or one inline with the text around it.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:contents\"><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: inline-block\"><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // A block inside such a box parts nothing outside it, before the box or after it.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:inline-block\"><div><span>B</span></div></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. </span><span style=\"display: inline-flex\"><div>1</div></span><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: inline flow-root\"><div><span>B</span></div></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // The first text in a bold block that starts with a comma, and a rule, which the writer puts on lines of its own,
+      // inside a list item and inside a `<pre>` there.
+      ["<ul><li><div>Lindwick</div><div><b>, trusted seller</b></div></li></ul>", "- Lindwick**, trusted seller**"],
+      ["<ul><li><div>Pickup</div><hr><span>Weekdays</span></li></ul>", "- Pickup\n\n  ---\n\n  Weekdays"],
+      [
+        "<ul><li><pre>Pickup instructions<hr></pre><span>Weekdays</span></li></ul>",
+        "- ```\n  Pickup instructions\n\n  ---\n  ```\n\n  Weekdays"
+      ],
+      // An HTML tag the writer gives as written, and a code fence after a caption's block, its two fences alike.
+      [
+        "<table><tr><td>Policy:<br><a href=\"https://example.test/p\">https://example.test/p</a></td></tr></table>",
+        "| Policy:<br><https://example.test/p> |\n| --- |"
+      ],
+      [
+        "<figure><figcaption><div>Seed tray</div><a href=\"/x\"><pre><code>npm install</code></pre></a></figcaption></figure>",
+        "*Seed tray [```\nnpm install\n```](/x)*"
+      ],
+      // What follows a word with no space before it, as a comma or a colon, as the writer gives it after a block.
+      ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
+      ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
+      // What opens an inline element, as a link's text, gets no space after it.
+      [
+        "<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>",
+        "- Lindwick [Trusted seller](/seller)"
+      ],
+      // Blocks outside a list item, each on lines of its own, and inline elements inside a paragraph.
+      ["<div><div>Lindwick</div></div><div><div><span>Trusted seller</span></div></div>", "Lindwick\n\nTrusted seller"],
+      ["<p>One <b>two</b> three.</p><p><span>Four</span></p>", "One **two** three.\n\nFour"],
+      // A line break, nested lists, a quotation, and code, which is left as written.
+      ["<ul><li>Line one<br><span>Line two</span></li></ul>", "- Line one  \n  Line two"],
+      ["<ul><li><div>Parent</div><ul><li><span>Child</span></li></ul></li></ul>", "- Parent\n  - Child"],
+      ["<blockquote><div>One</div><div><span>Two</span></div></blockquote>", "> One\n>\n> Two"],
+      ["<ul><li><div>Run</div><div><code>npm</code></div></li></ul>", "- Run `npm`"],
+      ["<pre><code>one<span>two</span></code></pre>", "```\nonetwo\n```"]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+})

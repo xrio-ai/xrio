@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { htmlToMarkdown } from "@mdream/js"
 import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode, Warning } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
@@ -30,6 +29,7 @@ import {
   unmarkPlaces,
   unseenByReaderIn
 } from "./MainContent.ts"
+import { markdownFromHtml } from "./MarkdownSpacing.ts"
 import { declaresOwnContent, metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -312,12 +312,21 @@ const takenOutHeadingOf = (document: Document, main: MainContent): string | unde
   return heading?.from === "takenOut" ? heading.text : undefined
 }
 
-/** `root`'s Markdown, under `top` as a heading; undefined when its HTML is too long to write out. */
-const markdownOf = (root: Element, top: string | undefined, scripting: boolean): string | undefined => {
+/**
+ * `root`'s Markdown, under `top` as a heading, with the pieces of text a page
+ * shows apart written apart, or, `asWritten`, as the writer gives them
+ * (`markdownFromHtml`); undefined when its HTML is too long to write out.
+ */
+const markdownOf = (
+  root: Element,
+  top: string | undefined,
+  scripting: boolean,
+  pieces: "apart" | "asWritten" = "apart"
+): string | undefined => {
   const html = serializeWithin(root, { scripting }, maxFormatsLength)
   return html === undefined
     ? undefined
-    : withHeading(htmlToMarkdown(html).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
+    : withHeading(markdownFromHtml(html, pieces).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
 }
 
 /** `root`'s text, under `top`. */
@@ -960,24 +969,36 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
         : undefined
       return { markdown, text }
     })
-  const regionFormats = yield* formatsOf(
-    main?.element ?? bodyOf(document),
-    main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main),
-    before
-  )
+  const regionElement = main?.element ?? bodyOf(document)
+  const regionHeading = main === undefined || "holdsHeading" in found ? undefined : headingFor(document, main)
+  const regionFormats = yield* formatsOf(regionElement, regionHeading, before)
   // Where what the browser did not draw was cut from the region, a block of the pick given more often than the pick
   // gives it, as a line of the page's header that says what a block says once a hidden word after it is cut, gives the
   // pick alone, as where the region is not given. Where a listing was added to the pick, only the blocks of the pick
   // as Readability gave it (`MainContent.picked`) are read so: a block the listing's copy alone holds, as a section's
   // heading the page shows above a gallery and again above the grid, is no block of the pick given twice.
   const picked = before?.pick.picked
-  const pickedFormats = before === undefined || picked === undefined || typeof drawn !== "object"
-    ? undefined
-    : yield* formatsOf(picked, before.heading, undefined)
-  const formats = before !== undefined && typeof drawn === "object" &&
-      [[regionFormats.markdown, pickedFormats?.markdown], [regionFormats.text, pickedFormats?.text]].some((
-        [made, pickAlone]
-      ) => made !== undefined && givesTwice(made, pickAlone?.made))
+  // Markdown is read here as the writer gives text inside a list item, a cell, a heading, a caption or a link, run
+  // together, as the decision was measured, so that writing apart what the page shows apart makes no line of the
+  // page's header, as an address in two blocks, the same block as one the content gives once, and so gives the pick
+  // alone where the region was given before.
+  const markdownAsWritten = (element: Element, heading: string | undefined) =>
+    Effect.try({ try: () => markdownOf(element, heading, scriptsRan, "asWritten"), catch: madeTooLong("markdown") })
+  const givenTwice = before !== undefined && typeof drawn === "object" && (
+    (regionFormats.markdown !== undefined && givesTwice(
+      {
+        made: yield* markdownAsWritten(regionElement, regionHeading),
+        given: yield* markdownAsWritten(before.element, before.heading)
+      },
+      picked === undefined ? undefined : yield* markdownAsWritten(picked, before.heading)
+    )) || (regionFormats.text !== undefined && givesTwice(
+      regionFormats.text,
+      picked === undefined
+        ? undefined
+        : yield* Effect.try({ try: () => textFor(picked, before.heading), catch: madeTooLong("text") })
+    ))
+  )
+  const formats = givenTwice && before !== undefined
     ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
     : regionFormats
   if (formats.markdown !== undefined) {
