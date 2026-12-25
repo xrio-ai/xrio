@@ -954,12 +954,16 @@ const sameName = (one: string, other: string): boolean => {
  * as a heading, a link, a styled line or a title written straight after a
  * picture.
  */
-const showsName = (item: Element, label: string): boolean =>
-  [item, ...item.querySelectorAll("*")].some((element) =>
+const showsName = (item: Element, label: string): boolean => {
+  // Text with more than twice the label's words cannot give its name, and a reader's text has at least the words its
+  // nodes run together, so a long post's elements are not each written out.
+  const most = wordsOf(label).length * 2
+  return [item, ...item.querySelectorAll("*")].some((element) =>
     element.closest("code, pre") === null &&
-    (sameName(textOf(element), label) ||
+    (wordsOf(element.textContent ?? "").length <= most && sameName(textOf(element), label) ||
       childrenOf(element).some((node) => isText(node) && sameName(node.data, label)))
   )
+}
 
 /** Whether a label holds an address, a word that starts with `/` and goes on, or holds `://`, as "Go to /2026/12/story/" does: an address names nothing. */
 const holdsAddress = (label: string): boolean =>
@@ -988,13 +992,13 @@ const nameLabeledPicture = (item: Element, shared: ReadonlySet<string>): void =>
   const links = [item, ...item.querySelectorAll("a[href]")].filter((link) =>
     isLinkOutsideProse(link) && isLabeled(link)
   )
-  if (links.some((link) => showsName(item, labelOf(link)))) return
   const link = links.find((each) =>
     each.querySelector("img") !== null && !shared.has(labelOf(each).toLowerCase()) && !holdsAddress(labelOf(each))
   )
   if (link === undefined) return
   const label = labelOf(link)
   if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) return
+  if (links.some((each) => showsName(item, labelOf(each)))) return
   link.append(` ${label}`)
   link.after(" ")
 }
