@@ -80,7 +80,8 @@ const displayOf = (element: ElementNode): string | undefined => {
 /**
  * Whether a page hides `element`, with `hidden`, as a closed `<dialog>`, or
  * by a `display: none` written on it: it draws nothing, nor does anything
- * inside it.
+ * inside it, though the writer still writes the text it holds, as a menu's
+ * or a closed tab's that a script shows.
  */
 const isHidden = (element: ElementNode): boolean =>
   element.attributes["hidden"] !== undefined ||
@@ -96,12 +97,11 @@ const isInlineBox = (element: ElementNode): boolean => displayOf(element)?.start
 
 /**
  * Whether `element` is drawn apart from the text around it (`apartNames`),
- * unless a page hides it (`isHidden`), or its own `display` draws no box of
- * its own, `contents`, or a box inline with that text, as `inline` or
- * `inline-block`.
+ * unless its own `display` draws no box of its own, `contents`, or a box
+ * inline with that text, as `inline` or `inline-block`.
  */
 const isDrawnApart = (element: ElementNode): boolean => {
-  if (!apartNames.has(element.name) || element.excludedFromMarkdown === true || isHidden(element)) return false
+  if (!apartNames.has(element.name) || element.excludedFromMarkdown === true) return false
   const display = displayOf(element)
   return display === undefined || !(display === "contents" || display.startsWith("inline"))
 }
@@ -115,11 +115,16 @@ const isElement = (node: MarkdownNode): node is ElementNode => node.type === ELE
 const isText = (node: MarkdownNode): node is TextNode => node.type === TEXT_NODE
 
 /**
- * Whether `parts`, some of what the writer has written, show anything. The
+ * Whether the parts the writer has written from `from` on show anything. The
  * writer can leave a part undefined, as around a rule inside a `<pre>`.
  */
-const showAnything = (parts: ReadonlyArray<string | undefined>): boolean =>
-  parts.some((part) => part !== undefined && part.trim() !== "")
+const showAnything = (parts: ReadonlyArray<string | undefined>, from: number): boolean => {
+  for (let index = from; index < parts.length; index++) {
+    const part = parts[index]
+    if (part !== undefined && part.trim() !== "") return true
+  }
+  return false
+}
 
 /**
  * Whether `text` starts with white space, or with what follows a word with no
@@ -184,9 +189,11 @@ interface Opened {
  * changes none of the parts the writer compares or rewrites, as a link's
  * `[`, a code span's backtick or a code fence.
  *
- * Nothing inside an element the page hides (`isHidden`) is drawn apart; nor,
- * inside a box drawn inline (`isInlineBox`), is a block drawn apart from what
- * came before the box or after it, only from what the box wrote before it.
+ * An element the page hides (`isHidden`), and a block inside it, part
+ * nothing where nothing inside it is written; where the writer writes the
+ * text it holds, as a closed tab's, that text is kept apart as if shown.
+ * Inside a box drawn inline (`isInlineBox`), a block is drawn apart from what
+ * the box wrote before it, not from what came before the box or after it.
  *
  * Left as the writer gives it: a text the writer spaces itself; a text, or
  * the first text in an element spaced for it with nothing but emphasis
@@ -209,8 +216,14 @@ const piecesApart = (): TransformPlugin => {
   let ended: Opened | undefined
   const open: Array<Opened> = []
   let preDepth = 0
-  // The outermost element open that the page hides, inside which nothing is drawn apart.
-  let hiddenBy: ElementNode | undefined
+  // The outermost element open that the page hides, with where the parts written inside it begin among the writer's,
+  // and `apart` and `afterText` as they stood when it opened, to which they go back where nothing inside it is written.
+  let hidden: {
+    readonly element: ElementNode
+    readonly at: number
+    readonly apart: boolean
+    readonly afterText: boolean
+  } | undefined
   // The boxes drawn inline open (`isInlineBox`), each with where the parts it writes begin among the writer's.
   const boxes: Array<{ readonly element: ElementNode; readonly at: number }> = []
   return {
@@ -218,7 +231,7 @@ const piecesApart = (): TransformPlugin => {
       const { buffer } = state
       if (entered !== undefined) {
         // What the element wrote on opening: a whole picture, or what opens it, as `**`.
-        if (showAnything(buffer.slice(entered.at))) {
+        if (showAnything(buffer, entered.at)) {
           const whole = voidNames.has(entered.element.name)
           if (whole) apart = false
           afterText = whole
@@ -251,25 +264,39 @@ const piecesApart = (): TransformPlugin => {
       const entering = event.type === NodeEventEnter
       if (isElement(node)) {
         if (node.name === "pre") preDepth += entering ? 1 : -1
-        if (entering && hiddenBy === undefined && isHidden(node)) hiddenBy = node
+        const closeInline = (): void => {
+          const index = open.findLastIndex((each) => each.element === node)
+          if (index >= 0) ended = open.splice(index).at(0)
+        }
+        if (entering && hidden === undefined && isHidden(node)) {
+          hidden = { element: node, at: buffer.length, apart, afterText }
+        } else if (!entering && hidden?.element === node) {
+          const left = hidden
+          hidden = undefined
+          if (!showAnything(buffer, left.at)) {
+            // Nothing inside it is written: neither it nor a block inside it parts what is around it.
+            apart = left.apart
+            afterText = left.afterText
+            closeInline()
+            return
+          }
+        }
         const box = boxes.at(-1)
-        if (hiddenBy === undefined && isDrawnApart(node)) {
+        if (isDrawnApart(node)) {
           // Inside a box drawn inline, a block parts only what the box wrote before it, not what came before the box.
-          if (box !== undefined && !showAnything(buffer.slice(box.at))) return
+          if (box !== undefined && !showAnything(buffer, box.at)) return
           apart = true
           // A rule is written on lines of its own, which the writer adds after it.
           if (node.name === "hr") afterText = false
           return
         }
         if (!entering) {
-          if (node === hiddenBy) hiddenBy = undefined
           if (box?.element === node) {
             boxes.pop()
             // Its blocks part nothing after it either.
-            if (showAnything(buffer.slice(box.at))) apart = false
+            if (showAnything(buffer, box.at)) apart = false
           }
-          const index = open.findLastIndex((each) => each.element === node)
-          if (index >= 0) ended = open.splice(index).at(0)
+          closeInline()
           return
         }
         const spaced = owes()
@@ -278,7 +305,7 @@ const piecesApart = (): TransformPlugin => {
         if (spaced) apart = false
         open.push(opened)
         entered = opened
-        if (hiddenBy === undefined && isInlineBox(node)) boxes.push({ element: node, at: buffer.length })
+        if (isInlineBox(node)) boxes.push({ element: node, at: buffer.length })
         return
       }
       if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return

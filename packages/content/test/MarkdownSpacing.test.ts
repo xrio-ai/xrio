@@ -116,6 +116,15 @@ describe("markdownFromHtml", () => {
         "<ul><li><div>Seed tray</div><div style=\"display: inline-block\"><div><span>$4.50</span></div><div><span>In stock</span></div></div></li></ul>",
         "- Seed tray $4.50 In stock"
       ],
+      // Text a page hides that the writer still writes, as a closed tab's cards, is kept apart as if shown.
+      [
+        "<ul><li><div hidden><a href=\"/tray\"><div><div>Seed tray</div></div><div><b>$4.50</b><span>$9.00</span></div></a></div></li></ul>",
+        "- [Seed tray **$4.50**$9.00](/tray)"
+      ],
+      [
+        "<ul><li><span>Seed tray</span><div hidden><span>Sold out</span></div><span>In stock</span></li></ul>",
+        "- Seed tray Sold out In stock"
+      ],
       // A figure's caption.
       [
         "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
