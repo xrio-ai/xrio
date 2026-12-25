@@ -142,6 +142,173 @@ source_set("session_audio") {
   ]
 }
 
+# The switchboard between the system's math library and Chrome on Windows',
+# for what a page can read exactly (session_math.h). Its process-wide choice
+# assumes one copy of it in the process, which a component build would break.
+assert(!is_component_build)
+
+source_set("session_math") {
+  sources = [
+    "session_math.cc",
+    "session_math.h",
+  ]
+  deps = [
+    ":windows_acos",
+    ":windows_acosf",
+    ":windows_asin",
+    ":windows_atan",
+    ":windows_atan2",
+    ":windows_atan2f",
+    ":windows_cos",
+    ":windows_cosf",
+    ":windows_exp",
+    ":windows_exp2f",
+    ":windows_hypot",
+    ":windows_hypotf",
+    ":windows_log",
+    ":windows_log2",
+    ":windows_log2f",
+    ":windows_math_interface",
+    ":windows_pow",
+    ":windows_powf",
+    ":windows_sin",
+    ":windows_sinf",
+    ":windows_tan",
+    ":windows_tanf",
+  ]
+}
+
+source_set("session_math_choice") {
+  sources = [ "session_math_choice.h" ]
+  public_deps = [
+    ":session_math",
+    ":session_platform",
+  ]
+}
+
+source_set("windows_math_interface") {
+  sources = [ "windows_math.h" ]
+}
+
+# One set a function, so that each port replaces its own file and adds its own
+# files here without touching another's.
+source_set("windows_log") {
+  sources = [ "windows_log.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_log2") {
+  sources = [ "windows_log2.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_exp") {
+  sources = [ "windows_exp.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_pow") {
+  sources = [ "windows_pow.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_hypot") {
+  sources = [ "windows_hypot.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_sin") {
+  sources = [ "windows_sin.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_cos") {
+  sources = [ "windows_cos.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_tan") {
+  sources = [ "windows_tan.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_asin") {
+  sources = [ "windows_asin.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_acos") {
+  sources = [ "windows_acos.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_atan") {
+  sources = [ "windows_atan.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_atan2") {
+  sources = [ "windows_atan2.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_log2f") {
+  sources = [ "windows_log2f.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_exp2f") {
+  sources = [ "windows_exp2f.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_powf") {
+  sources = [ "windows_powf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_hypotf") {
+  sources = [ "windows_hypotf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_sinf") {
+  sources = [ "windows_sinf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_cosf") {
+  sources = [ "windows_cosf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_tanf") {
+  sources = [ "windows_tanf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_acosf") {
+  sources = [ "windows_acosf.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+source_set("windows_atan2f") {
+  sources = [ "windows_atan2f.cc" ]
+  deps = [ ":windows_math_interface" ]
+}
+
+# Every port's tests, which content_unittests links. A port adds its
+# windows_<name>_unittest.cc here.
+source_set("windows_math_unittests") {
+  testonly = true
+  sources = [ "session_math_unittest.cc" ]
+  deps = [
+    ":session_math",
+    ":windows_math_interface",
+    "//testing/gtest",
+  ]
+}
+
 source_set("session_fonts") {
   sources = [ "session_fonts.h" ]
   public_deps = [ "//base" ]
