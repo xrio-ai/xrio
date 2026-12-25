@@ -249,11 +249,12 @@ describe("RestApi", () => {
     // too thin for the Searcher's checks counts as one it did not take.
     const held = "once, of the Searches that name none, start on the first and end while it is not held, the other has "
       + "answered two in a row with results, in time, the first having ended without an answer the Searcher takes "
-      + "about the query, but for an end on a page the site's limits held past the time left with no page of that try "
-      + "refused, or not having ended yet once its page read without a browser had been asked of its site, such "
-      + "Searches start on the other for ten minutes, but for a query whose first results page either backend reads "
-      + "only in a browser, and one that ends there without results, but for an error of the Engine's own, is tried "
-      + "once more on the first while it has time left"
+      + "about the query, but for an end on a page the site's limits held past the time left that the site had not "
+      + "refused first, or not having ended yet once its page read without a browser had been asked of its site, such "
+      + "Searches start on the other for ten minutes, the first then asked beside it as the other is asked beside the "
+      + "first otherwise, but for a query whose first results page either backend reads only in a browser, and one "
+      + "that ends there without results, but for an error of the Engine's own, is tried once more on the first while "
+      + "it has time left"
     const backend = describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend")
     const search = spec.paths["/v1/search"]?.post?.description ?? ""
     for (const description of [backend, search]) {
