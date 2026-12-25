@@ -15,16 +15,8 @@ enum class SessionMathLibrary {
   kWindows,
 };
 
-// Chooses the library for this process. Called once, before any page code
-// runs; every process that never calls it computes with kSystem.
-void SetSessionMathLibrary(SessionMathLibrary library);
-
-// The library this process computes with: kSystem until chosen otherwise.
-SessionMathLibrary GetSessionMathLibrary();
-
-// One library's functions, each named for its C library namesake. There is
-// one fixed table for each library, and the choice above selects between
-// them, so that nothing but the choice can be written.
+// One library's functions, each named for its C library namesake, in a fixed
+// table for each library.
 struct SessionMathFunctions {
   double (*log)(double);
   double (*log2)(double);
@@ -52,9 +44,9 @@ struct SessionMathFunctions {
 // The table of `library`'s functions.
 const SessionMathFunctions& SessionMathFunctionsOf(SessionMathLibrary library);
 
-// The functions this process computes with, those of its chosen library, as
-// `SessionMath().log(x)`. They depend on nothing but the C++ standard
-// library, so that V8 can call them as well as Blink and ui/gfx.
+// The functions this process computes with, as `SessionMath().log(x)`: the
+// system's library's. They depend on nothing but the C++ standard library,
+// so that V8 can call them as well as Blink and ui/gfx.
 const SessionMathFunctions& SessionMath();
 
 }  // namespace xrio

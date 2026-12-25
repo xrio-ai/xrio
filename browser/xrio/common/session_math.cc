@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "xrio/common/session_math.h"
 
-#include <atomic>
 #include <cmath>
 
 #include "xrio/common/windows_math.h"
@@ -60,20 +59,7 @@ constexpr SessionMathFunctions kWindowsFunctions = {
     .atan2f = &WindowsAtan2f,
 };
 
-// Written once at start-up and read on every thread that computes for a page,
-// the audio thread's every sample among them, so a relaxed atomic: it orders
-// nothing else.
-std::atomic<SessionMathLibrary> g_library{SessionMathLibrary::kSystem};
-
 }  // namespace
-
-void SetSessionMathLibrary(SessionMathLibrary library) {
-  g_library.store(library, std::memory_order_relaxed);
-}
-
-SessionMathLibrary GetSessionMathLibrary() {
-  return g_library.load(std::memory_order_relaxed);
-}
 
 const SessionMathFunctions& SessionMathFunctionsOf(SessionMathLibrary library) {
   return library == SessionMathLibrary::kWindows ? kWindowsFunctions
@@ -81,7 +67,7 @@ const SessionMathFunctions& SessionMathFunctionsOf(SessionMathLibrary library) {
 }
 
 const SessionMathFunctions& SessionMath() {
-  return SessionMathFunctionsOf(GetSessionMathLibrary());
+  return kSystemFunctions;
 }
 
 }  // namespace xrio
