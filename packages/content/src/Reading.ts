@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { htmlToMarkdown } from "@mdream/js"
 import { Duration, Effect, Option, Result, Schema, Struct } from "effect"
 import { FetchData, Format, maxFormatsLength, ResolvedMode, Warning } from "xrio-contract"
 import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNoscript } from "./Cleaning.ts"
@@ -30,6 +29,7 @@ import {
   unmarkPlaces,
   unseenByReaderIn
 } from "./MainContent.ts"
+import { markdownFromHtml } from "./MarkdownSpacing.ts"
 import { declaresOwnContent, metadataOf } from "./Metadata.ts"
 import {
   baseOf,
@@ -317,7 +317,7 @@ const markdownOf = (root: Element, top: string | undefined, scripting: boolean):
   const html = serializeWithin(root, { scripting }, maxFormatsLength)
   return html === undefined
     ? undefined
-    : withHeading(htmlToMarkdown(html).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
+    : withHeading(markdownFromHtml(html).trim(), top === undefined ? undefined : `# ${escapeMarkdown(top)}`)
 }
 
 /** `root`'s text, under `top`. */
