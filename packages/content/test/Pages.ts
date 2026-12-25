@@ -2871,45 +2871,81 @@ export const guideBasics = [
   ["no-dig", "Gardening without digging", "Learn about no-dig gardening"]
 ] as const
 
+/**
+ * How `guidesHub` lays out its cards: `section`, each section a `<section>`
+ * element, or a `<div>` with the landmark role `region`, in place of a plain
+ * `<div>`; `hiddenInButton`, a span the page hides inside each button's
+ * paragraph, before its link; `beforeButton`, a paragraph before each button
+ * that is a hidden link, or an icon's link that shows no text.
+ */
+export interface GuidesHubOptions {
+  readonly section?: "section" | "region"
+  readonly hiddenInButton?: boolean
+  readonly beforeButton?: "hiddenLink" | "iconLink"
+}
+
 /** A card of `guidesHub`: a heading, a sentence where `text` gives one, and a button, a paragraph that is one link. */
-const guideCard = (title: string, text: string | undefined, href: string, button: string, picture: boolean) =>
+const guideCard = (
+  title: string,
+  text: string | undefined,
+  href: string,
+  button: string,
+  picture: boolean,
+  options: GuidesHubOptions
+) =>
   `<li><div class="card">${picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : ""}` +
   `<div class="card-body"><h3 class="card-heading">${title}</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
-  `<p class="button-container"><a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
+  (options.beforeButton === "hiddenLink" ? `<p hidden><a href="${href}/print">Print this guide</a></p>` : "") +
+  (options.beforeButton === "iconLink"
+    ? `<p class="save"><a href="${href}/save"><img src="/icons/save.svg" alt=""></a></p>`
+    : "") +
+  `<p class="button-container">${options.hiddenInButton === true ? "<span hidden>Guide reference</span>" : ""}` +
+  `<a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
   `</div></div></li>`
 
 /** A section of `guidesHub`: its heading in a wrapper of its own, and its cards in a grid. */
-const guideSection = (heading: string, cards: ReadonlyArray<string>) =>
-  `<div class="band section"><div class="band-content"><h2>${heading}</h2></div>` +
-  `<div class="band-grid"><div class="grid block"><ul>${cards.join("")}</ul></div></div></div>`
+const guideSection = (heading: string, cards: ReadonlyArray<string>, options: GuidesHubOptions) => {
+  const [open, close] = options.section === "section"
+    ? [`<section class="band">`, "</section>"]
+    : options.section === "region"
+    ? [`<div class="band section" role="region">`, "</div>"]
+    : [`<div class="band section">`, "</div>"]
+  return `${open}<div class="band-content"><h2>${heading}</h2></div>` +
+    `<div class="band-grid"><div class="grid block"><ul>${cards.join("")}</ul></div></div>${close}`
+}
 
 /**
  * A garden site's page of guides in two sections of cards of one class, as
  * a hub of topics lays them out: the first section's cards each a heading,
  * a sentence and a button, a paragraph that is one link (`guideTopics`), the
- * second section's a heading and a button only (`guideBasics`). Readability
- * keeps the page's introduction, both headings and the first section's
- * cards, and leaves out each card of the second, whose link is too much of
- * its text.
+ * second section's a heading and a button only (`guideBasics`), as `options`
+ * says (`GuidesHubOptions`). Readability keeps the page's introduction, both
+ * headings and the first section's cards, and leaves out each card of the
+ * second, whose link is too much of its text.
  */
-export const guidesHub = `<!DOCTYPE html><html><head><title>Garden guides | Harbor Garden</title></head><body>
+export const guidesHub = (options: GuidesHubOptions = {}) =>
+  `<!DOCTYPE html><html><head><title>Garden guides | Harbor Garden</title></head><body>
 <header><nav><a href="/">Home</a></nav></header>
 <main><h1>Garden guides</h1>
 <p>Guides for every season, from the first trays of spring to the last leaves of autumn, written by the people who tend our own beds and answer your letters each week.</p>
 ${
-  guideSection(
-    "Explore our garden research",
-    guideTopics.map(([topic, title, text]) =>
-      guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true)
+    guideSection(
+      "Explore our garden research",
+      guideTopics.map(([topic, title, text]) =>
+        guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true, options)
+      ),
+      options
     )
-  )
-}
+  }
 ${
-  guideSection(
-    "Start with the gardening basics",
-    guideBasics.map(([slug, title, button]) => guideCard(title, undefined, `/guides/${slug}`, button, false))
-  )
-}
+    guideSection(
+      "Start with the gardening basics",
+      guideBasics.map(([slug, title, button]) =>
+        guideCard(title, undefined, `/guides/${slug}`, button, false, options)
+      ),
+      options
+    )
+  }
 </main>
 <footer><p>Copyright Harbor Garden.</p></footer>
 </body></html>`

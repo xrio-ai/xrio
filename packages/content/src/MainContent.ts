@@ -6,8 +6,12 @@ import { styleValueOf } from "./InlineStyle.ts"
 import {
   copiesOf,
   countKey,
+  headingBefore,
+  headingsIn,
   holdsListedPart,
+  holdsPartOf,
   isBesideContent,
+  isButtonTitled,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
@@ -17,6 +21,7 @@ import {
   type ListingCopy,
   listingPickedFrom,
   listingsOf,
+  markHeadings,
   markItems,
   nameItems,
   ownCopyOf,
@@ -1113,6 +1118,10 @@ interface PageListings {
   readonly largest?: LargestListing
   /** What the browser drew of the page, where it is known (`CopyDrawing`). */
   readonly drawing?: CopyDrawing
+  /** The heading of each listing that is not the site's navigation and has one (`headingBefore`). */
+  readonly headings?: ReadonlyMap<Listing, Element>
+  /** The listed items titled by a button's link (`isButtonTitled`). */
+  readonly buttonTitled?: ReadonlySet<Element>
 }
 
 /**
@@ -1376,15 +1385,22 @@ const listingsIn = (
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
   const drawn = drawing === undefined ? {} : { drawing }
+  const headings = new Map(listings.flatMap((listing) => {
+    const heading = isNavigationListing(listing, lengthOf) ? undefined : headingBefore(listing.container, lengthOf)
+    return heading === undefined ? [] : [[listing, heading] as const]
+  }))
+  const buttonTitled = new Set(
+    listings.flatMap((listing) => listing.items.filter((item) => isButtonTitled(item, shown)))
+  )
   const largest = largestOf(listings, found, lengthOf, drawing)
-  if (largest === undefined) return { listings, shown, pageLength, ...drawn }
+  if (largest === undefined) return { listings, shown, pageLength, headings, buttonTitled, ...drawn }
   const headingsOutside = [...body.querySelectorAll("h1")]
     .filter((heading) =>
       lengths.has(heading) && drawing?.undrawn(heading) !== true && !largest.listing.container.contains(heading) &&
       !hasAncestor(heading, isDialog)
     )
     .map((heading) => shownTextOf(heading))
-  return { listings, shown, pageLength, largest: { ...largest, headingsOutside }, ...drawn }
+  return { listings, shown, pageLength, headings, buttonTitled, largest: { ...largest, headingsOutside }, ...drawn }
 }
 
 /**
@@ -1517,16 +1533,23 @@ const listedOrPicked = (
   title: string | undefined
 ): Taken => {
   const pickedLength = partLengthOf(picked)
-  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
+  const found = listingPickedFrom(
+    picked,
+    page.listings,
+    page.shown.lengthOf,
+    (item) => page.buttonTitled?.has(item) === true
+  )
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
     if (!holdsListedPart(picked)) {
-      return listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title) ??
-        unmarkedPick(picked, pageUrl)
+      const after = listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title)
+      if (after !== undefined) return after
+    } else {
+      titlesGivenBack(picked, page.listings, copies, marks)
     }
-    titlesGivenBack(picked, page.listings, copies, marks)
+    itemsUnderHeadings(picked, page.listings, copies)
     return unmarkedPick(picked, pageUrl)
   }
   const copy = taken ? copies.get(found) : undefined
@@ -1708,6 +1731,44 @@ const titlesGivenBack = (
   }
 }
 
+/**
+ * Gives `picked` the items of each listing whose heading it holds
+ * (`headingsIn`) and no part of whose items it holds (`holdsPartOf`), its
+ * copy made ready (`readyItemsOf`), after that heading, or after the element
+ * around it that shows nothing else: Readability can keep a section's
+ * heading and leave out every card under it, as cards that show a heading
+ * and a button, whose link is too much of their text. A listing whose copy
+ * made ready is mostly what stands beside a page's content
+ * (`isMostlyAside`) is left out; navigation has no heading marked
+ * (`PageListings.headings`). A listing inside one given so, or around it, is
+ * not given too. Each is made ready on a copy of its own (`ownCopyOf`).
+ */
+const itemsUnderHeadings = (
+  picked: Element,
+  listings: ReadonlyArray<Listing>,
+  copies: ReadonlyMap<Listing, ListingCopy>
+): void => {
+  const given: Array<Element> = []
+  for (const [index, heading] of headingsIn(picked)) {
+    const listing = listings[index]
+    const shared = listing === undefined ? undefined : copies.get(listing)
+    if (shared === undefined || holdsPartOf(picked, index)) continue
+    if (given.some((other) => other.contains(shared.container) || shared.container.contains(other))) continue
+    const copy = ownCopyOf(shared)
+    if (copy === undefined) continue
+    const { listed } = readyItemsOf(copy)
+    if (isMostlyAside(sharesOf(listed))) continue
+    let anchor: Element = heading
+    const text = shownTextOf(heading)
+    for (let around = anchor.parentElement; around !== null && around !== picked; around = around.parentElement) {
+      if (shownTextOf(around) !== text) break
+      anchor = around
+    }
+    anchor.after(listed)
+    given.push(shared.container)
+  }
+}
+
 /** The words of `text`, each with how often it holds it. */
 const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
   const counts = new Map<string, number>()
@@ -1873,6 +1934,7 @@ export const mainContentOf = (
     ? listingsIn(document, pageLength, options.drawing)
     : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
   const marks = markItems(listings.listings, listings.shown)
+  markHeadings(listings.listings, (listing) => listings.headings?.get(listing))
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content

@@ -1999,11 +1999,25 @@ describe("Content.render, a listing's page", () => {
       // Each card of the second section is a heading and a paragraph that is one link, a button's: the link is too much
       // of the card's text for Readability, which keeps the section's heading alone. The first section's cards, which
       // each add a sentence, it keeps.
-      for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* render(Pages.guidesHub, ["markdown", "text"], { mode })
+      // So too where each section is a `<section>` or a region, where the page hides a span inside each button's
+      // paragraph, and where a hidden link or an icon's link stands in a paragraph of its own before each button.
+      const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
+        {},
+        { section: "section" },
+        { section: "region" },
+        { hiddenInButton: true },
+        { beforeButton: "hiddenLink" },
+        { beforeButton: "iconLink" }
+      ]
+      for (
+        const [mode, layout] of ["http", "headless"].flatMap((mode) => layouts.map((each) => [mode, each] as const))
+      ) {
+        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], {
+          mode: mode === "http" ? "http" : "headless"
+        })
         for (const format of ["markdown", "text"] as const) {
           const value = rendered[format] ?? ""
-          const label = `${mode}, ${format}`
+          const label = `${mode}, ${JSON.stringify(layout)}, ${format}`
           assert.include(value, "Guides for every season", label)
           for (const [, title, text] of Pages.guideTopics) {
             assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
