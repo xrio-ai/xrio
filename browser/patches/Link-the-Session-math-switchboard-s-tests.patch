@@ -9,7 +9,7 @@ tests beside them.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
-Verified-By: content_unittests --gtest_filter=SessionMathTest.*
+Verified-By: content_unittests --gtest_filter=WindowsMathSwitchboardTest.*
 ---
  content/test/BUILD.gn | 1 +
  1 file changed, 1 insertion(+)

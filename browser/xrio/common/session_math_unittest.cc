@@ -50,14 +50,21 @@ T Opaque(T x) {
   return hidden;
 }
 
-class SessionMathTest : public testing::Test {
+class WindowsMathSwitchboardTest : public testing::Test {
  protected:
   void TearDown() override {
     SetSessionMathLibrary(SessionMathLibrary::kSystem);
   }
 };
 
-TEST_F(SessionMathTest, ComputesWithTheSystemsLibraryUnlessChosen) {
+TEST_F(WindowsMathSwitchboardTest, ComputesWithTheSystemsLibraryUnlessChosen) {
+  EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
+}
+
+TEST_F(WindowsMathSwitchboardTest, KeepsTheLibraryChosen) {
+  SetSessionMathLibrary(SessionMathLibrary::kWindows);
+  EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kWindows);
+  SetSessionMathLibrary(SessionMathLibrary::kSystem);
   EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
 }
 
@@ -89,7 +96,7 @@ TEST_F(SessionMathTest, ComputesWithTheSystemsLibraryUnlessChosen) {
     }                                                      \
   }
 
-TEST_F(SessionMathTest, RoutesEachDoubleFunction) {
+TEST_F(WindowsMathSwitchboardTest, RoutesEachDoubleFunction) {
   EXPECT_UNARY(SessionLog, WindowsLog, std::log, kDoubles);
   EXPECT_UNARY(SessionLog2, WindowsLog2, std::log2, kDoubles);
   EXPECT_UNARY(SessionExp, WindowsExp, std::exp, kDoubles);
@@ -104,7 +111,7 @@ TEST_F(SessionMathTest, RoutesEachDoubleFunction) {
   EXPECT_BINARY(SessionAtan2, WindowsAtan2, std::atan2, kDoubles);
 }
 
-TEST_F(SessionMathTest, RoutesEachFloatFunction) {
+TEST_F(WindowsMathSwitchboardTest, RoutesEachFloatFunction) {
   EXPECT_UNARY(SessionLog2f, WindowsLog2f, std::log2, kFloats);
   EXPECT_UNARY(SessionExp2f, WindowsExp2f, std::exp2, kFloats);
   EXPECT_BINARY(SessionPowf, WindowsPowf, std::pow, kFloats);

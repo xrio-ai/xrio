@@ -19,11 +19,12 @@ enum class SessionMathLibrary {
 // runs; every process that never calls it computes with kSystem.
 void SetSessionMathLibrary(SessionMathLibrary library);
 
+// The library this process computes with: kSystem until chosen otherwise.
 SessionMathLibrary GetSessionMathLibrary();
 
-// Each computes its C library namesake with the process's library. These
-// depend on nothing but the C++ standard library, so V8 calls them as Blink
-// and ui/gfx do.
+// Each computes its C library namesake with the process's library. They
+// depend on nothing but the C++ standard library, so that V8 can call them
+// as well as Blink and ui/gfx.
 double SessionLog(double x);
 double SessionLog2(double x);
 double SessionExp(double x);
