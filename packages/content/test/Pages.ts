@@ -2302,7 +2302,9 @@ export const storeVariant = "B"
  * no space between, as a page whose stylesheet sets them apart can be.
  */
 const storeCardParts = (index: number, path: string): string =>
-  `<div class="product-title"><a href="${path}">${storeProductName(index)}<span class="variant">${storeVariant}</span></a></div>` +
+  `<div class="product-title"><a href="${path}">${
+    storeProductName(index)
+  }<span class="variant">${storeVariant}</span></a></div>` +
   `<div class="card-foot"><div class="card-left"><div class="maker">${storeMaker(index)}</div></div>` +
   `<div class="card-right"><div class="seller"><span>${storeBadge}</span></div></div></div>` +
   `<div class="sale"><b>${storeProductPrice(index)}</b></div>`

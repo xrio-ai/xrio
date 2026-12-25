@@ -3963,7 +3963,9 @@ describe("Content.render, a block picked beside a listing", () => {
               const parts = format === "markdown"
                 ? [name, `${Pages.storeMaker(index)} ${Pages.storeBadge} **${price}**`]
                 : [name, `${Pages.storeMaker(index)}\n${Pages.storeBadge}\n${price}`]
-              for (const part of parts) assert.strictEqual(occurrences(given, part), 1, `${at}, product ${index}: ${part}`)
+              for (const part of parts) {
+                assert.strictEqual(occurrences(given, part), 1, `${at}, product ${index}: ${part}`)
+              }
               assert.isBelow(given.indexOf(parts[0] ?? ""), given.indexOf(parts[1] ?? ""), `${at}, product ${index}`)
             }
             assert.notInclude(given, `${Pages.storeBadge}${Pages.storeMaker(0)}`, at)

@@ -3,6 +3,7 @@ import {
   ELEMENT_NODE,
   type ElementNode,
   htmlToMarkdown,
+  type Node as MarkdownNode,
   NodeEventEnter,
   TEXT_NODE,
   type TextNode,
@@ -68,15 +69,22 @@ const apartNames: ReadonlySet<string> = new Set([
 // as a picture's Markdown, is whole, and opens nothing a text goes into.
 const voidNames: ReadonlySet<string> = new Set(["img", "input", "wbr"])
 
-/**
- * Whether `text` starts with white space, or with what follows a word with no
- * space before it, as a comma or a closing bracket: the writer adds no space
- * in front of such a text after a block, and neither does this.
- */
-const takesNoSpace = (text: string): boolean => /^[\s.,!?:;)\]]/.test(text)
+const isElement = (node: MarkdownNode): node is ElementNode => node.type === ELEMENT_NODE
+
+const isText = (node: MarkdownNode): node is TextNode => node.type === TEXT_NODE
 
 /** Whether `parts`, some of what the writer has written, show anything. */
 const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part) => part.trim() !== "")
+
+/**
+ * Whether `text` starts with what follows a word with no space before it, as
+ * a comma or a closing bracket: the writer adds no space in front of such a
+ * text after a block, and neither does this.
+ */
+const followsAWord = (text: string): boolean => /^[.,!?:;)\]]/.test(text)
+
+/** Whether a part the writer wrote opens a link, whose space the writer adds itself, and reads back as written. */
+const opensLink = (part: string): boolean => part.endsWith("[")
 
 /**
  * A hook for the Markdown writer that keeps apart the pieces of text a page
@@ -85,91 +93,89 @@ const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part
  * two of them only where the second's text comes straight after the
  * boundary: one wrapped in an inline element, as a `<span>` or a `<b>`, runs
  * into the text before it, so that a card's town and its seller's badge,
- * each in a block of its own, read as one word. So what is written first
- * after an element drawn apart (`apartNames`), when it is a text inside an
- * inline element, or what an inline element writes, as a bold price's `**`
- * or a picture, gets a space in front of it, where what was written last is
- * text that ends in none: as the writer puts the spaces it adds itself, in
- * front of the text, or as a part of its own before the element's, which is
- * taken back where the element writes nothing. A text straight after the
- * boundary is left to the writer, which adds its own, and so is one that
- * starts with what follows a word with no space before it (`takesNoSpace`). Pieces of one word
- * split across inline elements, as a model number and its suffix letter,
- * meet no such element between them and stay joined; so does what follows an
- * inline element's opening, as a link's text inside a block of its own, and
- * what follows HTML the writer gives as written, which ends in `>`. Inside
- * a `<pre>`, text is left as written.
+ * each in a block of its own, read as one word. So the first inline element
+ * opened after an element drawn apart (`apartNames`), where what was written
+ * last is text that ends in no space, owes a space, paid once a text or a
+ * picture is written inside it: in front of the first part it wrote, as a
+ * bold price's `**`, or, where it wrote none, as a part of its own before
+ * the text, as the writer puts the space it adds before a link. An element
+ * that writes nothing of its own, as an empty `<i>` whose marker the writer
+ * takes back, leaves no space behind. A text straight after the boundary is
+ * left to the writer, which adds its own, and so is a link, which the writer
+ * spaces itself, and a text that starts with what follows a word
+ * (`followsAWord`). Pieces of one word split across inline elements, as a
+ * model number and its suffix letter, meet no such element between them and
+ * stay joined; so does what follows an inline element's opening, as a link's
+ * text inside a block of its own, and what follows HTML the writer gives as
+ * written, which ends in `>`. Inside a `<pre>`, and for text the writer
+ * leaves out, as a `<noscript>`'s, nothing is changed.
  */
 const piecesApart = (): TransformPlugin => {
   // An element drawn apart has opened or ended since the last piece written.
   let apart = false
   // What was written last ends with text or a picture, not with what opens an inline element, as a link's `[`.
   let afterText = false
-  // The inline element opened last, until the next event: where its parts begin among the writer's, whether a space
-  // was written before them, and whether it holds nothing, as a picture, so that what it writes is whole.
-  let opened: { readonly at: number; readonly spaced: boolean; readonly whole: boolean } | undefined
-  // The event before this one opened an inline element, so that the writer adds no space in front of a text.
-  let afterOpening = false
-  // The text being written is owed a space in front of it.
-  let textOwed = false
+  // The inline element opened last, until the next event: where its parts begin, and whether it holds nothing, as a
+  // picture, so that what it writes is whole.
+  let opened: { readonly at: number; readonly whole: boolean } | undefined
+  // The inline element that owes a space, and where its parts begin among the writer's.
+  let owing: { readonly element: ElementNode; readonly at: number } | undefined
   let preDepth = 0
   return {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
+      // Pays the space owed: in front of the first part the owing element wrote, but a link's, or as a part of its own.
+      const pay = (): void => {
+        if (owing === undefined) return
+        const { at } = owing
+        owing = undefined
+        apart = false
+        const before = buffer[at - 1]?.at(-1)
+        if (before === undefined || /[\s>]/.test(before)) return
+        const first = buffer[at]
+        if (first === undefined) {
+          buffer.push(" ")
+          state.lastContentCache = " "
+        } else if (!opensLink(first) && !/^\s/.test(first)) {
+          buffer[at] = ` ${first}`
+          if (at === buffer.length - 1) state.lastContentCache = buffer[at]
+        }
+      }
       if (opened !== undefined) {
-        const written = buffer.slice(opened.at)
-        if (showAnything(written)) {
-          // A part that brings its own space empties this one, rather than taking it out, so that every part after
-          // it keeps its place among the writer's.
-          if (opened.spaced && /^\s/.test(written.join(""))) buffer[opened.at - 1] = ""
-          apart = false
+        if (showAnything(buffer.slice(opened.at))) {
           afterText = opened.whole
-        } else if (opened.spaced && buffer.length === opened.at && buffer.at(-1) === " ") {
-          // The element wrote nothing: its space is taken back, and still owed to what is written next.
-          buffer.length = opened.at - 1
-          state.lastContentCache = buffer.at(-1) ?? ""
+          if (opened.whole) pay()
         }
         opened = undefined
       }
-      const textBefore = afterOpening
-      afterOpening = false
-      const owes = (): boolean => {
-        const last = buffer.at(-1)?.at(-1)
-        return apart && afterText && preDepth === 0 && last !== undefined && !/[\s>]/.test(last)
-      }
       const { node } = event
       const entering = event.type === NodeEventEnter
-      if (node.type === ELEMENT_NODE) {
-        const { name } = node as ElementNode
-        if (name === "pre") preDepth += entering ? 1 : -1
-        if (apartNames.has(name)) {
+      if (isElement(node)) {
+        const element = node
+        if (element.name === "pre") preDepth += entering ? 1 : -1
+        if (apartNames.has(element.name)) {
           apart = true
           return
         }
-        if (!entering) return
-        const spaced = owes()
-        if (spaced) {
-          // Before what the element writes, as the writer puts the space it adds before a link.
-          buffer.push(" ")
-          state.lastContentCache = " "
+        if (!entering) {
+          // An element that wrote no text or picture of its own owes nothing more.
+          if (owing?.element === element) owing = undefined
+          return
         }
-        opened = { at: buffer.length, spaced, whole: voidNames.has(name) }
-        afterOpening = true
+        if (owing === undefined && apart && afterText && preDepth === 0) owing = { element, at: buffer.length }
+        opened = { at: buffer.length, whole: voidNames.has(element.name) }
         return
       }
-      if (node.type !== TEXT_NODE || !entering) return
-      const { value } = node as TextNode
+      if (!isText(node) || !entering || node.excludedFromMarkdown === true) return
+      const { value } = node
       if (value.trim() === "") return
-      textOwed = textBefore && !takesNoSpace(value) && owes()
+      if (followsAWord(value) || /^\s/.test(value)) owing = undefined
+      pay()
       apart = false
     },
     processTextNode: (node) => {
-      if (node.value.trim() === "") return undefined
-      const owed = textOwed
-      textOwed = false
-      afterText = true
-      // In front of the text, as the writer puts the space it adds itself.
-      return owed ? { content: ` ${node.value}`, skip: false } : undefined
+      if (node.excludedFromMarkdown !== true && node.value.trim() !== "") afterText = true
+      return undefined
     }
   }
 }

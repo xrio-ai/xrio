@@ -19,13 +19,25 @@ describe("markdownFromHtml", () => {
       ["<ul><li><div>Seed tray</div><div><b>$4.50</b></div></li></ul>", "- Seed tray **$4.50**"],
       ["<ul><li><div><b>New</b></div><div><b>Seed tray</b></div></li></ul>", "- **New** **Seed tray**"],
       ["<ul><li><div>Seed tray</div><div><img src=\"tray.png\" alt=\"\"></div></li></ul>", "- Seed tray ![](tray.png)"],
-      ["<ul><li><img src=\"tray.png\" alt=\"\"><div><span>Seed tray</span></div></li></ul>", "- ![](tray.png) Seed tray"],
+      [
+        "<ul><li><img src=\"tray.png\" alt=\"\"><div><span>Seed tray</span></div></li></ul>",
+        "- ![](tray.png) Seed tray"
+      ],
       // A heading inside a list item, and what follows it.
-      ["<ul><li><h2><a href=\"/tray\">Seed tray</a></h2><span>In stock</span></li></ul>", "- ## [Seed tray](/tray) In stock"],
+      [
+        "<ul><li><h2><a href=\"/tray\">Seed tray</a></h2><span>In stock</span></li></ul>",
+        "- ## [Seed tray](/tray) In stock"
+      ],
       // A table's cell, a heading, and a link that wraps blocks.
-      ["<table><tr><td><div>Lindwick</div><div><span>3 km</span></div></td></tr></table>", "| Lindwick 3 km |\n| --- |"],
+      [
+        "<table><tr><td><div>Lindwick</div><div><span>3 km</span></div></td></tr></table>",
+        "| Lindwick 3 km |\n| --- |"
+      ],
       ["<h2><div>Seed tray</div><div><span>In stock</span></div></h2>", "## Seed tray In stock"],
-      ["<ul><li><a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a></li></ul>", "- [Seed tray In stock](/tray)"],
+      [
+        "<ul><li><a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a></li></ul>",
+        "- [Seed tray In stock](/tray)"
+      ],
       // A button's label in a block of its own.
       ["<ul><li><span>Seed tray</span><div><button><span>Save</span></button></div></li></ul>", "- Seed tray Save"]
     ]
@@ -41,7 +53,10 @@ describe("markdownFromHtml", () => {
       ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
       ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
       // What opens an inline element, as a link's text, gets no space after it.
-      ["<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>", "- Lindwick [Trusted seller](/seller)"],
+      [
+        "<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>",
+        "- Lindwick [Trusted seller](/seller)"
+      ],
       // Blocks outside a list item, each on lines of its own, and inline elements inside a paragraph.
       ["<div><div>Lindwick</div></div><div><div><span>Trusted seller</span></div></div>", "Lindwick\n\nTrusted seller"],
       ["<p>One <b>two</b> three.</p><p><span>Four</span></p>", "One **two** three.\n\nFour"],
