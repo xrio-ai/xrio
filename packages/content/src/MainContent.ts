@@ -1384,7 +1384,12 @@ const readyForReading = (root: Element): void => {
 export const mainContentOf = (
   document: Document,
   base: URL,
-  options: { readonly scriptsRan: boolean; readonly listings: boolean; readonly pageUrl: URL; readonly ownContent: boolean }
+  options: {
+    readonly scriptsRan: boolean
+    readonly listings: boolean
+    readonly pageUrl: URL
+    readonly ownContent: boolean
+  }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
   putTitleAloneInHead(document)

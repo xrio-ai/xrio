@@ -949,6 +949,9 @@ const assertCalendar = (rendered: { readonly markdown?: string; readonly text?: 
   assert.notInclude(text, "Copyright Harbor Hall", label)
 }
 
+/** A page's linked data, `data`, in the script that holds it. */
+const linkedData = (data: object) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1524,7 +1527,12 @@ describe("Content.render, a listing's page", () => {
   it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
     for (const listings of [false, true]) {
       const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
-      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl), ownContent: false })
+      const main = mainContentOf(document, new URL(pageUrl), {
+        scriptsRan: true,
+        listings,
+        pageUrl: new URL(pageUrl),
+        ownContent: false
+      })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
       if (listings) assert.include(text, "Selling a used sounding line", "listings: true")
@@ -1618,7 +1626,6 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("keeps the pick of a page that declares itself one work of its own, though its posts lost their posters' links", () =>
     Effect.gen(function*() {
-      const linkedData = (data: object) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`
       const declarations = [
         `<meta property="og:type" content="article">`,
         linkedData({ "@context": "https://schema.org", "@type": "DiscussionForumPosting", headline: "Rock pools" }),

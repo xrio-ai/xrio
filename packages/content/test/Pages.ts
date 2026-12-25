@@ -2333,7 +2333,8 @@ const productDescriptions = [
  * is all link, so that its pick keeps every card's price and description
  * and none of their names.
  */
-export const describedStoreListing = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+export const describedStoreListing =
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
 <main>
@@ -2341,12 +2342,12 @@ export const describedStoreListing = `<!doctype html><html lang="en"><head><meta
 <div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
 <ul class="product-grid">
 ${
-  Array.from({ length: 60 }, (_, index) =>
-    storeCard(index).replace(
-      "<button",
-      `<p class="product-description">${productDescriptions[index % productDescriptions.length]}</p>\n<button`
-    )).join("\n")
-}
+    Array.from({ length: 60 }, (_, index) =>
+      storeCard(index).replace(
+        "<button",
+        `<p class="product-description">${productDescriptions[index % productDescriptions.length]}</p>\n<button`
+      )).join("\n")
+  }
 </ul>
 </main>
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>

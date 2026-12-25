@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Option } from "effect"
+import { Option, Schema } from "effect"
 import type { PageMetadata } from "xrio-contract"
 import { collapseWhiteSpace, isWebUrl, titlesOf } from "./Parsing.ts"
 
@@ -70,6 +70,15 @@ const ownContentTypes: ReadonlySet<string> = new Set([
 
 const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(text))
 
+/** What a node of a page's linked data says of its kind, and the nodes it holds that may say what the page is. */
+const LinkedNode = Schema.Struct({
+  "@type": Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.Unknown)])),
+  "@graph": Schema.optionalKey(Schema.Unknown),
+  mainEntity: Schema.optionalKey(Schema.Unknown)
+})
+
+const linkedNodeOf = Schema.decodeUnknownOption(LinkedNode)
+
 /**
  * The schema.org types a linked-data value names: its `@type`, a name or a
  * list of them, and those of the values its `@graph` and `mainEntity` hold,
@@ -77,10 +86,14 @@ const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(tex
  */
 const linkedTypesOf = (value: unknown): ReadonlyArray<string> => {
   if (Array.isArray(value)) return value.flatMap(linkedTypesOf)
-  if (value === null || typeof value !== "object") return []
-  const { "@type": type, "@graph": graph, mainEntity } = value as Record<string, unknown>
-  const own = typeof type === "string" ? [type] : Array.isArray(type) ? type.filter((each) => typeof each === "string") : []
-  return [...own, ...linkedTypesOf(graph), ...linkedTypesOf(mainEntity)]
+  return Option.match(linkedNodeOf(value), {
+    onNone: () => [],
+    onSome: ({ "@type": type, "@graph": graph, mainEntity }) => [
+      ...(typeof type === "string" ? [type] : (type ?? []).filter((each) => typeof each === "string")),
+      ...linkedTypesOf(graph),
+      ...linkedTypesOf(mainEntity)
+    ]
+  })
 }
 
 /**
