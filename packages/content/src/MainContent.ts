@@ -1113,8 +1113,9 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     element.closest(`[${frameMark}], [${outsideMainMark}], footer, [role~="contentinfo" i]`) === null &&
     !hasAncestor(element, isDialog)
   )
-  const listings = listingsOf(elements, lengthOf).flatMap((listing) => {
-    const places = new Map(listing.items.map((item) => [item, titlePlaceOf(item, lengthOf)]))
+  const shown = { lengthOf, isShown: (element: Element) => lengths.has(element) }
+  const listings = listingsOf(elements, shown).flatMap((listing) => {
+    const places = new Map(listing.items.map((item) => [item, titlePlaceOf(item, shown)]))
     const items = listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
     return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
@@ -1248,6 +1249,7 @@ const listedOrPicked = (
   const items = copy.byIndex.map((item) => item === undefined ? undefined : wrappedInPlace(item))
   const listed = wrapped(copy.container)
   readyForReading(listed)
+  for (const item of items) if (item !== undefined) linkLabelsShown(item)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked)
   if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked)
@@ -1291,9 +1293,7 @@ const isBoxOfLinks = (element: Element): boolean =>
  * to book, is the item's own; with the images a page loads
  * lazily given their real address (`loadLazyImages`); with each link
  * that wraps a whole card made a title link above the card's text
- * (`unwrapCardLinks`); and with each link drawn over a card, which holds
- * nothing and is named by its `aria-label`, made the link of the card's text
- * that shows the label (`linkLabelsShown`).
+ * (`unwrapCardLinks`).
  */
 const readyForReading = (root: Element): void => {
   recoverNoscriptImages(root)
@@ -1306,7 +1306,6 @@ const readyForReading = (root: Element): void => {
   }
   loadLazyImages(root)
   unwrapCardLinks(root)
-  linkLabelsShown(root)
 }
 
 /**

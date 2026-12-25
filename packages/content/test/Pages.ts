@@ -1129,21 +1129,32 @@ export interface ListingOptions {
    * as a title; or, with `label`, its link a picture that shows no text,
    * named by its `aria-label`, and its title plain text in a `<div>` beside it;
    * or, with `cover`, its title plain text in an `<h3>` and its link one that
-   * holds nothing, drawn over the whole card and named by its `aria-label`.
+   * holds nothing, drawn over the whole card and named by its `aria-label`,
+   * a link of the class `cover`, or of none with `plainCover`.
    */
-  readonly titleIn?: "heading" | "div" | "label" | "cover"
+  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover"
   /**
    * The first item's title link after a link that shows only an icon, named
    * by its `aria-label`, as the button a post's own author sees to edit it.
    */
   readonly editIcon?: boolean
+  /** The first item's title after a hidden link that holds nothing and is named by its `aria-label`. */
+  readonly hiddenLink?: boolean
+  /** Each item's title after a link that holds nothing and is named by its `aria-label`, an icon to save the item. */
+  readonly saveIcon?: boolean
+  /**
+   * The first item holds a link that holds nothing, named `Details` by its
+   * `aria-label`, and the second a heading of its own, `Details`, plain text.
+   */
+  readonly strayLabel?: boolean
   /**
    * Twelve elements of the items' tag and class before the listing, in its
    * section: a menu of the site's sections, each a link that shows its name,
    * or tiles of its categories, each a picture link named by its
-   * `aria-label` above a caption. Not for a listing of table rows.
+   * `aria-label` above a caption, the link in an `<h3>` with `headedTiles`.
+   * Not for a listing of table rows.
    */
-  readonly ofKindBefore?: "menu" | "tiles"
+  readonly ofKindBefore?: "menu" | "tiles" | "headedTiles"
 }
 
 /**
@@ -1189,15 +1200,27 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const titled = options.titleIn === "label"
       ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
         `<div class="title">${title}</div>`
-      : options.titleIn === "cover"
-      ? `<a class="cover" href="/items/${index}" aria-label="${title}"></a><h3>${title}</h3>`
+      : options.titleIn === "cover" || options.titleIn === "plainCover"
+      ? `<a${options.titleIn === "cover" ? ` class="cover"` : ""} href="/items/${index}" aria-label="${title}"></a>` +
+        `<h3>${title}</h3>`
       : options.titleIn === "div"
       ? `<div class="title">${link}</div>`
       : `<h3>${link}</h3>`
     const edit = options.editIcon === true && index === 0
       ? `<a href="/items/0/edit" aria-label="Edit post"><svg width="16" height="16"></svg></a>`
       : ""
-    return `${edit}${titled}${byline}${picture}${text}${details}`
+    const hidden = options.hiddenLink === true && index === 0
+      ? `<div hidden><a href="/account" aria-label="Account"></a></div>`
+      : ""
+    const save = options.saveIcon === true ? `<a href="/items/${index}/save" aria-label="Save item"></a>` : ""
+    const stray = options.strayLabel !== true
+      ? ""
+      : index === 0
+      ? `<a href="/items/0/details" aria-label="Details"></a>`
+      : index === 1
+      ? "<h4>Details</h4>"
+      : ""
+    return `${edit}${hidden}${save}${titled}${stray}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`
@@ -1230,12 +1253,12 @@ const advertCard =
 const ofKindBefore = (shape: ListingShape, options: ListingOptions) => {
   if (options.ofKindBefore === undefined) return ""
   const elements = Array.from({ length: 12 }, (_, index) => {
+    const picture = `<a href="/categories/${index}" aria-label="Category ${index + 1}">` +
+      `<img src="/images/category-${index}.jpg" alt=""></a>`
     const shown = options.ofKindBefore === "menu"
       ? `<a href="/sections/${index}">Section ${index + 1}</a>`
-      : `<a href="/categories/${index}" aria-label="Category ${
-        index + 1
-      }"><img src="/images/category-${index}.jpg" alt="">` +
-        `</a><span>Category ${index + 1} of the shore</span>`
+      : (options.ofKindBefore === "headedTiles" ? `<h3>${picture}</h3>` : picture) +
+        `<span>Category ${index + 1} of the shore</span>`
     return `<${shape.item} class="${shape.itemClass}">${shown}</${shape.item}>`
   }).join("")
   return shape.item === "li" ? `<ul class="sections">${elements}</ul>` : `<div class="sections">${elements}</div>`

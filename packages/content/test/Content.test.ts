@@ -979,18 +979,21 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("gives every post of a feed whose longest post shows an icon link named by its aria-label before its title link", () =>
+  it.effect("gives every post of a feed whose longest post shows an icon link, or holds a hidden link, named by its aria-label before its title link", () =>
     Effect.gen(function*() {
-      // The icon's link is the post's own button, not its title: the post's title link sits where the others' do.
+      // The icon's link is the post's own button, and the hidden link no reader's, not its title: the post's title
+      // link sits where the others' do.
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
-          const label = `${shape.name} in ${mode}`
-          const rendered = yield* render(
-            Pages.listingWithLongItem(shape, { authorHeadings: true, editIcon: true }),
-            ["markdown", "text"],
-            { mode }
-          )
-          assertListed(rendered, label)
+          for (const options of [{ editIcon: true }, { hiddenLink: true, titleIn: "cover" }] as const) {
+            const label = `${shape.name} in ${mode}, ${JSON.stringify(options)}`
+            const rendered = yield* render(
+              Pages.listingWithLongItem(shape, { authorHeadings: true, ...options }),
+              ["markdown", "text"],
+              { mode }
+            )
+            assertListed(rendered, label)
+          }
         }
       }
     }))
@@ -1000,23 +1003,56 @@ describe("Content.render, a listing's page", () => {
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
           const label = `${shape.name} in ${mode}`
-          const rendered = yield* render(Pages.listingWithLongItem(shape, { titleIn: "cover" }), ["markdown", "text"], {
-            mode
-          })
-          assertListed(rendered, label)
-          for (const title of Pages.listedTitles) {
-            assert.strictEqual((rendered.markdown ?? "").split(title).length - 1, 1, `${label}: ${title}`)
+          // Beside an icon to save each item, a link that holds nothing too, whose label no text shows, or not.
+          for (const saveIcon of [false, true]) {
+            const rendered = yield* render(
+              Pages.listingWithLongItem(shape, { titleIn: "cover", saveIcon }),
+              ["markdown", "text"],
+              { mode }
+            )
+            assertListed(rendered, `${label}, save icon ${saveIcon}`)
+            for (const title of Pages.listedTitles) {
+              assert.strictEqual((rendered.markdown ?? "").split(title).length - 1, 1, `${label}: ${title}`)
+            }
           }
         }
       }
     }))
 
-  it.effect("leaves out of a listing the elements of its items' kind beside it whose titles sit elsewhere in them", () =>
+  it.effect("links a listed item's heading only to that item's own link named by its aria-label", () =>
+    Effect.gen(function*() {
+      // Items whose title links show text; the first also holds an empty link named `Details`, and the second item
+      // has a plain heading, `Details`.
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const { markdown = "" } = yield* render(
+            Pages.listingWithLongItem(shape, { strayLabel: true }),
+            ["markdown"],
+            { mode }
+          )
+          // The first item's link stays its own, before the second item, whose heading stays plain text.
+          const second = markdown.indexOf(Pages.listedTitles[1] ?? "")
+          const link = markdown.indexOf("[Details](https://example.com/items/0/details)")
+          assert.isTrue(link >= 0 && link < second, `${label}: ${markdown}`)
+          assert.include(markdown.slice(second), "Details", label)
+          assert.notInclude(markdown.slice(second), "[Details]", label)
+        }
+      }
+    }))
+
+  it.effect("leaves out of a listing the elements of its items' kind beside it whose titles are given otherwise", () =>
     Effect.gen(function*() {
       // A menu of the site's sections beside items whose links are drawn over them and named by their aria-label,
       // or tiles of its categories, each a picture link named so, beside items whose title links show text: both
       // drawn with the items' own tag and class.
-      const cases = [["menu", "cover"], ["tiles", "heading"]] as const
+      // Their links placed as the items' are, too: the menu's beside cover links of no class, the tiles' in a heading.
+      const cases = [
+        ["menu", "cover"],
+        ["menu", "plainCover"],
+        ["tiles", "heading"],
+        ["headedTiles", "heading"]
+      ] as const
       for (const [ofKindBefore, titleIn] of cases) {
         for (const shape of Pages.listingShapes.filter((each) => each.item !== "tr")) {
           for (const mode of ["http", "headless"] as const) {
