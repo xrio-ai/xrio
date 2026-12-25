@@ -1629,8 +1629,9 @@ describe("Content.render, a listing's page", () => {
       for (const mode of ["http", "headless"] as const) {
         const { markdown = "" } = yield* render(Pages.describedStoreListing(true), ["markdown"], { mode })
         for (let index = 0; index < 60; index++) {
-          const name = Pages.storeProductName(index)
-          assert.strictEqual(markdown.split(name).length - 1, 1, `${mode}, product ${index}`)
+          // Counted where no digit follows, as "No. 3" begins "No. 33".
+          const after = markdown.split(Pages.storeProductName(index)).slice(1)
+          assert.strictEqual(after.filter((text) => !/^\d/.test(text)).length, 1, `${mode}, product ${index}`)
         }
       }
     }))
