@@ -1310,7 +1310,11 @@ const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
  */
 const losesWords = (picked: ReadonlyMap<number, string>, items: ReadonlyArray<Element | undefined>): boolean =>
   [...picked].some(([index, text]) => {
-    const given = wordCountsOf(items[index]?.textContent ?? "")
+    const item = items[index]
+    // Text by text, as the pick's is read, since a copy's text runs into the next element's where no space parts them.
+    const given = wordCountsOf(
+      item === undefined ? "" : descendantsOf(item).filter(isText).map((node) => node.data).join(" ")
+    )
     return [...wordCountsOf(text)].some(([word, count]) => (given.get(word) ?? 0) < count)
   })
 

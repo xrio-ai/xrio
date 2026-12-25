@@ -2339,6 +2339,8 @@ export interface DescribedStoreOptions {
   readonly makerLink?: boolean
   /** What each card holds after its description: care notes a closed `<details>` folds, or a `<nav>` of three guides. */
   readonly extra?: "foldedCare" | "guides"
+  /** Whether each card's price and rating touch, with no space between their elements, as a page's markup can. */
+  readonly touching?: boolean
   /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
   readonly head?: string
 }
@@ -2390,7 +2392,7 @@ const describedCard = (index: number, options: DescribedStoreOptions): string =>
     ? `<span class="maker"><a href="/makers/fernvale">By Fernvale Workshop</a></span> `
     : ""
   return `<li class="product-card">${maker}${title}
-<span class="price">${storeProductPrice(index)}</span> <span class="rating">${
+<span class="price">${storeProductPrice(index)}</span>${options.touching === true ? "" : " "}<span class="rating">${
     (3.5 + (index % 15) / 10).toFixed(1)
   } out of 5 stars</span>
 <p class="product-description">${description}</p>

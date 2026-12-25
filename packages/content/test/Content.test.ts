@@ -1643,9 +1643,9 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("gives back only titles left out as whole names: not one a longer model's name holds, nor a link every item shares", () =>
+  it.effect("gives back only titles left out as whole names, not one a longer model's name holds nor a link every item shares, whatever spaces part the items' texts", () =>
     Effect.gen(function*() {
-      for (const options of [{ description: "longerModel" }, { makerLink: true }] as const) {
+      for (const options of [{ description: "longerModel" }, { makerLink: true }, { touching: true }] as const) {
         for (const mode of ["http", "headless"] as const) {
           const { markdown = "" } = yield* render(Pages.describedStoreListing(options), ["markdown"], { mode })
           for (let index = 0; index < 60; index++) {
