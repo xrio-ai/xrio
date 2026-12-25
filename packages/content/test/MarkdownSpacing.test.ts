@@ -86,6 +86,12 @@ describe("markdownFromHtml", () => {
       ],
       // Blocks inside a link.
       ["<a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a>", "[Seed tray In stock](/tray)"],
+      // A link whose text starts with what follows a word, after a block and after a link in a block of its own.
+      ["<ul><li><div>Domains</div><div><a href=\"/de\">.de domain</a></div></li></ul>", "- Domains [.de domain](/de)"],
+      [
+        "<ul><li><div><a href=\"/de\">.de domain</a></div><div><a href=\"/com\">.com domain</a></div></li></ul>",
+        "- [.de domain](/de) [.com domain](/com)"
+      ],
       // A figure's caption.
       [
         "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",

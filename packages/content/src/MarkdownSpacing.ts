@@ -116,6 +116,9 @@ const takesNoSpace = (text: string): boolean => /^[\s.,!?:;)\]]/.test(text)
  */
 const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^<>]*)?\/?>$/.test(part)
 
+/** Whether a part the writer wrote opens a link, which it spaces after a word whatever the link's text. */
+const opensLink = (part: string): boolean => part.endsWith("[")
+
 /** An inline element the writer has opened, as the hook reads it. */
 interface Opened {
   readonly element: ElementNode
@@ -153,8 +156,8 @@ interface Opened {
  *
  * Left as the writer gives it: a text read straight after anything but an
  * inline element, which the writer spaces itself, but after a `>`; a text,
- * or the first text in an element spaced for it, that starts with what
- * follows a word (`takesNoSpace`); what follows a rule, which the writer
+ * or the first text in an element spaced for it but a link, that starts with
+ * what follows a word (`takesNoSpace`); what follows a rule, which the writer
  * puts on lines of its own; what follows an inline element's opening, as a link's
  * text inside a block of its own; what follows an HTML tag the writer gives
  * as written (`endsWithTag`); what is inside a `<pre>`; and text the writer
@@ -232,10 +235,14 @@ const piecesApart = (): TransformPlugin => {
       if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
       const { value } = node
       const spacedFor = open.findLast((each) => each.spaced)
-      if (spacedFor?.texted === false && takesNoSpace(value) && buffer[spacedFor.at - 1] === " ") {
+      const opening = spacedFor === undefined ? undefined : buffer[spacedFor.at]
+      if (
+        spacedFor?.texted === false && takesNoSpace(value) && buffer[spacedFor.at - 1] === " " &&
+        (opening === undefined || !opensLink(opening))
+      ) {
         // The first text written in an element spaced for it starts with what follows a word: the space goes, taken
         // out where it was written last, and emptied where the element wrote what opens it after it, as `**`, so that
-        // every part after it keeps its place among the writer's.
+        // every part after it keeps its place among the writer's. Before a link it stays, as the writer's would.
         if (buffer.length === spacedFor.at) {
           buffer.length = spacedFor.at - 1
           state.lastContentCache = buffer.at(-1) ?? ""
