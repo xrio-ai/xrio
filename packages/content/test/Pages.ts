@@ -3009,3 +3009,131 @@ ${
 </main>
 <footer><p>Copyright Harbor Garden.</p></footer>
 </body></html>`
+
+// Roles, employers and towns for the cards of `jobBoard`, 15 made-up jobs from them.
+const jobRoles = ["Deckhand", "Harbor Pilot", "Net Mender", "Dock Clerk", "Ferry Cook"]
+const jobEmployers = ["Fernvale Ferries", "North Quay Works", "Saltmarsh Co-op"]
+
+/** The title of job `index` of `jobBoard`. */
+export const jobTitle = (index: number): string => `${jobRoles[index % jobRoles.length]} No. ${index + 1}`
+
+// About 3,000 characters of one job's description, open beside the board's
+// cards: the block Readability picks, as the cards hold no paragraph.
+const jobDescription = [
+  "The ferry crosses the estuary twelve times a day in summer and eight in winter, and every crossing needs two hands on deck who know the moorings, the tides and the passengers' questions as well as the skipper does.",
+  "You will cast off and make fast at both slipways, keep the car deck clear and the lanes marked, and help passengers with bicycles, prams and wheelchairs up and down the ramp in every weather the coast can bring.",
+  "Between crossings you will scrub the deck, coil and check the lines, top up the fuel log and the water tanks, and write down anything that needs the engineer's eye before the next tide turns against the boat.",
+  "Training is paid and given on board: the first month is spent beside an experienced hand, and the sea survival, first aid and fire courses are booked for you at the college in the next town and counted as working hours.",
+  "Shifts run four days on and three days off, from the first crossing at six in the morning to the last at ten at night, with a meal break ashore at the north slipway and a hot drink on board whenever the weather turns.",
+  "We are a small company owned by the people who work on its boats. Profits go back into the fleet and into wages, and every hand has a vote on the timetable, the routes we run and the boats we buy or sell each year.",
+  "The pay is set by the crew's own agreement and rises after one year and after three. Overtime is paid at time and a half, and the winter storm days, when the ferry cannot sail, are paid in full like any other working day.",
+  "To apply, write to the skipper with a few lines about yourself and any time you have spent on the water, at sea or on a river. No forms and no certificates are needed to start, only a good head for heights and an early alarm.",
+  "Interviews are held on board on a calm afternoon, with a short crossing so that you can see the work for yourself and ask the crew anything. We answer every letter within a week, and we keep the post open until it is filled."
+]
+
+/**
+ * The places a sign that `jobBoard` is a board stands, each one the page's
+ * address can leave out: a result count beside the cards, page links after
+ * them, or the heading of the job opened beside them, its title.
+ */
+export interface JobBoardOptions {
+  readonly count?: boolean
+  readonly pageLinks?: boolean
+  readonly openedTitle?: boolean
+  /** The page's markup says it is an article, one work of its own (`og:type`). */
+  readonly declaresArticle?: boolean
+}
+
+/**
+ * A job board's page: 15 short cards, each a job's title linking to the
+ * job's own page, its employer, its town and its age, with one job's long
+ * description open beside them, which Readability picks; the cards together
+ * show less text than the description and less than a main content needs
+ * to be taken for one. Its signs of a board are `options`'.
+ */
+export const jobBoard = (options: JobBoardOptions = {}) => {
+  const cards = Array.from(
+    { length: 15 },
+    (_, index) =>
+      `<li class="job-card"><a href="/role/${index + 1}-${
+        jobRoles[index % jobRoles.length]?.toLowerCase().replace(" ", "-")
+      }">${jobTitle(index)}</a> <span class="employer">${
+        jobEmployers[index % jobEmployers.length]
+      }</span> <span class="town">${townName(index)}</span> <span class="age">${index + 1} days ago</span></li>`
+  )
+  const head = options.declaresArticle === true ? `<meta property="og:type" content="article">` : ""
+  return `<!DOCTYPE html><html><head><title>Work on the water | Quayside Work</title>${head}</head><body>
+<header><nav><a href="/">Quayside Work</a> <a href="/employers">Employers</a> <a href="/pay">Pay</a></nav></header>
+<main><div class="board"><div class="results">
+${options.count === true ? `<p class="summary">15 jobs on the water</p>` : ""}
+<ul class="job-cards">${cards.join("\n")}</ul>
+${
+    options.pageLinks === true
+      ? `<div class="pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></div>`
+      : ""
+  }
+</div>
+<div class="opened"><h2>${options.openedTitle === true ? jobTitle(0) : "About the role"}</h2>
+${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+</div></div></main>
+<footer><a href="/terms">Terms</a> <a href="/privacy">Privacy</a></footer>
+</body></html>`
+}
+
+/** A sentence of `jobBoard`'s open description, which the main content holds whatever it adds. */
+export const jobDescriptionLine = "every crossing needs two hands on deck"
+
+/**
+ * A page of one long block of prose beside a row of five cards, each linking
+ * to a page of one shape: a product's page with a card row of its features,
+ * each card's title a "Learn more" button's link, as `rowTitles` is
+ * `"button"`; or an article with a box of related stories under a heading
+ * that says so, as `rowTitles` is `"related"`. Neither row is the page's
+ * content, though the page's address names a shop or a topic.
+ */
+export const proseBesideCardRow = (rowTitles: "button" | "related") => {
+  const cards = Array.from({ length: 5 }, (_, index) =>
+    rowTitles === "button"
+      ? `<div class="feature"><p>${
+        jobRoles[index]
+      } grade brass, sealed against salt air and spray.</p><p><a href="/features/${index + 1}">Learn more</a></p></div>`
+      : `<div class="story"><a href="/stories/${index + 1}">${
+        jobRoles[index]
+      }s of the north quay, a year on</a> <span>${index + 2} min read</span></div>`)
+  const heading = rowTitles === "related" ? `<h2>Related stories</h2>` : `<h2>Why brass</h2>`
+  return `<!DOCTYPE html><html><head><title>Harbor Lantern | Quayside</title></head><body>
+<header><nav><a href="/">Quayside</a> <a href="/about">About</a></nav></header>
+<main><div class="page"><div class="text"><h1>Harbor Lantern</h1>
+${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+</div>
+<div class="row">${heading}<div class="cards">${cards.join("\n")}</div></div>
+</div></main>
+<footer><a href="/terms">Terms</a></footer>
+</body></html>`
+}
+
+/** The text of the first card of `proseBesideCardRow`, which the main content leaves out. */
+export const cardRowText = (rowTitles: "button" | "related"): string =>
+  rowTitles === "button" ? "Deckhand grade brass" : "Deckhands of the north quay"
+
+// The short entries of `helpAnswerBesideMenu`'s menu of help pages.
+const helpTopics = ["Refunds", "Delivery", "Returns", "Gift cards", "Your account", "Tickets", "Lost items", "Seasons"]
+
+/**
+ * A help page's answer, one long block of prose, beside a menu of the help
+ * pages, each a short entry linking to a page of one shape: the page's
+ * address names a search, and the menu is still no content of it.
+ */
+export const helpAnswerBesideMenu = `<!DOCTYPE html><html><head><title>Help | Quayside</title></head><body>
+<header><a href="/">Quayside</a></header>
+<main><div class="help"><ul class="topics">${
+  helpTopics.map((topic, index) => `<li><a href="/help/${index + 1}">${topic}</a></li>`).join("")
+}</ul>
+<div class="answer"><h1>Refunds for a cancelled crossing</h1>
+${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+</div></div></main>
+<footer><a href="/terms">Terms</a></footer>
+</body></html>`
+
+/** A help page `helpAnswerBesideMenu`'s menu names, which its answer does not. */
+export const helpTopic = helpTopics[3] ?? ""

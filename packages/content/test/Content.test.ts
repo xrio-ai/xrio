@@ -4062,6 +4062,82 @@ const secondSearches = (html: string) =>
     ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
   )
 
+describe("Content.render, a board's listing beside one item opened", () => {
+  // The board's address, a search's, whatever page the job is.
+  const searchUrl = "https://example.com/jobs?q=harbor"
+  const plainUrl = "https://example.com/harbor-work"
+
+  it.effect("gives the job opened and then every card, where a sign says the page is a board", () =>
+    Effect.gen(function*() {
+      const pages = [
+        ["its address names a search", Pages.jobBoard(), searchUrl],
+        ["a result count beside the cards", Pages.jobBoard({ count: true }), plainUrl],
+        ["page links after the cards", Pages.jobBoard({ pageLinks: true }), plainUrl],
+        ["the job opened is titled as a card is", Pages.jobBoard({ openedTitle: true }), plainUrl]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, url] of pages) {
+          for (const format of ["markdown", "text"] as const) {
+            const { [format]: given = "" } = yield* render(page, [format], { mode, url })
+            const at = `${label}, ${mode}, ${format}`
+            assert.include(given, Pages.jobDescriptionLine, at)
+            for (let index = 0; index < 15; index++) {
+              assert.strictEqual(
+                wholeNames(given, Pages.jobTitle(index)),
+                index === 0 && label.startsWith("the job") ? 2 : 1,
+                `${at}, job ${index}`
+              )
+            }
+            // The job opened first, as the pick, and the cards after it.
+            assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(Pages.jobTitle(1)), at)
+            assert.notInclude(given, "Employers", at)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the job opened alone where nothing says the page is a board, or it declares an article", () =>
+    Effect.gen(function*() {
+      const pages = [
+        ["no sign", Pages.jobBoard(), plainUrl],
+        ["an article", Pages.jobBoard({ declaresArticle: true, count: true }), searchUrl]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, url] of pages) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
+          assert.include(markdown, Pages.jobDescriptionLine, `${label}, ${mode}`)
+          assert.notInclude(markdown, Pages.jobTitle(1), `${label}, ${mode}`)
+        }
+      }
+    }))
+
+  it.effect("leaves out a row of button cards, a related box and a menu of help pages beside the prose", () =>
+    Effect.gen(function*() {
+      const pages = [
+        [
+          "button cards",
+          Pages.proseBesideCardRow("button"),
+          "https://example.com/shop/harbor-lantern",
+          Pages.cardRowText("button")
+        ],
+        [
+          "a related box",
+          Pages.proseBesideCardRow("related"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("related")
+        ],
+        ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, url, left] of pages) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
+          assert.include(markdown, Pages.jobDescriptionLine, `${label}, ${mode}`)
+          assert.notInclude(markdown, left, `${label}, ${mode}`)
+        }
+      }
+    }))
+})
+
 describe("Content.render, a block picked beside a listing", () => {
   it.effect("gives a store's introduction and then every product, whatever its heading, in http and headless Mode", () =>
     Effect.gen(function*() {
