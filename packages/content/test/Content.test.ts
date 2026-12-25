@@ -985,7 +985,7 @@ describe("Content.render, a listing's page", () => {
       // with one that says something else, after an icon to save the item, and where Readability keeps every item.
       // As before: the item shows its title beside its picture, in capitals or with a word emphasized and a badge,
       // or after a gallery's picture link whose label it does not show; or the picture's alternative text is the
-      // title.
+      // title; or the label is the item's address.
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
@@ -995,7 +995,8 @@ describe("Content.render, a listing's page", () => {
         { options: { titleIn: "label", enlargeLink: true }, named: false },
         { options: { titleIn: "labelShouted" }, named: false },
         { options: { titleIn: "labelEmphasized" }, named: false },
-        { options: { titleIn: "labelBesideAlt" }, named: false }
+        { options: { titleIn: "labelBesideAlt" }, named: false },
+        { options: { titleIn: "labelAddress" }, named: false }
       ]
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {

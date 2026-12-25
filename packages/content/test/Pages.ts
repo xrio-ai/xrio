@@ -1137,7 +1137,8 @@ export interface ListingOptions {
    * `Thumbnail`; with `labelBesideAlt`, the picture's alternative text the
    * title and the label `Go to` and the title; with `labelShouted`, the title
    * in capitals in an `<h3>`; with `labelEmphasized`, in an `<h3>` with its
-   * first word emphasized and a badge, `New`, after it; or, with `cover`, its title plain text in an `<h3>` and its link one that
+   * first word emphasized and a badge, `New`, after it; with `labelAddress`,
+   * the label `Go to` and the item's address; or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
@@ -1154,6 +1155,7 @@ export interface ListingOptions {
     | "labelBesideAlt"
     | "labelShouted"
     | "labelEmphasized"
+    | "labelAddress"
     | "cover"
     | "plainCover"
     | "spannedCover"
@@ -1257,7 +1259,7 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const link = `<a href="/items/${index}">${title}</a>`
     const [first, ...rest] = title.split(" ")
     const beside = options.titleIn === "labelOnly" || options.titleIn === "labelOnlyDescribed" ||
-        options.titleIn === "labelBesideAlt"
+        options.titleIn === "labelBesideAlt" || options.titleIn === "labelAddress"
       ? ""
       : options.titleIn === "labelShouted"
       ? `<h3>${title.toUpperCase()}</h3>`
@@ -1269,7 +1271,11 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       : ""
     const titled = options.titleIn?.startsWith("label") === true || options.firstLabeled === true && index === 0
       ? `${enlarge}<a href="/items/${index}" aria-label="${
-        options.titleIn === "labelBesideAlt" ? `Go to ${title}` : title
+        options.titleIn === "labelBesideAlt"
+          ? `Go to ${title}`
+          : options.titleIn === "labelAddress"
+          ? `Go to /items/${index}`
+          : title
       }"><img src="/images/thumb-${index}.jpg" alt="${
         options.titleIn === "labelOnlyDescribed" ? "Thumbnail" : options.titleIn === "labelBesideAlt" ? title : ""
       }"></a>${beside}`
