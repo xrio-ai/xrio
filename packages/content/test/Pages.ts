@@ -2340,21 +2340,28 @@ export interface DescribedStoreOptions {
    * How each card gives its name: its name's link in a `<div>`; the same
    * with a product code the page hides inside the link; a picture's link
    * named only by an `aria-label`; or one link around its picture and its
-   * name, the name in a `<div>` whose class Readability leaves out.
+   * name, the name in a `<div>` whose class Readability leaves out; or its
+   * picture's link inside its name's `<div>`, so that both are left out.
    */
-  readonly title?: "link" | "hiddenCode" | "labelOnly" | "aroundPicture"
+  readonly title?: "link" | "hiddenCode" | "labelOnly" | "aroundPicture" | "pictureInTitle"
   /** How each card links its maker before its name: not at all; to one maker for every card; or to a maker of its own. */
   readonly makerLink?: "none" | "shared" | "distinct"
   /**
    * What each card holds after its description: care notes a closed
-   * `<details>` folds; a frost diagram it folds the same way; a `<nav>` of
-   * three guides; or the same three as icons named by their `aria-label`.
+   * `<details>` folds; a frost diagram it folds the same way; an icon's link
+   * to the manual, named by its `aria-label`, folded the same way; a `<nav>`
+   * of three guides; or the same three as icons named by their `aria-label`.
    */
-  readonly extra?: "foldedCare" | "foldedDiagram" | "guides" | "iconGuides"
+  readonly extra?: "foldedCare" | "foldedDiagram" | "foldedManual" | "guides" | "iconGuides"
   /** Whether each card's price and rating touch, with no space between their elements, as a page's markup can. */
   readonly touching?: boolean
   /** Whether a buying guide of twelve paragraphs stands above the grid, in a `<section>` of its own. */
   readonly guide?: boolean
+  /**
+   * Whether a second grid of as many products, styled apart, follows the
+   * first under a heading of its own, its products numbered after the first's.
+   */
+  readonly secondGrid?: boolean
   /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
   readonly head?: string
 }
@@ -2397,8 +2404,8 @@ const buyingGuide = Array.from(
     } of choosing a tool: think about the beds you dig, the soil you have and how often you work it, then hold the handle before you buy, since a grip that suits your hand matters more than a famous name.</p>`
 ).join("\n")
 
-/** Card `index` of `describedStoreListing`, as `options` says. */
-const describedCard = (index: number, options: DescribedStoreOptions): string => {
+/** Card `index` of `describedStoreListing`, as `options` says, with the class `card`. */
+const describedCard = (index: number, options: DescribedStoreOptions, card = "product-card"): string => {
   const path = `/products/${index + 1}`
   const name = describedProductName(index, options.names)
   const picture = `<img src="/images/${index + 1}.jpg" alt="">`
@@ -2406,6 +2413,8 @@ const describedCard = (index: number, options: DescribedStoreOptions): string =>
     ? `<a class="product-image" href="${path}" aria-label="${name}">${picture}</a>`
     : options.title === "aroundPicture"
     ? `<a class="product-link" href="${path}">${picture}<div class="sidebar">${name}</div></a>`
+    : options.title === "pictureInTitle"
+    ? `<div class="product-title"><a class="product-image" href="${path}">${picture}</a> <a href="${path}">${name}</a></div>`
     : `<a class="product-image" href="${path}">${picture}</a>
 <div class="product-title"><a href="${path}">${name}${
       options.title === "hiddenCode" ? `<span hidden> Code FW-${1000 + index}</span>` : ""
@@ -2428,6 +2437,8 @@ const describedCard = (index: number, options: DescribedStoreOptions): string =>
     ? `<details><summary>Care</summary><img src="/diagrams/frost-${index + 1}.png" alt="Frost warning ${
       index + 1
     }"></details>`
+    : options.extra === "foldedManual"
+    ? `<details><summary>Resources</summary><a href="${path}/manual" aria-label="Manual">↗</a></details>`
     : options.extra === "guides"
     ? `<nav class="product-guides">${guides}</nav>`
     : options.extra === "iconGuides"
@@ -2438,7 +2449,7 @@ const describedCard = (index: number, options: DescribedStoreOptions): string =>
     : options.makerLink === "distinct"
     ? `<span class="maker"><a href="/makers/${index + 1}">By maker number ${index + 1}</a></span> `
     : ""
-  return `<li class="product-card">${maker}${title}
+  return `<li class="${card}">${maker}${title}
 <span class="price">${storeProductPrice(index)}</span>${options.touching === true ? "" : " "}<span class="rating">${
     (3.5 + (index % 15) / 10).toFixed(1)
   } out of 5 stars</span>
@@ -2464,9 +2475,19 @@ export const describedStoreListing = (options: DescribedStoreOptions = {}) =>
 <h1>Garden Tools</h1>
 ${options.guide === true ? `<section class="catalog-guide">\n${buyingGuide}\n</section>` : ""}
 <div class="sort-bar"><span>${options.count ?? 60} products</span> <a href="?sort=price">Sort by price</a></div>
-<ul class="product-grid">
+${options.secondGrid === true ? "<h2>Hand tools</h2>\n" : ""}<ul class="product-grid">
 ${Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")}
 </ul>
+${
+    options.secondGrid === true
+      ? `<h2>Planters</h2>\n<ul class="planter-grid">\n${
+        Array.from(
+          { length: options.count ?? 60 },
+          (_, index) => describedCard((options.count ?? 60) + index, options, "planter-card")
+        ).join("\n")
+      }\n</ul>`
+      : ""
+  }
 </main>
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
 </body></html>`

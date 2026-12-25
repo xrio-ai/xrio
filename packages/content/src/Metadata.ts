@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Option, Schema } from "effect"
 import type { PageMetadata } from "xrio-contract"
-import { collapseWhiteSpace, isWebUrl, titlesOf } from "./Parsing.ts"
+import { collapseWhiteSpace, isWebUrl, routeFragment, titlesOf } from "./Parsing.ts"
 
 const nonEmpty = (text: string | null | undefined): string | undefined => {
   const collapsed = collapseWhiteSpace(text ?? "")
@@ -71,6 +71,26 @@ const ownContentTypes: ReadonlySet<string> = new Set([
 // front or a search's results.
 const listingTypes: ReadonlySet<string> = new Set(["CollectionPage", "SearchResultsPage"])
 
+// The schema.org types of a web page itself, `WebPage` and its kinds: a node
+// of one speaks of the page it is on, whatever the fragment of its `@id`.
+const pageTypes: ReadonlySet<string> = new Set([
+  "AboutPage",
+  "CheckoutPage",
+  "CollectionPage",
+  "ContactPage",
+  "FAQPage",
+  "ImageGallery",
+  "ItemPage",
+  "MediaGallery",
+  "MedicalWebPage",
+  "ProfilePage",
+  "QAPage",
+  "RealEstateListing",
+  "SearchResultsPage",
+  "VideoGallery",
+  "WebPage"
+])
+
 // OpenGraph's types of a page whose content is one work of its own.
 const ownContentOpenGraphTypes: ReadonlySet<string> = new Set(["article", "profile"])
 
@@ -93,18 +113,27 @@ type LinkedNode = typeof LinkedNode.Type
 
 const linkedNodeOf = Schema.decodeUnknownOption(LinkedNode)
 
-/** A page's address as compared with another's: without its query and fragment, nor a slash that ends its path. */
-const pageAddressOf = (url: URL): string => `${url.origin}${url.pathname.replace(/\/$/, "")}`
+/**
+ * A page's address as compared with another's: without its query, nor a
+ * slash that ends its path, nor a fragment but one that names another view
+ * of the page (`routeFragment`), as a story's at `#/featured-story`.
+ */
+const pageAddressOf = (url: URL): string =>
+  `${url.origin}${url.pathname.replace(/\/$/, "")}${routeFragment.test(url.hash) ? url.hash : ""}`
 
-/** The web address `value` names, resolved against `page`: a string, or a node's `@id` or `url`; undefined for none. */
-const addressIn = (value: unknown, page: URL): URL | undefined => {
+/**
+ * The web address `value` names, resolved against `base`, the address the
+ * page's own links are read against: a string, or a node's `@id` or `url`;
+ * undefined for none.
+ */
+const addressIn = (value: unknown, base: URL): URL | undefined => {
   const named = typeof value === "string"
     ? value
     : Option.match(linkedNodeOf(value), {
       onNone: () => undefined,
       onSome: (node) => [node["@id"], node.url].find((each) => typeof each === "string")
     })
-  const url = typeof named === "string" ? URL.parse(named, page) : null
+  const url = typeof named === "string" ? URL.parse(named, base) : null
   return url !== null && isWebUrl(url) ? url : undefined
 }
 
@@ -115,72 +144,110 @@ const linkedNodesOf = (value: unknown): ReadonlyArray<LinkedNode> =>
     onSome: (node) => [node, ...linkedNodesOf(node["@graph"])]
   })
 
-/** The schema.org types a node names, in short (`schemaTypeOf`). */
-const typesOf = (node: LinkedNode): ReadonlyArray<string> => {
+/** The `@type` a node names, as a list, its values in the form written. */
+const writtenTypesOf = (node: LinkedNode): ReadonlyArray<unknown> => {
   const type = node["@type"]
-  return (typeof type === "string" ? [type] : (type ?? []).filter((each) => typeof each === "string"))
-    .map(schemaTypeOf)
+  return type === undefined ? [] : typeof type === "string" ? [type] : type
+}
+
+/** The schema.org types a node names, in short (`schemaTypeOf`). */
+const typesOf = (node: LinkedNode): ReadonlyArray<string> =>
+  writtenTypesOf(node).filter((each) => typeof each === "string").map(schemaTypeOf)
+
+/** One node of what `one` and `other` say of one thing: the types of both, and what else `one` says before `other`. */
+const joined = (one: LinkedNode, other: LinkedNode): LinkedNode => ({
+  ...other,
+  ...one,
+  "@type": [...writtenTypesOf(one), ...writtenTypesOf(other)]
+})
+
+/**
+ * A page's linked-data `nodes` with the nodes of one `@id`, resolved against
+ * `base`, read together as one (`joined`), as a graph can give a thing's
+ * address in one node and its type in another, and each such node by that
+ * `@id`.
+ */
+const identifiedNodesOf = (nodes: ReadonlyArray<LinkedNode>, base: URL) => {
+  const byId = new Map<string, LinkedNode>()
+  const unidentified: Array<LinkedNode> = []
+  for (const node of nodes) {
+    const id = typeof node["@id"] === "string" ? addressIn(node["@id"], base)?.href : undefined
+    if (id === undefined) {
+      unidentified.push(node)
+      continue
+    }
+    const held = byId.get(id)
+    byId.set(id, held === undefined ? node : joined(held, node))
+  }
+  return { nodes: [...unidentified, ...byId.values()], byId }
 }
 
 /**
  * Whether a node of a page's linked data speaks of the page at `page`
- * itself: its `mainEntityOfPage` is the page (`pageAddressOf`); or its `url`
- * is; or, naming none, its `@id` is the page's with no fragment; or it
- * names no address at all. An `@id` with a fragment names a thing of its
- * own on the page, as a featured story, which says nothing of the page but
- * as the page's main entity.
+ * itself, its addresses read against `base`: its `mainEntityOfPage` is the
+ * page (`pageAddressOf`); or its `url` is; or, naming none, its `@id` is
+ * the page's with no fragment, or with any for a node of a web page's type
+ * (`pageTypes`); or it names no address at all. Another `@id` with a
+ * fragment names a thing of its own on the page, as a featured story, which
+ * says nothing of the page but as the page's main entity.
  */
-const isPageNode = (node: LinkedNode, page: URL): boolean => {
+const isPageNode = (node: LinkedNode, page: URL, base: URL): boolean => {
   const isPage = (url: URL | undefined): boolean => url !== undefined && pageAddressOf(url) === pageAddressOf(page)
-  if (isPage(addressIn(node.mainEntityOfPage, page))) return true
-  if (node.url !== undefined) return isPage(addressIn(node.url, page))
+  if (isPage(addressIn(node.mainEntityOfPage, base))) return true
+  if (node.url !== undefined) return isPage(addressIn(node.url, base))
   if (node["@id"] === undefined) return true
-  const id = addressIn(node["@id"], page)
-  return id !== undefined && id.hash === "" && isPage(id)
+  const id = addressIn(node["@id"], base)
+  return isPage(id) && (id?.hash === "" || typesOf(node).some((type) => pageTypes.has(type)))
 }
 
 /**
  * The schema.org types a page's linked data, its `nodes`, gives the page at
  * `page` (`isPageNode`) and its main entity, written in the page's node or
- * named there by its `@id` (`mainEntity`). A node that speaks of another
- * page, as a story a section's front lists, says nothing of this one.
+ * named there by its `@id` (`mainEntity`), the nodes of one `@id` read
+ * together (`identifiedNodesOf`) and addresses against `base`. A node that
+ * speaks of another page, as a story a section's front lists, says nothing
+ * of this one.
  */
-const pageTypesOf = (nodes: ReadonlyArray<LinkedNode>, page: URL): ReadonlyArray<string> => {
-  const byId = new Map<string, LinkedNode>()
-  for (const node of nodes) {
-    const id = addressIn(node["@id"], page)
-    if (typeof node["@id"] === "string" && id !== undefined && !byId.has(id.href)) byId.set(id.href, node)
-  }
+const pageTypesOf = (written: ReadonlyArray<LinkedNode>, page: URL, base: URL): ReadonlyArray<string> => {
+  const { nodes, byId } = identifiedNodesOf(written, base)
   const mainEntitiesOf = (value: unknown): ReadonlyArray<LinkedNode> =>
     Array.isArray(value) ? value.flatMap(mainEntitiesOf) : Option.match(linkedNodeOf(value), {
       onNone: () => [],
       onSome: (node) => {
-        const named = node["@type"] === undefined ? byId.get(addressIn(node["@id"], page)?.href ?? "") : undefined
-        return [named ?? node]
+        const named = byId.get(addressIn(node["@id"], base)?.href ?? "")
+        return [named === undefined ? node : joined(node, named)]
       }
     })
-  return nodes.filter((node) => isPageNode(node, page))
-    .flatMap((node) => [...typesOf(node), ...mainEntitiesOf(node.mainEntity).flatMap(typesOf)])
+  return nodes.flatMap((node) =>
+    isPageNode(node, page, base) ? typesOf(node).concat(mainEntitiesOf(node.mainEntity).flatMap(typesOf)) : []
+  )
 }
 
 /** The schema.org types an item of a page's microdata names in its `itemtype`, in short (`schemaTypeOf`). */
 const itemTypesOf = (item: Element): ReadonlyArray<string> =>
   (item.getAttribute("itemtype") ?? "").split(/\s+/).filter((type) => type !== "").map(schemaTypeOf)
 
+// The parts of a page beside its content, by their elements and roles: a
+// related box, a menu, a footer.
+const besideContent = "aside, nav, footer, [role=complementary], [role=navigation], [role=contentinfo]"
+
 /**
- * The items of a page's microdata that may say what the page is: its
- * outermost items, and each one's main entity, an item inside it whose
- * `itemprop` is `mainEntity`; an item inside another is otherwise a part of
- * it, as a comment of a post.
+ * The items of a page's microdata that may say what the page is: the main
+ * entities of its outermost items, each an item inside one whose `itemprop`
+ * is `mainEntity`, which say it alone; or, where it names none, its
+ * outermost items outside the parts beside its content (`besideContent`),
+ * as a related thread's teaser or a story a footer recommends. An item
+ * inside another is otherwise a part of it, as a comment of a post.
  */
 const pageItemsOf = (document: Document): ReadonlyArray<Element> => {
   const items = [...document.querySelectorAll("[itemscope]")]
-  const outermost = new Set(items.filter((item) => item.parentElement?.closest("[itemscope]") === null))
+  const outermost = items.filter((item) => item.parentElement?.closest("[itemscope]") === null)
+  const outer = new Set(outermost)
   const mainEntities = items.filter((item) =>
     (item.getAttribute("itemprop") ?? "").split(/\s+/).includes("mainEntity") &&
-    outermost.has(item.parentElement?.closest("[itemscope]") ?? item)
+    outer.has(item.parentElement?.closest("[itemscope]") ?? item)
   )
-  return [...outermost, ...mainEntities]
+  return mainEntities.length > 0 ? mainEntities : outermost.filter((item) => item.closest(besideContent) === null)
 }
 
 /**
@@ -188,14 +255,14 @@ const pageItemsOf = (document: Document): ReadonlyArray<Element> => {
  * list of others: an article, a question with its answers, a forum's post
  * or a person's profile (`ownContentTypes`), by OpenGraph's `og:type`, by a
  * type its linked data (`application/ld+json`) gives the page at `page` or
- * its main entity (`pageTypesOf`), or by the type of the one item of its
- * microdata of such a type that may say what the page is (`pageItemsOf`),
- * as a thread's, whatever its footer's items say; and no type its linked
- * data or those items give the page says it lists others' works
- * (`listingTypes`). Read before cleaning, which takes out the scripts that
- * hold the linked data; a script that holds no JSON says nothing.
+ * its main entity (`pageTypesOf`), its addresses read against `base`, or by
+ * the type of the one item of its microdata of such a type that may say
+ * what the page is (`pageItemsOf`); and no type its linked data or those
+ * items give the page says it lists others' works (`listingTypes`). Read
+ * before cleaning, which takes out the scripts that hold the linked data; a
+ * script that holds no JSON says nothing.
  */
-export const declaresOwnContent = (document: Document, page: URL): boolean => {
+export const declaresOwnContent = (document: Document, page: URL, base: URL): boolean => {
   const nodes = [...document.querySelectorAll("script")]
     .filter((script) => (script.getAttribute("type") ?? "").trim().toLowerCase() === "application/ld+json")
     .flatMap((script) =>
@@ -204,7 +271,7 @@ export const declaresOwnContent = (document: Document, page: URL): boolean => {
         onSome: linkedNodesOf
       })
     )
-  const linked = pageTypesOf(nodes, page)
+  const linked = pageTypesOf(nodes, page, base)
   const items = pageItemsOf(document).map(itemTypesOf)
   if ([...linked, ...items.flat()].some((type) => listingTypes.has(type))) return false
   return ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||

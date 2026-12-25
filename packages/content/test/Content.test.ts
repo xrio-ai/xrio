@@ -1680,7 +1680,8 @@ describe("Content.render, a listing's page", () => {
   it.effect("gives back only titles left out as whole names, and the item's own title, whatever surrounds the grid and parts its texts", () =>
     Effect.gen(function*() {
       // A longer or suffixed model's name in each description; a maker's link before each name, one for every card
-      // or one each; a price and rating that touch; one link around each picture and name; a long buying guide.
+      // or one each; a price and rating that touch; one link around each picture and name; a long buying guide; a
+      // second grid, styled apart, under a heading of its own.
       const cases: ReadonlyArray<Pages.DescribedStoreOptions> = [
         { description: "longerModel" },
         { description: "suffixedModel" },
@@ -1688,13 +1689,14 @@ describe("Content.render, a listing's page", () => {
         { makerLink: "distinct", count: 12 },
         { touching: true },
         { title: "aroundPicture" },
-        { guide: true, count: 12 }
+        { guide: true, count: 12 },
+        { secondGrid: true, count: 12 }
       ]
       for (const options of cases) {
         for (const mode of ["http", "headless"] as const) {
           const label = `${JSON.stringify(options)}, ${mode}`
           const { markdown = "" } = yield* render(Pages.describedStoreListing(options), ["markdown"], { mode })
-          for (let index = 0; index < (options.count ?? 60); index++) {
+          for (let index = 0; index < (options.count ?? 60) * (options.secondGrid === true ? 2 : 1); index++) {
             assert.isAtLeast(wholeNames(markdown, Pages.storeProductName(index)), 1, `${label}, product ${index}`)
           }
           if (options.guide === true) assert.include(markdown, "Step 12 of choosing a tool", label)
@@ -1717,15 +1719,26 @@ describe("Content.render, a listing's page", () => {
             assert.strictEqual(guides[format]?.split(guide).length, 61, `${mode}, ${format}, ${guide}`)
           }
         }
-        // Icons' links and folded diagrams, which hold no word of their own.
+        // Icons' links and folded diagrams, which hold no word of their own, the second ones beside a title link or
+        // a product's picture that giving the items back would add.
         const icons = yield* render(Pages.describedStoreListing({ extra: "iconGuides", count: 12 }), ["markdown"], {
           mode
         })
         const diagrams = yield* render(Pages.describedStoreListing({ extra: "foldedDiagram" }), ["markdown"], { mode })
+        const manuals = yield* render(Pages.describedStoreListing({ extra: "foldedManual", count: 12 }), ["markdown"], {
+          mode
+        })
+        const pictured = yield* render(
+          Pages.describedStoreListing({ title: "pictureInTitle", extra: "foldedDiagram", count: 12 }),
+          ["markdown"],
+          { mode }
+        )
         for (let index = 0; index < 12; index++) {
           for (let guide = 0; guide < 3; guide++) {
             assert.include(icons.markdown, `/products/${index + 1}/guide-${guide}`, `${mode}, product ${index}`)
           }
+          assert.include(manuals.markdown, `/products/${index + 1}/manual"`, `${mode}, product ${index}`)
+          assert.include(pictured.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
         }
         for (let index = 0; index < 60; index++) {
           assert.include(diagrams.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
@@ -1738,7 +1751,10 @@ describe("Content.render, a listing's page", () => {
       const graphs = [
         [{ "@type": "CollectionPage", url: pageUrl }, { "@type": "ItemList" }, { "@type": "NewsArticle" }],
         [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: "https://example.com/news/1" }],
-        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", "@id": "#featured-story" }]
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", "@id": "#featured-story" }],
+        // A story at another view of the page, as hash routing names one.
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#/featured-story` }],
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#!/featured-story` }]
       ]
       for (const graph of graphs) {
         const head = linkedData({ "@context": "https://schema.org", "@graph": graph })
@@ -1789,20 +1805,65 @@ describe("Content.render, a listing's page", () => {
             ]
           }),
           `${threadUrl}/page/2`
-        ]
+        ],
+        // The thread named by its `@id` as the page's main entity, its type and address given by nodes apart: a node
+        // that only names it, or gives only its address, before the one that gives its type; the page itself named
+        // only by a fragment.
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", url: pageUrl, mainEntity: { "@id": "#thread" } },
+              { "@id": "#thread" },
+              { "@type": "DiscussionForumPosting", "@id": "#thread" }
+            ]
+          }),
+          pageUrl
+        ],
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", url: pageUrl, mainEntity: { "@id": "#thread" } },
+              { "@id": "#thread", url: pageUrl },
+              { "@id": "#thread", "@type": "DiscussionForumPosting" }
+            ]
+          }),
+          pageUrl
+        ],
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", "@id": "#webpage", mainEntity: { "@id": "#thread" } },
+              { "@type": "DiscussionForumPosting", "@id": "#thread" }
+            ]
+          }),
+          pageUrl
+        ],
+        // A relative address, resolved against the page's base.
+        [`<base href="/">${linkedData({ "@type": "DiscussionForumPosting", url: "blog/tides" })}`, pageUrl]
       ]
       const posts = `<div class="posts" itemscope itemtype="https://schema.org/DiscussionForumPosting">`
       // A thread whose microdata says so in its body: as its one outermost item, beside its footer's item, or as
-      // its page's main entity.
+      // its page's main entity; and so beside a related thread's teaser in an `<aside>`, or as its one outermost
+      // item beside a story its footer recommends.
+      const asMainEntity = Pages.forumThread("").replace(
+        "<main>",
+        `<main itemscope itemtype="https://schema.org/WebPage">`
+      )
+        .replace(`<div class="posts">`, posts.replace("itemscope", `itemprop="mainEntity" itemscope`))
       const microdata = [
         Pages.forumThread("").replace(`<div class="posts">`, posts),
         Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
           "<footer>",
           `<footer itemscope itemtype="https://schema.org/Organization">`
         ),
-        Pages.forumThread("").replace("<main>", `<main itemscope itemtype="https://schema.org/WebPage">`).replace(
-          `<div class="posts">`,
-          posts.replace("itemscope", `itemprop="mainEntity" itemscope`)
+        asMainEntity,
+        asMainEntity.replace(
+          "</main>",
+          `</main>\n<aside itemscope itemtype="https://schema.org/DiscussionForumPosting"><a href="/forum/tide-tables">Related: tide tables for spring</a></aside>`
+        ),
+        Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
+          "<footer>",
+          `<footer><div itemscope itemtype="https://schema.org/NewsArticle"><a href="/news/jetty">Recommended: the jetty's repair</a></div>`
         )
       ]
       const pages = [

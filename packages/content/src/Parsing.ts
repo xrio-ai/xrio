@@ -89,6 +89,12 @@ export const isHtmlInTree = (element: Element): boolean => {
 export const isWebUrl = (url: URL): boolean => url.protocol === "http:" || url.protocol === "https:"
 
 /**
+ * A fragment that names another view of the page, as hash routing writes
+ * one, `#/items/7` or `#!/items/7`, rather than a place on it.
+ */
+export const routeFragment = /^#!?\//
+
+/**
  * A node's children, copied once. linkedom builds `childNodes` anew on every
  * access, so indexing it in a loop costs time that grows with the square of
  * the number of children: seconds for a table of 10,000 rows. (Its sibling

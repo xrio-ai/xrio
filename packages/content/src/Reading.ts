@@ -707,7 +707,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // What the page declares itself, read for its main content before cleaning takes out the scripts that hold its
   // linked data.
   const ownContent = (wanted.has("markdown") || wanted.has("text")) && !options.fullPage &&
-    (yield* Effect.try({ try: () => declaresOwnContent(document, pageUrl), catch: unreadable }))
+    (yield* Effect.try({ try: () => declaresOwnContent(document, pageUrl, base), catch: unreadable }))
   // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
   // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
   // its pick is given alone.

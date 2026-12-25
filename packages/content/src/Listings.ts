@@ -6,7 +6,8 @@ import {
   descendantsOf,
   isElement,
   isText,
-  replaceWithAll
+  replaceWithAll,
+  routeFragment
 } from "./Parsing.ts"
 import { textOf } from "./Text.ts"
 
@@ -714,11 +715,26 @@ const holdsName = (text: string, name: string): boolean => {
 /** What makes the titles of items of one listing the same: the same name, by a link to the same place. */
 const sharedOf = (key: string, title: TitleName): string => `${key.split(".")[0]} ${title.href} ${title.name}`
 
-/** What a pick holds of an item: its text, and how many links and pictures. */
+/** What a pick holds of an item: its text, where its links lead, and its pictures' sources, each by how often. */
 export interface PickedPart {
   readonly text: string
-  readonly links: number
-  readonly pictures: number
+  readonly links: ReadonlyMap<string, number>
+  readonly pictures: ReadonlyMap<string, number>
+}
+
+/**
+ * Where a link leads, or a picture's source, as `element`'s attribute
+ * `name` gives it, read as a URL where it is one, so that an address
+ * Readability writes again compares with the one a copy keeps as written.
+ */
+export const addressOf = (element: Element, name: "href" | "src"): string => {
+  const written = element.getAttribute(name) ?? ""
+  return URL.parse(written)?.href ?? written
+}
+
+/** Counts one more of `address` in `counts`. */
+export const countAddress = (counts: Map<string, number>, address: string): void => {
+  counts.set(address, (counts.get(address) ?? 0) + 1)
 }
 
 /** A listing whose items a pick holds parts of without most of their titles, and what the pick holds of each, by its index. */
@@ -728,11 +744,11 @@ export interface TitlesLeftOut {
 }
 
 /**
- * The first of `listings` several of whose items `content`, Readability's
- * pick from a page whose items `markItems` marked, holds parts of, more
- * than half of its text or of the listing's items, as a store's grid below
- * a long buying guide, when fewer than half of those items keep their
- * title, with what it holds of
+ * Each of `listings`, in turn, several of whose items `content`,
+ * Readability's pick from a page whose items `markItems` marked, holds
+ * parts of, more than half of its text, or at least half of the listing's
+ * items, as a store's grid below a long buying guide, when fewer than half
+ * of those items keep their title, with what it holds of
  * each: Readability leaves out a block that is all link, as a card's title
  * often is, and keeps the card's description and price, so that the
  * listing is given with no item named. An item keeps its title where what
@@ -741,14 +757,13 @@ export interface TitlesLeftOut {
  * label, where the pick holds the link, which Markdown names. A name other
  * items of the listing give by a link to the same place, as each card's
  * "By our workshop", names none of them; items with one name and links of
- * their own, as a product's variants, are each named. Undefined when no
- * listing is so.
+ * their own, as a product's variants, are each named.
  */
 export const titlesLeftOut = (
   content: Element,
   listings: ReadonlyArray<Listing>,
   marks: ItemMarks
-): TitlesLeftOut | undefined => {
+): ReadonlyArray<TitlesLeftOut> => {
   const texts = new Map<string, Array<string>>()
   // The keys of the items the pick holds parts of, by their listing's index, in the page's order.
   const keysOf = new Map<number, Array<string>>()
@@ -778,13 +793,17 @@ export const titlesLeftOut = (
       else keys.push(key)
     }
   }
-  // How many links and pictures the pick holds of each item.
-  const links = new Map<string, number>()
-  const pictures = new Map<string, number>()
+  // Where the links the pick holds of each item lead, and its pictures' sources, each by how often.
+  const links = new Map<string, Map<string, number>>()
+  const pictures = new Map<string, Map<string, number>>()
   for (const element of content.querySelectorAll("a[href], img")) {
-    const counts = element.localName === "img" ? pictures : links
+    const isPicture = element.localName === "img"
+    const byKey = isPicture ? pictures : links
     for (const key of (element.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ")) {
-      if (key !== "") counts.set(key, (counts.get(key) ?? 0) + 1)
+      if (key === "") continue
+      const counts = byKey.get(key) ?? new Map<string, number>()
+      byKey.set(key, counts)
+      countAddress(counts, addressOf(element, isPicture ? "src" : "href"))
     }
   }
   const linked = new Set<string>()
@@ -798,19 +817,18 @@ export const titlesLeftOut = (
     if (title === undefined || (named.get(sharedOf(key, title)) ?? 0) > 1) return false
     return holdsName((texts.get(key) ?? []).join(" "), title.name) || (!title.shownAsText && linked.has(key))
   }
-  for (const [listingIndex, keys] of [...keysOf].toSorted(([one], [other]) => one - other)) {
+  return [...keysOf].toSorted(([one], [other]) => one - other).flatMap(([listingIndex, keys]) => {
     const listing = listings[listingIndex]
-    if (listing === undefined || keys.length < 2) continue
-    if ((listedLengths.get(listingIndex) ?? 0) * 2 <= total && keys.length * 2 < listing.items.length) continue
-    if (keys.filter(keepsTitle).length * 2 >= keys.length) continue
+    if (listing === undefined || keys.length < 2) return []
+    if ((listedLengths.get(listingIndex) ?? 0) * 2 <= total && keys.length * 2 < listing.items.length) return []
+    if (keys.filter(keepsTitle).length * 2 >= keys.length) return []
     const picked = new Map(keys.map((key) => [Number(key.split(".")[1]), {
       text: (texts.get(key) ?? []).join(" "),
-      links: links.get(key) ?? 0,
-      pictures: pictures.get(key) ?? 0
+      links: links.get(key) ?? new Map(),
+      pictures: pictures.get(key) ?? new Map()
     }]))
-    return { listing, picked }
-  }
-  return undefined
+    return [{ listing, picked }]
+  })
 }
 
 /**
@@ -1212,10 +1230,6 @@ const holdsAddress = (label: string): boolean =>
 
 // The path of a picture's file, by its extension.
 const pictureFile = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)$/i
-
-// A fragment that names another view of the page, as hash routing writes one, `#/items/7` or `#!/items/7`, rather
-// than a place on it.
-const routeFragment = /^#!?\//
 
 /**
  * Whether a link leads to a picture's file, as a gallery's link to a photo

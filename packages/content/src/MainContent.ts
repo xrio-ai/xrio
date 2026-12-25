@@ -3,7 +3,9 @@ import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { type DrawnParts, isUndrawnIn, type Run, undrawnRunsIn } from "./Drawn.ts"
 import {
+  addressOf,
   copiesOf,
+  countAddress,
   isBesideContent,
   type ItemMarks,
   type ItemNames,
@@ -1247,15 +1249,12 @@ const isMostlyAside = (shares: Shares): boolean =>
  * (`itemNamesOf`).
  *
  * Where no listing is the pick so, a pick that holds parts of several items
- * of a listing and leaves out most of their titles (`titlesLeftOut`) gets
- * them whole in its place too, but on a page that declares its content one
- * work of its own (`ownContent`), and where an item's copy made ready would
- * lose part of what the pick holds of it (`losesParts`): such a pick is
+ * of a listing, or of each of several, and leaves out most of their titles
+ * gets them whole in its place too (`titlesGivenBack`), but on a page that
+ * declares its content one work of its own (`ownContent`): such a pick is
  * the page's content around those items, and is never replaced.
  *
- * The listing is its copy, with only its items and the headings around them
- * (`pruneToItems`), made ready as Readability makes its pick
- * (`readyForReading`).
+ * The listing is its copy made ready (`readyItemsOf`).
  */
 const listedOrPicked = (
   picked: Element,
@@ -1266,33 +1265,71 @@ const listedOrPicked = (
   ownContent: boolean
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
-  const picks = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
-  // Only where the pick is not taken from a listing so, and never on a page that declares its content its own.
-  const untitled = picks === undefined && !ownContent ? titlesLeftOut(picked, page.listings, marks) : undefined
-  const found = picks ?? untitled?.listing
+  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
-  const copy = found === undefined || !taken ? undefined : copies.get(found)
-  if (found === undefined || copy === undefined) return unmarkedPick(picked, pageUrl)
-  pruneToItems(copy)
-  // Each item in an element of its own while it is made ready, which can
-  // replace the item itself, as it unwraps a card that is one link.
-  const items = copy.byIndex.map((item) => item === undefined ? undefined : wrappedInPlace(item))
-  const listed = wrapped(copy.container)
-  readyForReading(listed)
-  const given = items.filter((item) => item !== undefined)
-  for (const item of given) linkLabelsShown(item)
+  if (found === undefined) {
+    if (taken && !ownContent) titlesGivenBack(picked, page.listings, copies, marks)
+    return unmarkedPick(picked, pageUrl)
+  }
+  const copy = taken ? copies.get(found) : undefined
+  if (copy === undefined) return unmarkedPick(picked, pageUrl)
+  const { items, listed, given } = readyItemsOf(copy)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked, pageUrl)
-  // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
-  if (untitled !== undefined && losesParts(untitled.picked, items)) return unmarkedPick(picked, pageUrl)
   if (restoreItems(picked, page.listings, found, items, marks.besideTexts)) return unmarkedPick(picked, pageUrl)
-  if (untitled !== undefined) return unmarkedPick(picked, pageUrl)
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
   return { content: listed, shares: listedShares, itemNames }
+}
+
+/**
+ * A listing's copy with only its items and the headings around them
+ * (`pruneToItems`), made ready as Readability makes its pick
+ * (`readyForReading`): the copy's container in an element of its own
+ * (`listed`), each item in an element of its own by its index (`items`),
+ * which can replace the item itself, as it unwraps a card that is one
+ * link, and those the copy still holds (`given`), their link labels shown.
+ */
+const readyItemsOf = (copy: ListingCopy) => {
+  pruneToItems(copy)
+  const items = copy.byIndex.map((item) => item === undefined ? undefined : wrappedInPlace(item))
+  const listed = wrapped(copy.container)
+  readyForReading(listed)
+  const given = items.filter((item) => item !== undefined)
+  for (const item of given) linkLabelsShown(item)
+  return { items, listed, given }
+}
+
+/**
+ * Gives `picked` back whole, in its place, each item of each listing whose
+ * items it holds parts of without most of their titles (`titlesLeftOut`),
+ * each listing once, and none inside another given back, but for a listing
+ * whose copy is mostly what stands beside a page's content (`isMostlyAside`)
+ * or whose items' copies made ready would lose part of what the pick holds
+ * of them (`losesParts`): the pick stays the page's content around them.
+ */
+const titlesGivenBack = (
+  picked: Element,
+  listings: ReadonlyArray<Listing>,
+  copies: ReadonlyMap<Listing, ListingCopy>,
+  marks: ItemMarks
+): void => {
+  const givenBack: Array<Listing> = []
+  for (const untitled of titlesLeftOut(picked, listings, marks)) {
+    const { listing } = untitled
+    const copy = copies.get(listing)
+    const nested = givenBack.some((other) =>
+      other.container.contains(listing.container) || listing.container.contains(other.container)
+    )
+    if (copy === undefined || nested) continue
+    const { items, listed } = readyItemsOf(copy)
+    // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
+    if (isMostlyAside(sharesOf(listed)) || losesParts(untitled.picked, items)) continue
+    if (restoreItems(picked, listings, listing, items, marks.besideTexts)) givenBack.push(listing)
+  }
 }
 
 /** The words of `text`, each with how often it holds it. */
@@ -1302,24 +1339,40 @@ const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
   return counts
 }
 
+/** Where `root`'s links lead, or its pictures' sources, by `name`, each by how often (`addressOf`). */
+const addressesIn = (root: Element, name: "href" | "src"): ReadonlyMap<string, number> => {
+  const counts = new Map<string, number>()
+  for (const element of root.querySelectorAll(name === "href" ? "a[href]" : "img")) {
+    countAddress(counts, addressOf(element, name))
+  }
+  return counts
+}
+
+/** Whether `given` holds each of `held`'s keys at least as often. */
+const holdsAsOften = (given: ReadonlyMap<string, number>, held: ReadonlyMap<string, number>): boolean =>
+  [...held].every(([key, count]) => (given.get(key) ?? 0) >= count)
+
 /**
  * Whether giving back `items`, the copies made ready of a listing's items
  * by their index, in place of what a pick holds of them, `picked`, would
- * lose any of that: a word, by how often each item holds each, or a link
- * or a picture, by how many: a copy made ready leaves out what a closed
- * `<details>` folds and the boxes of links beside its content, which
- * Readability can keep, with their icons' links and their diagrams.
+ * lose any of that: a word, by how often each item holds each, or a link's
+ * destination or a picture's source, each by how often: a copy made ready
+ * leaves out what a closed `<details>` folds and the boxes of links beside
+ * its content, which Readability can keep, with their icons' links and
+ * their diagrams, though the copy adds the item's title link and picture.
  */
 const losesParts = (picked: ReadonlyMap<number, PickedPart>, items: ReadonlyArray<Element | undefined>): boolean =>
   [...picked].some(([index, part]) => {
     const item = items[index]
     if (item === undefined) return true
-    if (item.querySelectorAll("a[href]").length < part.links || item.querySelectorAll("img").length < part.pictures) {
+    if (
+      !holdsAsOften(addressesIn(item, "href"), part.links) || !holdsAsOften(addressesIn(item, "src"), part.pictures)
+    ) {
       return true
     }
     // Text by text, as the pick's is read, since a copy's text runs into the next element's where no space parts them.
     const given = wordCountsOf(descendantsOf(item).filter(isText).map((node) => node.data).join(" "))
-    return [...wordCountsOf(part.text)].some(([word, count]) => (given.get(word) ?? 0) < count)
+    return !holdsAsOften(given, wordCountsOf(part.text))
   })
 
 /** Puts `element` inside a new `<div>` where it stands, and returns the `<div>`. */
