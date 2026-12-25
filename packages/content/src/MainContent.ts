@@ -45,6 +45,14 @@ import { setsWordsApart } from "./Text.ts"
 /** A page's main content, and the title Readability found for it. */
 export interface MainContent {
   readonly element: Element
+  /**
+   * Readability's pick as `element` holds it: `element` itself, or, where
+   * the page's largest listing follows the pick (`listingAfterPick`), the
+   * part before that listing; what tells whether the content shows a
+   * heading of its own and whether it is a dialog's menu, which a listing
+   * added after it tells nothing of.
+   */
+  readonly pick: Element
   readonly title: string | undefined
   /**
    * Whether most of its text is a dialog's, shown over the page, such as the
@@ -1371,7 +1379,7 @@ const listedOrPicked = (
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
-  return { content: listed, shares: listedShares, itemNames, linksRead: listed }
+  return { content: listed, shares: listedShares, itemNames, pick: listed }
 }
 
 /**
@@ -1382,13 +1390,8 @@ interface Taken {
   readonly content: Element
   readonly shares: Shares
   readonly itemNames: ItemNames
-  /**
-   * The part of `content` whose links tell whether it is a dialog's menu
-   * (`isMostlyLinks`): Readability's pick where a listing follows it
-   * (`listingAfterPick`), since a listing's links tell nothing of a dialog,
-   * and otherwise `content` itself.
-   */
-  readonly linksRead: Element
+  /** Readability's pick as `content` holds it (`MainContent.pick`). */
+  readonly pick: Element
 }
 
 // A pick that holds no part of a listed item and shows less than this share
@@ -1436,7 +1439,7 @@ const listingAfterPick = (
   unmarkItems(listed)
   const content = picked.ownerDocument.createElement("div")
   content.append(picked, listed)
-  return { content, shares: sharesOf(content), itemNames, linksRead: picked }
+  return { content, shares: sharesOf(content), itemNames, pick: picked }
 }
 
 /**
@@ -1546,7 +1549,7 @@ const wrappedInPlace = (element: Element): Element => {
 const unmarkedPick = (picked: Element, pageUrl: URL): Taken => {
   const itemNames = itemNamesIn(picked, pageUrl)
   unmarkItems(picked)
-  return { content: picked, shares: sharesOf(picked), itemNames, linksRead: picked }
+  return { content: picked, shares: sharesOf(picked), itemNames, pick: picked }
 }
 
 // A box of links holds at least this many, as a box of related posts does.
@@ -1656,7 +1659,7 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares, itemNames, linksRead } = listedOrPicked(
+  const { content, shares, itemNames, pick } = listedOrPicked(
     picked,
     listings,
     listingCopies,
@@ -1665,7 +1668,7 @@ export const mainContentOf = (
     options.ownContent
   )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
-  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(linksRead))
+  const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(pick))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
@@ -1673,6 +1676,7 @@ export const mainContentOf = (
   const title = titleText === "" ? undefined : titleText
   return {
     element: content,
+    pick,
     title,
     fromDialog,
     fromFooter: mostlyFooter,

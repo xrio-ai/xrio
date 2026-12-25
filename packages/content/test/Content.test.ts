@@ -3941,6 +3941,20 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
+  it.effect("puts the page's title on top of a block picked with no heading, though the listing after it holds one", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          // The grid's heading differs from the page's title, so it is no heading Readability took out for it.
+          const page = Pages.storeListing({ headingInGrid: true, heading: "Everything for the Potting Bench" })
+          const { [format]: given = "" } = yield* render(page, [format], { mode })
+          const top = format === "markdown" ? "# Garden Tools" : "Garden Tools"
+          assert.isTrue(given.startsWith(top), `${mode}, ${format}: ${given.slice(0, 60)}`)
+          assert.strictEqual(wholeNames(given, Pages.storeProductName(59)), 1, `${mode}, ${format}`)
+        }
+      }
+    }))
+
   it.effect("adds nothing to the block picked on a page that declares itself one work of its own", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {

@@ -2306,20 +2306,25 @@ const storeCard = (index: number, labelOnly: boolean): string => {
  * card. Its heading names the page by its title, or, with `heading`,
  * otherwise; with `productsAfterMain`, the `<main>` ends after the
  * introduction and the cards follow it; with `labelOnly`, each card names
- * its product by its picture link's `aria-label` alone; `head` is put in
- * its `<head>`, as a declaration of what the page is.
+ * its product by its picture link's `aria-label` alone; with
+ * `headingInGrid`, the heading opens the grid, above its cards, and none
+ * stands above the introduction; `head` is put in its `<head>`, as a
+ * declaration of what the page is.
  */
 export const storeListing = (
   options: {
     readonly heading?: string
     readonly productsAfterMain?: boolean
     readonly labelOnly?: boolean
+    readonly headingInGrid?: boolean
     readonly head?: string
   } = {}
 ) => {
+  const heading = `<h1>${options.heading ?? "Garden Tools"}</h1>`
+  const cards = Array.from({ length: 60 }, (_, index) => storeCard(index, options.labelOnly === true)).join("\n")
   const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
 <ul class="product-grid">
-${Array.from({ length: 60 }, (_, index) => storeCard(index, options.labelOnly === true)).join("\n")}
+${options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""}${cards}
 </ul>`
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title>${
     options.head ?? ""
@@ -2327,7 +2332,7 @@ ${Array.from({ length: 60 }, (_, index) => storeCard(index, options.labelOnly ==
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
 <main>
-<h1>${options.heading ?? "Garden Tools"}</h1>
+${options.headingInGrid === true ? "" : heading}
 ${storeIntroduction}
 ${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
