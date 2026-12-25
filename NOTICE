@@ -80,6 +80,9 @@ below the list, or at an address the entry gives.
 - browser/xrio/common/windows_log10f.cc: a port of AMD's log10f, with its
   tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
+- browser/xrio/common/windows_pow.cc: a port of the double pow of Arm's
+  optimized-routines, with its tables; Copyright 2018-2026 Arm Limited; MIT,
+  of the two licenses it is offered under; its text in the file.
 - browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
   ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
   BSD-3-Clause; its text in the file.
@@ -96,6 +99,10 @@ below the list, or at an address the entry gives.
   https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html, for Xrio Browser's
   credits; Copyright 1996-2001 Takuya Ooura; his own terms, their text in
   the file.
+- browser/xrio/notices/optimized-routines/LICENSE: the MIT part of the
+  LICENSE file of ARM-software/optimized-routines at 4be260a5, the library
+  the pow port follows, for Xrio Browser's credits; Copyright 1999-2022 Arm
+  Limited; MIT, its text in the file.
 - browser/xrio/notices/tslib/LICENSE: the license from microsoft/tslib
   v2.6.2 for the TypeScript helpers in the DevTools Lighthouse worker;
   Copyright Microsoft Corporation; 0BSD, its text in the file.

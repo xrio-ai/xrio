@@ -41,6 +41,12 @@
       "92ee8b8848a123653c34251e7f73ca6edb402e636210330e1475ee0e280a8483"
     ]
   },
+  "Arm Optimized Routines": {
+    "credits": "836b612f0acf22d7ebf4544852cf051471c4ab6139015a3d03e35b326e69c5f7",
+    "spdx": [
+      "836b612f0acf22d7ebf4544852cf051471c4ab6139015a3d03e35b326e69c5f7"
+    ]
+  },
   "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package": {
     "credits": "a128f1b097ab90b5c0c490d8765c86bd1b6cc9cebbaafa558354977a49e2556e",
     "spdx": [

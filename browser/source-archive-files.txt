@@ -232,6 +232,8 @@ browser/xrio/notices/esbuild/LICENSE
 browser/xrio/notices/esbuild/README.chromium
 browser/xrio/notices/fft2d/LICENSE
 browser/xrio/notices/fft2d/README.chromium
+browser/xrio/notices/optimized-routines/LICENSE
+browser/xrio/notices/optimized-routines/README.chromium
 browser/xrio/notices/rust-std/README.chromium
 browser/xrio/notices/siphash/README.chromium
 browser/xrio/notices/tslib/LICENSE

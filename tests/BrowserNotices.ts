@@ -148,6 +148,11 @@ export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
     from: "xrio/notices/aocl-libm/LICENSE"
   },
   {
+    name: "Arm Optimized Routines",
+    url: "https://github.com/ARM-software/optimized-routines",
+    from: "xrio/notices/optimized-routines/LICENSE"
+  },
+  {
     name: "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package",
     url: "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html",
     from: "xrio/notices/fft2d/LICENSE"

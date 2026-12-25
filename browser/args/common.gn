@@ -59,6 +59,7 @@ extra_third_party_notice_dirs = [
   "xrio/notices/aocl-libm",
   "xrio/notices/esbuild",
   "xrio/notices/fft2d",
+  "xrio/notices/optimized-routines",
   "xrio/notices/rust-std",
   "xrio/notices/siphash",
   "xrio/notices/tslib",

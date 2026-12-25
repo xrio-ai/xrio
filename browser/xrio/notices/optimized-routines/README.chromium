@@ -1,0 +1,14 @@
+Name: Arm Optimized Routines
+URL: https://github.com/ARM-software/optimized-routines
+Version: 4be260a5117480382690c6d8c300bc784e927d76
+License: MIT
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+xrio/common/windows_pow.cc is a port of this library's double pow
+(math/pow.c), with its tables (math/pow_log_data.c and the 256-entry
+configuration of math/exp_data.c). The library is offered under MIT or
+Apache-2.0 WITH LLVM-exception; the port takes it under MIT. LICENSE is
+the MIT part of the library's LICENSE file at the revision above.
