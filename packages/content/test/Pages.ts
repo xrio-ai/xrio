@@ -2387,7 +2387,7 @@ export const storeListing = (options: StoreOptions = {}) => {
     compact: options.compact === true,
     narrowPrice: options.narrowPrices === true
   }
-  const guide = options.guideAmongCards === true
+  const guideBox = options.guideAmongCards === true
     ? [
       `<li class="guide-box"><nav><h2>From the growers' guide</h2><ul>\n${
         Array.from({ length: 12 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")
@@ -2396,7 +2396,7 @@ export const storeListing = (options: StoreOptions = {}) => {
     : []
   const cards = (from: number, to: number) =>
     Array.from({ length: to - from }, (_, index) => storeCard(from + index, card))
-      .flatMap((each, index) => from + index === 30 ? [...guide, each] : [each])
+      .flatMap((each, index) => from + index === 30 ? [...guideBox, each] : [each])
       .join("\n")
   const grids = options.batches === true
     ? `<ul class="product-grid">\n${cards(0, 30)}\n</ul>\n<ul class="product-grid">\n${cards(30, 60)}\n</ul>`

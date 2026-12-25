@@ -1295,18 +1295,12 @@ const drawnLengthOf = (
   undrawn: (element: Element) => boolean
 ): number => {
   if (undrawn(element)) return 0
-  const undrawnLengthIn = (root: Element): number =>
-    [...root.children].reduce((sum, child) => sum + (undrawn(child) ? lengthOf(child) : undrawnLengthIn(child)), 0)
-  return lengthOf(element) - undrawnLengthIn(element)
+  return undrawnIn(element, undrawn).reduce((length, part) => length - lengthOf(part), lengthOf(element))
 }
 
-/** Takes out of `root` every element inside it that the browser drew nothing of (`undrawn`). */
-const removeUndrawnIn = (root: Element, undrawn: (element: Element) => boolean): void => {
-  for (const child of [...root.children]) {
-    if (undrawn(child)) child.remove()
-    else removeUndrawnIn(child, undrawn)
-  }
-}
+/** The outermost elements inside `root` that the browser drew nothing of (`undrawn`), in the page's order. */
+const undrawnIn = (root: Element, undrawn: (element: Element) => boolean): ReadonlyArray<Element> =>
+  [...root.children].flatMap((child) => undrawn(child) ? [child] : undrawnIn(child, undrawn))
 
 /**
  * The listings of the page (`listingsOf`), as it shows them, but those in
@@ -1595,8 +1589,8 @@ const listingAfterPick = (
   const given = ready.given.filter((item) => items.includes(item))
   // Nor what it drew nothing of inside the items it drew, as a price for narrow screens, nor the site's navigation
   // that stands beside the items, as a menu in an entry of its own among them.
-  removeUndrawnIn(listed, page.undrawn)
-  for (const part of [...listed.querySelectorAll("nav, [role]")]) {
+  for (const part of undrawnIn(listed, page.undrawn)) part.remove()
+  for (const part of listed.querySelectorAll("nav, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))
     if (isNavigation(part) && !holdsOrInItem) part.remove()
   }
