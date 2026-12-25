@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ELEMENT_NODE, type ElementNode, htmlToMarkdown, NodeEventEnter, TEXT_NODE, type TransformPlugin } from "@mdream/js"
+import {
+  ELEMENT_NODE,
+  type ElementNode,
+  htmlToMarkdown,
+  NodeEventEnter,
+  TEXT_NODE,
+  type TextNode,
+  type TransformPlugin
+} from "@mdream/js"
 
 // Elements a browser draws apart from the text around them, as HTML's
 // rendering rules style each by default: a block, a list item, a table's
@@ -69,69 +77,74 @@ const startsWithSpace = (text: string): boolean => /^\s/.test(text)
  * two of them only where the second's text comes straight after the
  * boundary: one wrapped in an inline element, as a `<span>` or a `<b>`, runs
  * into the text before it, so that a card's town and its seller's badge,
- * each in a block of its own, read as one word. So the first text, picture
- * or inline element after an element drawn apart (`apartNames`) gets a space
- * before it, where what was written last is text that ends in none. Pieces
- * of one word split across inline elements, as a model number and its
- * suffix letter, meet no such element between them and stay joined; so does
- * what follows an inline element's opening, as a link's text inside a block
- * of its own. Inside a `<pre>`, text is left as written.
+ * each in a block of its own, read as one word. So what is written first
+ * after an element drawn apart (`apartNames`), a text, a picture or what an
+ * inline element opens, as a bold price's `**`, gets a space in front of it,
+ * where what was written last is text that ends in none: as the writer puts
+ * the spaces it adds itself, in front of the text, or in front of the first
+ * part an inline element writes, and only once it writes one, so that an
+ * element that writes nothing leaves no space behind. Pieces of one word
+ * split across inline elements, as a model number and its suffix letter,
+ * meet no such element between them and stay joined; so does what follows an
+ * inline element's opening, as a link's text inside a block of its own.
+ * Inside a `<pre>`, text is left as written.
  */
 const piecesApart = (): TransformPlugin => {
   // An element drawn apart has opened or ended since the last piece written.
   let apart = false
-  // What was written last ends with text, not with what opens an inline element, as a link's `[`.
+  // What was written last ends with text or a picture, not with what opens an inline element, as a link's `[`.
   let afterText = false
-  // A space is owed before the next text, written before the element that holds it, or in front of it.
-  let spaced: "none" | "written" | "owed" = "none"
+  // Where the parts an inline element writes begin among the writer's, owed a space once one of them shows anything.
+  let owedAt: number | undefined
+  // The text being written is owed a space in front of it.
+  let textOwed = false
   let preDepth = 0
   return {
     beforeNodeProcess: (event, state) => {
+      const { buffer } = state
+      if (owedAt !== undefined && buffer.length > owedAt && buffer.slice(owedAt).some((part) => part.trim() !== "")) {
+        const first = buffer[owedAt] ?? ""
+        if (!startsWithSpace(first)) {
+          buffer[owedAt] = ` ${first}`
+          if (owedAt === buffer.length - 1) state.lastContentCache = buffer[owedAt]
+        }
+        owedAt = undefined
+      }
+      const owes = (): boolean => {
+        const last = buffer.at(-1)?.at(-1)
+        return apart && afterText && preDepth === 0 && last !== undefined && !startsWithSpace(last)
+      }
       const { node } = event
       const entering = event.type === NodeEventEnter
-      let piece = false
       if (node.type === ELEMENT_NODE) {
         const { name } = node as ElementNode
         if (name === "pre") preDepth += entering ? 1 : -1
         if (apartNames.has(name)) {
+          // An inline element owed a space wrote nothing before this boundary, and owes none.
+          owedAt = undefined
           apart = true
           return
         }
         if (!entering) return
-        piece = true
-      } else if (node.type === TEXT_NODE && entering) {
-        const { value } = node as { readonly value: string }
-        if (value.trim() === "") return
-        piece = !startsWithSpace(value)
-        if (!piece) apart = false
+        if (owedAt === undefined && owes()) owedAt = buffer.length
+        apart = false
+        afterText = voidNames.has(name)
+        return
       }
-      if (!piece) return
-      if (apart && afterText && preDepth === 0) {
-        const last = state.buffer.at(-1)?.at(-1)
-        if (last !== undefined && !startsWithSpace(last)) {
-          if (node.type === TEXT_NODE) {
-            // In front of the text, as the writer puts the space it adds itself.
-            spaced = "owed"
-          } else {
-            // Before what the element opens, as the writer puts the space it adds before a link.
-            state.buffer.push(" ")
-            state.lastContentCache = " "
-            spaced = "written"
-          }
-        }
-      }
+      if (node.type !== TEXT_NODE || !entering) return
+      const { value } = node as TextNode
+      if (value.trim() === "") return
+      // A text that starts with white space is written with its own.
+      textOwed = !startsWithSpace(value) && (owedAt !== undefined || owes())
+      owedAt = undefined
       apart = false
-      afterText = node.type === TEXT_NODE || voidNames.has((node as ElementNode).name)
     },
     processTextNode: (node) => {
       if (node.value.trim() === "") return undefined
-      const owed = spaced
-      spaced = "none"
+      const owed = textOwed
+      textOwed = false
       afterText = true
-      if (owed === "owed") return { content: ` ${node.value}`, skip: false }
-      // A space written before the element that holds the text stands for the text's own.
-      if (owed === "written" && startsWithSpace(node.value)) return { content: node.value.trimStart(), skip: false }
-      return undefined
+      return owed ? { content: ` ${node.value}`, skip: false } : undefined
     }
   }
 }
