@@ -977,8 +977,10 @@ const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
 
 /**
  * Names the title link of `item`, a listed item, by its `aria-label` where
- * that label is the only place the item's name appears: no label of a link
- * of the item gives a name the item shows (`showsName`), and the first link
+ * that label is the only place the item's name appears: no link of the item
+ * outside its prose shows text, which would be its title link, as listings
+ * are found by (`titleLinksOf`), no label of a link of the item gives a name
+ * the item shows (`showsName`), and the first link
  * named by an `aria-label` that holds a picture, as a store's product card
  * can link its picture alone, has a label that no other item of its listing
  * shares (`shared`), as a gallery's "Enlarge photo" is, that holds no address
@@ -989,9 +991,9 @@ const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
  * what follows it.
  */
 const nameLabeledPicture = (item: Element, shared: ReadonlySet<string>): void => {
-  const links = [item, ...item.querySelectorAll("a[href]")].filter((link) =>
-    isLinkOutsideProse(link) && isLabeled(link)
-  )
+  const outsideProse = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
+  if (outsideProse.some((link) => textLengthOf(link) > 0)) return
+  const links = outsideProse.filter(isLabeled)
   const link = links.find((each) =>
     each.querySelector("img") !== null && !shared.has(labelOf(each).toLowerCase()) && !holdsAddress(labelOf(each))
   )
