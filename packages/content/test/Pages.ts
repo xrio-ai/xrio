@@ -2351,6 +2351,7 @@ export interface StoreOptions {
   readonly narrowPrices?: boolean
   readonly guideAmongCards?: boolean
   readonly accessories?: boolean
+  readonly sectionHeading?: string
   readonly head?: string
 }
 
@@ -2377,8 +2378,10 @@ export interface StoreOptions {
  * entry before the 31st card holds a headed `<nav>` of 12 parts of a
  * growers' guide, each a link and a sentence; with `accessories`, a grid of
  * 20 accessories (`storeAccessoryName`), each with a long description of
- * class `details`, follows the products; `head` is put in its `<head>`, as a
- * declaration of what the page is.
+ * class `details`, follows the products; with `sectionHeading`, an `<h2>`
+ * of that text stands above the gallery's photos and again as the grid's
+ * first entry, above its cards;
+ * `head` is put in its `<head>`, as a declaration of what the page is.
  */
 export const storeListing = (options: StoreOptions = {}) => {
   const heading = `<h1>${options.heading ?? "Garden Tools"}</h1>`
@@ -2398,11 +2401,12 @@ export const storeListing = (options: StoreOptions = {}) => {
     Array.from({ length: to - from }, (_, index) => storeCard(from + index, card))
       .flatMap((each, index) => from + index === 30 ? [...guideBox, each] : [each])
       .join("\n")
+  const section = options.sectionHeading === undefined ? "" : `<h2>${options.sectionHeading}</h2>`
   const grids = options.batches === true
     ? `<ul class="product-grid">\n${cards(0, 30)}\n</ul>\n<ul class="product-grid">\n${cards(30, 60)}\n</ul>`
     : `<ul class="product-grid">\n${
       options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""
-    }${cards(0, 60)}\n</ul>`
+    }${section === "" ? "" : `<li class="grid-heading">${section}</li>\n`}${cards(0, 60)}\n</ul>`
   const sorted =
     `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
   const accessories = options.accessories === true
@@ -2419,7 +2423,7 @@ export const storeListing = (options: StoreOptions = {}) => {
     }\n</ul></nav>\n`
     : ""
   const gallery = options.gallery === true
-    ? `<div class="hero">${heading}<div class="gallery">\n${
+    ? `<div class="hero">${heading}${section}<div class="gallery">\n${
       Array.from(
         { length: 30 },
         (_, index) =>

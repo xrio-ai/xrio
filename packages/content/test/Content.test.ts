@@ -4012,7 +4012,9 @@ describe("Content.render, a block picked beside a listing", () => {
       const cases: ReadonlyArray<Pages.StoreOptions> = [
         { gallery: true },
         { gallery: true, batches: true },
-        { gallery: true, headingInGrid: true }
+        { gallery: true, headingInGrid: true },
+        // A section's heading above the photos, repeated above the grid, as the page shows it twice.
+        { gallery: true, sectionHeading: "Spring collection" }
       ]
       for (const options of cases) {
         const page = Pages.storeListing(options)
@@ -4038,6 +4040,8 @@ describe("Content.render, a block picked beside a listing", () => {
             for (let index = 0; index < 60; index++) {
               assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, ${index}`)
             }
+            // The page's heading once, though the grid's own heading repeats it.
+            assert.strictEqual(given.split("Garden Tools").length - 1, 1, at)
           }
         }
       }

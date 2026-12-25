@@ -1554,7 +1554,8 @@ const mostPickShareBesideListing = 0.4
  * items (`isNavigation`); a heading of the listing's that names the page
  * (`namesThePage`, by `title`), where neither the pick nor the page outside
  * the listing shows one (`LargestListing.headingsOutside`), goes above the
- * pick, where the page's own heading stands, and is not given again. A pick
+ * pick, where the page's own heading stands, and is not given again; where
+ * the page outside the listing shows one, it is left out. A pick
  * that stands in the listing's container beside its items, as an
  * introduction inside the element that holds them, gets the items where the
  * page shows them instead (`placeItemsBeside`), since the listing's copy
@@ -1603,14 +1604,18 @@ const listingAfterPick = (
     unmarkItems(asPicked)
     return { ...unmarkedPick(picked, pageUrl), pick: asPicked, picked: asPicked }
   }
-  // A heading of the listing's own, outside its items, as a product's title inside its card is not, where the page
-  // shows none of its own outside the listing, which Markdown and text give or name the content by.
-  const heading = title === undefined || holdsHeadingOf(picked, title) ||
-      largest.headingsOutside.some((text) => namesThePage(title, text))
+  // A heading of the listing's own that names the page, outside its items, as a product's title inside its card is
+  // not: it goes above the pick where neither the pick nor the page outside the listing shows one; where the page
+  // does, which Markdown and text give or name the content by, it is left out, so that the page's heading is given
+  // once.
+  const named = title === undefined
     ? undefined
     : [...listed.querySelectorAll("h1, h2")].find((each) =>
       !items.some((item) => item?.contains(each) === true) && namesThePage(title, shownTextOf(each))
     )
+  const outside = title !== undefined && largest.headingsOutside.some((text) => namesThePage(title, text))
+  if (outside) named?.remove()
+  const heading = title === undefined || outside || holdsHeadingOf(picked, title) ? undefined : named
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(listed)

@@ -367,12 +367,21 @@ const withBlocksOf = (result: string, given: string): string => {
 /**
  * Whether `made`, Markdown or text with the region of the page's heading,
  * gives a block of `given`, what was given before, more often than `given`
- * does, blocks read as `withBlocksOf` reads them.
+ * does, blocks read as `withBlocksOf` reads them; with `pick`, the pick as
+ * Readability gave it where a listing was added to it, only a block that
+ * pick holds, so that one the listing's copy alone holds, as a section's
+ * heading the page shows twice, is none.
  */
-const givesTwice = ({ given, made }: { readonly made: string | undefined; readonly given: string | undefined }) => {
+const givesTwice = (
+  { given, made }: { readonly made: string | undefined; readonly given: string | undefined },
+  pick?: string
+) => {
   if (made === undefined || given === undefined) return false
   const madeCounts = blockCountsOf(made)
-  return [...blockCountsOf(given)].some(([block, times]) => (madeCounts.get(block) ?? 0) > times)
+  const read = pick === undefined ? undefined : blockCountsOf(pick)
+  return [...blockCountsOf(given)].some(([block, times]) =>
+    (read === undefined || read.has(block)) && (madeCounts.get(block) ?? 0) > times
+  )
 }
 
 /** How often each block of `text` stands in it, blocks read as `withBlocksOf` reads them. */
@@ -958,9 +967,19 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   )
   // Where what the browser did not draw was cut from the region, a block of the pick given more often than the pick
   // gives it, as a line of the page's header that says what a block says once a hidden word after it is cut, gives the
-  // pick alone, as where the region is not given.
+  // pick alone, as where the region is not given. Where a listing was added to the pick, only the blocks of the pick
+  // as Readability gave it (`MainContent.picked`) are read so: a block the listing's copy alone holds, as a section's
+  // heading the page shows above a gallery and again above the grid, is no block of the pick given twice.
+  const picked = before?.pick.picked
+  const pickedFormats = before === undefined || picked === undefined || typeof drawn !== "object"
+    ? undefined
+    : yield* formatsOf(picked, before.heading, undefined)
+  const doubled = (
+    made: { readonly made: string | undefined; readonly given: string | undefined } | undefined,
+    pickAlone: { readonly made: string | undefined } | undefined
+  ) => made !== undefined && givesTwice(made, pickAlone?.made)
   const formats = before !== undefined && typeof drawn === "object" &&
-      [regionFormats.markdown, regionFormats.text].some((made) => made !== undefined && givesTwice(made))
+      (doubled(regionFormats.markdown, pickedFormats?.markdown) || doubled(regionFormats.text, pickedFormats?.text))
     ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
     : regionFormats
   if (formats.markdown !== undefined) {
