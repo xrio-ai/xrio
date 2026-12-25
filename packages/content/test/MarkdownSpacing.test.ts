@@ -92,6 +92,30 @@ describe("markdownFromHtml", () => {
         "<ul><li><div><a href=\"/de\">.de domain</a></div><div><a href=\"/com\">.com domain</a></div></li></ul>",
         "- [.de domain](/de) [.com domain](/com)"
       ],
+      // A code span or a bold link whose text starts with what follows a word: the space stays, as before any part but
+      // an emphasis marker.
+      ["<ul><li><div>Run</div><div><code>./fixtures</code></div></li></ul>", "- Run `./fixtures`"],
+      [
+        "<ul><li><div><code>mkdir</code></div><div><code>./fixtures</code></div></li></ul>",
+        "- `mkdir` `./fixtures`"
+      ],
+      [
+        "<ul><li><div>Domains</div><div><strong><a href=\"/de\">.de domain</a></strong></div></li></ul>",
+        "- Domains **[.de domain](/de)**"
+      ],
+      // Bare text the writer adds no space before, one that starts with `*`, `_` or a backtick, or that follows a `[`.
+      ["<ul><li><div>Made in Ashford</div><div>* Members only</div></li></ul>", "- Made in Ashford \\* Members only"],
+      [
+        "<table><tr><td><div>Category</div><div>_clearance</div></td></tr></table>",
+        "| Category \\_clearance |\n| --- |"
+      ],
+      ["<ul><li><div>Run</div><div>`npm test` first</div></li></ul>", "- Run \\`npm test\\` first"],
+      ["<table><tr><td><div>Use [</div><div>Example</div></td></tr></table>", "| Use \\[ Example |\n| --- |"],
+      // Blocks inside a box drawn inline with the text around it part each other, and not the box from that text.
+      [
+        "<ul><li><div>Seed tray</div><div style=\"display: inline-block\"><div><span>$4.50</span></div><div><span>In stock</span></div></div></li></ul>",
+        "- Seed tray $4.50 In stock"
+      ],
       // A figure's caption.
       [
         "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
@@ -115,6 +139,27 @@ describe("markdownFromHtml", () => {
         "<ul><li><span>Seed tray No. 1</span><div style=\"display: none\"></div><span>B</span></li></ul>",
         "- Seed tray No. 1B"
       ],
+      // Nor does any block inside one, and a `display` marked important wins over a later one.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div hidden><div></div></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><dialog><div></div></dialog><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><span style=\"display:none\"><div></div></span><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:none !important; display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:none!important;display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
       // A block whose own `display` draws no box of its own, or one inline with the text around it.
       [
         "<ul><li><span>Seed tray No. 1</span><div style=\"display:contents\"><span>B</span></div></li></ul>",
@@ -122,6 +167,15 @@ describe("markdownFromHtml", () => {
       ],
       [
         "<ul><li><span>Seed tray No. 1</span><div style=\"display: inline-block\"><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // A block inside such a box parts nothing outside it, before the box or after it.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:inline-block\"><div><span>B</span></div></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. </span><span style=\"display: inline-flex\"><div>1</div></span><span>B</span></li></ul>",
         "- Seed tray No. 1B"
       ],
       // The first text in a bold block that starts with a comma, and a rule, which the writer puts on lines of its own,
