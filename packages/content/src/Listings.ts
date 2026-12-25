@@ -124,6 +124,16 @@ const labelShownIn = (
 export interface Shown {
   readonly lengthOf: (element: Element) => number
   readonly isShown: (element: Element) => boolean
+  /**
+   * How much text each element shows of what the browser drew, where that is
+   * known: a span a stylesheet hides shows none.
+   */
+  readonly drawnLengthOf?: (element: Element) => number
+  /**
+   * Whether the browser drew anything of an element, where that is known: an
+   * icon's link a stylesheet hides is drawn nothing of.
+   */
+  readonly isDrawn?: (element: Element) => boolean
 }
 
 /**
@@ -131,14 +141,40 @@ export interface Shown {
  * (`isLinkOutsideProse`): its first link that shows text, alone; or, when
  * none does, every link a reader sees that is named by its `aria-label`, as
  * a card's picture is when the card writes its title beside it as plain
- * text, or a link drawn over the whole card. A link that shows no text
+ * text, or a link drawn over the whole card; or, when none is so, in an
+ * item that holds a heading and every link of which a reader sees, of those
+ * the browser drew where that is known, is a button's (`isButtonLink`), its
+ * first such link that shows text, alone, as
+ * a card of a heading and a "Learn about" link has no other, which
+ * Readability leaves out whole, its link being too much of its text. A link
+ * that shows no text
  * beside one that does is a button's, as an icon to edit a post, not the
  * title's; a hidden one is no reader's.
  */
 const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
   const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
   const showsText = links.find((link) => shown.lengthOf(link) > 0)
-  return showsText === undefined ? links.filter((link) => isLabeled(link) && shown.isShown(link)) : [showsText]
+  if (showsText !== undefined) return [showsText]
+  const labeled = links.filter((link) => isLabeled(link) && shown.isShown(link))
+  if (labeled.length > 0) return labeled
+  if (item.querySelector("h1, h2, h3, h4, h5, h6") === null) return []
+  const seen = [item, ...item.querySelectorAll("a[href]")].filter((link) =>
+    link.localName === "a" && shown.isShown(link) && shown.isDrawn?.(link) !== false
+  )
+  if (!seen.every((link) => isButtonLink(link, shown))) return []
+  const button = seen.find((link) => shown.lengthOf(link) > 0)
+  return button === undefined ? [] : [button]
+}
+
+/**
+ * Whether a link is a button's: all a reader sees of its paragraph, by
+ * `shown`, of what the browser drew where that is known, as a card that shows a heading and a "Learn about" link writes
+ * it, or an icon's link alone in its paragraph, so no prose's.
+ */
+const isButtonLink = (link: Element, shown: Shown): boolean => {
+  const paragraph = link.closest("p")
+  const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
+  return paragraph !== null && lengthOf(paragraph) === lengthOf(link)
 }
 
 /**
@@ -421,6 +457,77 @@ const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 // item's text and left out its title shows it (`listingPickedFrom`).
 const titleMark = "data-xrio-title"
 
+// Marks the heading of each listing that has one (`headingBefore`) with the
+// listing's index, a key for each listing it heads, so that the main content
+// Readability returns shows which listings' headings it kept.
+const headingMark = "data-xrio-heading"
+
+/**
+ * The heading right before a listing's first item in its section
+ * (`sectionAround`), with no text a reader sees between them, by
+ * `lengthOf`: the element before the item, or before an element around it,
+ * that shows text, where that text is all its last heading's that shows
+ * text, as a section's
+ * heading inside the listing's container above its first card, or in a
+ * wrapper of its own above the grid of its cards. Undefined where text of
+ * another kind comes first, or none does inside the section.
+ */
+export const headingBefore = (listing: Listing, lengthOf: (element: Element) => number): Element | undefined => {
+  for (let node: Element | null = listing.items[0] ?? null; node !== null; node = node.parentElement) {
+    for (let before = node.previousSibling; before !== null; before = before.previousSibling) {
+      if (isText(before)) {
+        if (before.data.trim() === "") continue
+        return undefined
+      }
+      if (!isElement(before) || lengthOf(before) === 0) continue
+      // The last heading that shows text, not one kept hidden beside it for other screens.
+      const heading = headingNames.has(before.localName)
+        ? before
+        : [...before.querySelectorAll("h1, h2, h3, h4, h5, h6")].findLast((each) => lengthOf(each) > 0)
+      return heading !== undefined && lengthOf(heading) === lengthOf(before) ? heading : undefined
+    }
+    if (isSection(node.parentElement ?? node)) return undefined
+  }
+  return undefined
+}
+
+/** Marks the heading of each of `listings` that `headingOf` gives with the listing's index (`headingMark`). */
+export const markHeadings = (
+  listings: ReadonlyArray<Listing>,
+  headingOf: (listing: Listing) => Element | undefined
+): void => {
+  listings.forEach((listing, index) => {
+    const heading = headingOf(listing)
+    if (heading !== undefined) addKey(heading, headingMark, String(index))
+  })
+}
+
+/** The headings `root` holds of listings, marked by `markHeadings`, by each listing's index, the first of each. */
+export const headingsIn = (root: Element): ReadonlyMap<number, Element> => {
+  const found = new Map<number, Element>()
+  for (const heading of root.querySelectorAll(`[${headingMark}]`)) {
+    for (const key of (heading.getAttribute(headingMark) ?? "").split(" ")) {
+      if (key !== "" && !found.has(Number(key))) found.set(Number(key), heading)
+    }
+  }
+  return found
+}
+
+/**
+ * Whether `root` holds any part of an item of the listing at `index` among
+ * those `markItems` marked: a text that is not white space, a link or a
+ * picture inside one, as `titlesLeftOut` counts parts; an item Readability
+ * emptied, its element left, holds none.
+ */
+export const holdsPartOf = (root: Element, index: number): boolean => {
+  const isItems = (element: Element | null): boolean =>
+    (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ").some((key) =>
+      key.startsWith(`${index}.`)
+    )
+  return descendantsOf(root).some((node) => isText(node) && node.data.trim() !== "" && isItems(node.parentElement)) ||
+    [...root.querySelectorAll("a[href], img")].some(isItems)
+}
+
 /**
  * The place of each text of a listing's container outside its items, as a
  * notice above a calendar's events or between them: the listing's index and
@@ -558,7 +665,7 @@ export const holdsListedPart = (root: Element): boolean =>
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const mark of [itemsMark, titleMark]) {
+  for (const mark of [itemsMark, titleMark, headingMark]) {
     for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
   }
 }

@@ -2846,3 +2846,166 @@ ${
 </main>
 <footer><p>Fernvale Shore Forum, a made-up forum.</p></footer>
 </body></html>`
+
+/** The cards of `guidesHub`'s first section, each a title, a sentence and its button's label, by its topic. */
+export const guideTopics = [
+  [
+    "seasonal",
+    "Seasonal planning",
+    "Stay ahead of frost dates, dry spells, and early springs with month-by-month plans from the people who tend our beds."
+  ],
+  [
+    "wildlife",
+    "Wildlife Garden Lab",
+    "Learn what our wildlife garden team found about hedgehogs, bees and birds over three years, and which plants and habits helped them most."
+  ]
+] as const
+
+/** The cards of `guidesHub`'s second section, each a title and its button's label, by its guide. */
+export const guideBasics = [
+  ["raised-beds", "Building your first raised bed", "Learn about building raised beds"],
+  ["compost", "How a compost heap breaks down", "Learn about compost heaps"],
+  ["seed-packets", "Seed packets and what they tell you", "Learn about reading seed packets"],
+  ["cold-frames", "Cold frames for an early start", "Learn about using cold frames"],
+  ["hand-tools", "Choosing hand tools that last", "Learn about choosing hand tools"],
+  ["no-dig", "Gardening without digging", "Learn about no-dig gardening"]
+] as const
+
+/**
+ * How `guidesHub` lays out its cards: `section`, each section a `<section>`
+ * element, or a `<div>` with the landmark role `region`, in place of a plain
+ * `<div>`, or `direct`, each section a `<section>` that holds its heading and
+ * its cards, each an `<article>`, with nothing between; `hiddenInButton`, a
+ * span the page hides inside each button's paragraph, before its link;
+ * `hintInButton`, a span of the class `hint` there, which a stylesheet can
+ * hide; `beforeButton`, a paragraph before each button that is a hidden link,
+ * or an icon's link that shows no text; `iconInHeading`, an icon's link of
+ * the class `print` inside each card's heading, which a stylesheet can hide;
+ * `note`, a visitor's note (`guideNote`) in the second section's container,
+ * between its first two cards or after its last, where its cards stand in
+ * the section (`direct`), or after its list in its grid otherwise;
+ * `besideHeading`, beside the second section's heading, a badge of the class
+ * `badge` in its wrapper, or a help block of the class `help` between it and
+ * the cards, either of which a stylesheet can hide; `divCards`, the second
+ * section's cards each a `<div>` where they stand in the section (`direct`);
+ * `hiddenHeading`, a hidden second heading right after the second section's
+ * heading in its wrapper, as a page keeps for other screens. The second section's grid, or its cards where they stand in the section,
+ * carry the class `basics`.
+ */
+export interface GuidesHubOptions {
+  readonly section?: "section" | "region" | "direct"
+  readonly hiddenInButton?: boolean
+  readonly hintInButton?: boolean
+  readonly beforeButton?: "hiddenLink" | "iconLink"
+  readonly iconInHeading?: boolean
+  readonly note?: "between" | "after"
+  readonly besideHeading?: "badge" | "help"
+  readonly divCards?: boolean
+  readonly hiddenHeading?: boolean
+}
+
+/** The note `guidesHub` can show among the second section's cards (`GuidesHubOptions.note`). */
+export const guideNote =
+  "Visitors may photograph any of the beds these guides describe, but please keep to the gravel paths and leave the labels in place."
+
+/** A card of `guidesHub`: a heading, a sentence where `text` gives one, and a button, a paragraph that is one link. */
+const guideCard = (
+  title: string,
+  text: string | undefined,
+  href: string,
+  button: string,
+  picture: boolean,
+  options: GuidesHubOptions
+) =>
+  (options.section === "direct"
+    ? `<${cardTag(picture, options)} class="card${picture ? "" : " basics"}">`
+    : `<li><div class="card">`) +
+  (picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : "") +
+  `<div class="card-body"><h3 class="card-heading">${title}` +
+  (options.iconInHeading === true
+    ? `<a class="print" href="${href}/print"><img src="/icons/print.svg" alt=""></a>`
+    : "") +
+  `</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
+  (options.beforeButton === "hiddenLink" ? `<p hidden><a href="${href}/print">Print this guide</a></p>` : "") +
+  (options.beforeButton === "iconLink"
+    ? `<p class="save"><a href="${href}/save"><img src="/icons/save.svg" alt=""></a></p>`
+    : "") +
+  `<p class="button-container">${options.hiddenInButton === true ? "<span hidden>Guide reference</span>" : ""}` +
+  (options.hintInButton === true ? `<span class="hint">Open: </span>` : "") +
+  `<a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
+  `</div>${options.section === "direct" ? `</${cardTag(picture, options)}>` : "</div></li>"}`
+
+/** The element of a card of `guidesHub` that stands right inside its section (`direct`): a `<div>` for the second section's where `divCards` asks, else an `<article>`. */
+const cardTag = (picture: boolean, options: GuidesHubOptions) =>
+  !picture && options.divCards === true ? "div" : "article"
+
+/**
+ * A section of `guidesHub`: its heading in a wrapper of its own, and its
+ * cards in a grid, `grid` its class beside `band-grid`; or, `direct`, its
+ * heading and cards right inside it. The second section's (`basics`) holds
+ * what `note` and `besideHeading` ask for.
+ */
+const guideSection = (heading: string, cards: ReadonlyArray<string>, options: GuidesHubOptions, grid: string) => {
+  const extras = grid === "basics" ? options : {}
+  const note = `<p class="note">${guideNote}</p>`
+  const badge = extras.besideHeading === "badge" ? `<span class="badge">New this month</span>` : ""
+  const help = extras.besideHeading === "help"
+    ? `<div class="help"><p>Tap any card below to open its guide in a new page.</p></div>`
+    : ""
+  if (options.section === "direct") {
+    const [first, ...rest] = cards
+    const between = extras.note === "between" ? note : ""
+    const after = extras.note === "after" ? note : ""
+    return `<section class="band"><h2>${heading}</h2>${badge}${help}${first ?? ""}${between}${
+      rest.join("")
+    }${after}</section>`
+  }
+  const [open, close] = options.section === "section"
+    ? [`<section class="band">`, "</section>"]
+    : options.section === "region"
+    ? [`<div class="band section" role="region">`, "</div>"]
+    : [`<div class="band section">`, "</div>"]
+  const alternate = extras.hiddenHeading === true ? `<h2 hidden>${heading.split(" ").at(-1) ?? ""}</h2>` : ""
+  return `${open}<div class="band-content"><h2>${heading}</h2>${alternate}${badge}</div>${help}` +
+    `<div class="band-grid ${grid}"><div class="grid block"><ul>${cards.join("")}</ul>${
+      extras.note === undefined ? "" : note
+    }</div></div>${close}`
+}
+
+/**
+ * A garden site's page of guides in two sections of cards of one class, as
+ * a hub of topics lays them out: the first section's cards each a heading,
+ * a sentence and a button, a paragraph that is one link (`guideTopics`), the
+ * second section's a heading and a button only (`guideBasics`), as `options`
+ * says (`GuidesHubOptions`). Readability keeps the page's introduction, both
+ * headings and the first section's cards, and leaves out each card of the
+ * second, whose link is too much of its text.
+ */
+export const guidesHub = (options: GuidesHubOptions = {}) =>
+  `<!DOCTYPE html><html><head><title>Garden guides | Harbor Garden</title></head><body>
+<header><nav><a href="/">Home</a></nav></header>
+<main><h1>Garden guides</h1>
+<p>Guides for every season, from the first trays of spring to the last leaves of autumn, written by the people who tend our own beds and answer your letters each week.</p>
+${
+    guideSection(
+      "Explore our garden research",
+      guideTopics.map(([topic, title, text]) =>
+        guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true, options)
+      ),
+      options,
+      "topics"
+    )
+  }
+${
+    guideSection(
+      "Start with the gardening basics",
+      guideBasics.map(([slug, title, button]) =>
+        guideCard(title, undefined, `/guides/${slug}`, button, false, options)
+      ),
+      options,
+      "basics"
+    )
+  }
+</main>
+<footer><p>Copyright Harbor Garden.</p></footer>
+</body></html>`

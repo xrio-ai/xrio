@@ -1993,6 +1993,140 @@ describe("Content.render, a listing's page", () => {
         }
       }
     }))
+
+  it.effect("gives back cards of a heading and a button that Readability leaves out, under their section's heading", () =>
+    Effect.gen(function*() {
+      // Each card of the second section is a heading and a paragraph that is one link, a button's: the link is too much
+      // of the card's text for Readability, which keeps the section's heading alone. The first section's cards, which
+      // each add a sentence, it keeps.
+      // So too where each section is a `<section>` or a region, where the page hides a span inside each button's
+      // paragraph, where a hidden link or an icon's link stands in a paragraph of its own before each button, and where
+      // each section holds its heading and its cards right inside it, and where a hidden second heading follows the
+      // section's heading in its wrapper; the heading once in each.
+      const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
+        {},
+        { section: "section" },
+        { section: "region" },
+        { hiddenInButton: true },
+        { beforeButton: "hiddenLink" },
+        { beforeButton: "iconLink" },
+        { section: "direct" },
+        { section: "section", hiddenHeading: true }
+      ]
+      const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
+      for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
+        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${JSON.stringify(layout)}, ${format}`
+          assert.include(value, "Guides for every season", label)
+          for (const [, title, text] of Pages.guideTopics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.strictEqual(occurrences(value, text), 1, `${label}: ${text}`)
+          }
+          assert.strictEqual(occurrences(value, "Start with the gardening basics"), 1, `${label}: ${value}`)
+          const heading = value.indexOf("Start with the gardening basics")
+          assert.isAbove(heading, value.indexOf("Wildlife Garden Lab"), `${label}: ${value}`)
+          for (const [guide, title, button] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.strictEqual(occurrences(value, button), 1, `${label}: ${button}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+            if (format === "markdown") assert.include(value, `[${button}](https://example.com/guides/${guide})`, label)
+          }
+        }
+      }
+    }))
+
+  it.effect("reads the cards of a heading and a button by what the browser drew, where it is known", () =>
+    Effect.gen(function*() {
+      // A hint a stylesheet hides inside each button's paragraph leaves the button all a reader sees of it, so the
+      // cards are given; a second grid the browser drew nothing of, as a copy for other screens, is not given under its
+      // heading.
+      for (const section of [undefined, "section"] as const) {
+        const layout = section === undefined ? { hintInButton: true } : { hintInButton: true, section }
+        const hinted = Pages.guidesHub(layout)
+        const shown = yield* render(hinted, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(hinted, { undrawn: ".hint" })
+        })
+        const plain = section === undefined ? Pages.guidesHub() : Pages.guidesHub({ section })
+        const hidden = yield* render(plain, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(plain, { undrawn: ".basics" })
+        })
+        for (const format of ["markdown", "text"] as const) {
+          const label = `${section ?? "div"}, ${format}`
+          for (const [, title] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(shown[format] ?? "", title), 1, `${label}, hint: ${title}`)
+            assert.notInclude(hidden[format] ?? "", title, `${label}, hidden grid`)
+          }
+          assert.include(hidden[format] ?? "", "Wildlife Garden Lab", `${label}, hidden grid`)
+        }
+      }
+    }))
+
+  it.effect("gives the cards of a heading and a button where the page shows them beside a note the pick kept, once", () =>
+    Effect.gen(function*() {
+      // A visitor's note in the section's container, between its first two cards or after its last, which Readability
+      // keeps beside the section's heading: the cards go where the page shows them around it, and the note is given
+      // once, not again inside a copy of the container, also where the cards are `<div>`s, which Readability removes
+      // whole.
+      const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
+        { section: "direct", note: "after" },
+        { section: "direct", note: "between" },
+        { section: "direct", note: "after", divCards: true },
+        { section: "direct", note: "between", divCards: true },
+        { section: "section", note: "after" }
+      ]
+      const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
+      for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
+        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${JSON.stringify(layout)}, ${format}`
+          assert.strictEqual(occurrences(value, Pages.guideNote), 1, `${label}: ${value}`)
+          const heading = value.indexOf("Start with the gardening basics")
+          const note = value.indexOf(Pages.guideNote)
+          Pages.guideBasics.forEach(([, title], index) => {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+            if (layout.note === "between" && index > 0) assert.isAbove(value.indexOf(title), note, `${label}: ${title}`)
+            else assert.isBelow(value.indexOf(title), note, `${label}: ${title}: ${value}`)
+          })
+        }
+      }
+    }))
+
+  it.effect("reads a heading's place and a card's links by what the browser drew, where it is known", () =>
+    Effect.gen(function*() {
+      // A badge beside the section's heading, or a help block between it and the cards, that a stylesheet hides leaves
+      // the heading right before the cards; an icon's link a stylesheet hides inside each card's heading is no link a
+      // reader sees, so the button is still the card's only one.
+      const cases: ReadonlyArray<readonly [Pages.GuidesHubOptions, string]> = [
+        [{ besideHeading: "badge" }, ".badge"],
+        [{ besideHeading: "help" }, ".help"],
+        [{ iconInHeading: true }, ".print"],
+        [{ section: "section", besideHeading: "badge" }, ".badge"],
+        [{ section: "direct", besideHeading: "help" }, ".help"],
+        [{ section: "section", iconInHeading: true }, ".print"]
+      ]
+      for (const [layout, undrawn] of cases) {
+        const html = Pages.guidesHub(layout)
+        const rendered = yield* render(html, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(html, { undrawn })
+        })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${JSON.stringify(layout)}, ${format}`
+          const heading = value.indexOf("Start with the gardening basics")
+          for (const [, title] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+          }
+        }
+      }
+    }))
 })
 
 describe("Content.render, a main content that is not what the page shows", () => {
