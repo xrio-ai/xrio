@@ -10,12 +10,13 @@ import { collapseWhiteSpace } from "./Parsing.ts"
  * outside the page's frame that are not its `<h1>` nor name the page, and
  * which elements a reader sees.
  */
-export interface OwnListingPage {
+interface OwnListingPage {
   readonly pageUrl: URL
   readonly base: URL
   readonly titles: ReadonlyArray<string | undefined>
   readonly heading: Element | undefined
-  readonly itemHeadings: ReadonlyArray<Element>
+  /** Read only where every other sign is read first, since it walks the whole page's headings. */
+  readonly itemHeadings: () => ReadonlyArray<Element>
   readonly isShown: (element: Element) => boolean
 }
 
@@ -44,7 +45,7 @@ export const isOwnListing = (listing: Listing, page: OwnListingPage): boolean =>
   return addressNamesCollection(page.pageUrl) ||
     pageLinksBeside(listing.container, page.isShown) ||
     resultCountBeside(listing.container, page.isShown) ||
-    page.itemHeadings.some((heading) =>
+    page.itemHeadings().some((heading) =>
       !listing.container.contains(heading) && wanted.has(normalTitleOf(textOf(heading)))
     )
 }

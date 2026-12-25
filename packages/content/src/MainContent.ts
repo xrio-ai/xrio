@@ -1450,11 +1450,12 @@ const ownListingOf = (
   if (largest === undefined) return undefined
   const body = document.querySelector("body") ?? document.documentElement
   const title = collapseWhiteSpace(document.querySelector("title")?.textContent ?? "").trim()
-  const itemHeadings = [...body.querySelectorAll("h2, h3, h4, h5, h6, [role~=heading i]")].filter((heading) =>
-    heading.localName !== "h1" && shown.isShown(heading) && drawing?.undrawn(heading) !== true &&
-    heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog) &&
-    (title === "" || !namesThePage(title, shownTextOf(heading)))
-  )
+  const itemHeadings = () =>
+    [...body.querySelectorAll("h2, h3, h4, h5, h6, [role~=heading i]")].filter((heading) =>
+      heading.localName !== "h1" && shown.isShown(heading) && drawing?.undrawn(heading) !== true &&
+      heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog) &&
+      (title === "" || !namesThePage(title, shownTextOf(heading)))
+    )
   const isOwn = isOwnListing(largest.listing, {
     ...page,
     titles: largest.listing.items.map((item) => itemTitleOf(item, shown)),
