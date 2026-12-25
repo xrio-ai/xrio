@@ -23,6 +23,11 @@ describe("markdownFromHtml", () => {
         "<ul><li><img src=\"tray.png\" alt=\"\"><div><span>Seed tray</span></div></li></ul>",
         "- ![](tray.png) Seed tray"
       ],
+      // Two pictures side by side in a block of their own: a space before the first, none between them.
+      [
+        "<ul><li><div>Seed tray</div><div><img src=\"a.png\" alt=\"\"><img src=\"b.png\" alt=\"\"></div></li></ul>",
+        "- Seed tray ![](a.png)![](b.png)"
+      ],
       // A heading inside a list item, and what follows it.
       [
         "<ul><li><h2><a href=\"/tray\">Seed tray</a></h2><span>In stock</span></li></ul>",
@@ -52,11 +57,6 @@ describe("markdownFromHtml", () => {
       // What follows a word with no space before it, as a comma or a colon, as the writer gives it after a block.
       ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
       ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
-      // Two pictures side by side in a block of their own.
-      [
-        "<ul><li><div>Seed tray</div><div><img src=\"a.png\" alt=\"\"><img src=\"b.png\" alt=\"\"></div></li></ul>",
-        "- Seed tray ![](a.png)![](b.png)"
-      ],
       // What opens an inline element, as a link's text, gets no space after it.
       [
         "<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>",
