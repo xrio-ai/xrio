@@ -11,12 +11,13 @@ import {
   holdsListedPart,
   holdsPartOf,
   isBesideContent,
+  isInListedItem,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
-  itemTitleOf,
   linkLabelsShown,
+  linkTitleOf,
   type Listing,
   type ListingCopy,
   listingPickedFrom,
@@ -31,12 +32,14 @@ import {
   pruneToItems,
   restoreItems,
   type Shown,
+  titleLinkOf,
   titlePlaceOf,
   titlesLeftOut,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
-import { isOwnListing } from "./OwnListing.ts"
+import type { DeclaredContent } from "./Metadata.ts"
+import { namesOpenedItem, type OpenedItemTitles, openedItemTitlesOf, ownListingSign } from "./OwnListing.ts"
 import {
   appendAll,
   childrenOf,
@@ -1133,17 +1136,26 @@ interface LargestListing {
   readonly listing: Listing
   readonly length: number
   /**
-   * Whether it is the page's own listing (`isOwnListing`), as a board's
-   * cards beside the one job it opens, which follows the pick whatever
-   * either's length (`listingAfterPick`).
+   * Where it is the page's own listing (`ownListingSign`), as a board's
+   * cards beside the one job it opens, why, and the titles of its items
+   * that a heading of the item opened would give (`OpenedItemTitles`): it
+   * follows the pick whatever either's length (`listingAfterPick`), where
+   * the page shows a sign of a board, or where the pick holds such a
+   * heading.
    */
-  readonly own: boolean
+  readonly own?: OwnListing
   /**
    * What each `<h1>` a reader sees outside the listing's container says,
    * one of which is the page's own heading where one names the page
    * (`namesThePage`), read before Readability takes any out.
    */
   readonly headingsOutside: ReadonlyArray<string>
+}
+
+/** Why a listing is the page's own (`ownListingSign`), and its items' titles (`OpenedItemTitles`). */
+interface OwnListing {
+  readonly by: "page" | "openedItem"
+  readonly titles: OpenedItemTitles
 }
 
 // Roles of a site's menus beside those of its frame (`frameRoles`): a menu
@@ -1231,27 +1243,28 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
 }
 
 /**
- * Of `listings`, the one whose items show the most text, by `lengthOf`, of
- * those that are not the site's navigation: not mostly navigation
+ * Of `listings`, those that are not the site's navigation, from the one
+ * whose items show the most text, by `lengthOf`, down, the first of equals
+ * first: not mostly navigation
  * themselves (`isNavigationListing`), nor showing more than half of their
  * items' text inside items of a listing of `found`, every listing the page
  * holds, short ones among them, that is: a table of contents' sections, each
  * holding its short list of pages, are part of it, while a list of stories,
  * each with a small menu of its topics, is not. So a larger menu beside a
  * listing is passed over for that listing, and nothing of a menu is given
- * (`LargestListing`); the first of equals. Where what the browser drew is
+ * (`LargestListing`). Where what the browser drew is
  * known (`drawing`), every length is of what it drew (`drawnLengthOf`), so
  * that a copy for narrow screens that a stylesheet hides is passed over, a
  * listing of which it hides a part, whole items or text inside them, counts
  * for what it shows, and an entry that shows only its links is short though
  * hidden text stands beside them.
  */
-const largestOf = (
+const rankedOf = (
   listings: ReadonlyArray<Listing>,
   found: ReadonlyArray<Listing>,
   shownLengthOf: (element: Element) => number,
   drawing: CopyDrawing | undefined
-): Omit<LargestListing, "own" | "headingsOutside"> | undefined => {
+): ReadonlyArray<Omit<LargestListing, "own" | "headingsOutside">> => {
   const drawnLengths = new Map<Element, number>()
   const lengthOf = drawing === undefined ? shownLengthOf : (element: Element): number => {
     const known = drawnLengths.get(element)
@@ -1285,7 +1298,6 @@ const largestOf = (
     .filter(({ length, navigationLength }) => length > 0 && navigationLength * 2 <= length)
     .toSorted((one, other) => other.length - one.length)
     .map(({ listing, length }) => ({ listing, length }))
-    .at(0)
 }
 
 /**
@@ -1364,21 +1376,21 @@ const undrawnIn = (root: Element, undrawn: (element: Element) => boolean): Reado
  * and marking and copying the many such lists a page holds, as an article
  * whose every paragraph holds a link, costs memory for nothing. With them,
  * the largest that is not the site's navigation, nor what the browser drew
- * nothing of (`drawing`, `largestOf`), and what the page's headings outside
+ * nothing of (`drawing`, `rankedOf`), and what the page's headings outside
  * it say (`LargestListing.headingsOutside`).
  *
- * Where the largest of every listing found, short ones among them, is the
- * page's own (`isOwnListing`), as a board's cards beside the one job it
- * opens, it is that largest, and a listing however little text its items
- * show; never on a page that declares its content one work of its own
- * (`ownContent`). `pageUrl` is the page's own address, and `base` the one
+ * Where one of every listing found, short ones among them, is the page's
+ * own (`ownListingOf`), as a board's cards beside the one job it opens, the
+ * largest such is the largest listing, and a listing however little text
+ * its items show; never on a page that declares its content one work of its
+ * own (`declared`). `pageUrl` is the page's own address, and `base` the one
  * its links are read against.
  */
 const listingsIn = (
   document: Document,
   pageLength: number,
   drawing: CopyDrawing | undefined,
-  page: { readonly pageUrl: URL; readonly base: URL; readonly ownContent: boolean }
+  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
 ): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
@@ -1404,7 +1416,8 @@ const listingsIn = (
   const longEnough = found.filter((listing) =>
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
-  const own = page.ownContent ? undefined : ownListingOf(document, found, shown, drawing, page)
+  const ranked = rankedOf(found, found, lengthOf, drawing)
+  const own = page.declared === "ownContent" ? undefined : ownListingOf(document, ranked, shown, drawing, page)
   const listings = own === undefined || longEnough.includes(own.listing) ? longEnough : [...longEnough, own.listing]
   const drawn = drawing === undefined ? {} : { drawing }
   const headings = new Map(listings.flatMap((listing) => {
@@ -1413,7 +1426,8 @@ const listingsIn = (
       : headingBefore(listing, shown.drawnLengthOf ?? lengthOf)
     return heading === undefined ? [] : [[listing, heading] as const]
   }))
-  const largest = own ?? largestOf(listings, found, lengthOf, drawing)
+  // The largest of the listings kept is the first of them the ranking of every listing found holds.
+  const largest = own ?? ranked.find((each) => longEnough.includes(each.listing))
   if (largest === undefined) return { listings, shown, pageLength, headings, ...drawn }
   const headingsOutside = [...body.querySelectorAll("h1")]
     .filter((heading) =>
@@ -1421,49 +1435,60 @@ const listingsIn = (
       !hasAncestor(heading, isDialog)
     )
     .map((heading) => shownTextOf(heading))
-  return {
-    listings,
-    shown,
-    pageLength,
-    headings,
-    largest: { ...largest, own: own !== undefined, headingsOutside },
-    ...drawn
-  }
+  return { listings, shown, pageLength, headings, largest: { ...largest, headingsOutside }, ...drawn }
 }
 
 /**
- * The largest of a page's listings, `found`, short ones among them
- * (`largestOf`), where it is the page's own (`isOwnListing`): read with the
- * headings a reader sees outside the page's frame, its footer and its
- * dialogs that are not its `<h1>` nor name the page by its `<title>`
- * (`namesThePage`), since a page's own heading names the page and not one
- * of its items. Undefined where it is not.
+ * The largest of a page's listings, `ranked` from the largest down
+ * (`rankedOf`), short ones among them, that is the page's own
+ * (`ownListingSign`), with why (`OwnListing`): read as the browser drew the
+ * page where that is known (`drawing`), so that a count or page links a
+ * stylesheet hides say nothing, and with the titles of its items that do
+ * not name the page by its `<title>` (`namesThePage`), since a page's own
+ * heading names the page and not one of its items. A listing no sign of the
+ * page makes its own is so only where a heading a reader sees outside it,
+ * its frame, its footer and its dialogs is one of those titles, the item it
+ * may open, which the pick must then hold (`isOwnBeside`). Undefined where
+ * none is.
  */
 const ownListingOf = (
   document: Document,
-  found: ReadonlyArray<Listing>,
+  ranked: ReadonlyArray<Omit<LargestListing, "own" | "headingsOutside">>,
   shown: Shown,
   drawing: CopyDrawing | undefined,
-  page: { readonly pageUrl: URL; readonly base: URL }
-): Omit<LargestListing, "own" | "headingsOutside"> | undefined => {
-  const largest = largestOf(found, found, shown.lengthOf, drawing)
-  if (largest === undefined) return undefined
+  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
+): Omit<LargestListing, "headingsOutside"> | undefined => {
+  const pageTitle = collapseWhiteSpace(document.querySelector("title")?.textContent ?? "").trim()
+  const reading = {
+    pageUrl: page.pageUrl,
+    base: page.base,
+    titleOf: linkTitleOf,
+    declaresListing: page.declared === "listing",
+    isShown: (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true,
+    lengthOf: shown.drawnLengthOf ?? shown.lengthOf
+  }
   const body = document.querySelector("body") ?? document.documentElement
-  const title = collapseWhiteSpace(document.querySelector("title")?.textContent ?? "").trim()
-  const itemHeadings = () =>
-    [...body.querySelectorAll("h2, h3, h4, h5, h6, [role~=heading i]")].filter((heading) =>
-      heading.localName !== "h1" && shown.isShown(heading) && drawing?.undrawn(heading) !== true &&
-      heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog) &&
-      (title === "" || !namesThePage(title, shownTextOf(heading)))
+  let headings: ReadonlyArray<Element> | undefined
+  // Read once, and only for a listing no sign of the page makes its own.
+  const headingsShown = () =>
+    headings ??= [...body.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].filter((heading) =>
+      reading.isShown(heading) && heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog)
     )
-  const isOwn = isOwnListing(largest.listing, {
-    ...page,
-    titles: largest.listing.items.map((item) => itemTitleOf(item, shown)),
-    heading: headingBefore(largest.listing, shown.lengthOf),
-    itemHeadings,
-    isShown: shown.isShown
-  })
-  return isOwn ? largest : undefined
+  for (const largest of ranked) {
+    const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, shown))
+    const by = ownListingSign(largest.listing, { ...reading, titleLinks })
+    if (by === undefined) continue
+    const titles = openedItemTitlesOf(
+      titleLinks.flatMap((link) => link === undefined ? [] : [linkTitleOf(link)])
+        .filter((title) => pageTitle === "" || !namesThePage(pageTitle, title))
+    )
+    const opened = by === "page" ||
+      headingsShown().some((heading) =>
+        !largest.listing.container.contains(heading) && namesOpenedItem(heading, titles)
+      )
+    if (opened) return { ...largest, own: { by, titles } }
+  }
+  return undefined
 }
 
 /**
@@ -1601,11 +1626,14 @@ const listedOrPicked = (
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
-    if (!holdsListedPart(picked)) {
+    // The page's own listing, of which the pick holds nothing, follows it whatever else of a listing the pick holds,
+    // as a box of related stories beside the item a board opens.
+    const ownIndex = page.largest === undefined ? -1 : page.listings.indexOf(page.largest.listing)
+    const ownBeside = ownIndex >= 0 && !holdsPartOf(picked, ownIndex) && isOwnBeside(picked, page.largest?.own)
+    if (holdsListedPart(picked)) titlesGivenBack(picked, page, copies, marks)
+    if (ownBeside || !holdsListedPart(picked)) {
       const after = listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title)
       if (after !== undefined) return after
-    } else {
-      titlesGivenBack(picked, page, copies, marks)
     }
     itemsUnderHeadings(picked, page, copies, marks)
     return unmarkedPick(picked, pageUrl)
@@ -1694,7 +1722,7 @@ const listingAfterPick = (
   const largest = page.largest
   if (largest === undefined) return undefined
   const sizeRefuses = largest.length <= pickedLength || pickedLength >= mostPickShareBesideListing * page.pageLength
-  if ((sizeRefuses && !largest.own) || isMostlyAside(sharesIn(picked))) return undefined
+  if ((sizeRefuses && !isOwnBeside(picked, largest.own)) || isMostlyAside(sharesIn(picked))) return undefined
   const copy = copies.get(largest.listing)
   if (copy === undefined) return undefined
   const ready = readyItemsOf(copy)
@@ -1736,6 +1764,19 @@ const listingAfterPick = (
   content.append(pick, listed)
   return { content, shares: sharesOf(content), itemNames, pick, picked }
 }
+
+/**
+ * Whether a listing is the page's own beside `picked` (`OwnListing`): where
+ * the page shows a sign of a board, a search or a collection; or where the
+ * pick holds a heading, outside every listed item, that is one of the
+ * listing's items' titles, the item the page opens beside its board, of
+ * whatever level, the page's `<h1>` among them.
+ */
+const isOwnBeside = (picked: Element, own: OwnListing | undefined): boolean =>
+  own !== undefined && (own.by === "page" ||
+    [...picked.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].some((heading) =>
+      !isInListedItem(heading) && namesOpenedItem(heading, own.titles)
+    ))
 
 /**
  * A listing's copy with only its items and the headings around them
@@ -2053,9 +2094,10 @@ const readyForReading = (root: Element): void => {
  * only a picture link's label names them (`MainContent.itemNames`), as read
  * on the page at `options.pageUrl`, a pick that left out most of its
  * items' titles gets them whole, and a pick beside the page's largest
- * listing gets that listing after it, unless `options.ownContent` says the
- * page declares its content one work of its own (`declaresOwnContent`);
- * without, the pick is Readability's.
+ * listing gets that listing after it, unless `options.declared` says the
+ * page declares its content one work of its own (`declaredContentOf`);
+ * where it declares a search's results or a collection, its own listing is
+ * read so (`ownListingOf`); without, the pick is Readability's.
  */
 export const mainContentOf = (
   document: Document,
@@ -2064,7 +2106,7 @@ export const mainContentOf = (
     readonly scriptsRan: boolean
     readonly listings: boolean
     readonly pageUrl: URL
-    readonly ownContent: boolean
+    readonly declared: DeclaredContent
     readonly drawing?: CopyDrawing
   }
 ): MainContent | undefined => {
@@ -2095,7 +2137,7 @@ export const mainContentOf = (
     listingCopies,
     marks,
     options.pageUrl,
-    options.ownContent,
+    options.declared === "ownContent",
     title
   )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares

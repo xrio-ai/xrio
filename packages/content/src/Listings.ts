@@ -184,20 +184,15 @@ const isButtonLink = (link: Element, shown: Shown): boolean => {
  * before it, as one to save the item, is not the title. Undefined when the
  * item holds none.
  */
-const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
+export const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
   const links = titleLinksOf(item, shown)
   if (links.length < 2) return links[0]
   const showsText = (element: Element) => shown.lengthOf(element) > 0
   return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
 }
 
-/**
- * An item's title as text: its title link's (`titleLinkOf`), or that link's
- * `aria-label` where it shows none; undefined for an item with no title link.
- */
-export const itemTitleOf = (item: Element, shown: Shown): string | undefined => {
-  const link = titleLinkOf(item, shown)
-  if (link === undefined) return undefined
+/** The title a title link gives: its text, or its `aria-label` where it shows none. */
+export const linkTitleOf = (link: Element): string => {
   const text = wholeTextOf(link)
   return text !== "" ? text : labelOf(link)
 }
@@ -669,6 +664,9 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   })
   return { besideTexts, titles }
 }
+
+/** Whether `element` is part of an item `markItems` marked, or inside one. */
+export const isInListedItem = (element: Element): boolean => element.closest(`[${itemsMark}]`) !== null
 
 /** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
 export const holdsListedPart = (root: Element): boolean =>

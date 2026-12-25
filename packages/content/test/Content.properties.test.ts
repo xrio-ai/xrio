@@ -4,7 +4,7 @@ import { Arbitrary, Effect, Exit, Schema } from "effect"
 import { parseHTML } from "linkedom"
 import { ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
-import { declaresOwnContent } from "../src/Metadata.ts"
+import { declaredContentOf } from "../src/Metadata.ts"
 
 // Pages no browser drew, which these tests give Content directly.
 const noBrowser = { _tag: "NoBrowser" } as const
@@ -384,7 +384,7 @@ describe("Content's reading of what a page declares itself", () => {
           placement === "mainEntitySplit" || address === "none" || address === "page" || address === "ofPage" ||
           address === "relative" || address === "fragment" && ownPageTypes.has(own)
         assert.strictEqual(
-          declaresOwnContent(linkedDataPage(data), new URL(pageUrl), new URL(base)),
+          declaredContentOf(linkedDataPage(data), new URL(pageUrl), new URL(base)) === "ownContent",
           !collection && ownPage,
           JSON.stringify(data)
         )
@@ -399,7 +399,10 @@ describe("Content's reading of what a page declares itself", () => {
         const { document } = parseHTML(
           `<!doctype html><html><head><script type="application/ld+json">${text}</script></head><body></body></html>`
         )
-        assert.isBoolean(declaresOwnContent(document, new URL(declaredUrl), new URL(declaredUrl)))
+        assert.include(
+          [undefined, "ownContent", "listing"],
+          declaredContentOf(document, new URL(declaredUrl), new URL(declaredUrl))
+        )
       })
   )
 })
