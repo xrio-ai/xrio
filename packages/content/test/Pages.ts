@@ -3014,8 +3014,9 @@ ${
 const jobRoles = ["Deckhand", "Harbor Pilot", "Net Mender", "Dock Clerk", "Ferry Cook"]
 const jobEmployers = ["Fernvale Ferries", "North Quay Works", "Saltmarsh Co-op"]
 
-/** The title of job `index` of `jobBoard`. */
-export const jobTitle = (index: number): string => `${jobRoles[index % jobRoles.length]} No. ${index + 1}`
+/** The title of job `index` of `jobBoard`, or, with `repeated`, its role alone, which three jobs share. */
+export const jobTitle = (index: number, repeated = false): string =>
+  repeated ? jobRoles[index % jobRoles.length] ?? "" : `${jobRoles[index % jobRoles.length]} No. ${index + 1}`
 
 // About 3,000 characters of one job's description, open beside the board's
 // cards: the block Readability picks, as the cards hold no paragraph.
@@ -3031,18 +3032,48 @@ const jobDescription = [
   "Interviews are held on board on a calm afternoon, with a short crossing so that you can see the work for yourself and ask the crew anything. We answer every letter within a week, and we keep the post open until it is filled."
 ]
 
+/** The paragraphs of `jobDescription`, the block Readability picks. */
+const descriptionParagraphs = jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")
+
 /**
  * The places a sign that `jobBoard` is a board stands, each one the page's
- * address can leave out: a result count beside the cards, page links after
- * them, or the heading of the job opened beside them, its title.
+ * address can leave out, and the forms its cards and its parts can take.
  */
 export interface JobBoardOptions {
-  readonly count?: boolean
+  /** A count of the results above the cards, as `"plain"` writes it, or with its number in bold. */
+  readonly count?: "plain" | "bold"
+  /** Page links after the cards: numbered links to the board's next pages. */
   readonly pageLinks?: boolean
-  readonly openedTitle?: boolean
+  /** The job opened is headed by its card's title, in an `<h2>` or the page's `<h1>`. */
+  readonly openedTitle?: "h2" | "h1"
   /** The page's markup says it is an article, one work of its own (`og:type`). */
   readonly declaresArticle?: boolean
+  /** The page's linked data says it is a search's results. */
+  readonly declaresResults?: boolean
+  /** Each card's title is its role alone, which three jobs share. */
+  readonly repeatedTitles?: boolean
+  /** Each card a `<div>`, the first holding a short paragraph of its own, which Readability keeps beside the job. */
+  readonly paragraphInCard?: boolean
+  /** An icon's link to save the job, to a place on the page, before each card's title. */
+  readonly saveLinks?: boolean
+  /** Each card's title links to the job's view by a hash route, `#/role/<n>`. */
+  readonly hashRoutes?: boolean
+  /** A longer section of related stories after the job, each a card linking to a story. */
+  readonly relatedStories?: boolean
 }
+
+// The stories of `jobBoard`'s related section, with `relatedStories`.
+const harborStories = Array.from(
+  { length: 6 },
+  (_, index) =>
+    `<div class="story"><a href="/stories/${index + 1}">The north quay's ${
+      jobRoles[index % jobRoles.length]?.toLowerCase()
+    }s, ${
+      index + 2
+    } years on</a><p>A look back at how the work changed on the quay, with the people who did it and the boats they worked on through ${
+      index + 3
+    } winters.</p></div>`
+).join("\n")
 
 /**
  * A job board's page: 15 short cards, each a job's title linking to the
@@ -3052,30 +3083,59 @@ export interface JobBoardOptions {
  * to be taken for one. Its signs of a board are `options`'.
  */
 export const jobBoard = (options: JobBoardOptions = {}) => {
-  const cards = Array.from(
-    { length: 15 },
-    (_, index) =>
-      `<li class="job-card"><a href="/role/${index + 1}-${
-        jobRoles[index % jobRoles.length]?.toLowerCase().replace(" ", "-")
-      }">${jobTitle(index)}</a> <span class="employer">${
-        jobEmployers[index % jobEmployers.length]
-      }</span> <span class="town">${townName(index)}</span> <span class="age">${index + 1} days ago</span></li>`
-  )
-  const head = options.declaresArticle === true ? `<meta property="og:type" content="article">` : ""
+  const tag = options.paragraphInCard === true ? "div" : "li"
+  const cards = Array.from({ length: 15 }, (_, index) => {
+    const path = options.hashRoutes === true
+      ? `#/role/${index + 1}`
+      : `/role/${index + 1}-${jobRoles[index % jobRoles.length]?.toLowerCase().replace(" ", "-")}`
+    const save = options.saveLinks === true
+      ? `<a href="#save-${index + 1}" class="save" aria-label="Save this job"><svg></svg></a> `
+      : ""
+    const note = options.paragraphInCard === true && index === 0
+      ? `<p>Urgent: the post starts on the next spring tide, and the crew would like a new hand on deck before the summer timetable begins.</p>`
+      : ""
+    return `<${tag} class="job-card">${save}<a href="${path}">${
+      jobTitle(index, options.repeatedTitles)
+    }</a> <span class="employer">${jobEmployers[index % jobEmployers.length]}</span> <span class="town">${
+      townName(index)
+    }</span> <span class="age">${index + 1} days ago</span>${note}</${tag}>`
+  })
+  const list = tag === "li" ?
+    `<ul class="job-cards">${cards.join("\n")}</ul>` :
+    `<div class="job-cards">${cards.join("\n")}</div>`
+  const head = [
+    options.declaresArticle === true ? `<meta property="og:type" content="article">` : "",
+    options.declaresResults === true
+      ? `<script type="application/ld+json">{"@context":"https://schema.org","@type":"SearchResultsPage"}</script>`
+      : ""
+  ].join("")
+  const count = options.count === "bold"
+    ? `<p class="summary"><strong>15</strong> jobs on the water</p>`
+    : options.count === "plain"
+    ? `<p class="summary">15 jobs on the water</p>`
+    : ""
+  const pages = options.pageLinks === true
+    ? `<div class="pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></div>`
+    : ""
+  const heading = options.openedTitle === undefined
+    ? `<h2>About the role</h2>`
+    : `<${options.openedTitle}>${jobTitle(0)}</${options.openedTitle}>`
   return `<!DOCTYPE html><html><head><title>Work on the water | Quayside Work</title>${head}</head><body>
 <header><nav><a href="/">Quayside Work</a> <a href="/employers">Employers</a> <a href="/pay">Pay</a></nav></header>
 <main><div class="board"><div class="results">
-${options.count === true ? `<p class="summary">15 jobs on the water</p>` : ""}
-<ul class="job-cards">${cards.join("\n")}</ul>
+${count}
+${list}
+${pages}
+</div>
+<div class="opened">${heading}
+${descriptionParagraphs}
+</div>
 ${
-    options.pageLinks === true
-      ? `<div class="pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></div>`
+    options.relatedStories === true
+      ? `<section class="related"><h2>Related industry stories</h2>${harborStories}</section>`
       : ""
   }
-</div>
-<div class="opened"><h2>${options.openedTitle === true ? jobTitle(0) : "About the role"}</h2>
-${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
-</div></div></main>
+</div></main>
 <footer><a href="/terms">Terms</a> <a href="/privacy">Privacy</a></footer>
 </body></html>`
 }
@@ -3083,38 +3143,78 @@ ${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
 /** A sentence of `jobBoard`'s open description, which the main content holds whatever it adds. */
 export const jobDescriptionLine = "every crossing needs two hands on deck"
 
+/** How a card row beside `proseBesideCardRow`'s prose is titled, and what stands beside it. */
+export type CardRow =
+  /** Cards each titled by a "Learn more" button's link, one of them by a name of its own. */
+  | "button"
+  /** Story cards under a "Related stories" heading. */
+  | "related"
+  /** Story cards under a "Related stories" heading and a line of text below it. */
+  | "relatedWithIntroduction"
+  /** Story cards, and a heading in a section of its own elsewhere that names one of them. */
+  | "headingElsewhere"
+  /** Story cards, and a count of things in a short line of the prose. */
+  | "countInProse"
+  /** Story cards, and an empty element named a pagination beside them. */
+  | "emptyPagination"
+  /** Story cards, and a link to the next article beside them. */
+  | "nextArticle"
+  /** Story cards, and a count of results beside them that a stylesheet hides. */
+  | "hiddenCount"
+
+// The story names of `proseBesideCardRow`'s story cards.
+const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and salt", "The last wick", "Night tides"]
+
 /**
  * A page of one long block of prose beside a row of five cards, each linking
- * to a page of one shape: a product's page with a card row of its features,
- * each card's title a "Learn more" button's link, as `rowTitles` is
- * `"button"`; or an article with a box of related stories under a heading
- * that says so, as `rowTitles` is `"related"`. Neither row is the page's
- * content, though the page's address names a shop or a topic.
+ * to a page of one shape, as `row` says (`CardRow`): no row of them is the
+ * page's content, whatever its address says.
  */
-export const proseBesideCardRow = (rowTitles: "button" | "related") => {
-  const cards = Array.from({ length: 5 }, (_, index) =>
-    rowTitles === "button"
-      ? `<div class="feature"><p>${
-        jobRoles[index]
-      } grade brass, sealed against salt air and spray.</p><p><a href="/features/${index + 1}">Learn more</a></p></div>`
+export const proseBesideCardRow = (row: CardRow) => {
+  const button = row === "button"
+  const cards = Array.from({ length: button ? 8 : 5 }, (_, index) =>
+    button
+      ? `<div class="feature"><h3>Grade ${index + 1} brass</h3><p>Sealed against salt air and spray for ${
+        index + 2
+      } winters.</p><p><a href="/features/${index + 1}">${
+        index < 5 ? "Learn more" : `See grade ${index + 1}`
+      }</a></p></div>`
       : `<div class="story"><a href="/stories/${index + 1}">${
-        jobRoles[index]
-      }s of the north quay, a year on</a> <span>${index + 2} min read</span></div>`)
-  const heading = rowTitles === "related" ? `<h2>Related stories</h2>` : `<h2>Why brass</h2>`
+        rowStories[index]
+      }</a> <span>How the north quay kept its lights through ${index + 2} hard winters.</span></div>`)
+  const heading = row === "related"
+    ? `<h2>Related stories</h2>`
+    : row === "relatedWithIntroduction"
+    ? `<h2>Related stories</h2><p>Picked by our editors.</p>`
+    : button
+    ? `<h2>Why brass</h2>`
+    : `<h2>From the archive</h2>`
+  const beside = row === "emptyPagination"
+    ? `<div class="pagination-placeholder"></div>`
+    : row === "nextArticle"
+    ? `<p><a rel="next" href="/lanterns/wicks">Next: trimming a wick</a></p>`
+    : row === "hiddenCount"
+    ? `<p class="count">5 results</p>`
+    : ""
+  const elsewhere = row === "headingElsewhere"
+    ? `<section class="program"><h3>${rowStories[1]}</h3><p>A reading at the harbor museum.</p></section>`
+    : ""
+  const countLine = row === "countInProse" ? `<p>We tried 15 products.</p>` : ""
   return `<!DOCTYPE html><html><head><title>Harbor Lantern | Quayside</title></head><body>
 <header><nav><a href="/">Quayside</a> <a href="/about">About</a></nav></header>
 <main><div class="page"><div class="text"><h1>Harbor Lantern</h1>
-${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+${countLine}
+${descriptionParagraphs}
 </div>
-<div class="row">${heading}<div class="cards">${cards.join("\n")}</div></div>
+<div class="row">${heading}<div class="cards">${cards.join("\n")}</div>${beside}</div>
+${elsewhere}
 </div></main>
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`
 }
 
-/** The text of the first card of `proseBesideCardRow`, which the main content leaves out. */
-export const cardRowText = (rowTitles: "button" | "related"): string =>
-  rowTitles === "button" ? "Deckhand grade brass" : "Deckhands of the north quay"
+/** The text of the first card of `proseBesideCardRow`'s row, which the main content leaves out. */
+export const cardRowText = (row: CardRow): string => row === "button" ? "Grade 1 brass" : rowStories[0] ?? ""
 
 // The short entries of `helpAnswerBesideMenu`'s menu of help pages.
 const helpTopics = ["Refunds", "Delivery", "Returns", "Gift cards", "Your account", "Tickets", "Lost items", "Seasons"]
@@ -3130,7 +3230,7 @@ export const helpAnswerBesideMenu = `<!DOCTYPE html><html><head><title>Help | Qu
   helpTopics.map((topic, index) => `<li><a href="/help/${index + 1}">${topic}</a></li>`).join("")
 }</ul>
 <div class="answer"><h1>Refunds for a cancelled crossing</h1>
-${jobDescription.map((sentence) => `<p>${sentence}</p>`).join("\n")}
+${descriptionParagraphs}
 </div></div></main>
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`

@@ -1560,7 +1560,7 @@ describe("Content.render, a listing's page", () => {
         scriptsRan: true,
         listings,
         pageUrl: new URL(pageUrl),
-        ownContent: false
+        declared: undefined
       })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
@@ -4069,27 +4069,33 @@ describe("Content.render, a board's listing beside one item opened", () => {
 
   it.effect("gives the job opened and then every card, where a sign says the page is a board", () =>
     Effect.gen(function*() {
-      const pages = [
-        ["its address names a search", Pages.jobBoard(), searchUrl],
-        ["a result count beside the cards", Pages.jobBoard({ count: true }), plainUrl],
-        ["page links after the cards", Pages.jobBoard({ pageLinks: true }), plainUrl],
-        ["the job opened is titled as a card is", Pages.jobBoard({ openedTitle: true }), plainUrl]
-      ] as const
+      const pages: ReadonlyArray<readonly [string, Pages.JobBoardOptions, string]> = [
+        ["its address names a search", {}, searchUrl],
+        ["a result count beside the cards", { count: "plain" }, plainUrl],
+        ["a result count with its number in bold", { count: "bold" }, plainUrl],
+        ["page links after the cards", { pageLinks: true }, plainUrl],
+        ["the job opened is titled as a card is", { openedTitle: "h2" }, plainUrl],
+        ["the job opened is the page's h1, titled as a card is", { openedTitle: "h1" }, plainUrl],
+        ["its linked data says it is a search's results", { declaresResults: true }, plainUrl],
+        ["three jobs share each title", { repeatedTitles: true }, searchUrl],
+        ["a card holds a paragraph Readability keeps", { paragraphInCard: true }, searchUrl],
+        ["a link to save each job before its title", { saveLinks: true }, searchUrl],
+        ["each job's link a hash route", { hashRoutes: true }, searchUrl],
+        ["a longer section of related stories after the job", { relatedStories: true }, searchUrl]
+      ]
       for (const mode of ["http", "headless"] as const) {
-        for (const [label, page, url] of pages) {
+        for (const [label, options, url] of pages) {
           for (const format of ["markdown", "text"] as const) {
-            const { [format]: given = "" } = yield* render(page, [format], { mode, url })
+            const { [format]: given = "" } = yield* render(Pages.jobBoard(options), [format], { mode, url })
             const at = `${label}, ${mode}, ${format}`
             assert.include(given, Pages.jobDescriptionLine, at)
             for (let index = 0; index < 15; index++) {
-              assert.strictEqual(
-                wholeNames(given, Pages.jobTitle(index)),
-                index === 0 && label.startsWith("the job") ? 2 : 1,
-                `${at}, job ${index}`
-              )
+              const age = new RegExp(`(?<![0-9])${index + 1} days ago`, "g")
+              assert.strictEqual(given.match(age)?.length, 1, `${at}, job ${index}`)
+              assert.include(given, Pages.jobTitle(index, options.repeatedTitles), `${at}, job ${index}`)
             }
             // The job opened first, as the pick, and the cards after it.
-            assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(Pages.jobTitle(1)), at)
+            assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(" 2 days ago"), at)
             assert.notInclude(given, "Employers", at)
           }
         }
@@ -4100,20 +4106,21 @@ describe("Content.render, a board's listing beside one item opened", () => {
     Effect.gen(function*() {
       const pages = [
         ["no sign", Pages.jobBoard(), plainUrl],
-        ["an article", Pages.jobBoard({ declaresArticle: true, count: true }), searchUrl]
+        ["an article", Pages.jobBoard({ declaresArticle: true, count: "plain" }), searchUrl]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page, url] of pages) {
           const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
           assert.include(markdown, Pages.jobDescriptionLine, `${label}, ${mode}`)
-          assert.notInclude(markdown, Pages.jobTitle(1), `${label}, ${mode}`)
+          assert.notInclude(markdown, " 2 days ago", `${label}, ${mode}`)
         }
       }
     }))
 
-  it.effect("leaves out a row of button cards, a related box and a menu of help pages beside the prose", () =>
+  it.effect("leaves out a row of cards beside the prose that no sign makes the page's own", () =>
     Effect.gen(function*() {
-      const pages = [
+      const plain = "https://example.com/harbor-lantern"
+      const pages: ReadonlyArray<readonly [string, string, string, string]> = [
         [
           "button cards",
           Pages.proseBesideCardRow("button"),
@@ -4126,8 +4133,33 @@ describe("Content.render, a board's listing beside one item opened", () => {
           "https://example.com/topics/harbor/lantern",
           Pages.cardRowText("related")
         ],
+        [
+          "a related box with a line below its heading",
+          Pages.proseBesideCardRow("relatedWithIntroduction"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedWithIntroduction")
+        ],
+        [
+          "a heading elsewhere naming a card",
+          Pages.proseBesideCardRow("headingElsewhere"),
+          plain,
+          Pages.cardRowText("headingElsewhere")
+        ],
+        ["a count in the prose", Pages.proseBesideCardRow("countInProse"), plain, Pages.cardRowText("countInProse")],
+        [
+          "an empty pagination",
+          Pages.proseBesideCardRow("emptyPagination"),
+          plain,
+          Pages.cardRowText("emptyPagination")
+        ],
+        [
+          "a link to the next article",
+          Pages.proseBesideCardRow("nextArticle"),
+          plain,
+          Pages.cardRowText("nextArticle")
+        ],
         ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
-      ] as const
+      ]
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page, url, left] of pages) {
           const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
@@ -4135,6 +4167,15 @@ describe("Content.render, a board's listing beside one item opened", () => {
           assert.notInclude(markdown, left, `${label}, ${mode}`)
         }
       }
+    }))
+
+  it.effect("reads no count of results the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      const html = Pages.proseBesideCardRow("hiddenCount")
+      const url = "https://example.com/harbor-lantern"
+      const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, { undrawn: ".count" }) })
+      assert.include(markdown, Pages.jobDescriptionLine)
+      assert.notInclude(markdown, Pages.cardRowText("hiddenCount"))
     }))
 })
 
