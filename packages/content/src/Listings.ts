@@ -153,8 +153,11 @@ const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
   if (showsText !== undefined) return [showsText]
   const labeled = links.filter((link) => isLabeled(link) && shown.isShown(link))
   if (labeled.length > 0) return labeled
-  const button = [...item.querySelectorAll("p a[href]")].find((link) => isButtonLink(link) && shown.lengthOf(link) > 0)
-  return button === undefined ? [] : [button]
+  const all = [item, ...item.querySelectorAll("a[href]")].filter((link) => link.localName === "a")
+  const [first] = all
+  const isCard = first !== undefined && all.every(isButtonLink) && shown.lengthOf(first) > 0 &&
+    item.querySelector("h1, h2, h3, h4, h5, h6") !== null
+  return isCard ? [first] : []
 }
 
 /**

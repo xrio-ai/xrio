@@ -2899,13 +2899,15 @@ export const guidesHub = `<!DOCTYPE html><html><head><title>Garden guides | Harb
 ${
   guideSection(
     "Explore our garden research",
-    guideTopics.map(([topic, title, text]) => guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true))
+    guideTopics.map(([topic, title, text]) =>
+      guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true)
+    )
   )
 }
 ${
   guideSection(
     "Start with the gardening basics",
-    guideBasics.map(([guide, title, button]) => guideCard(title, undefined, `/guides/${guide}`, button, false))
+    guideBasics.map(([slug, title, button]) => guideCard(title, undefined, `/guides/${slug}`, button, false))
   )
 }
 </main>
