@@ -685,15 +685,17 @@ export const listingPickedFrom = (
 const holdsName = (text: string, name: string): boolean => {
   if (name === "") return false
   let bare = ""
-  // Whether white space stood before each character of `bare`, and after its last.
+  // Whether white space stood before each UTF-16 unit of `bare`, and after its last, by the units `indexOf` counts,
+  // so that a character outside the basic plane, as an emoji, keeps the two in step.
   const spaced: Array<boolean> = []
   let space = true
-  for (const character of text) {
-    if (/\s/u.test(character)) {
+  for (let at = 0; at < text.length; at++) {
+    const unit = text.charAt(at)
+    if (/\s/u.test(unit)) {
       space = true
       continue
     }
-    bare += character
+    bare += unit
     spaced.push(space)
     space = false
   }
@@ -715,26 +717,29 @@ const holdsName = (text: string, name: string): boolean => {
 /** What makes the titles of items of one listing the same: the same name, by a link to the same place. */
 const sharedOf = (key: string, title: TitleName): string => `${key.split(".")[0]} ${title.href} ${title.name}`
 
-/** What a pick holds of an item: its text, where its links lead, and its pictures' sources, each by how often. */
+/** What a pick holds of an item: its text, and its links and pictures as `partKeyOf` tells them, each by how often. */
 export interface PickedPart {
   readonly text: string
   readonly links: ReadonlyMap<string, number>
   readonly pictures: ReadonlyMap<string, number>
 }
 
-/**
- * Where a link leads, or a picture's source, as `element`'s attribute
- * `name` gives it, read as a URL where it is one, so that an address
- * Readability writes again compares with the one a copy keeps as written.
- */
-export const addressOf = (element: Element, name: "href" | "src"): string => {
-  const written = element.getAttribute(name) ?? ""
-  return URL.parse(written)?.href ?? written
-}
+/** An address as written, read as a URL where it is one, so that one Readability writes again compares with a copy's. */
+const addressIn = (written: string): string => URL.parse(written)?.href ?? written
 
-/** Counts one more of `address` in `counts`. */
-export const countAddress = (counts: Map<string, number>, address: string): void => {
-  counts.set(address, (counts.get(address) ?? 0) + 1)
+/**
+ * A link or a picture as compared with another's: where a link leads, or a
+ * picture's source with its alternative text, so that one file shown twice
+ * in an item, described in one place only, is told apart.
+ */
+export const partKeyOf = (element: Element): string =>
+  element.localName === "img"
+    ? `${addressIn(element.getAttribute("src") ?? "")} ${element.getAttribute("alt") ?? ""}`
+    : addressIn(element.getAttribute("href") ?? "")
+
+/** Counts one more of `key` in `counts`. */
+export const countKey = (counts: Map<string, number>, key: string): void => {
+  counts.set(key, (counts.get(key) ?? 0) + 1)
 }
 
 /** A listing whose items a pick holds parts of without most of their titles, and what the pick holds of each, by its index. */
@@ -793,17 +798,16 @@ export const titlesLeftOut = (
       else keys.push(key)
     }
   }
-  // Where the links the pick holds of each item lead, and its pictures' sources, each by how often.
+  // The links and pictures the pick holds of each item (`partKeyOf`), each by how often.
   const links = new Map<string, Map<string, number>>()
   const pictures = new Map<string, Map<string, number>>()
   for (const element of content.querySelectorAll("a[href], img")) {
-    const isPicture = element.localName === "img"
-    const byKey = isPicture ? pictures : links
+    const byKey = element.localName === "img" ? pictures : links
     for (const key of (element.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ")) {
       if (key === "") continue
       const counts = byKey.get(key) ?? new Map<string, number>()
       byKey.set(key, counts)
-      countAddress(counts, addressOf(element, isPicture ? "src" : "href"))
+      countKey(counts, partKeyOf(element))
     }
   }
   const linked = new Set<string>()
@@ -822,7 +826,11 @@ export const titlesLeftOut = (
     if (listing === undefined || keys.length < 2) return []
     if ((listedLengths.get(listingIndex) ?? 0) * 2 <= total && keys.length * 2 < listing.items.length) return []
     if (keys.filter(keepsTitle).length * 2 >= keys.length) return []
-    const picked = new Map(keys.map((key) => [Number(key.split(".")[1]), {
+    // Every item the pick holds any part of, text, link or picture, as giving the items back replaces each.
+    const held = new Set(
+      [...keys, ...links.keys(), ...pictures.keys()].filter((key) => key.startsWith(`${listingIndex}.`))
+    )
+    const picked = new Map([...held].map((key) => [Number(key.split(".")[1]), {
       text: (texts.get(key) ?? []).join(" "),
       links: links.get(key) ?? new Map(),
       pictures: pictures.get(key) ?? new Map()
@@ -996,6 +1004,22 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
     if (container !== undefined) result.set(listing, { container, items: new Set(items), byIndex })
   }
   return result
+}
+
+/**
+ * A copy of `copy` of its own, its container copied again and each item
+ * found in it by its path, so that making it ready changes no other
+ * listing's copy that shares the page's copy with it (`copiesOf`).
+ */
+export const ownCopyOf = (copy: ListingCopy): ListingCopy | undefined => {
+  const cloned = copy.container.cloneNode(true)
+  if (!isElement(cloned)) return undefined
+  const indexOf = childIndexes()
+  const copiedChildren = childLists()
+  const byIndex = copy.byIndex.map((item) =>
+    item === undefined ? undefined : elementAt(cloned, pathTo(copy.container, item, indexOf), copiedChildren)
+  )
+  return { container: cloned, items: new Set(byIndex.flatMap((item) => item ?? [])), byIndex }
 }
 
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])

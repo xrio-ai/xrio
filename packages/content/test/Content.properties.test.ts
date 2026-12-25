@@ -298,7 +298,8 @@ const Placement = Schema.Literals(["alone", "list", "graph", "mainEntity", "main
 
 /**
  * The address the node of its own type names: none; the page's `url`; a fragment of the page as its `@id`, a
- * thing of its own on the page; the page's `url` with a query; another page's `url`; a fragment as its `@id`
+ * thing of its own on the page; the page's `url` with a query of its own, another page's where a query names
+ * pages; another page's `url`; a fragment as its `@id`
  * with the page as its `mainEntityOfPage`; the page's `url` with a fragment that names another view of it, as
  * hash routing writes one; or the page's address relative to its base.
  */
@@ -325,10 +326,13 @@ describe("Content's reading of what a page declares itself", () => {
       Address,
       Schema.Boolean,
       Schema.Boolean,
+      Schema.Boolean,
       Schema.Boolean
     ],
-    ([others, own, fullName, placement, address, collection, atRoot, pageByFragment]) =>
+    ([others, own, fullName, placement, address, collection, atRoot, pageByFragment, tracked]) =>
       Effect.sync(() => {
+        // The page's own address, with a query a link to it added, as a campaign's, or none.
+        const pageUrl = tracked ? `${declaredUrl}?utm_source=feed` : declaredUrl
         // The page's base: its own address, or its site's root, as a `<base href="/">` makes it.
         const base = atRoot ? "https://example.com/" : declaredUrl
         const at = address === "page"
@@ -377,10 +381,10 @@ describe("Content's reading of what a page declares itself", () => {
             ]
           }]
         const ownPage = placement === "mainEntity" || placement === "mainEntityNamed" ||
-          placement === "mainEntitySplit" || address === "none" || address === "page" || address === "query" ||
-          address === "ofPage" || address === "relative" || address === "fragment" && ownPageTypes.has(own)
+          placement === "mainEntitySplit" || address === "none" || address === "page" || address === "ofPage" ||
+          address === "relative" || address === "fragment" && ownPageTypes.has(own)
         assert.strictEqual(
-          declaresOwnContent(linkedDataPage(data), new URL(declaredUrl), new URL(base)),
+          declaresOwnContent(linkedDataPage(data), new URL(pageUrl), new URL(base)),
           !collection && ownPage,
           JSON.stringify(data)
         )

@@ -2331,11 +2331,18 @@ export interface DescribedStoreOptions {
   /**
    * What each description says beside its sentence: nothing; the product's
    * name before it, as a search result's summary can; the name in a
-   * sentence of its own before it, "<name> is"; or, after it, a longer
+   * sentence of its own before it, "<name> is", or so after a sprout's
+   * emoji, a character outside the basic plane; or, after it, a longer
    * model's name that starts with the product's, as `No. 10` and `No. 1B`
    * start with `No. 1`.
    */
-  readonly description?: "sentence" | "namedFirst" | "namedInSentence" | "longerModel" | "suffixedModel"
+  readonly description?:
+    | "sentence"
+    | "namedFirst"
+    | "namedInSentence"
+    | "sproutInSentence"
+    | "longerModel"
+    | "suffixedModel"
   /**
    * How each card gives its name: its name's link in a `<div>`; the same
    * with a product code the page hides inside the link; a picture's link
@@ -2348,11 +2355,21 @@ export interface DescribedStoreOptions {
   readonly makerLink?: "none" | "shared" | "distinct"
   /**
    * What each card holds after its description: care notes a closed
-   * `<details>` folds; a frost diagram it folds the same way; an icon's link
-   * to the manual, named by its `aria-label`, folded the same way; a `<nav>`
-   * of three guides; or the same three as icons named by their `aria-label`.
+   * `<details>` folds; a frost diagram it folds the same way; the card's
+   * own picture, described as a frost warning, folded the same way; an
+   * icon's link to the manual, named by its `aria-label`, folded the same
+   * way; a `<nav>` of three guides; or the same three as icons named by
+   * their `aria-label`.
    */
-  readonly extra?: "foldedCare" | "foldedDiagram" | "foldedManual" | "guides" | "iconGuides"
+  readonly extra?: "foldedCare" | "foldedDiagram" | "foldedPictureNote" | "foldedManual" | "guides" | "iconGuides"
+  /** The one card that holds `extra`, by its index, where not every card does. */
+  readonly extraOnly?: number
+  /**
+   * Whether the first card holds only its picture's link, its name's link
+   * and its `extra`, with no price, description or button, and no white
+   * space between its elements.
+   */
+  readonly bareFirst?: boolean
   /** Whether each card's price and rating touch, with no space between their elements, as a page's markup can. */
   readonly touching?: boolean
   /** Whether a buying guide of twelve paragraphs stands above the grid, in a `<section>` of its own. */
@@ -2430,6 +2447,8 @@ const describedCard = (index: number, options: DescribedStoreOptions, card = "pr
     ? `${name}: ${sentence}`
     : options.description === "namedInSentence"
     ? `${name} is an excellent choice. ${sentence}`
+    : options.description === "sproutInSentence"
+    ? `\u{1F331} ${name} is an excellent choice. ${sentence}`
     : options.description === "longerModel"
     ? `${sentence} Compare with the ${name}0.`
     : options.description === "suffixedModel"
@@ -2437,12 +2456,16 @@ const describedCard = (index: number, options: DescribedStoreOptions, card = "pr
     : sentence
   const guides = storeGuides.map((each, at) => `<a href="${path}/guide-${at}">${each}</a>`).join(" ")
   const icons = storeGuides.map((each, at) => `<a href="${path}/guide-${at}" aria-label="${each}">↗</a>`).join(" ")
-  const extra = options.extra === "foldedCare"
+  const extra = options.extraOnly !== undefined && options.extraOnly !== index
+    ? ""
+    : options.extra === "foldedCare"
     ? `<details><summary>Care</summary><p>${storeCareNote(index)}</p></details>`
     : options.extra === "foldedDiagram"
     ? `<details><summary>Care</summary><img src="/diagrams/frost-${index + 1}.png" alt="Frost warning ${
       index + 1
     }"></details>`
+    : options.extra === "foldedPictureNote"
+    ? `<details><summary>Care</summary><img src="/images/${index + 1}.jpg" alt="Frost warning ${index + 1}"></details>`
     : options.extra === "foldedManual"
     ? `<details><summary>Resources</summary><a href="${path}/manual" aria-label="Manual">↗</a></details>`
     : options.extra === "guides"
@@ -2455,6 +2478,11 @@ const describedCard = (index: number, options: DescribedStoreOptions, card = "pr
     : options.makerLink === "distinct"
     ? `<span class="maker"><a href="/makers/${index + 1}">By maker number ${index + 1}</a></span> `
     : ""
+  if (options.bareFirst === true && index === 0) {
+    return `<li class="${card}"><a class="product-image" href="${path}">${picture}</a><div class="product-title"><a href="${path}">${name}</a></div>${
+      extra.replace("<summary>Care</summary>", "")
+    }</li>`
+  }
   return `<li class="${card}">${maker}${title}
 <span class="price">${storeProductPrice(index)}</span>${options.touching === true ? "" : " "}<span class="rating">${
     (3.5 + (index % 15) / 10).toFixed(1)

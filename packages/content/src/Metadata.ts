@@ -122,6 +122,15 @@ const pageAddressOf = (url: URL): string =>
   `${url.origin}${url.pathname.replace(/\/$/, "")}${routeFragment.test(url.hash) ? url.hash : ""}`
 
 /**
+ * Whether `url` names the page at `page` (`pageAddressOf`): with no query,
+ * whatever the page's, as a canonical address beside a campaign's
+ * parameters; with one, only the page's own, as a catalog's
+ * `?category=garden` is not its story's `?story=10`.
+ */
+const namesPage = (url: URL | undefined, page: URL): boolean =>
+  url !== undefined && pageAddressOf(url) === pageAddressOf(page) && (url.search === "" || url.search === page.search)
+
+/**
  * The web address `value` names, resolved against `base`, the address the
  * page's own links are read against: a string, or a node's `@id` or `url`;
  * undefined for none.
@@ -185,14 +194,14 @@ const identifiedNodesOf = (nodes: ReadonlyArray<LinkedNode>, base: URL) => {
 /**
  * Whether a node of a page's linked data speaks of the page at `page`
  * itself, its addresses read against `base`: its `mainEntityOfPage` is the
- * page (`pageAddressOf`); or its `url` is; or, naming none, its `@id` is
+ * page (`namesPage`); or its `url` is; or, naming none, its `@id` is
  * the page's with no fragment, or with any for a node of a web page's type
  * (`pageTypes`); or it names no address at all. Another `@id` with a
  * fragment names a thing of its own on the page, as a featured story, which
  * says nothing of the page but as the page's main entity.
  */
 const isPageNode = (node: LinkedNode, page: URL, base: URL): boolean => {
-  const isPage = (url: URL | undefined): boolean => url !== undefined && pageAddressOf(url) === pageAddressOf(page)
+  const isPage = (url: URL | undefined): boolean => namesPage(url, page)
   if (isPage(addressIn(node.mainEntityOfPage, base))) return true
   if (node.url !== undefined) return isPage(addressIn(node.url, base))
   if (node["@id"] === undefined) return true
@@ -231,23 +240,29 @@ const itemTypesOf = (item: Element): ReadonlyArray<string> =>
 // related box, a menu, a footer.
 const besideContent = "aside, nav, footer, [role=complementary], [role=navigation], [role=contentinfo]"
 
+/** The item of a page's microdata that holds `item`, or undefined for an outermost one, `<html>` included. */
+const itemAbove = (item: Element): Element | undefined => item.parentElement?.closest("[itemscope]") ?? undefined
+
 /**
- * The items of a page's microdata that may say what the page is: the main
- * entities of its outermost items, each an item inside one whose `itemprop`
- * is `mainEntity`, which say it alone; or, where it names none, its
- * outermost items outside the parts beside its content (`besideContent`),
- * as a related thread's teaser or a story a footer recommends. An item
- * inside another is otherwise a part of it, as a comment of a post.
+ * The items of a page's microdata that may say what the page is, outside
+ * the parts beside its content (`besideContent`), as a related thread's
+ * teaser, a sidebar's product or a story a footer recommends: where its
+ * outermost items name main entities, each an item inside one whose
+ * `itemprop` is `mainEntity`, those items and the main entities they name,
+ * which say it together (`named`), as a question's page and its question;
+ * otherwise its outermost items. An item inside another is otherwise a part
+ * of it, as a comment of a post; one with no item above it is outermost,
+ * the page's root `<html>` included.
  */
-const pageItemsOf = (document: Document): ReadonlyArray<Element> => {
-  const items = [...document.querySelectorAll("[itemscope]")]
-  const outermost = items.filter((item) => item.parentElement?.closest("[itemscope]") === null)
-  const outer = new Set(outermost)
+const pageItemsOf = (document: Document): { readonly items: ReadonlyArray<Element>; readonly named: boolean } => {
+  const items = [...document.querySelectorAll("[itemscope]")].filter((item) => item.closest(besideContent) === null)
+  const outermost = new Set(items.filter((item) => itemAbove(item) === undefined))
   const mainEntities = items.filter((item) =>
-    (item.getAttribute("itemprop") ?? "").split(/\s+/).includes("mainEntity") &&
-    outer.has(item.parentElement?.closest("[itemscope]") ?? item)
+    (item.getAttribute("itemprop") ?? "").split(/\s+/).includes("mainEntity") && outermost.has(itemAbove(item) ?? item)
   )
-  return mainEntities.length > 0 ? mainEntities : outermost.filter((item) => item.closest(besideContent) === null)
+  if (mainEntities.length === 0) return { items: [...outermost], named: false }
+  const naming = mainEntities.flatMap((item) => itemAbove(item) ?? [])
+  return { items: [...new Set([...naming, ...mainEntities])], named: true }
 }
 
 /**
@@ -256,9 +271,10 @@ const pageItemsOf = (document: Document): ReadonlyArray<Element> => {
  * or a person's profile (`ownContentTypes`), by OpenGraph's `og:type`, by a
  * type its linked data (`application/ld+json`) gives the page at `page` or
  * its main entity (`pageTypesOf`), its addresses read against `base`, or by
- * the type of the one item of its microdata of such a type that may say
- * what the page is (`pageItemsOf`); and no type its linked data or those
- * items give the page says it lists others' works (`listingTypes`). Read
+ * its microdata's items that may say what the page is (`pageItemsOf`): the
+ * type of one of them where they name main entities, or else of the one
+ * of them of such a type; and no type its linked data or those items give
+ * the page says it lists others' works (`listingTypes`). Read
  * before cleaning, which takes out the scripts that hold the linked data; a
  * script that holds no JSON says nothing.
  */
@@ -272,9 +288,10 @@ export const declaresOwnContent = (document: Document, page: URL, base: URL): bo
       })
     )
   const linked = pageTypesOf(nodes, page, base)
-  const items = pageItemsOf(document).map(itemTypesOf)
-  if ([...linked, ...items.flat()].some((type) => listingTypes.has(type))) return false
+  const { items, named } = pageItemsOf(document)
+  const itemTypes = items.map(itemTypesOf)
+  if ([...linked, ...itemTypes.flat()].some((type) => listingTypes.has(type))) return false
+  const owned = itemTypes.filter((types) => types.some((type) => ownContentTypes.has(type))).length
   return ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||
-    linked.some((type) => ownContentTypes.has(type)) ||
-    items.filter((types) => types.some((type) => ownContentTypes.has(type))).length === 1
+    linked.some((type) => ownContentTypes.has(type)) || (named ? owned > 0 : owned === 1)
 }

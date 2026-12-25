@@ -3,9 +3,8 @@ import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { type DrawnParts, isUndrawnIn, type Run, undrawnRunsIn } from "./Drawn.ts"
 import {
-  addressOf,
   copiesOf,
-  countAddress,
+  countKey,
   isBesideContent,
   type ItemMarks,
   type ItemNames,
@@ -18,6 +17,8 @@ import {
   listingsOf,
   markItems,
   nameItems,
+  ownCopyOf,
+  partKeyOf,
   type PickedPart,
   pruneToItems,
   restoreItems,
@@ -1309,10 +1310,10 @@ const readyItemsOf = (copy: ListingCopy) => {
  * each listing once, but for a listing whose copy is mostly what stands
  * beside a page's content (`isMostlyAside`) or whose items' copies made
  * ready would lose part of what the pick holds of them (`losesParts`): the
- * pick stays the page's content around them. Of listings inside one
- * another, only the first is given back: they share one copy of the page
- * (`copiesOf`), which making one ready changes, so they are told apart by
- * their copies before any is.
+ * pick stays the page's content around them. A listing inside one given
+ * back, or around it, is not given back too. Each is made ready on a copy
+ * of its own (`ownCopyOf`), since listings inside one another share one
+ * copy of the page (`copiesOf`), which tells which are so.
  */
 const titlesGivenBack = (
   picked: Element,
@@ -1320,20 +1321,17 @@ const titlesGivenBack = (
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks
 ): void => {
-  const untitled = titlesLeftOut(picked, listings, marks).flatMap((each) => {
-    const copy = copies.get(each.listing)
-    return copy === undefined ? [] : [{ ...each, copy }]
-  })
-  const apart = untitled.filter(({ copy }, index) =>
-    !untitled.slice(0, index).some((other) =>
-      other.copy.container.contains(copy.container) || copy.container.contains(other.copy.container)
-    )
-  )
-  for (const { listing, picked: parts, copy } of apart) {
+  const givenBack: Array<Element> = []
+  for (const { listing, picked: parts } of titlesLeftOut(picked, listings, marks)) {
+    const shared = copies.get(listing)
+    if (shared === undefined) continue
+    if (givenBack.some((other) => other.contains(shared.container) || shared.container.contains(other))) continue
+    const copy = ownCopyOf(shared)
+    if (copy === undefined) continue
     const { items, listed } = readyItemsOf(copy)
     // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
     if (isMostlyAside(sharesOf(listed)) || losesParts(parts, items)) continue
-    restoreItems(picked, listings, listing, items, marks.besideTexts)
+    if (restoreItems(picked, listings, listing, items, marks.besideTexts)) givenBack.push(shared.container)
   }
 }
 
@@ -1344,12 +1342,10 @@ const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
   return counts
 }
 
-/** Where `root`'s links lead, or its pictures' sources, by `name`, each by how often (`addressOf`). */
-const addressesIn = (root: Element, name: "href" | "src"): ReadonlyMap<string, number> => {
+/** `root`'s links or pictures, as `selector` picks them, each as `partKeyOf` tells it, by how often. */
+const partsIn = (root: Element, selector: "a[href]" | "img"): ReadonlyMap<string, number> => {
   const counts = new Map<string, number>()
-  for (const element of root.querySelectorAll(name === "href" ? "a[href]" : "img")) {
-    countAddress(counts, addressOf(element, name))
-  }
+  for (const element of root.querySelectorAll(selector)) countKey(counts, partKeyOf(element))
   return counts
 }
 
@@ -1361,7 +1357,8 @@ const holdsAsOften = (given: ReadonlyMap<string, number>, held: ReadonlyMap<stri
  * Whether giving back `items`, the copies made ready of a listing's items
  * by their index, in place of what a pick holds of them, `picked`, would
  * lose any of that: a word, by how often each item holds each, or a link's
- * destination or a picture's source, each by how often: a copy made ready
+ * destination or a picture's source and description, each by how often
+ * (`partKeyOf`): a copy made ready
  * leaves out what a closed `<details>` folds and the boxes of links beside
  * its content, which Readability can keep, with their icons' links and
  * their diagrams, though the copy adds the item's title link and picture.
@@ -1371,7 +1368,7 @@ const losesParts = (picked: ReadonlyMap<number, PickedPart>, items: ReadonlyArra
     const item = items[index]
     if (item === undefined) return true
     if (
-      !holdsAsOften(addressesIn(item, "href"), part.links) || !holdsAsOften(addressesIn(item, "src"), part.pictures)
+      !holdsAsOften(partsIn(item, "a[href]"), part.links) || !holdsAsOften(partsIn(item, "img"), part.pictures)
     ) {
       return true
     }

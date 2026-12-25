@@ -1640,7 +1640,8 @@ describe("Content.render, a listing's page", () => {
       const cases: ReadonlyArray<Pages.DescribedStoreOptions> = [
         { description: "namedFirst" },
         { title: "hiddenCode", description: "namedFirst" },
-        { names: "plain", description: "namedInSentence", count: 12 }
+        { names: "plain", description: "namedInSentence", count: 12 },
+        { names: "plain", description: "sproutInSentence", count: 12 }
       ]
       for (const options of cases) {
         for (const mode of ["http", "headless"] as const) {
@@ -1757,12 +1758,41 @@ describe("Content.render, a listing's page", () => {
           ["markdown"],
           { mode }
         )
+        // The card's own picture folded with a description, the card showing it with none.
+        const described = yield* render(
+          Pages.describedStoreListing({ title: "pictureInTitle", extra: "foldedPictureNote", count: 12 }),
+          ["markdown"],
+          { mode }
+        )
         for (let index = 0; index < 12; index++) {
           for (let guide = 0; guide < 3; guide++) {
             assert.include(icons.markdown, `/products/${index + 1}/guide-${guide}`, `${mode}, product ${index}`)
           }
           assert.include(manuals.markdown, `/products/${index + 1}/manual"`, `${mode}, product ${index}`)
           assert.include(pictured.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
+          assert.include(described.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
+        }
+        // One card of which the pick holds its picture and its folded diagram, and no text.
+        const bare = yield* render(
+          Pages.describedStoreListing({ bareFirst: true, extra: "foldedDiagram", extraOnly: 0, count: 12 }),
+          ["markdown"],
+          { mode }
+        )
+        assert.include(bare.markdown, "Frost warning 1]", mode)
+        // A folded manual on one card of four shelves: that shelf's grid keeps its pick, and the others' titles
+        // come back, though the shelves' own listing keeps its pick.
+        const shelved = yield* render(
+          Pages.describedStoreListing({ shelves: 4, count: 48, extra: "foldedManual", extraOnly: 0 }),
+          ["markdown"],
+          { mode }
+        )
+        assert.include(shelved.markdown, `/products/1/manual"`, mode)
+        for (let index = 12; index < 48; index++) {
+          assert.isAtLeast(
+            wholeNames(shelved.markdown ?? "", Pages.storeProductName(index)),
+            1,
+            `${mode}, product ${index}`
+          )
         }
         for (let index = 0; index < 60; index++) {
           assert.include(diagrams.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
@@ -1780,10 +1810,22 @@ describe("Content.render, a listing's page", () => {
         [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#/featured-story` }],
         [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#!/featured-story` }]
       ]
-      for (const graph of graphs) {
+      // A catalog whose address names its category by its query, beside a story another query names.
+      const catalogUrl = "https://example.com/browse?category=garden"
+      const pages = [
+        ...graphs.map((graph) => [graph, pageUrl] as const),
+        [
+          [{ "@type": "WebPage", url: catalogUrl }, {
+            "@type": "NewsArticle",
+            url: "https://example.com/browse?story=10"
+          }],
+          catalogUrl
+        ] as const
+      ]
+      for (const [graph, url] of pages) {
         const head = linkedData({ "@context": "https://schema.org", "@graph": graph })
         for (const mode of ["http", "headless"] as const) {
-          const { markdown = "" } = yield* render(Pages.describedStoreListing({ head }), ["markdown"], { mode })
+          const { markdown = "" } = yield* render(Pages.describedStoreListing({ head }), ["markdown"], { mode, url })
           for (let index = 0; index < 60; index++) {
             assert.include(
               markdown,
@@ -1888,6 +1930,24 @@ describe("Content.render, a listing's page", () => {
         Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
           "<footer>",
           `<footer><div itemscope itemtype="https://schema.org/NewsArticle"><a href="/news/jetty">Recommended: the jetty's repair</a></div>`
+        ),
+        // Beside a footer's scope that names a story as its main entity, or a sidebar's that names a product.
+        asMainEntity.replace(
+          "<footer>",
+          `<footer itemscope itemtype="https://schema.org/WebPage"><div itemprop="mainEntity" itemscope itemtype="https://schema.org/NewsArticle"><a href="/news/jetty">Recommended: the jetty's repair</a></div>`
+        ),
+        Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
+          "</main>",
+          `</main>\n<aside itemscope itemtype="https://schema.org/ItemPage"><div itemprop="mainEntity" itemscope itemtype="https://schema.org/Product"><a href="/shop/net">A rock pool net</a></div></aside>`
+        ),
+        // A question's page whose main entity is the question; and the thread declared on the page's root.
+        Pages.forumThread("").replace("<main>", `<main itemscope itemtype="https://schema.org/QAPage">`).replace(
+          `<div class="posts">`,
+          `<div class="posts" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">`
+        ),
+        Pages.forumThread("").replace(
+          `<html lang="en">`,
+          `<html lang="en" itemscope itemtype="https://schema.org/DiscussionForumPosting">`
         )
       ]
       const pages = [
