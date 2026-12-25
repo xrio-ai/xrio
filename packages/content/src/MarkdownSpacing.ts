@@ -68,7 +68,12 @@ const apartNames: ReadonlySet<string> = new Set([
 // as a picture's Markdown, is whole, and opens nothing a text goes into.
 const voidNames: ReadonlySet<string> = new Set(["img", "input", "wbr"])
 
-const startsWithSpace = (text: string): boolean => /^\s/.test(text)
+/**
+ * Whether `text` starts with white space, or with what follows a word with no
+ * space before it, as a comma or a closing bracket: the writer adds no space
+ * in front of such a text after a block, and neither does this.
+ */
+const takesNoSpace = (text: string): boolean => /^[\s.,!?:;)\]]/.test(text)
 
 /** Whether `parts`, some of what the writer has written, show anything. */
 const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part) => part.trim() !== "")
@@ -87,7 +92,8 @@ const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part
  * text that ends in none: as the writer puts the spaces it adds itself, in
  * front of the text, or as a part of its own before the element's, which is
  * taken back where the element writes nothing. A text straight after the
- * boundary is left to the writer, which adds its own. Pieces of one word
+ * boundary is left to the writer, which adds its own, and so is one that
+ * starts with what follows a word with no space before it (`takesNoSpace`). Pieces of one word
  * split across inline elements, as a model number and its suffix letter,
  * meet no such element between them and stay joined; so does what follows an
  * inline element's opening, as a link's text inside a block of its own, and
@@ -111,7 +117,11 @@ const piecesApart = (): TransformPlugin => {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
       if (opened !== undefined) {
-        if (showAnything(buffer.slice(opened.at))) {
+        const written = buffer.slice(opened.at)
+        if (showAnything(written)) {
+          // A part that brings its own space empties this one, rather than taking it out, so that every part after
+          // it keeps its place among the writer's.
+          if (opened.spaced && /^\s/.test(written.join(""))) buffer[opened.at - 1] = ""
           apart = false
           afterText = opened.whole
         } else if (opened.spaced && buffer.length === opened.at && buffer.at(-1) === " ") {
@@ -150,8 +160,7 @@ const piecesApart = (): TransformPlugin => {
       if (node.type !== TEXT_NODE || !entering) return
       const { value } = node as TextNode
       if (value.trim() === "") return
-      // A text that starts with white space is written with its own.
-      textOwed = textBefore && !startsWithSpace(value) && owes()
+      textOwed = textBefore && !takesNoSpace(value) && owes()
       apart = false
     },
     processTextNode: (node) => {

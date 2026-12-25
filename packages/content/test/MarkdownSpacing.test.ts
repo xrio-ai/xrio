@@ -37,6 +37,9 @@ describe("markdownFromHtml", () => {
       // A word split across inline elements, as a model name and its suffix letter.
       ["<ul><li><span>No. 1</span><span>B</span></li></ul>", "- No. 1B"],
       ["<ul><li><div>Seed tray No. 1<span>B</span></div></li></ul>", "- Seed tray No. 1B"],
+      // What follows a word with no space before it, as a comma or a colon, as the writer gives it after a block.
+      ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
+      ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
       // What opens an inline element, as a link's text, gets no space after it.
       ["<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>", "- Lindwick [Trusted seller](/seller)"],
       // Blocks outside a list item, each on lines of its own, and inline elements inside a paragraph.
