@@ -2009,12 +2009,9 @@ describe("Content.render, a listing's page", () => {
         { beforeButton: "hiddenLink" },
         { beforeButton: "iconLink" }
       ]
-      for (
-        const [mode, layout] of ["http", "headless"].flatMap((mode) => layouts.map((each) => [mode, each] as const))
-      ) {
-        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], {
-          mode: mode === "http" ? "http" : "headless"
-        })
+      const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
+      for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
+        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], { mode })
         for (const format of ["markdown", "text"] as const) {
           const value = rendered[format] ?? ""
           const label = `${mode}, ${JSON.stringify(layout)}, ${format}`
