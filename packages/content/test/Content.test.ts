@@ -1068,7 +1068,7 @@ describe("Content.render, a listing's page", () => {
       // holds names none of them, as a gallery's does, but one item of each of two listings is each one's name.
       const chairs = [...Pages.chairGrids.inStock, ...Pages.chairGrids.madeToOrder]
       for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* render(Pages.chairsInTwoGrids(), ["markdown", "text"], { mode })
+        const rendered = yield* render(Pages.chairsInTwoGrids, ["markdown", "text"], { mode })
         for (const format of ["markdown", "text"] as const) {
           const value = rendered[format] ?? ""
           const label = `${mode}, ${format}`
