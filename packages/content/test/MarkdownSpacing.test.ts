@@ -125,6 +125,11 @@ describe("markdownFromHtml", () => {
         "<ul><li><span>Seed tray</span><div hidden><span>Sold out</span></div><span>In stock</span></li></ul>",
         "- Seed tray Sold out In stock"
       ],
+      // An empty hidden box drawn inline closes as it ends, and the block after it still parts.
+      [
+        "<ul><li><span>Lindwick</span><span hidden style=\"display: inline-block\"></span><div><span>Pickup</span></div></li></ul>",
+        "- Lindwick Pickup"
+      ],
       // A figure's caption.
       [
         "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
@@ -169,6 +174,19 @@ describe("markdownFromHtml", () => {
         "<ul><li><span>Seed tray No. 1</span><div style=\"display:none!important;display:block\"></div><span>B</span></li></ul>",
         "- Seed tray No. 1B"
       ],
+      // A comment in the style reads as nothing; and an empty hidden block inside a hidden tab that writes text.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: none /* until loaded */\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:/* placeholder */none !important; display:block\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><div hidden><span>Seed tray No. 1</span><div hidden></div><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
       // A block whose own `display` draws no box of its own, or one inline with the text around it.
       [
         "<ul><li><span>Seed tray No. 1</span><div style=\"display:contents\"><span>B</span></div></li></ul>",
@@ -185,6 +203,10 @@ describe("markdownFromHtml", () => {
       ],
       [
         "<ul><li><span>Seed tray No. </span><span style=\"display: inline-flex\"><div>1</div></span><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: inline flow-root\"><div><span>B</span></div></div></li></ul>",
         "- Seed tray No. 1B"
       ],
       // The first text in a bold block that starts with a comma, and a rule, which the writer puts on lines of its own,

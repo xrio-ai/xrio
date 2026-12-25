@@ -9,6 +9,7 @@ import {
   type TextNode,
   type TransformPlugin
 } from "@mdream/js"
+import { styleValueOf } from "./InlineStyle.ts"
 
 // Elements a browser draws apart from the text around them, as HTML's
 // rendering rules style each by default: a block, a list item, a table's
@@ -66,16 +67,15 @@ const apartNames: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The `display` written on an element itself, in lower case, as a browser
- * reads its style: the last declaration marked `!important`, else the last;
- * undefined where it writes none.
+ * The keywords of the `display` written on an element itself, as a browser
+ * reads its style (`styleValueOf`); none where it writes none.
  */
-const displayOf = (element: ElementNode): string | undefined => {
-  const declarations = [
-    ...(element.attributes["style"] ?? "").matchAll(/(?:^|;)\s*display\s*:\s*([a-z-]+)\s*(!\s*important)?\s*(?=;|$)/gi)
-  ]
-  return (declarations.findLast((each) => each[2] !== undefined) ?? declarations.at(-1))?.[1]?.toLowerCase()
-}
+const displayOf = (element: ElementNode): ReadonlyArray<string> =>
+  styleValueOf(element.attributes["style"] ?? "", "display")?.split(/\s+/) ?? []
+
+// The inner displays that, after `inline`, draw a box of their own inline with the text around it, as
+// `inline flow-root` does `inline-block`'s.
+const innerBoxNames: ReadonlySet<string> = new Set(["flow-root", "flex", "grid", "table"])
 
 /**
  * Whether a page hides `element`, with `hidden`, as a closed `<dialog>`, or
@@ -86,25 +86,28 @@ const displayOf = (element: ElementNode): string | undefined => {
 const isHidden = (element: ElementNode): boolean =>
   element.attributes["hidden"] !== undefined ||
   (element.name === "dialog" && element.attributes["open"] === undefined) ||
-  displayOf(element) === "none"
+  displayOf(element).includes("none")
 
 /**
  * Whether `element`'s own `display` draws it as a box inline with the text
- * around it, as `inline-block` or `inline-flex`: a block inside it is drawn
- * apart from the box's other blocks, not from the text around the box.
+ * around it, as `inline-block`, `inline-flex` or `inline flow-root`: a block
+ * inside it is drawn apart from the box's other blocks, not from the text
+ * around the box.
  */
-const isInlineBox = (element: ElementNode): boolean => displayOf(element)?.startsWith("inline-") === true
+const isInlineBox = (element: ElementNode): boolean => {
+  const display = displayOf(element)
+  return display.some((keyword) => keyword.startsWith("inline-")) ||
+    (display.includes("inline") && display.some((keyword) => innerBoxNames.has(keyword)))
+}
 
 /**
  * Whether `element` is drawn apart from the text around it (`apartNames`),
  * unless its own `display` draws no box of its own, `contents`, or a box
  * inline with that text, as `inline` or `inline-block`.
  */
-const isDrawnApart = (element: ElementNode): boolean => {
-  if (!apartNames.has(element.name) || element.excludedFromMarkdown === true) return false
-  const display = displayOf(element)
-  return display === undefined || !(display === "contents" || display.startsWith("inline"))
-}
+const isDrawnApart = (element: ElementNode): boolean =>
+  apartNames.has(element.name) && element.excludedFromMarkdown !== true &&
+  !displayOf(element).some((keyword) => keyword === "contents" || keyword.startsWith("inline"))
 
 // Inline elements that hold nothing, so that what the writer gives for one,
 // as a picture's Markdown, is whole, and opens nothing a text goes into.
@@ -216,14 +219,14 @@ const piecesApart = (): TransformPlugin => {
   let ended: Opened | undefined
   const open: Array<Opened> = []
   let preDepth = 0
-  // The outermost element open that the page hides, with where the parts written inside it begin among the writer's,
-  // and `apart` and `afterText` as they stood when it opened, to which they go back where nothing inside it is written.
-  let hidden: {
+  // The elements open that the page hides, each with where the parts written inside it begin among the writer's, and
+  // `apart` and `afterText` as they stood when it opened, to which they go back where nothing inside it is written.
+  const hiddens: Array<{
     readonly element: ElementNode
     readonly at: number
     readonly apart: boolean
     readonly afterText: boolean
-  } | undefined
+  }> = []
   // The boxes drawn inline open (`isInlineBox`), each with where the parts it writes begin among the writer's.
   const boxes: Array<{ readonly element: ElementNode; readonly at: number }> = []
   return {
@@ -268,12 +271,12 @@ const piecesApart = (): TransformPlugin => {
           const index = open.findLastIndex((each) => each.element === node)
           if (index >= 0) ended = open.splice(index).at(0)
         }
-        if (entering && hidden === undefined && isHidden(node)) {
-          hidden = { element: node, at: buffer.length, apart, afterText }
-        } else if (!entering && hidden?.element === node) {
-          const left = hidden
-          hidden = undefined
-          if (!showAnything(buffer, left.at)) {
+        if (entering && isHidden(node)) hiddens.push({ element: node, at: buffer.length, apart, afterText })
+        // A box drawn inline closes as it ends, whatever else its end does.
+        const closedBox = !entering && boxes.at(-1)?.element === node ? boxes.pop() : undefined
+        if (!entering && hiddens.at(-1)?.element === node) {
+          const left = hiddens.pop()
+          if (left !== undefined && !showAnything(buffer, left.at)) {
             // Nothing inside it is written: neither it nor a block inside it parts what is around it.
             apart = left.apart
             afterText = left.afterText
@@ -291,11 +294,8 @@ const piecesApart = (): TransformPlugin => {
           return
         }
         if (!entering) {
-          if (box?.element === node) {
-            boxes.pop()
-            // Its blocks part nothing after it either.
-            if (showAnything(buffer, box.at)) apart = false
-          }
+          // A box's blocks part nothing after it either.
+          if (closedBox !== undefined && showAnything(buffer, closedBox.at)) apart = false
           closeInline()
           return
         }
