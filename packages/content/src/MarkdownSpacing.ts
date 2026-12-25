@@ -70,6 +70,9 @@ const voidNames: ReadonlySet<string> = new Set(["img", "input", "wbr"])
 
 const startsWithSpace = (text: string): boolean => /^\s/.test(text)
 
+/** Whether `parts`, some of what the writer has written, show anything. */
+const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part) => part.trim() !== "")
+
 /**
  * A hook for the Markdown writer that keeps apart the pieces of text a page
  * shows apart. Inside a list item, a table's cell or a heading, the writer
@@ -78,41 +81,51 @@ const startsWithSpace = (text: string): boolean => /^\s/.test(text)
  * boundary: one wrapped in an inline element, as a `<span>` or a `<b>`, runs
  * into the text before it, so that a card's town and its seller's badge,
  * each in a block of its own, read as one word. So what is written first
- * after an element drawn apart (`apartNames`), a text, a picture or what an
- * inline element opens, as a bold price's `**`, gets a space in front of it,
- * where what was written last is text that ends in none: as the writer puts
- * the spaces it adds itself, in front of the text, or in front of the first
- * part an inline element writes, and only once it writes one, so that an
- * element that writes nothing leaves no space behind. Pieces of one word
+ * after an element drawn apart (`apartNames`), when it is a text inside an
+ * inline element, or what an inline element writes, as a bold price's `**`
+ * or a picture, gets a space in front of it, where what was written last is
+ * text that ends in none: as the writer puts the spaces it adds itself, in
+ * front of the text, or as a part of its own before the element's, which is
+ * taken back where the element writes nothing. A text straight after the
+ * boundary is left to the writer, which adds its own. Pieces of one word
  * split across inline elements, as a model number and its suffix letter,
  * meet no such element between them and stay joined; so does what follows an
- * inline element's opening, as a link's text inside a block of its own.
- * Inside a `<pre>`, text is left as written.
+ * inline element's opening, as a link's text inside a block of its own, and
+ * what follows HTML the writer gives as written, which ends in `>`. Inside
+ * a `<pre>`, text is left as written.
  */
 const piecesApart = (): TransformPlugin => {
   // An element drawn apart has opened or ended since the last piece written.
   let apart = false
   // What was written last ends with text or a picture, not with what opens an inline element, as a link's `[`.
   let afterText = false
-  // Where the parts an inline element writes begin among the writer's, owed a space once one of them shows anything.
-  let owedAt: number | undefined
+  // The inline element opened last, until the next event: where its parts begin among the writer's, whether a space
+  // was written before them, and whether it holds nothing, as a picture, so that what it writes is whole.
+  let opened: { readonly at: number; readonly spaced: boolean; readonly whole: boolean } | undefined
+  // The event before this one opened an inline element, so that the writer adds no space in front of a text.
+  let afterOpening = false
   // The text being written is owed a space in front of it.
   let textOwed = false
   let preDepth = 0
   return {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
-      if (owedAt !== undefined && buffer.length > owedAt && buffer.slice(owedAt).some((part) => part.trim() !== "")) {
-        const first = buffer[owedAt] ?? ""
-        if (!startsWithSpace(first)) {
-          buffer[owedAt] = ` ${first}`
-          if (owedAt === buffer.length - 1) state.lastContentCache = buffer[owedAt]
+      if (opened !== undefined) {
+        if (showAnything(buffer.slice(opened.at))) {
+          apart = false
+          afterText = opened.whole
+        } else if (opened.spaced && buffer.length === opened.at && buffer.at(-1) === " ") {
+          // The element wrote nothing: its space is taken back, and still owed to what is written next.
+          buffer.length = opened.at - 1
+          state.lastContentCache = buffer.at(-1) ?? ""
         }
-        owedAt = undefined
+        opened = undefined
       }
+      const textBefore = afterOpening
+      afterOpening = false
       const owes = (): boolean => {
         const last = buffer.at(-1)?.at(-1)
-        return apart && afterText && preDepth === 0 && last !== undefined && !startsWithSpace(last)
+        return apart && afterText && preDepth === 0 && last !== undefined && !/[\s>]/.test(last)
       }
       const { node } = event
       const entering = event.type === NodeEventEnter
@@ -120,23 +133,25 @@ const piecesApart = (): TransformPlugin => {
         const { name } = node as ElementNode
         if (name === "pre") preDepth += entering ? 1 : -1
         if (apartNames.has(name)) {
-          // An inline element owed a space wrote nothing before this boundary, and owes none.
-          owedAt = undefined
           apart = true
           return
         }
         if (!entering) return
-        if (owedAt === undefined && owes()) owedAt = buffer.length
-        apart = false
-        afterText = voidNames.has(name)
+        const spaced = owes()
+        if (spaced) {
+          // Before what the element writes, as the writer puts the space it adds before a link.
+          buffer.push(" ")
+          state.lastContentCache = " "
+        }
+        opened = { at: buffer.length, spaced, whole: voidNames.has(name) }
+        afterOpening = true
         return
       }
       if (node.type !== TEXT_NODE || !entering) return
       const { value } = node as TextNode
       if (value.trim() === "") return
       // A text that starts with white space is written with its own.
-      textOwed = !startsWithSpace(value) && (owedAt !== undefined || owes())
-      owedAt = undefined
+      textOwed = textBefore && !startsWithSpace(value) && owes()
       apart = false
     },
     processTextNode: (node) => {
@@ -144,6 +159,7 @@ const piecesApart = (): TransformPlugin => {
       const owed = textOwed
       textOwed = false
       afterText = true
+      // In front of the text, as the writer puts the space it adds itself.
       return owed ? { content: ` ${node.value}`, skip: false } : undefined
     }
   }
