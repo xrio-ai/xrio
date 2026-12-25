@@ -2898,15 +2898,15 @@ const guideCard = (
   picture: boolean,
   options: GuidesHubOptions
 ) =>
-  `${options.section === "direct" ? `<article class="card${picture ? "" : " basics"}">` : `<li><div class="card">`}` +
-  `${picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : ""}` +
+  (options.section === "direct" ? `<article class="card${picture ? "" : " basics"}">` : `<li><div class="card">`) +
+  (picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : "") +
   `<div class="card-body"><h3 class="card-heading">${title}</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
   (options.beforeButton === "hiddenLink" ? `<p hidden><a href="${href}/print">Print this guide</a></p>` : "") +
   (options.beforeButton === "iconLink"
     ? `<p class="save"><a href="${href}/save"><img src="/icons/save.svg" alt=""></a></p>`
     : "") +
   `<p class="button-container">${options.hiddenInButton === true ? "<span hidden>Guide reference</span>" : ""}` +
-  `${options.hintInButton === true ? `<span class="hint">Open: </span>` : ""}` +
+  (options.hintInButton === true ? `<span class="hint">Open: </span>` : "") +
   `<a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
   `</div>${options.section === "direct" ? "</article>" : "</div></li>"}`
 
