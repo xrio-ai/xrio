@@ -1190,19 +1190,22 @@ const hasAncestorWithin = (element: Element, root: Element): boolean => {
 // text, shows at most this many characters: a heuristic, which a product's or
 // a story's card shows more than as a rule, with its price, its description
 // or its date; a card of a short name and a price falls under it, and is told
-// apart by its picture (`isShortEntry`).
+// apart by its picture beside text of its own (`isShortEntry`).
 const longestShortEntry = 40
 
 /**
  * Whether `item`, of `length` characters by `lengthOf`, is a short entry, as
  * a menu's, a table of contents' or a list of towns' are: no longer than
- * `longestShortEntry`, mostly the text of its links, and holding no picture,
- * which such entries go without and a compact product's card, a photo, a
- * short name and a price, holds.
+ * `longestShortEntry` and mostly the text of its links, but for an item
+ * that holds a picture and shows text outside its links, as a compact
+ * product's card, a photo, a short name's link and a price, does; a menu's
+ * entry shows its links alone, an icon or an image of its name among them.
  */
-const isShortEntry = (item: Element, length: number, lengthOf: (element: Element) => number): boolean =>
-  length <= longestShortEntry && linkLengthOf(item, lengthOf) * 2 > length &&
-  item.querySelector("img, picture") === null
+const isShortEntry = (item: Element, length: number, lengthOf: (element: Element) => number): boolean => {
+  if (length > longestShortEntry) return false
+  const linkLength = linkLengthOf(item, lengthOf)
+  return linkLength * 2 > length && (linkLength >= length || item.querySelector("img, picture") === null)
+}
 
 /** The text the outermost links of `element` show, `element` among them when it is one, by `lengthOf`. */
 const linkLengthOf = (element: Element, lengthOf: (element: Element) => number): number =>

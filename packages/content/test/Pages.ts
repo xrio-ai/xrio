@@ -2480,9 +2480,11 @@ export const guidePartName = (index: number): string => `Growers' guide, part ${
  * 30 parts of a growers' guide, each a link and a sentence, in a `<nav>`
  * inside the `<main>`; with `guideInEntries`, the same parts in a list,
  * each wrapped in a `<nav>` of its own; with `contents`, a table of contents
- * of 12 sections, each a link above its list of 25 pages (`contentsPage`).
+ * of 12 sections, each a link above its list of 25 pages (`contentsPage`);
+ * with `iconLinks`, 60 parts of the guide in a list, each a link that holds
+ * an icon beside the part's name.
  */
-export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "contents") => {
+export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "contents" | "iconLinks") => {
   const list = menu === "towns"
     ? `<div class="towns"><h2>Towns we deliver to</h2><ul>
 ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">${townName(index)}</a></li>`).join("\n")}
@@ -2499,6 +2501,16 @@ ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">$
         }</ul></li>`
       ).join("\n")
     }\n</ul></div>`
+    : menu === "iconLinks"
+    ? `<ul class="guide-pages">\n${
+      Array.from(
+        { length: 60 },
+        (_, index) =>
+          `<li><a href="/guide/${index + 1}"><img src="/icons/${index + 1}.svg" alt=""> ${
+            guidePartName(index)
+          }</a></li>`
+      ).join("\n")
+    }\n</ul>`
     : menu === "guide"
     ? `<nav class="guide-pages"><ul>\n${
       Array.from({ length: 30 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")

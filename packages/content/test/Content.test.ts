@@ -4202,7 +4202,9 @@ describe("Content.render, a block picked beside a listing", () => {
         ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
         ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)],
         ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)],
-        ["a table of contents, its sections each holding its pages", Pages.storeBesideMenu("contents"), "Sowing"]
+        ["a table of contents, its sections each holding its pages", Pages.storeBesideMenu("contents"), "Sowing"],
+        // Each entry a link with an icon in it, as a menu's are, unlike a product's card that shows its price too.
+        ["guide, each entry a link holding an icon", Pages.storeBesideMenu("iconLinks"), Pages.guidePartName(0)]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page, entry] of pages) {
