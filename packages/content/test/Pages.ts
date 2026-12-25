@@ -1088,6 +1088,70 @@ const listedText = (title: string, index: number, shortened: boolean, authorHead
     : paragraphs.join("")
 }
 
+/** How a card whose title link is a picture named by its `aria-label` shows its title (`labelFormOf`). */
+export type LabelForm =
+  | "label"
+  | "labelOnly"
+  | "labelOnlyDescribed"
+  | "labelShortAlt"
+  | "labelSlashed"
+  | "labelBesideAlt"
+  | "labelAddress"
+  | "labelShouted"
+  | "labelEmphasized"
+  | "labelBare"
+  | "labelBroken"
+  | "labelAction"
+
+/** Whether a listing's `titleIn` is a form of a picture link named by its `aria-label`. */
+export const isLabelForm = (titleIn: ListingOptions["titleIn"]): titleIn is LabelForm =>
+  titleIn?.startsWith("label") === true
+
+/**
+ * The `aria-label` of the picture link of the card titled `title`, at
+ * `index`, the picture's alternative text, and what the card shows after
+ * the link, by `form`: with `label`, the title in a `<div>` styled as one;
+ * with `labelOnly`, nothing, the label the only place the title appears;
+ * with `labelOnlyDescribed`, so beside alternative text, `Thumbnail`; with
+ * `labelShortAlt`, so beside alternative text that is the title's last word;
+ * with `labelSlashed`, the label the title, ` / ` and an edition; with
+ * `labelBesideAlt`, the alternative text the title and the label `Go to`
+ * and the title; with `labelAddress`, the label `Go to` and the item's
+ * address; with `labelShouted`, the title in capitals in an `<h3>`; with
+ * `labelEmphasized`, in an `<h3>` with its first word emphasized and a badge,
+ * `New`, after it; with `labelBare`, written straight after the link before
+ * a line break; with `labelBroken`, in an `<h3>` broken in two lines; with
+ * `labelAction`, in an `<h3>`, the label `View` and the title.
+ */
+export const labelFormOf = (form: LabelForm, title: string, index: number) => {
+  const words = title.split(" ")
+  const [first = "", ...rest] = words
+  const half = Math.ceil(words.length / 2)
+  const forms: Record<LabelForm, { readonly label: string; readonly alt: string; readonly after: string }> = {
+    label: { label: title, alt: "", after: `<div class="title">${title}</div>` },
+    labelOnly: { label: title, alt: "", after: "" },
+    labelOnlyDescribed: { label: title, alt: "Thumbnail", after: "" },
+    labelShortAlt: { label: title, alt: words.at(-1) ?? "", after: "" },
+    labelSlashed: { label: `${title} / Harbor edition`, alt: "", after: "" },
+    labelBesideAlt: { label: `Go to ${title}`, alt: title, after: "" },
+    labelAddress: { label: `Go to /items/${index}`, alt: "", after: "" },
+    labelShouted: { label: title, alt: "", after: `<h3>${title.toUpperCase()}</h3>` },
+    labelEmphasized: {
+      label: title,
+      alt: "",
+      after: `<h3><em>${first}</em> ${rest.join(" ")}<span class="badge">New</span></h3>`
+    },
+    labelBare: { label: title, alt: "", after: `${title}<br>` },
+    labelBroken: {
+      label: title,
+      alt: "",
+      after: `<h3>${words.slice(0, half).join(" ")}<br>${words.slice(half).join(" ")}</h3>`
+    },
+    labelAction: { label: `View ${title}`, alt: "", after: `<h3>${title}</h3>` }
+  }
+  return forms[form]
+}
+
 /** How a listing's items are drawn, beside the listing's shape. */
 export interface ListingOptions {
   /**
@@ -1130,15 +1194,9 @@ export interface ListingOptions {
   readonly pageHeading?: "h1" | "h2" | "none"
   /**
    * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
-   * as a title; or, with `label`, its link a picture that shows no text,
-   * named by its `aria-label`, and its title plain text in a `<div>` beside it,
-   * or, with `labelOnly`, shown nowhere but in that label; with
-   * `labelOnlyDescribed`, so beside the picture's alternative text,
-   * `Thumbnail`; with `labelBesideAlt`, the picture's alternative text the
-   * title and the label `Go to` and the title; with `labelShouted`, the title
-   * in capitals in an `<h3>`; with `labelEmphasized`, in an `<h3>` with its
-   * first word emphasized and a badge, `New`, after it; with `labelAddress`,
-   * the label `Go to` and the item's address; or, with `cover`, its title plain text in an `<h3>` and its link one that
+   * as a title; or, with a form that starts `label`, its link a picture
+   * that shows no text, named by its `aria-label`, as `labelFormOf` says;
+   * or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
@@ -1149,13 +1207,7 @@ export interface ListingOptions {
   readonly titleIn?:
     | "heading"
     | "div"
-    | "label"
-    | "labelOnly"
-    | "labelOnlyDescribed"
-    | "labelBesideAlt"
-    | "labelShouted"
-    | "labelEmphasized"
-    | "labelAddress"
+    | LabelForm
     | "cover"
     | "plainCover"
     | "spannedCover"
@@ -1177,6 +1229,8 @@ export interface ListingOptions {
   readonly enlargeLink?: boolean
   /** Every item's text the same length, two paragraphs, so that Readability keeps the whole listing. */
   readonly evenItems?: boolean
+  /** Each item's byline followed by a link that shows its brand's name, `Harbor Goods`. */
+  readonly brandLink?: boolean
   /**
    * The first item holds a link that holds nothing, named `Details` by its
    * `aria-label`, and the second a heading of its own, `Details`, plain text.
@@ -1257,28 +1311,18 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const [first, ...rest] = title.split(" ")
-    const beside = options.titleIn === "labelOnly" || options.titleIn === "labelOnlyDescribed" ||
-        options.titleIn === "labelBesideAlt" || options.titleIn === "labelAddress"
-      ? ""
-      : options.titleIn === "labelShouted"
-      ? `<h3>${title.toUpperCase()}</h3>`
-      : options.titleIn === "labelEmphasized"
-      ? `<h3><em>${first}</em> ${rest.join(" ")}<span class="badge">New</span></h3>`
-      : `<div class="title">${title}</div>`
     const enlarge = options.enlargeLink === true
       ? `<a href="/images/full/${index}.jpg" aria-label="Enlarge photo"><img src="/images/small-${index}.jpg" alt=""></a>`
       : ""
-    const titled = options.titleIn?.startsWith("label") === true || options.firstLabeled === true && index === 0
-      ? `${enlarge}<a href="/items/${index}" aria-label="${
-        options.titleIn === "labelBesideAlt"
-          ? `Go to ${title}`
-          : options.titleIn === "labelAddress"
-          ? `Go to /items/${index}`
-          : title
-      }"><img src="/images/thumb-${index}.jpg" alt="${
-        options.titleIn === "labelOnlyDescribed" ? "Thumbnail" : options.titleIn === "labelBesideAlt" ? title : ""
-      }"></a>${beside}`
+    const labelForm = isLabelForm(options.titleIn)
+      ? options.titleIn
+      : options.firstLabeled === true && index === 0
+      ? "label"
+      : undefined
+    const form = labelForm === undefined ? undefined : labelFormOf(labelForm, title, index)
+    const titled = form !== undefined
+      ? `${enlarge}<a href="/items/${index}" aria-label="${form.label}">` +
+        `<img src="/images/thumb-${index}.jpg" alt="${form.alt}"></a>${form.after}`
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`
@@ -1316,7 +1360,8 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
         "<p>Open the <code>Details</code> panel to view availability.</p><p>See <b>Details</b> for sizes.</p>" +
         "<div><pre><code>Details</code></pre></div>"
       : ""
-    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${picture}${text}${details}`
+    const brand = options.brandLink === true ? `<a href="/brands/harbor">Harbor Goods</a>` : ""
+    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${brand}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`

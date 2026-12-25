@@ -981,20 +981,28 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
     Effect.gen(function*() {
-      // Named: the label is the only place an item's title appears, beside a picture with no alternative text or
-      // with one that says something else, after an icon to save the item, and where Readability keeps every item.
-      // As before: the item shows its title beside its picture, in capitals or with a word emphasized and a badge,
-      // or after a gallery's picture link whose label it does not show; or the picture's alternative text is the
-      // title; or the label is the item's address.
+      // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
+      // one that gives another or a shorter name, with a slash in it, after an icon to save the item or a gallery's
+      // picture link every item holds, beside a brand's link, and where Readability keeps every item. As before: the
+      // item shows its name beside its picture, in capitals, with a word emphasized and a badge, broken in two
+      // lines, written straight after the link, or within the label, as `View` and the name; the picture's
+      // alternative text gives the name; or the label is the item's address (`Pages.labelFormOf`).
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
+        { options: { titleIn: "labelShortAlt" }, named: true },
+        { options: { titleIn: "labelSlashed" }, named: true },
         { options: { titleIn: "labelOnly", saveIcon: true }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: true }, named: true },
+        { options: { titleIn: "labelOnly", brandLink: true }, named: true },
         { options: { titleIn: "labelOnly", evenItems: true }, named: true },
         { options: { titleIn: "label" }, named: false },
         { options: { titleIn: "label", enlargeLink: true }, named: false },
         { options: { titleIn: "labelShouted" }, named: false },
         { options: { titleIn: "labelEmphasized" }, named: false },
+        { options: { titleIn: "labelBroken" }, named: false },
+        { options: { titleIn: "labelBare" }, named: false },
+        { options: { titleIn: "labelAction" }, named: false },
         { options: { titleIn: "labelBesideAlt" }, named: false },
         { options: { titleIn: "labelAddress" }, named: false }
       ]
@@ -1008,28 +1016,26 @@ describe("Content.render, a listing's page", () => {
               { mode }
             )
             Pages.listedTitles.forEach((title, index) => {
-              const described = options.titleIn === "labelOnlyDescribed"
-                ? "Thumbnail"
-                : options.titleIn === "labelBesideAlt"
-                ? title
-                : ""
-              const picture = `![${described}](https://example.com/images/thumb-${index}.jpg)`
+              const form = Pages.isLabelForm(options.titleIn)
+                ? Pages.labelFormOf(options.titleIn, title, index)
+                : undefined
+              if (form === undefined) return assert.fail(label)
+              const picture = `![${form.alt}](https://example.com/images/thumb-${index}.jpg)`
               const link = named
-                ? `[${picture} ${title}](https://example.com/items/${index})`
+                ? `[${picture} ${form.label}](https://example.com/items/${index})`
                 : `[${picture}](https://example.com/items/${index})`
               assert.include(markdown, link, `${label}: ${markdown}`)
               if (named) {
-                assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
-                assert.include(text, `${title} by harbor_${index}`, `${label}: ${text}`)
+                assert.strictEqual(markdown.split(form.label).length - 1, 1, `${label}: ${title}`)
+                assert.include(text, `${form.label} by harbor_${index}`, `${label}: ${text}`)
+              } else if (options.titleIn !== "labelBroken") {
+                // The name once, where the item shows it, and nowhere else; a name broken in two lines is in none.
+                const shown = options.titleIn === "labelShouted" ? title.toUpperCase() : title
+                const times = options.titleIn === "labelBesideAlt" || options.titleIn === "labelAddress" ? 0 : 1
+                assert.strictEqual(text.split(shown).length - 1, times, `${label}: ${title}`)
               }
             })
-            assert.notInclude(markdown, "Enlarge photo", label)
-            assert.notInclude(markdown, "Go to", label)
-            if (options.titleIn === "label") {
-              for (const title of Pages.listedTitles) {
-                assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
-              }
-            }
+            for (const unnamed of ["Enlarge photo", "Go to", "View "]) assert.notInclude(markdown, unnamed, label)
           }
         }
       }
