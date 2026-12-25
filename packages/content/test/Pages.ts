@@ -1071,7 +1071,11 @@ export const listingShapes: ReadonlyArray<ListingShape> = [
  * The text a listed item shows below its title: four paragraphs for the
  * first, or three when it is `shortened`, and one for the others.
  */
-const listedText = (title: string, index: number, shortened: boolean, authorHeadings = false) => {
+const listedText = (title: string, index: number, shortened: boolean, authorHeadings = false, even = false) => {
+  if (even) {
+    return paragraph(`A note on ${title.toLowerCase()}, read at the harbor office.`) +
+      paragraph("Every reading here was taken by hand, at the same hour, from the same gauge.")
+  }
   if (index > 0) return paragraph(`A short note on ${title.toLowerCase()}.`)
   const paragraphs = [
     paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
@@ -1082,6 +1086,179 @@ const listedText = (title: string, index: number, shortened: boolean, authorHead
   return authorHeadings
     ? `<h1>Original</h1>${paragraphs.slice(0, 2).join("")}<h1>News</h1>${paragraphs.slice(2).join("")}`
     : paragraphs.join("")
+}
+
+/** The desks `catalogUnderNotes` lists, each named only by its picture link's `aria-label`. */
+export const catalogDesks = [
+  "Alder Writing Desk",
+  "Birch Standing Desk",
+  "Cedar Corner Desk",
+  "Maple Drafting Desk",
+  "Walnut Roll Desk",
+  "Elm Folding Desk"
+]
+
+/** A note of the fourteen under `catalogUnderNotes`'s heading, at `index`. */
+export const catalogNote = (index: number) =>
+  `Showroom ${index + 1} on Pier Street holds every desk, with a two-year warranty and free assembly.`
+
+/**
+ * A store's catalog of desks, as `catalogDesks` names them: a header with
+ * the page's heading and fourteen notes (`catalogNote`) in short list items
+ * Readability scores none of, beside a grid of six cards it takes for the
+ * main content, each its picture's link, named by its `aria-label`, the
+ * only place its name appears, `sentences` sentences on its wood and, where
+ * `priced`, its price. With four and prices, the grid shows under half of
+ * what the region around the heading shows, with each name or without; with
+ * five and none, a little under a thousand characters without the names,
+ * and more with them.
+ */
+export const catalogUnderNotes = (sentences: number, priced: boolean) =>
+  `<!DOCTYPE html><html><head><title>Desks | Harbor Furniture</title></head><body>
+<div id="shop">
+<div class="catalog-top"><header><h1>Desks</h1>${
+    listOf(Array.from({ length: 14 }, (_, index) => catalogNote(index)))
+  }</header></div>
+<div class="catalog-wrapper"><div class="catalog"><ul class="grid">
+${
+    catalogDesks.map((desk, index) => {
+      const wood = desk.split(" ")[0]?.toLowerCase() ?? ""
+      return `<li class="card"><a href="/items/${index}" aria-label="${desk}"><img src="/images/${index}.jpg" alt=""></a>` +
+        `<p>${Array.from({ length: sentences }, () => `Solid ${wood} wood, oiled by hand.`).join(" ")}</p>` +
+        (priced ? `<span class="price">$${200 + index * 10}</span>` : "") + "</li>"
+    }).join("\n")
+  }
+</ul></div></div>
+</div></body></html>`
+
+/** The chairs of `chairsInTwoGrids`, in stock and made to order: the first of each, `Willow Chair`, in both. */
+export const chairGrids = {
+  inStock: ["Willow Chair", "Aspen Stool", "Juniper Bench", "Hazel Rocker", "Poplar Armchair", "Larch Lounger"],
+  madeToOrder: ["Willow Chair", "Rowan Stool", "Spruce Bench", "Linden Rocker", "Sycamore Armchair", "Hawthorn Lounger"]
+}
+
+/** How each card of a grid of chairs shows its chair (`chairGrid`). */
+export type ChairCard = "labelOnly" | "cardImage" | "emphasizedWood" | "overlay"
+
+/**
+ * A grid of `chairs`, its cards numbered from `from`, each its picture's
+ * link, named by the chair's name, the only place the name appears, a
+ * sentence on its frame and its price; by `card`: with `cardImage`, the link
+ * named `Card image:` and the name, beside the name in a heading; with
+ * `emphasizedWood`, the frame's wood, the name's first word, emphasized in
+ * the sentence; with `overlay`, an empty link to the chair after its
+ * picture's, drawn over the card and named by the name.
+ */
+const chairGrid = (chairs: ReadonlyArray<string>, from: number, card: ChairCard = "labelOnly") =>
+  `<ul class="grid">${
+    chairs.map((chair, at) => {
+      const index = from + at
+      const wood = chair.split(" ")[0]?.toLowerCase() ?? ""
+      const shownWood = card === "emphasizedWood" ? `<strong>${wood}</strong>` : wood
+      return `<li class="card"><a href="/items/${index}" aria-label="${
+        card === "cardImage" ? "Card image: " : ""
+      }${chair}">` +
+        `<img src="/images/${index}.jpg" alt=""></a>` +
+        (card === "cardImage" ? `<h3>${chair}</h3>` : "") +
+        (card === "overlay" ? `<a class="overlay" href="/items/${index}" aria-label="${chair}"></a>` : "") +
+        `<p>A solid ${shownWood} frame, oiled by hand, delivered in ${at + 2} weeks to any harbor town.</p>` +
+        `<span class="price">$${120 + index * 10}</span></li>`
+    }).join("")
+  }</ul>`
+
+/** A store's page of the chairs in stock (`chairGrids`), each card as `card` says (`chairGrid`). */
+export const chairsPage = (card: ChairCard) =>
+  `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/chairs">Chairs</a></nav></header>
+<main><h1>Chairs</h1>${chairGrid(chairGrids.inStock, 0, card)}</main>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
+
+/**
+ * A store's page of chairs in two grids under headings of their own, those
+ * in stock and those made to order (`chairGrids`), each card its picture's
+ * link, named by its `aria-label`, the only place its name appears, a
+ * sentence on its frame and its price; Readability keeps both grids.
+ */
+export const chairsInTwoGrids = `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/chairs">Chairs</a></nav></header>
+<main><h1>Chairs</h1>
+<section><h2>In stock</h2>${chairGrid(chairGrids.inStock, 0)}</section>
+<section><h2>Made to order</h2>${chairGrid(chairGrids.madeToOrder, 6)}</section>
+</main>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
+
+/** How a card whose title link is a picture named by its `aria-label` shows its title (`labelFormOf`). */
+export type LabelForm =
+  | "label"
+  | "labelOnly"
+  | "labelOnlyDescribed"
+  | "labelShortAlt"
+  | "labelSlashed"
+  | "labelBesideAlt"
+  | "labelAddress"
+  | "labelShouted"
+  | "labelEmphasized"
+  | "labelBare"
+  | "labelBroken"
+  | "labelAction"
+  | "labelHalfAlt"
+  | "labelVariant"
+
+/** Whether a listing's `titleIn` is a form of a picture link named by its `aria-label`. */
+export const isLabelForm = (titleIn: ListingOptions["titleIn"]): titleIn is LabelForm =>
+  titleIn?.startsWith("label") === true
+
+/**
+ * The `aria-label` of the picture link of the card titled `title`, at
+ * `index`, the picture's alternative text, and what the card shows after
+ * the link, by `form`: with `label`, the title in a `<div>` styled as one;
+ * with `labelOnly`, nothing, the label the only place the title appears;
+ * with `labelOnlyDescribed`, so beside alternative text, `Thumbnail`; with
+ * `labelShortAlt`, so beside alternative text that is the title's last word;
+ * with `labelSlashed`, the label the title, ` / ` and an edition; with
+ * `labelBesideAlt`, the alternative text the title and the label `Go to`
+ * and the title; with `labelAddress`, the label `Go to` and the item's
+ * address; with `labelShouted`, the title in capitals in an `<h3>`; with
+ * `labelEmphasized`, in an `<h3>` with its first word emphasized and a badge,
+ * `New`, after it; with `labelBare`, written straight after the link before
+ * a line break; with `labelBroken`, in an `<h3>` broken in two lines; with
+ * `labelAction`, in an `<h3>`, the label `View` and the title; with
+ * `labelHalfAlt`, nothing, beside alternative text that is the title's last
+ * half of its words, rounded down, as `Desk` of `Oak Desk`; with
+ * `labelVariant`, nothing, the label the title and a size, `XL`, beside
+ * alternative text that is the title alone.
+ */
+export const labelFormOf = (form: LabelForm, title: string, index: number) => {
+  const words = title.split(" ")
+  const [first = "", ...rest] = words
+  const half = Math.ceil(words.length / 2)
+  const forms: Record<LabelForm, { readonly label: string; readonly alt: string; readonly after: string }> = {
+    label: { label: title, alt: "", after: `<div class="title">${title}</div>` },
+    labelOnly: { label: title, alt: "", after: "" },
+    labelOnlyDescribed: { label: title, alt: "Thumbnail", after: "" },
+    labelShortAlt: { label: title, alt: words.at(-1) ?? "", after: "" },
+    labelSlashed: { label: `${title} / Harbor edition`, alt: "", after: "" },
+    labelBesideAlt: { label: `Go to ${title}`, alt: title, after: "" },
+    labelAddress: { label: `Go to /items/${index}`, alt: "", after: "" },
+    labelShouted: { label: title, alt: "", after: `<h3>${title.toUpperCase()}</h3>` },
+    labelEmphasized: {
+      label: title,
+      alt: "",
+      after: `<h3><em>${first}</em> ${rest.join(" ")}<span class="badge">New</span></h3>`
+    },
+    labelBare: { label: title, alt: "", after: `${title}<br>` },
+    labelBroken: {
+      label: title,
+      alt: "",
+      after: `<h3>${words.slice(0, half).join(" ")}<br>${words.slice(half).join(" ")}</h3>`
+    },
+    labelAction: { label: `View ${title}`, alt: "", after: `<h3>${title}</h3>` },
+    labelHalfAlt: { label: title, alt: words.slice(words.length - Math.floor(words.length / 2)).join(" "), after: "" },
+    labelVariant: { label: `${title} XL`, alt: title, after: "" }
+  }
+  return forms[form]
 }
 
 /** How a listing's items are drawn, beside the listing's shape. */
@@ -1126,8 +1303,8 @@ export interface ListingOptions {
   readonly pageHeading?: "h1" | "h2" | "none"
   /**
    * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
-   * as a title; or, with `label`, its link a picture that shows no text,
-   * named by its `aria-label`, and its title plain text in a `<div>` beside it;
+   * as a title; or, with a form that starts `label`, its link a picture
+   * that shows no text, named by its `aria-label`, as `labelFormOf` says;
    * or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
@@ -1139,7 +1316,7 @@ export interface ListingOptions {
   readonly titleIn?:
     | "heading"
     | "div"
-    | "label"
+    | LabelForm
     | "cover"
     | "plainCover"
     | "spannedCover"
@@ -1154,6 +1331,28 @@ export interface ListingOptions {
   readonly hiddenLink?: boolean
   /** Each item's title after a link that holds nothing and is named by its `aria-label`, an icon to save the item. */
   readonly saveIcon?: boolean
+  /** With `saveIcon`, the icon named `Save`, and a badge after the item's byline, `Save 20%`. */
+  readonly saveBadge?: boolean
+  /**
+   * With a `titleIn` that starts `label`, each item's picture link after a
+   * gallery's picture link, named by its `aria-label`: with `shared`,
+   * `Enlarge photo`, to the picture's file; with `captioned`, so, to the
+   * item's photos, beside a caption that shows the label; with `numbered`,
+   * `Enlarge photo` and the item's number, to the picture's file, beside a
+   * caption that shows the label where `numberedCaptioned`; with `named`,
+   * `Enlarge photo of` and the item's title, to a part of the page itself;
+   * with `pagePath`, `Enlarge photo` and the item's number, to a part of the
+   * page by the page's own path at the tests' address, `/blog/tides`.
+   */
+  readonly enlargeLink?: "shared" | "captioned" | "numbered" | "numberedCaptioned" | "named" | "pagePath"
+  /** The page's links resolved against its site's root, by a `<base href="/">`. */
+  readonly rootBase?: boolean
+  /** Each item's picture link to the item's view by a hash route, `#/items/` and its number. */
+  readonly routed?: boolean
+  /** Every item's text the same length, two paragraphs, so that Readability keeps the whole listing. */
+  readonly evenItems?: boolean
+  /** Each item's byline followed by a link that shows its brand's name, `Harbor Goods`. */
+  readonly brandLink?: boolean
   /**
    * The first item holds a link that holds nothing, named `Details` by its
    * `aria-label`, and the second a heading of its own, `Details`, plain text.
@@ -1224,13 +1423,42 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
   const text = options.summaries === true && index > 0
     ? `<div class="summary">${listedText(title, index, false).replace(/<\/?p>/g, "")}</div>`
     : `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
-      listedText(title, index, options.shortPickBesideDirectory === true, options.authorHeadings === true)
+      listedText(
+        title,
+        index,
+        options.shortPickBesideDirectory === true,
+        options.authorHeadings === true,
+        options.evenItems === true
+      )
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const titled = options.titleIn === "label" || options.firstLabeled === true && index === 0
-      ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
-        `<div class="title">${title}</div>`
+    const gallery = {
+      shared: { to: `/images/full/${index}.jpg`, label: "Enlarge photo", caption: "" },
+      captioned: { to: `/items/${index}/photos`, label: "Enlarge photo", caption: "<span>Enlarge photo</span>" },
+      numbered: { to: `/images/full/${index}.jpg`, label: `Enlarge photo ${index + 1}`, caption: "" },
+      numberedCaptioned: {
+        to: `/images/full/${index}.jpg`,
+        label: `Enlarge photo ${index + 1}`,
+        caption: `<span>Enlarge photo ${index + 1}</span>`
+      },
+      named: { to: `#photo-${index}`, label: `Enlarge photo of ${title}`, caption: "" },
+      pagePath: { to: `/blog/tides#photo-${index}`, label: `Enlarge photo ${index + 1}`, caption: "" }
+    }
+    const enlargeWith = options.enlargeLink === undefined ? undefined : gallery[options.enlargeLink]
+    const enlarge = enlargeWith === undefined
+      ? ""
+      : `<a href="${enlargeWith.to}" aria-label="${enlargeWith.label}">` +
+        `<img src="/images/small-${index}.jpg" alt=""></a>${enlargeWith.caption}`
+    const labelForm = isLabelForm(options.titleIn)
+      ? options.titleIn
+      : options.firstLabeled === true && index === 0
+      ? "label"
+      : undefined
+    const form = labelForm === undefined ? undefined : labelFormOf(labelForm, title, index)
+    const titled = form !== undefined
+      ? `${enlarge}<a href="${options.routed === true ? "#" : ""}/items/${index}" aria-label="${form.label}">` +
+        `<img src="/images/thumb-${index}.jpg" alt="${form.alt}"></a>${form.after}`
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`
@@ -1254,7 +1482,9 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const hidden = options.hiddenLink === true && index === 0
       ? `<div hidden><a href="/account" aria-label="Account"></a></div>`
       : ""
-    const save = options.saveIcon === true ? `<a href="/items/${index}/save" aria-label="Save item"></a>` : ""
+    const save = options.saveIcon === true
+      ? `<a href="/items/${index}/save" aria-label="${options.saveBadge === true ? "Save" : "Save item"}"></a>`
+      : ""
     const stray = options.strayLabel !== true
       ? ""
       : index === 0
@@ -1268,7 +1498,9 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
         "<p>Open the <code>Details</code> panel to view availability.</p><p>See <b>Details</b> for sizes.</p>" +
         "<div><pre><code>Details</code></pre></div>"
       : ""
-    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${picture}${text}${details}`
+    const brand = options.brandLink === true ? `<a href="/brands/harbor">Harbor Goods</a>` : ""
+    const badge = options.saveBadge === true ? `<span class="badge">Save 20%</span>` : ""
+    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${badge}${brand}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`
@@ -1379,7 +1611,8 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
   const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
   const level = options.pageHeading ?? "h1"
   const pageHeading = level === "none" ? "" : `<${level}>r/tidepools</${level}>`
-  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title></head><body>
+  const base = options.rootBase === true ? `<base href="/">` : ""
+  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title>${base}</head><body>
 <header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav>${pageHeading}</header>
 ${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>

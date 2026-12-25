@@ -979,6 +979,165 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
+    Effect.gen(function*() {
+      // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
+      // one that holds part of it or another name, as the name without its size, or the name beside a label of
+      // `Go to` and the name, with a slash in it; after an icon to save the item, named by half the words of a badge
+      // the item shows; after a gallery's picture link every item holds, though the item shows that label as a
+      // caption; after one whose label names each photo and that leads to the picture's file, with a caption that
+      // shows that label or without, or to the page itself, by a fragment or by the page's path where the page's
+      // links resolve against its site's root; where the item's link is a hash route to its view; and where
+      // Readability keeps every item. As before: the item shows its name beside its picture, in capitals, with a
+      // word emphasized and a badge, broken in two lines, written straight after the link, or within the label, as
+      // `View` and the name; the picture's alternative text gives the whole label; the label is the item's address;
+      // or a link of the item shows text, here a brand's, which is taken for its title link as listings are found
+      // (`Pages.labelFormOf`).
+      const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
+        { options: { titleIn: "labelOnly" }, named: true },
+        { options: { titleIn: "labelOnlyDescribed" }, named: true },
+        { options: { titleIn: "labelShortAlt" }, named: true },
+        { options: { titleIn: "labelSlashed" }, named: true },
+        { options: { titleIn: "labelOnly", saveIcon: true }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "shared" }, named: true },
+        { options: { titleIn: "labelOnly", evenItems: true }, named: true },
+        { options: { titleIn: "labelHalfAlt" }, named: true },
+        { options: { titleIn: "labelOnly", saveIcon: true, saveBadge: true }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "captioned" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "numbered" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "named" }, named: true },
+        { options: { titleIn: "labelVariant" }, named: true },
+        { options: { titleIn: "labelBesideAlt" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "numberedCaptioned" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "pagePath", rootBase: true }, named: true },
+        { options: { titleIn: "labelOnly", routed: true }, named: true },
+        { options: { titleIn: "label" }, named: false },
+        { options: { titleIn: "label", enlargeLink: "shared" }, named: false },
+        { options: { titleIn: "labelShouted" }, named: false },
+        { options: { titleIn: "labelEmphasized" }, named: false },
+        { options: { titleIn: "labelBroken" }, named: false },
+        { options: { titleIn: "labelBare" }, named: false },
+        { options: { titleIn: "labelAction" }, named: false },
+        { options: { titleIn: "labelAddress" }, named: false },
+        { options: { titleIn: "labelOnly", brandLink: true }, named: false }
+      ]
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          for (const { named, options } of cases) {
+            const label = `${shape.name} in ${mode}, ${JSON.stringify(options)}`
+            const { titleIn } = options
+            if (!Pages.isLabelForm(titleIn)) {
+              assert.fail(label)
+              continue
+            }
+            const { markdown = "", text = "" } = yield* render(
+              Pages.listingWithLongItem(shape, options),
+              ["markdown", "text"],
+              { mode }
+            )
+            Pages.listedTitles.forEach((title, index) => {
+              const form = Pages.labelFormOf(titleIn, title, index)
+              const picture = `![${form.alt}](https://example.com/images/thumb-${index}.jpg)`
+              const to = options.routed === true ? `${pageUrl}#/items/${index}` : `https://example.com/items/${index}`
+              const link = named ? `[${picture} ${form.label}](${to})` : `[${picture}](${to})`
+              assert.include(markdown, link, `${label}: ${markdown}`)
+              if (named) {
+                assert.strictEqual(markdown.split(form.label).length - 1, 1, `${label}: ${title}`)
+                assert.include(text, `${form.label} by harbor_${index}`, `${label}: ${text}`)
+              } else if (options.titleIn !== "labelBroken") {
+                // The name once, where the item shows it, and nowhere else; a name broken in two lines is in none.
+                const shown = options.titleIn === "labelShouted" ? title.toUpperCase() : title
+                const times = form.after === "" ? 0 : 1
+                assert.strictEqual(text.split(shown).length - 1, times, `${label}: ${title}`)
+              }
+            })
+            // No other label is written, and a caption once an item.
+            const count = Pages.listedTitles.length
+            const shown = {
+              "Enlarge photo": options.enlargeLink === "captioned" || options.enlargeLink === "numberedCaptioned"
+                ? count
+                : 0,
+              "Go to": named && titleIn === "labelBesideAlt" ? count : 0
+            }
+            for (const [unnamed, times] of Object.entries(shown)) {
+              assert.strictEqual(markdown.split(unnamed).length - 1, times, `${label}: ${unnamed}`)
+            }
+            assert.notInclude(markdown, "View ", label)
+          }
+        }
+      }
+    }))
+
+  it.effect("names the item of each of two listings that share its picture link's label, in each", () =>
+    Effect.gen(function*() {
+      // `Willow Chair` comes first in both grids, in stock and made to order: a label more than one item of a listing
+      // holds names none of them, as a gallery's does, but one item of each of two listings is each one's name.
+      const chairs = [...Pages.chairGrids.inStock, ...Pages.chairGrids.madeToOrder]
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.chairsInTwoGrids, ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${format}`
+          chairs.forEach((chair, index) => {
+            const times = chair === "Willow Chair" ? 2 : 1
+            assert.strictEqual(occurrences(value, chair), times, `${label}: ${chair}: ${value}`)
+            const link = `[![](https://example.com/images/${index}.jpg) ${chair}](https://example.com/items/${index})`
+            if (format === "markdown") assert.include(value, link, label)
+          })
+        }
+      }
+    }))
+
+  it.effect("gives each chair's name once where its card shows it, or an empty link of its card or its label wraps it", () =>
+    Effect.gen(function*() {
+      // With `cardImage`, `Card image: Willow Chair` beside a heading `Willow Chair`: the label holds the name the card
+      // shows, half its words, so the card has its name. With `overlay`, an empty link over the card named `Willow
+      // Chair`, which Markdown writes by its label, so the picture link is left as it is; text writes no empty link,
+      // so it gives the name nowhere, as before. With `emphasizedWood`, the description's `willow`, emphasized, is the
+      // prose's own and no name the card shows, so the picture link is named.
+      for (const card of ["cardImage", "overlay", "emphasizedWood"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* render(Pages.chairsPage(card), ["markdown", "text"], { mode })
+          for (const format of ["markdown", "text"] as const) {
+            const value = rendered[format] ?? ""
+            const label = `${card} in ${mode}, ${format}`
+            assert.notInclude(value, "Card image", `${label}: ${value}`)
+            Pages.chairGrids.inStock.forEach((chair, index) => {
+              const times = card === "overlay" && format === "text" ? 0 : 1
+              assert.strictEqual(occurrences(value, chair), times, `${label}: ${chair}: ${value}`)
+              const link = `[![](https://example.com/images/${index}.jpg) ${chair}](https://example.com/items/${index})`
+              if (card === "emphasizedWood" && format === "markdown") assert.include(value, link, label)
+            })
+          }
+        }
+      }
+    }))
+
+  it.effect("names each listed item of a pick the region of the page's heading is given with, once, the region whole", () =>
+    Effect.gen(function*() {
+      // The grid Readability takes stands beside the header with the page's heading and its notes, which the region
+      // around the heading gives back: with four sentences a card and its price, the grid shows under half of the
+      // region, named or not; with five and no price, under a thousand characters before its items are named, and
+      // more after. The region is read against the pick as the page shows it, and its own copy of each card named as
+      // the pick's is.
+      for (const [sentences, priced] of [[4, true], [5, false]] as const) {
+        const rendered = yield* render(Pages.catalogUnderNotes(sentences, priced), ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${sentences} sentences, ${format}`
+          for (const index of [0, 13]) assert.include(value, Pages.catalogNote(index), `${label}: ${value}`)
+          Pages.catalogDesks.forEach((desk, index) => {
+            assert.strictEqual(occurrences(value, desk), 1, `${label}: ${desk}: ${value}`)
+            const picture = `https://example.com/images/${index}.jpg`
+            if (format === "markdown") {
+              assert.strictEqual(occurrences(value, picture), 1, `${label}: ${desk}: ${value}`)
+              assert.include(value, `[![](${picture}) ${desk}](https://example.com/items/${index})`, label)
+            }
+          })
+        }
+      }
+    }))
+
   it.effect("gives every post of a feed whose longest post shows an icon link, or holds a hidden link, named by its aria-label before its title link", () =>
     Effect.gen(function*() {
       // The icon's link is the post's own button, and the hidden link no reader's, not its title: the post's title
@@ -1365,7 +1524,7 @@ describe("Content.render, a listing's page", () => {
   it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
     for (const listings of [false, true]) {
       const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
-      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings })
+      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl) })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
       if (listings) assert.include(text, "Selling a used sounding line", "listings: true")
