@@ -3944,6 +3944,34 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
+  it.effect("writes apart the parts of a card the page shows apart, and a name split across inline elements whole", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const fullPage of [false, true]) {
+          for (const format of ["markdown", "text"] as const) {
+            const { rendered } = yield* inspectThenRender(Pages.storeListing({ parts: true }), [format], {
+              mode,
+              fullPage
+            })
+            const given = rendered[format] ?? ""
+            const at = `${mode}, ${fullPage ? "the whole page" : "the main content"}, ${format}`
+            assert.include(given, "tested by our own growers", at)
+            for (let index = 0; index < 60; index++) {
+              const name = `${Pages.storeProductName(index)}${Pages.storeVariant}`
+              const price = Pages.storeProductPrice(index)
+              // Each part after the last, once, with a space or a line between, and the price in bold in Markdown.
+              const parts = format === "markdown"
+                ? [name, `${Pages.storeMaker(index)} ${Pages.storeBadge} **${price}**`]
+                : [name, `${Pages.storeMaker(index)}\n${Pages.storeBadge}\n${price}`]
+              for (const part of parts) assert.strictEqual(occurrences(given, part), 1, `${at}, product ${index}: ${part}`)
+              assert.isBelow(given.indexOf(parts[0] ?? ""), given.indexOf(parts[1] ?? ""), `${at}, product ${index}`)
+            }
+            assert.notInclude(given, `${Pages.storeBadge}${Pages.storeMaker(0)}`, at)
+          }
+        }
+      }
+    }))
+
   it.effect("puts the page's title on top of a block picked with no heading, though the listing after it holds one", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
