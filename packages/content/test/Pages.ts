@@ -2324,7 +2324,9 @@ const guideEntry = (index: number): string =>
  * cards are in two grids of 30, as a page that draws them in two batches;
  * with `guideMenu`, a `<nav>` of 120 parts of a growers' guide, each a link
  * and a sentence, larger than the grid, stands in the `<main>` before it;
- * `head` is put in its `<head>`, as a declaration of what the page is.
+ * with `productsInSection`, the grid and what stands above it are in a
+ * `<section>` of their own, apart from the introduction; `head` is put in
+ * its `<head>`, as a declaration of what the page is.
  */
 export const storeListing = (
   options: {
@@ -2335,6 +2337,7 @@ export const storeListing = (
     readonly gallery?: boolean
     readonly batches?: boolean
     readonly guideMenu?: boolean
+    readonly productsInSection?: boolean
     readonly head?: string
   } = {}
 ) => {
@@ -2346,7 +2349,9 @@ export const storeListing = (
     : `<ul class="product-grid">\n${
       options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""
     }${cards(0, 60)}\n</ul>`
-  const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
+  const sorted =
+    `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
+  const list = options.productsInSection === true ? `<section class="products">\n${sorted}\n</section>` : sorted
   const menu = options.guideMenu === true
     ? `<nav class="guide-pages"><ul>\n${
       Array.from({ length: 120 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")

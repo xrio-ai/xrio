@@ -3918,7 +3918,8 @@ describe("Content.render, a block picked beside a listing", () => {
       const pages = [
         ["named by its title", Pages.storeListing()],
         ["named otherwise", Pages.storeListing({ heading: "Everything for the Potting Bench" })],
-        ["products named by their picture links' labels", Pages.storeListing({ labelOnly: true })]
+        ["products named by their picture links' labels", Pages.storeListing({ labelOnly: true })],
+        ["products in a section of their own", Pages.storeListing({ productsInSection: true })]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page] of pages) {
@@ -3960,9 +3961,8 @@ describe("Content.render, a block picked beside a listing", () => {
       for (const mode of ["http", "headless"] as const) {
         for (const format of ["markdown", "text"] as const) {
           // The grid's heading repeats the page's title, as the page's own heading would.
-          const { [format]: given = "" } = yield* render(Pages.storeListing({ headingInGrid: true }), [format], {
-            mode
-          })
+          const page = Pages.storeListing({ headingInGrid: true })
+          const { [format]: given = "" } = yield* render(page, [format], { mode })
           const top = format === "markdown" ? "# Garden Tools" : "Garden Tools"
           assert.isTrue(given.startsWith(`${top}\n`), `${mode}, ${format}: ${given.slice(0, 60)}`)
           assert.strictEqual(given.split("Garden Tools").length - 1, 1, `${mode}, ${format}`)
@@ -4022,14 +4022,18 @@ describe("Content.render, a block picked beside a listing", () => {
 
   it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing after it", () =>
     Effect.gen(function*() {
-      // An open delivery dialog, taken out before the search, and products named by long links, so that the
-      // introduction and the grid together are mostly links, while the introduction alone is not.
+      // An open delivery dialog, taken out before the search, and products named by long links with no comma, which
+      // Readability does not score, so that the introduction and the grid together are mostly links, while the
+      // introduction alone is not.
       const page = Pages.storeListing()
         .replace(
           "<body>",
           `<body><div role="dialog" aria-modal="true"><h2>Choose a delivery day</h2><p>Deliveries run Tuesday to Saturday.</p></div>`
         )
-        .replaceAll(/(<div class="product-title"><a href="[^"]+">)([^<]+)(<\/a>)/g, "$1$2, hand-forged and oiled$3")
+        .replaceAll(
+          /(<div class="product-title"><a href="[^"]+">)([^<]+)(<\/a>)/g,
+          "$1$2 hand forged from recycled steel and oiled by hand$3"
+        )
       for (const mode of ["http", "headless"] as const) {
         const { markdown = "" } = yield* render(page, ["markdown"], { mode })
         assert.include(markdown, "tested by our own growers", mode)
