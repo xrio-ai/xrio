@@ -4005,18 +4005,121 @@ describe("Content.render, a block picked beside a listing", () => {
   it.effect("keeps the region of the page's heading a browser's read gives, with the listing beside it", () =>
     Effect.gen(function*() {
       // The heading and a gallery of captioned photos above the main region, which a page read with a browser gives
-      // with the block picked inside it; read as served, no region is searched for.
-      const page = Pages.storeListing({ gallery: true })
+      // with the block picked inside it; read as served, no region is searched for. The grid follows the block, or,
+      // in two batches, its items go into it, or its own heading repeats the page's, which goes above the block.
+      const cases: ReadonlyArray<Pages.StoreOptions> = [
+        { gallery: true },
+        { gallery: true, batches: true },
+        { gallery: true, headingInGrid: true }
+      ]
+      for (const options of cases) {
+        for (const mode of ["http", "headless"] as const) {
+          const at = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.storeListing(options), ["markdown"], { mode })
+          assert.include(markdown, "tested by our own growers", at)
+          for (const index of [0, 29]) {
+            const caption = Pages.galleryCaption(index)
+            assert.strictEqual(markdown.split(caption).length - 1, mode === "headless" ? 1 : 0, `${at}, ${index}`)
+          }
+          for (let index = 0; index < 60; index++) {
+            assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives no listing, and no item, the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      // A grid a stylesheet hides, as a copy for narrow screens, beside the block picked, alone or beside the gallery
+      // whose region a browser's read gives; and the second of two batches hidden so.
+      for (const options of [{}, { gallery: true }] as const) {
+        const page = Pages.storeListing(options)
+        const drawn = drawnAs(page, { undrawn: ".product-grid" })
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode: "headless", drawn })
+        assert.include(markdown, "tested by our own growers", JSON.stringify(options))
+        assert.notInclude(markdown, Pages.storeProductPrice(0), JSON.stringify(options))
+      }
+      const batches = Pages.storeListing({ batches: true }).replace(
+        /(<ul class="product-grid">[^]*?<\/ul>\n)<ul class="product-grid">/,
+        `$1<ul class="product-grid archived">`
+      )
+      const { markdown = "" } = yield* render(batches, ["markdown"], {
+        mode: "headless",
+        drawn: drawnAs(batches, { undrawn: ".archived" })
+      })
+      for (let index = 0; index < 60; index++) {
+        assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), index < 30 ? 1 : 0, `batch, ${index}`)
+      }
+    }))
+
+  it.effect("keeps each text beside the items in its place, a note between two batches and a block after them", () =>
+    Effect.gen(function*() {
+      const note = "Pickup only for the products in the next group."
+      const care = "Oil the handles twice a year and keep the blades dry."
+      const page = Pages.storeListing({ batches: true })
+        .replace(/(<\/ul>\n)(<ul class="product-grid">)/, `$1<p>${note}</p>\n$2`)
+        .replace(/(<\/ul>\n)(<\/main>)/, `$1<div class="care"><p>${care}</p></div>\n$2`)
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const { [format]: given = "" } = yield* render(page, [format], { mode })
+          const at = `${mode}, ${format}`
+          const order = [
+            "tested by our own growers",
+            Pages.storeProductName(29),
+            note,
+            Pages.storeProductName(30),
+            Pages.storeProductName(59),
+            care
+          ].map((text) => given.indexOf(text))
+          assert.isTrue(order.every((place) => place >= 0), `${at}: ${order.join(", ")}`)
+          assert.deepStrictEqual(order, order.toSorted((one, other) => one - other), at)
+        }
+      }
+    }))
+
+  it.effect("puts the page's title on top where only the listing's items hold headings, and none of theirs", () =>
+    Effect.gen(function*() {
+      // No heading above the introduction, and each product's name in an `<h1>`, in two batches whose items go into
+      // the block picked; and a first product whose `<h2>` names the page, beside the grid that follows the block.
+      const headed = Pages.storeListing({ batches: true })
+        .replace("<h1>Garden Tools</h1>", "")
+        .replaceAll(/<div class="product-title">(<a [^>]+>[^<]+<\/a>)<\/div>/g, `<h1 class="product-title">$1</h1>`)
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(headed, ["markdown"], { mode })
+        assert.isTrue(markdown.startsWith("# Garden Tools"), `${mode}: ${markdown.slice(0, 60)}`)
+        assert.strictEqual(wholeNames(markdown, Pages.storeProductName(59)), 1, mode)
+      }
+      const set = Pages.storeListing().replace(
+        `<div class="product-title"><a href="/products/1">${Pages.storeProductName(0)}</a></div>`,
+        `<h2 class="product-title"><a href="/products/1">Garden Tools Set</a></h2>`
+      )
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(set, ["markdown"], { mode })
+        const title = markdown.indexOf("Garden Tools Set")
+        assert.isBelow(markdown.indexOf("tested by our own growers"), title, mode)
+        assert.isBelow(title, markdown.indexOf(Pages.storeProductPrice(0)), mode)
+        assert.isBelow(markdown.indexOf(Pages.storeProductPrice(0)), markdown.indexOf(Pages.storeProductName(1)), mode)
+      }
+    }))
+
+  it.effect("adds nothing to a block picked that holds a short listing of its own", () =>
+    Effect.gen(function*() {
+      // Five specials in the introduction, too few to be a listing kept for its own sake, beside the grid.
+      const specials = Array.from(
+        { length: 5 },
+        (_, index) =>
+          `<li><a href="/specials/${index + 1}">Bulb planter No. ${
+            index + 1
+          }</a>, half price this week while the spring stock lasts, with a spare blade.</li>`
+      ).join("")
+      const page = Pages.storeListing().replace(
+        `<div class="category-intro">`,
+        `<div class="category-intro"><ul class="specials">${specials}</ul>`
+      )
       for (const mode of ["http", "headless"] as const) {
         const { markdown = "" } = yield* render(page, ["markdown"], { mode })
-        assert.include(markdown, "tested by our own growers", mode)
-        for (const index of [0, 29]) {
-          const caption = Pages.galleryCaption(index)
-          assert.strictEqual(markdown.split(caption).length - 1, mode === "headless" ? 1 : 0, `${mode}, ${index}`)
-        }
-        for (let index = 0; index < 60; index++) {
-          assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), 1, `${mode}, ${index}`)
-        }
+        assert.include(markdown, "Bulb planter No. 5", mode)
+        assert.notInclude(markdown, Pages.storeProductPrice(0), mode)
       }
     }))
 
@@ -4061,6 +4164,7 @@ describe("Content.render, a block picked beside a listing", () => {
         ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
         ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)],
         ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)],
+        ["guide, each entry in an aside of its own", Pages.storeBesideMenu("guideInAsides"), Pages.guidePartName(0)],
         ["a table of contents, its sections each holding its pages", Pages.storeBesideMenu("contents"), "Sowing"]
       ] as const
       for (const mode of ["http", "headless"] as const) {

@@ -552,13 +552,26 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   return { besideTexts, titles }
 }
 
-/** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
-export const holdsListedPart = (root: Element): boolean =>
-  root.hasAttribute(itemsMark) || root.querySelector(`[${itemsMark}]`) !== null
+// Marks the items of a page's listings that are too short to be marked and
+// copied as listings (`markShortItems`), so that a pick that holds one is
+// known to hold a listing of its own.
+const shortItemMark = "data-xrio-short-item"
 
-/** Takes the marks `markItems` gave off `root` and every element inside it. */
+/** Marks each of `items`, the items of listings too short to be kept, with `shortItemMark`. */
+export const markShortItems = (items: Iterable<Element>): void => {
+  for (const item of items) item.setAttribute(shortItemMark, "")
+}
+
+/**
+ * Whether `root`, or an element inside it, is part of an item `markItems`
+ * marked, or is an item `markShortItems` marked.
+ */
+export const holdsListedPart = (root: Element): boolean =>
+  [itemsMark, shortItemMark].some((mark) => root.hasAttribute(mark) || root.querySelector(`[${mark}]`) !== null)
+
+/** Takes the marks `markItems` and `markShortItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const mark of [itemsMark, titleMark]) {
+  for (const mark of [itemsMark, titleMark, shortItemMark]) {
     for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
   }
 }
@@ -882,8 +895,12 @@ export const restoreItems = (
  * item's index, holds, as its copy made ready to be read, after what the
  * pick holds that comes before it in the page, or before what comes after
  * it, so that the items and that text keep the page's order, and the text
- * is given once. False, changing nothing, when the pick holds no such text,
- * or any part of an item.
+ * is given once. Each such text is placed by the outermost element around
+ * it in the pick that holds no such text of another place
+ * (`besideAnchorsApartOf`), since Readability can put the introduction and
+ * a note between two batches of items in one element of its own. False,
+ * changing nothing, when the pick holds no such text, or any part of an
+ * item.
  */
 export const placeItemsBeside = (
   content: Element,
@@ -894,10 +911,54 @@ export const placeItemsBeside = (
 ): boolean => {
   const prefix = `${listings.indexOf(listing)}.`
   if (outermostMarked(content, itemsMark, prefix).size > 0) return false
-  const beside = besideAnchorsOf(content, besideTexts, prefix, new Set())
+  const beside = besideAnchorsApartOf(content, besideTexts, prefix)
   if (beside.size === 0) return false
   placeItems(items, new Map(), beside)
   return true
+}
+
+/**
+ * The outermost element of `content` around each text of `besideTexts` that
+ * a key of the listing `prefix` names, of those that hold no such text of
+ * another place among the items, or the text itself, by how many of the
+ * listing's items come before it in the page, each once, in `content`'s
+ * order.
+ */
+const besideAnchorsApartOf = (
+  content: Element,
+  besideTexts: BesideTexts,
+  prefix: string
+): ReadonlyMap<number, ReadonlyArray<ChildNode>> => {
+  const placed: Array<readonly [Text, number]> = []
+  const placesIn = new Map<Element, Set<number>>()
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const key = besideTexts.get(node)?.find((each) => each.startsWith(prefix))
+    if (key === undefined) continue
+    const before = Number(key.slice(prefix.length))
+    placed.push([node, before])
+    for (let parent = node.parentElement; parent !== null && parent !== content; parent = parent.parentElement) {
+      const places = placesIn.get(parent) ?? new Set()
+      places.add(before)
+      placesIn.set(parent, places)
+    }
+  }
+  const anchors = new Map<number, Array<ChildNode>>()
+  const seen = new Set<ChildNode>()
+  for (const [node, before] of placed) {
+    let anchor: ChildNode = node
+    for (
+      let parent = node.parentElement;
+      parent !== null && parent !== content && placesIn.get(parent)?.size === 1;
+      parent = parent.parentElement
+    ) {
+      anchor = parent
+    }
+    if (seen.has(anchor)) continue
+    seen.add(anchor)
+    anchors.set(before, [...(anchors.get(before) ?? []), anchor])
+  }
+  return anchors
 }
 
 /**

@@ -26,6 +26,7 @@ import {
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf,
+  undrawnByPlaces,
   unmarkPlaces,
   unseenByReaderIn
 } from "./MainContent.ts"
@@ -521,7 +522,10 @@ const coverOf = (
  * The region leaves out what `drawn` says the browser did not draw. Where a
  * browser drew the page but what it drew is `unknown`, a pick the region
  * may replace is not searched again: the pick is given, with `wantsDrawn`,
- * since the region would give text the browser may not show.
+ * since the region would give text the browser may not show. Where what it
+ * drew is known, a pick the page's largest listing was added to
+ * (`MainContent.picked`) is searched again too, so that the places of the
+ * copy's elements tell which listing the browser drew (`undrawnByPlaces`).
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -553,7 +557,13 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       const parts = drawn === "unknown" ? undefined : drawn
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
+      const main = mainContentOf(copy, base, {
+        scriptsRan,
+        listings: true,
+        pageUrl,
+        ownContent,
+        ...(parts === undefined ? {} : { undrawn: undrawnByPlaces(places, parts) })
+      })
       return coverOf(main, page, places, base, parts, copyAgain)
     },
     catch: unreadable
@@ -571,8 +581,11 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * for a pick that the region of the page's own heading may replace
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
- * no more than `mostElements` elements; for such a pick on a page whose
- * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * no more than `mostElements` elements, or, where what the browser drew is
+ * known, a pick the page's largest listing was added to
+ * (`MainContent.picked`), whose listing those places check against what it
+ * drew; for a pick the region may replace on a page whose drawing is
+ * `unknown`, the pick with `wantsDrawn`. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  * `pageUrl` is the page's own address, and `ownContent` whether it declares
  * its content one work of its own.
@@ -591,8 +604,12 @@ const searchedWithoutPlaces = (
   const main = copy === undefined
     ? undefined
     : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
-  const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  const searchAgain = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+    !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  const mayTakeRegion = searchAgain && mayTakeHeadingRegion(main, page)
+  // What the browser drew is read for a listing added to the pick only through the places of a second search.
+  const listingToCheck = searchAgain && typeof drawn === "object" && main.picked !== undefined
+  if (listingToCheck) return undefined
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
