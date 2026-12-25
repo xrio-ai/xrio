@@ -238,11 +238,22 @@ describe("RestApi", () => {
   })
 
   it("names every case in which a Search that names no backend is tried once more on another backend", () => {
-    const cases = "a Search its site refuses, whose results page cannot be read or twice does not answer the query, or "
-      + "whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried "
-      + "once more on another backend"
-    assert.include(describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend"), cases)
-    assert.include(spec.paths["/v1/search"]?.post?.description ?? "", cases)
+    const cases = "a Search its site refuses, whose results page cannot be read or, fetched once more, does not answer "
+      + "the query, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has "
+      + "left, is tried once more on another backend"
+    // While the first backend is held, a Search starts on the other, and goes back to the first on more than these.
+    const held = "once the other has answered two Searches that name none in a row with results, in time, the first "
+      + "having ended without results for its site or its page, but not for the site's limits holding that page, or "
+      + "not having answered before the other once its request had gone out, such Searches start on the other for "
+      + "ten minutes, but for a query whose first results page either backend reads only in a browser, and one that "
+      + "ends there without results, but for an error of the Engine's own, is tried once more on the first while it "
+      + "has time left"
+    const backend = describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend")
+    const search = spec.paths["/v1/search"]?.post?.description ?? ""
+    for (const description of [backend, search]) {
+      assert.include(description, cases)
+      assert.include(description, held)
+    }
   })
 
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
