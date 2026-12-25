@@ -978,13 +978,10 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   // as Readability gave it (`MainContent.picked`) are read so: a block the listing's copy alone holds, as a section's
   // heading the page shows above a gallery and again above the grid, is no block of the pick given twice.
   const picked = before?.pick.picked
-  const pickedFormats = before === undefined || picked === undefined || typeof drawn !== "object"
-    ? undefined
-    : yield* formatsOf(picked, before.heading, undefined)
-  // Markdown is read here as the writer gives text inside a list item, a cell or a heading, run together, as the
-  // decision was measured, so that writing apart what the page shows apart makes no line of the page's header, as an
-  // address in two blocks, the same block as one the content gives once, and so gives the pick alone where the region
-  // was given before.
+  // Markdown is read here as the writer gives text inside a list item, a cell, a heading, a caption or a link, run
+  // together, as the decision was measured, so that writing apart what the page shows apart makes no line of the
+  // page's header, as an address in two blocks, the same block as one the content gives once, and so gives the pick
+  // alone where the region was given before.
   const markdownAsWritten = (element: Element, heading: string | undefined) =>
     Effect.try({ try: () => markdownOf(element, heading, scriptsRan, "asWritten"), catch: madeTooLong("markdown") })
   const givenTwice = before !== undefined && typeof drawn === "object" && (
@@ -994,7 +991,12 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
         given: yield* markdownAsWritten(before.element, before.heading)
       },
       picked === undefined ? undefined : yield* markdownAsWritten(picked, before.heading)
-    )) || (regionFormats.text !== undefined && givesTwice(regionFormats.text, pickedFormats?.text?.made))
+    )) || (regionFormats.text !== undefined && givesTwice(
+      regionFormats.text,
+      picked === undefined
+        ? undefined
+        : yield* Effect.try({ try: () => textFor(picked, before.heading), catch: madeTooLong("text") })
+    ))
   )
   const formats = givenTwice && before !== undefined
     ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)

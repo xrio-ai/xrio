@@ -66,15 +66,25 @@ const apartNames: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * The `display` written on an element itself, the last of its style's
+ * declarations of it, in lower case; undefined where it writes none.
+ */
+const displayOf = (element: ElementNode): string | undefined =>
+  [...(element.attributes["style"] ?? "").matchAll(/(?:^|;)\s*display\s*:\s*([a-z-]+)/gi)].at(-1)?.[1]?.toLowerCase()
+
+/**
  * Whether `element` is drawn apart from the text around it (`apartNames`):
  * one a page hides, with `hidden`, as a closed `<dialog>`, or by a `display:
- * none` written on it, draws nothing, and parts nothing.
+ * none` written on it, draws nothing, and parts nothing; nor does one whose
+ * own `display` draws no box of its own, `contents`, or a box inline with the
+ * text around it, as `inline-block`.
  */
 const isDrawnApart = (element: ElementNode): boolean => {
   if (!apartNames.has(element.name) || element.excludedFromMarkdown === true) return false
-  const { attributes } = element
-  return attributes["hidden"] === undefined && !(element.name === "dialog" && attributes["open"] === undefined) &&
-    !/(?:^|;)\s*display\s*:\s*none\b/i.test(attributes["style"] ?? "")
+  if (element.attributes["hidden"] !== undefined) return false
+  if (element.name === "dialog" && element.attributes["open"] === undefined) return false
+  const display = displayOf(element)
+  return display === undefined || !(display === "none" || display === "contents" || display.startsWith("inline"))
 }
 
 // Inline elements that hold nothing, so that what the writer gives for one,
@@ -85,8 +95,12 @@ const isElement = (node: MarkdownNode): node is ElementNode => node.type === ELE
 
 const isText = (node: MarkdownNode): node is TextNode => node.type === TEXT_NODE
 
-/** Whether `parts`, some of what the writer has written, show anything. */
-const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part) => part.trim() !== "")
+/**
+ * Whether `parts`, some of what the writer has written, show anything. The
+ * writer can leave a part undefined, as around a rule inside a `<pre>`.
+ */
+const showAnything = (parts: ReadonlyArray<string | undefined>): boolean =>
+  parts.some((part) => part !== undefined && part.trim() !== "")
 
 /**
  * Whether `text` starts with white space, or with what follows a word with no
@@ -95,8 +109,12 @@ const showAnything = (parts: ReadonlyArray<string>): boolean => parts.some((part
  */
 const takesNoSpace = (text: string): boolean => /^[\s.,!?:;)\]]/.test(text)
 
-/** Whether a part the writer wrote ends with an HTML tag it gives as written, as `<br>` inside a table's cell. */
-const endsWithTag = (part: string): boolean => /<\/?[A-Za-z][\w-]*(?:\s[^<>]*)?\/?>$/.test(part)
+/**
+ * Whether a part the writer wrote ends with an HTML tag it gives as written,
+ * as `<br>` inside a table's cell, and not with a tag's text it escaped, as
+ * `\<name>`.
+ */
+const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^<>]*)?\/?>$/.test(part)
 
 /** An inline element the writer has opened, as the hook reads it. */
 interface Opened {
@@ -105,15 +123,16 @@ interface Opened {
   readonly at: number
   /** A space was written as a part of its own just before them; taken back when what comes first takes none. */
   spaced: boolean
-  /** Whether an element drawn apart stood before it, and the last part written ended with text, when it opened. */
-  readonly apartBefore: boolean
+  /** A text has been written inside it. */
+  texted: boolean
+  /** Whether the last part written ended with text when it opened. */
   readonly afterTextBefore: boolean
 }
 
 /**
  * A hook for the Markdown writer that keeps apart the pieces of text a page
- * shows apart. Inside a list item, a table's cell, a heading or a figure's
- * caption, the writer gives the blocks it holds no line of their own, and
+ * shows apart. Inside a list item, a table's cell, a heading, a figure's
+ * caption or a link, the writer gives the blocks it holds no line of their own, and
  * puts a space between two of them only where the second's text comes
  * straight after the boundary, or where it opens a link after a word: a
  * text wrapped in an inline element, as a `<span>`, a bold price, a
@@ -125,7 +144,7 @@ interface Opened {
  * last is text that ends in no space, the first inline element opened gets a
  * space before it, as a part of its own, as the writer puts the space it adds
  * before a link, and so does a text that the writer would not space itself,
- * one it reads straight after an inline element. The space stands only once
+ * one it reads straight after an inline element, or after a `>` it wrote. The space stands only once
  * something the element writes stands: where the writer takes back all it
  * wrote for the element, as the marker of an empty `<i>`, the space goes too,
  * and the next piece is spaced in its place. Being a part of its own, it
@@ -133,8 +152,10 @@ interface Opened {
  * `[`, a code span's backtick or a code fence.
  *
  * Left as the writer gives it: a text read straight after anything but an
- * inline element, which the writer spaces itself; a text that starts with what follows a word
- * (`takesNoSpace`); what follows an inline element's opening, as a link's
+ * inline element, which the writer spaces itself, but after a `>`; a text,
+ * or the first text in an element spaced for it, that starts with what
+ * follows a word (`takesNoSpace`); what follows a rule, which the writer
+ * puts on lines of its own; what follows an inline element's opening, as a link's
  * text inside a block of its own; what follows an HTML tag the writer gives
  * as written (`endsWithTag`); what is inside a `<pre>`; and text the writer
  * leaves out, as a `<noscript>`'s. Pieces of one word split across inline
@@ -165,12 +186,13 @@ const piecesApart = (): TransformPlugin => {
       }
       if (ended !== undefined) {
         if (buffer.length <= ended.at) {
-          // Nothing the element wrote stands: its space is taken back, and still owed to the next piece.
+          // Nothing the element wrote stands: its space is taken back, and still owed to the next piece, as is any
+          // boundary inside it, as a block it held.
           if (ended.spaced && buffer.length === ended.at && buffer.at(-1) === " ") {
             buffer.length = ended.at - 1
             state.lastContentCache = buffer.at(-1) ?? ""
           }
-          apart = ended.apartBefore
+          if (ended.spaced) apart = true
           afterText = ended.afterTextBefore
         }
         ended = undefined
@@ -190,6 +212,8 @@ const piecesApart = (): TransformPlugin => {
         if (node.name === "pre") preDepth += entering ? 1 : -1
         if (isDrawnApart(node)) {
           apart = true
+          // A rule is written on lines of its own, which the writer adds after it.
+          if (node.name === "hr") afterText = false
           return
         }
         if (!entering) {
@@ -199,24 +223,33 @@ const piecesApart = (): TransformPlugin => {
         }
         const spaced = owes()
         if (spaced) space()
-        const opened = { element: node, at: buffer.length, spaced, apartBefore: apart, afterTextBefore: afterText }
+        const opened = { element: node, at: buffer.length, spaced, texted: false, afterTextBefore: afterText }
         if (spaced) apart = false
         open.push(opened)
         entered = opened
         return
       }
       if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
+      const { value } = node
       const spacedFor = open.findLast((each) => each.spaced)
-      if (
-        spacedFor !== undefined && takesNoSpace(node.value) && buffer.length === spacedFor.at && buffer.at(-1) === " "
-      ) {
-        // The text is the first thing written in an element spaced for it, and starts with what follows a word.
-        buffer.length = spacedFor.at - 1
-        state.lastContentCache = buffer.at(-1) ?? ""
+      if (spacedFor?.texted === false && takesNoSpace(value) && buffer[spacedFor.at - 1] === " ") {
+        // The first text written in an element spaced for it starts with what follows a word: the space goes, taken
+        // out where it was written last, and emptied where the element wrote what opens it after it, as `**`, so that
+        // every part after it keeps its place among the writer's.
+        if (buffer.length === spacedFor.at) {
+          buffer.length = spacedFor.at - 1
+          state.lastContentCache = buffer.at(-1) ?? ""
+        } else {
+          buffer[spacedFor.at - 1] = ""
+        }
         spacedFor.spaced = false
       }
-      // The writer spaces a text itself unless what it read last is an inline element.
-      if (state.lastNode?.tagHandler?.isInline === true && !takesNoSpace(node.value) && owes()) space()
+      for (const each of open) each.texted = true
+      // The writer spaces a text itself unless what it read last is an inline element, or what it wrote last ends in
+      // `>`, as text that ends in one, after which it adds no space.
+      const last = buffer.at(-1)
+      const writerSpaces = state.lastNode?.tagHandler?.isInline !== true && last?.endsWith(">") !== true
+      if (!writerSpaces && !takesNoSpace(value) && owes()) space()
       apart = false
     },
     processTextNode: (node) => {

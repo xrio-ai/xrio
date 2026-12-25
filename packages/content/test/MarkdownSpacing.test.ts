@@ -70,6 +70,22 @@ describe("markdownFromHtml", () => {
         "<ul><li><div><a href=\"https://seller.example.test/\">https://seller.example.test/</a></div><div><span>Trusted seller</span></div></li></ul>",
         "- <https://seller.example.test/> Trusted seller"
       ],
+      // Bare text after a `>` the page shows, and after a tag's text the writer escaped.
+      [
+        "<table><tr><td><div>Sizes &gt;</div><div>Ships Friday</div></td></tr></table>",
+        "| Sizes > Ships Friday |\n| --- |"
+      ],
+      [
+        "<table><tr><td><div>Use &lt;name&gt;</div><div><span>then submit</span></div></td></tr></table>",
+        "| Use \\<name> then submit |\n| --- |"
+      ],
+      // An empty link around a block, between two inline elements: the block still parts them.
+      [
+        "<ul><li><span>Lindwick</span><a><div style=\"min-height: 8px\"></div></a><span>Trusted seller</span></li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      // Blocks inside a link.
+      ["<a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a>", "[Seed tray In stock](/tray)"],
       // A figure's caption.
       [
         "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
@@ -92,6 +108,23 @@ describe("markdownFromHtml", () => {
       [
         "<ul><li><span>Seed tray No. 1</span><div style=\"display: none\"></div><span>B</span></li></ul>",
         "- Seed tray No. 1B"
+      ],
+      // A block whose own `display` draws no box of its own, or one inline with the text around it.
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display:contents\"><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: inline-block\"><span>B</span></div></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // The first text in a bold block that starts with a comma, and a rule, which the writer puts on lines of its own,
+      // inside a list item and inside a `<pre>` there.
+      ["<ul><li><div>Lindwick</div><div><b>, trusted seller</b></div></li></ul>", "- Lindwick**, trusted seller**"],
+      ["<ul><li><div>Pickup</div><hr><span>Weekdays</span></li></ul>", "- Pickup\n\n  ---\n\n  Weekdays"],
+      [
+        "<ul><li><pre>Pickup instructions<hr></pre><span>Weekdays</span></li></ul>",
+        "- ```\n  Pickup instructions\n\n  ---\n  ```\n\n  Weekdays"
       ],
       // An HTML tag the writer gives as written, and a code fence after a caption's block, its two fences alike.
       [
