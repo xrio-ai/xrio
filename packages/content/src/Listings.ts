@@ -191,6 +191,17 @@ const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
   return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
 }
 
+/**
+ * An item's title as text: its title link's (`titleLinkOf`), or that link's
+ * `aria-label` where it shows none; undefined for an item with no title link.
+ */
+export const itemTitleOf = (item: Element, shown: Shown): string | undefined => {
+  const link = titleLinkOf(item, shown)
+  if (link === undefined) return undefined
+  const text = wholeTextOf(link)
+  return text !== "" ? text : labelOf(link)
+}
+
 /** Whether an element is, or holds, a title's link (`titleLinksOf`). */
 const holdsTitleLink = (element: Element, shown: Shown): boolean => titleLinksOf(element, shown).length > 0
 
@@ -286,7 +297,7 @@ export const isBesideContent = (element: Element): boolean =>
   rolesOf(element).some((role) => role === "complementary" || role === "navigation")
 
 /** The innermost section (`isSection`) that holds `element`, or the page's root. */
-const sectionAround = (element: Element): Element => {
+export const sectionAround = (element: Element): Element => {
   let node: Element = element
   for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
     node = parent
