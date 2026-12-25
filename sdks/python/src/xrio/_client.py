@@ -854,8 +854,8 @@ class Xrio:
 
         The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
         result. One read first as the server sent it is fetched once more as a browser builds it, and one a browser
-        built that the site refused makes the Search raise ``BlockedError``, unless it is tried once more on another
-        backend, as the ``backend`` option says, in which case it ends as the Search there does.
+        built that the site refused makes the Search raise ``BlockedError``, but for a Search that names no backend,
+        which may then end otherwise on the other backend, as the ``backend`` option says.
 
         Args:
             query: What to search for, up to 512 characters, with something other than white space.
@@ -1348,8 +1348,8 @@ class AsyncXrio:
 
         The answer's ``meta.backend`` names the backend that answered. A results page the site refused is never a
         result. One read first as the server sent it is fetched once more as a browser builds it, and one a browser
-        built that the site refused makes the Search raise ``BlockedError``, unless it is tried once more on another
-        backend, as the ``backend`` option says, in which case it ends as the Search there does.
+        built that the site refused makes the Search raise ``BlockedError``, but for a Search that names no backend,
+        which may then end otherwise on the other backend, as the ``backend`` option says.
 
         Args:
             query: What to search for, up to 512 characters, with something other than white space.
