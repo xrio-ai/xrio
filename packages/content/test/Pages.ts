@@ -2323,24 +2323,38 @@ export interface DescribedStoreOptions {
   /** How many products it lists; 60 unless said. */
   readonly count?: number
   /**
-   * What each description says beside its sentence: nothing; the product's
-   * name before it, as a search result's summary can; or, after it, a
-   * longer model's name that starts with the product's, as `No. 10` starts
-   * with `No. 1`.
+   * How its products are named: as `storeProductName` names them, each
+   * ending in its number; by two words alone, which name 30 products apart;
+   * or all by one name, as a product's variants, each with a page of its own.
    */
-  readonly description?: "sentence" | "namedFirst" | "longerModel"
+  readonly names?: "numbered" | "plain" | "same"
+  /**
+   * What each description says beside its sentence: nothing; the product's
+   * name before it, as a search result's summary can; the name in a
+   * sentence of its own before it, "<name> is"; or, after it, a longer
+   * model's name that starts with the product's, as `No. 10` and `No. 1B`
+   * start with `No. 1`.
+   */
+  readonly description?: "sentence" | "namedFirst" | "namedInSentence" | "longerModel" | "suffixedModel"
   /**
    * How each card gives its name: its name's link in a `<div>`; the same
-   * with a product code the page hides inside the link; or a picture's link
-   * named only by an `aria-label`.
+   * with a product code the page hides inside the link; a picture's link
+   * named only by an `aria-label`; or one link around its picture and its
+   * name, the name in a `<div>` whose class Readability leaves out.
    */
-  readonly title?: "link" | "hiddenCode" | "labelOnly"
-  /** Whether each card links its maker, the same for every card, before its name. */
-  readonly makerLink?: boolean
-  /** What each card holds after its description: care notes a closed `<details>` folds, or a `<nav>` of three guides. */
-  readonly extra?: "foldedCare" | "guides"
+  readonly title?: "link" | "hiddenCode" | "labelOnly" | "aroundPicture"
+  /** How each card links its maker before its name: not at all; to one maker for every card; or to a maker of its own. */
+  readonly makerLink?: "none" | "shared" | "distinct"
+  /**
+   * What each card holds after its description: care notes a closed
+   * `<details>` folds; a frost diagram it folds the same way; a `<nav>` of
+   * three guides; or the same three as icons named by their `aria-label`.
+   */
+  readonly extra?: "foldedCare" | "foldedDiagram" | "guides" | "iconGuides"
   /** Whether each card's price and rating touch, with no space between their elements, as a page's markup can. */
   readonly touching?: boolean
+  /** Whether a buying guide of twelve paragraphs stands above the grid, in a `<section>` of its own. */
+  readonly guide?: boolean
   /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
   readonly head?: string
 }
@@ -2359,37 +2373,70 @@ const productDescriptions = [
 export const storeProductSentence = (index: number): string =>
   productDescriptions[index % productDescriptions.length] ?? ""
 
+/** The name of product `index` of `describedStoreListing`, as `names` says (`DescribedStoreOptions.names`). */
+export const describedProductName = (index: number, names: DescribedStoreOptions["names"] = "numbered"): string =>
+  names === "same"
+    ? "Cedar Seed Tray"
+    : names === "plain"
+    ? `${shopAdjectives[index % shopAdjectives.length]} ${shopThings[index % shopThings.length]}`
+    : storeProductName(index)
+
 /** The care note of product `index` of `describedStoreListing`, which a closed `<details>` folds. */
 export const storeCareNote = (index: number): string =>
   `Wipe clean after use and store number ${index + 1} somewhere dry through the winter months.`
 
-/** The guides each card of `describedStoreListing` links in a `<nav>`, with `extra: "guides"`. */
+/** The guides each card of `describedStoreListing` links in a `<nav>`, with `extra: "guides"` or `"iconGuides"`. */
 export const storeGuides = ["Installation manual", "Replacement parts", "Sizing guide"]
+
+// The paragraphs of the buying guide above `describedStoreListing`'s grid, with `guide`, each about 200 characters.
+const buyingGuide = Array.from(
+  { length: 12 },
+  (_, index) =>
+    `<p>Step ${
+      index + 1
+    } of choosing a tool: think about the beds you dig, the soil you have and how often you work it, then hold the handle before you buy, since a grip that suits your hand matters more than a famous name.</p>`
+).join("\n")
 
 /** Card `index` of `describedStoreListing`, as `options` says. */
 const describedCard = (index: number, options: DescribedStoreOptions): string => {
   const path = `/products/${index + 1}`
-  const name = storeProductName(index)
+  const name = describedProductName(index, options.names)
   const picture = `<img src="/images/${index + 1}.jpg" alt="">`
   const title = options.title === "labelOnly"
     ? `<a class="product-image" href="${path}" aria-label="${name}">${picture}</a>`
+    : options.title === "aroundPicture"
+    ? `<a class="product-link" href="${path}">${picture}<div class="sidebar">${name}</div></a>`
     : `<a class="product-image" href="${path}">${picture}</a>
 <div class="product-title"><a href="${path}">${name}${
       options.title === "hiddenCode" ? `<span hidden> Code FW-${1000 + index}</span>` : ""
     }</a></div>`
+  const sentence = storeProductSentence(index)
   const description = options.description === "namedFirst"
-    ? `${name}: ${storeProductSentence(index)}`
+    ? `${name}: ${sentence}`
+    : options.description === "namedInSentence"
+    ? `${name} is an excellent choice. ${sentence}`
     : options.description === "longerModel"
-    ? `${storeProductSentence(index)} Compare with the ${name}0.`
-    : storeProductSentence(index)
+    ? `${sentence} Compare with the ${name}0.`
+    : options.description === "suffixedModel"
+    ? `${sentence} Compare with the ${name}B.`
+    : sentence
   const guides = storeGuides.map((each, at) => `<a href="${path}/guide-${at}">${each}</a>`).join(" ")
+  const icons = storeGuides.map((each, at) => `<a href="${path}/guide-${at}" aria-label="${each}">↗</a>`).join(" ")
   const extra = options.extra === "foldedCare"
     ? `<details><summary>Care</summary><p>${storeCareNote(index)}</p></details>`
+    : options.extra === "foldedDiagram"
+    ? `<details><summary>Care</summary><img src="/diagrams/frost-${index + 1}.png" alt="Frost warning ${
+      index + 1
+    }"></details>`
     : options.extra === "guides"
     ? `<nav class="product-guides">${guides}</nav>`
+    : options.extra === "iconGuides"
+    ? `<nav class="product-guides">${icons}</nav>`
     : ""
-  const maker = options.makerLink === true
+  const maker = options.makerLink === "shared"
     ? `<span class="maker"><a href="/makers/fernvale">By Fernvale Workshop</a></span> `
+    : options.makerLink === "distinct"
+    ? `<span class="maker"><a href="/makers/${index + 1}">By maker number ${index + 1}</a></span> `
     : ""
   return `<li class="product-card">${maker}${title}
 <span class="price">${storeProductPrice(index)}</span>${options.touching === true ? "" : " "}<span class="rating">${
@@ -2415,6 +2462,7 @@ export const describedStoreListing = (options: DescribedStoreOptions = {}) =>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
 <main>
 <h1>Garden Tools</h1>
+${options.guide === true ? `<section class="catalog-guide">\n${buyingGuide}\n</section>` : ""}
 <div class="sort-bar"><span>${options.count ?? 60} products</span> <a href="?sort=price">Sort by price</a></div>
 <ul class="product-grid">
 ${Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")}

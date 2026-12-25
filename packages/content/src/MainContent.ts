@@ -16,6 +16,7 @@ import {
   listingsOf,
   markItems,
   nameItems,
+  type PickedPart,
   pruneToItems,
   restoreItems,
   type Shown,
@@ -1249,7 +1250,7 @@ const isMostlyAside = (shares: Shares): boolean =>
  * of a listing and leaves out most of their titles (`titlesLeftOut`) gets
  * them whole in its place too, but on a page that declares its content one
  * work of its own (`ownContent`), and where an item's copy made ready would
- * lose a word of what the pick holds of it (`losesWords`): such a pick is
+ * lose part of what the pick holds of it (`losesParts`): such a pick is
  * the page's content around those items, and is never replaced.
  *
  * The listing is its copy, with only its items and the headings around them
@@ -1284,7 +1285,7 @@ const listedOrPicked = (
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked, pageUrl)
   // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
-  if (untitled !== undefined && losesWords(untitled.picked, items)) return unmarkedPick(picked, pageUrl)
+  if (untitled !== undefined && losesParts(untitled.picked, items)) return unmarkedPick(picked, pageUrl)
   if (restoreItems(picked, page.listings, found, items, marks.besideTexts)) return unmarkedPick(picked, pageUrl)
   if (untitled !== undefined) return unmarkedPick(picked, pageUrl)
   const itemNames = itemNamesOf(given, pageUrl)
@@ -1304,18 +1305,21 @@ const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
 /**
  * Whether giving back `items`, the copies made ready of a listing's items
  * by their index, in place of what a pick holds of them, `picked`, would
- * lose a word of that, by how often each item holds each word: a copy made
- * ready leaves out what a closed `<details>` folds and the boxes of links
- * beside its content, which Readability can keep.
+ * lose any of that: a word, by how often each item holds each, or a link
+ * or a picture, by how many: a copy made ready leaves out what a closed
+ * `<details>` folds and the boxes of links beside its content, which
+ * Readability can keep, with their icons' links and their diagrams.
  */
-const losesWords = (picked: ReadonlyMap<number, string>, items: ReadonlyArray<Element | undefined>): boolean =>
-  [...picked].some(([index, text]) => {
+const losesParts = (picked: ReadonlyMap<number, PickedPart>, items: ReadonlyArray<Element | undefined>): boolean =>
+  [...picked].some(([index, part]) => {
     const item = items[index]
+    if (item === undefined) return true
+    if (item.querySelectorAll("a[href]").length < part.links || item.querySelectorAll("img").length < part.pictures) {
+      return true
+    }
     // Text by text, as the pick's is read, since a copy's text runs into the next element's where no space parts them.
-    const given = wordCountsOf(
-      item === undefined ? "" : descendantsOf(item).filter(isText).map((node) => node.data).join(" ")
-    )
-    return [...wordCountsOf(text)].some(([word, count]) => (given.get(word) ?? 0) < count)
+    const given = wordCountsOf(descendantsOf(item).filter(isText).map((node) => node.data).join(" "))
+    return [...wordCountsOf(part.text)].some(([word, count]) => (given.get(word) ?? 0) < count)
   })
 
 /** Puts `element` inside a new `<div>` where it stands, and returns the `<div>`. */

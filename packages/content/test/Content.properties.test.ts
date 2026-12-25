@@ -286,11 +286,18 @@ const OwnType = Schema.Literals([
   "ProfilePage"
 ])
 
-/** Where a page's linked data puts the node of its own type: alone, in a list, in a `@graph`, or as its page's `mainEntity`. */
-const Placement = Schema.Literals(["alone", "list", "graph", "mainEntity"])
+/**
+ * Where a page's linked data puts the node of its own type: alone, in a list, in a `@graph`, as its page's
+ * `mainEntity`, or in the `@graph` and named by its `@id` as its page's `mainEntity`.
+ */
+const Placement = Schema.Literals(["alone", "list", "graph", "mainEntity", "mainEntityNamed"])
 
-/** The address the node of its own type names: none, the page's, the page's with a fragment or a query, or another page's. */
-const Address = Schema.Literals(["none", "page", "fragment", "query", "elsewhere"])
+/**
+ * The address the node of its own type names: none; the page's `url`; a fragment of the page as its `@id`, a
+ * thing of its own on the page; the page's `url` with a query; another page's `url`; or a fragment as its `@id`
+ * with the page as its `mainEntityOfPage`.
+ */
+const Address = Schema.Literals(["none", "page", "fragment", "query", "elsewhere", "ofPage"])
 
 const declaredUrl = "https://example.com/dir/page"
 
@@ -316,8 +323,11 @@ describe("Content's reading of what a page declares itself", () => {
           ? { url: `${declaredUrl}?from=feed` }
           : address === "elsewhere"
           ? { url: "https://example.com/dir/other" }
+          : address === "ofPage"
+          ? { "@id": `${declaredUrl}#main`, mainEntityOfPage: { "@id": declaredUrl } }
           : {}
-        const node = { "@type": fullName ? `https://schema.org/${own}` : own, ...at }
+        const named = placement === "mainEntityNamed" ? { "@id": "https://example.com/dir/thread#post" } : {}
+        const node = { "@type": fullName ? `https://schema.org/${own}` : own, ...at, ...named }
         const otherNodes = others.map((type) => ({ "@type": type }))
         const nodes = collection ? [{ "@type": "CollectionPage" }, ...otherNodes] : otherNodes
         const data = placement === "alone"
@@ -326,11 +336,16 @@ describe("Content's reading of what a page declares itself", () => {
           ? [[...nodes, node]]
           : placement === "graph"
           ? [{ "@context": "https://schema.org", "@graph": [...nodes, node] }]
-          : [{ "@graph": [...nodes, { "@type": "WebPage", url: declaredUrl, mainEntity: node }] }]
-        const expected = !collection && (placement === "mainEntity" || address !== "elsewhere")
+          : placement === "mainEntity"
+          ? [{ "@graph": [...nodes, { "@type": "WebPage", url: declaredUrl, mainEntity: node }] }]
+          : [{
+            "@graph": [...nodes, { "@type": "WebPage", url: declaredUrl, mainEntity: { "@id": named["@id"] } }, node]
+          }]
+        const ownPage = placement === "mainEntity" || placement === "mainEntityNamed" ||
+          address === "none" || address === "page" || address === "query" || address === "ofPage"
         assert.strictEqual(
           declaresOwnContent(linkedDataPage(data), new URL(declaredUrl)),
-          expected,
+          !collection && ownPage,
           JSON.stringify(data)
         )
       })
