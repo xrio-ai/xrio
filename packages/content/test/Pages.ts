@@ -1071,7 +1071,11 @@ export const listingShapes: ReadonlyArray<ListingShape> = [
  * The text a listed item shows below its title: four paragraphs for the
  * first, or three when it is `shortened`, and one for the others.
  */
-const listedText = (title: string, index: number, shortened: boolean, authorHeadings = false) => {
+const listedText = (title: string, index: number, shortened: boolean, authorHeadings = false, even = false) => {
+  if (even) {
+    return paragraph(`A note on ${title.toLowerCase()}, read at the harbor office.`) +
+      paragraph("Every reading here was taken by hand, at the same hour, from the same gauge.")
+  }
   if (index > 0) return paragraph(`A short note on ${title.toLowerCase()}.`)
   const paragraphs = [
     paragraph("I logged the north jetty's gauge every hour for a month, by hand, in all weather."),
@@ -1128,9 +1132,12 @@ export interface ListingOptions {
    * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
    * as a title; or, with `label`, its link a picture that shows no text,
    * named by its `aria-label`, and its title plain text in a `<div>` beside it,
-   * or, with `labelOnly`, shown nowhere but in that label, and with
-   * `labelOnlyDescribed` so beside the picture's alternative text,
-   * `Thumbnail`; or, with `cover`, its title plain text in an `<h3>` and its link one that
+   * or, with `labelOnly`, shown nowhere but in that label; with
+   * `labelOnlyDescribed`, so beside the picture's alternative text,
+   * `Thumbnail`; with `labelBesideAlt`, the picture's alternative text the
+   * title and the label `Go to` and the title; with `labelShouted`, the title
+   * in capitals in an `<h3>`; with `labelEmphasized`, in an `<h3>` with its
+   * first word emphasized and a badge, `New`, after it; or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
@@ -1144,6 +1151,9 @@ export interface ListingOptions {
     | "label"
     | "labelOnly"
     | "labelOnlyDescribed"
+    | "labelBesideAlt"
+    | "labelShouted"
+    | "labelEmphasized"
     | "cover"
     | "plainCover"
     | "spannedCover"
@@ -1158,6 +1168,13 @@ export interface ListingOptions {
   readonly hiddenLink?: boolean
   /** Each item's title after a link that holds nothing and is named by its `aria-label`, an icon to save the item. */
   readonly saveIcon?: boolean
+  /**
+   * With a `titleIn` that starts `label`, each item's picture link after a
+   * picture link named `Enlarge photo` by its `aria-label`, as a gallery's.
+   */
+  readonly enlargeLink?: boolean
+  /** Every item's text the same length, two paragraphs, so that Readability keeps the whole listing. */
+  readonly evenItems?: boolean
   /**
    * The first item holds a link that holds nothing, named `Details` by its
    * `aria-label`, and the second a heading of its own, `Details`, plain text.
@@ -1228,15 +1245,34 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
   const text = options.summaries === true && index > 0
     ? `<div class="summary">${listedText(title, index, false).replace(/<\/?p>/g, "")}</div>`
     : `<div class="post-body"><div class="content"><div class="md"><div class="text-body">${
-      listedText(title, index, options.shortPickBesideDirectory === true, options.authorHeadings === true)
+      listedText(
+        title,
+        index,
+        options.shortPickBesideDirectory === true,
+        options.authorHeadings === true,
+        options.evenItems === true
+      )
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const labelOnly = options.titleIn === "labelOnly" || options.titleIn === "labelOnlyDescribed"
-    const titled = options.titleIn === "label" || labelOnly || options.firstLabeled === true && index === 0
-      ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt="${
-        options.titleIn === "labelOnlyDescribed" ? "Thumbnail" : ""
-      }"></a>` + (labelOnly ? "" : `<div class="title">${title}</div>`)
+    const [first, ...rest] = title.split(" ")
+    const beside = options.titleIn === "labelOnly" || options.titleIn === "labelOnlyDescribed" ||
+        options.titleIn === "labelBesideAlt"
+      ? ""
+      : options.titleIn === "labelShouted"
+      ? `<h3>${title.toUpperCase()}</h3>`
+      : options.titleIn === "labelEmphasized"
+      ? `<h3><em>${first}</em> ${rest.join(" ")}<span class="badge">New</span></h3>`
+      : `<div class="title">${title}</div>`
+    const enlarge = options.enlargeLink === true
+      ? `<a href="/images/full/${index}.jpg" aria-label="Enlarge photo"><img src="/images/small-${index}.jpg" alt=""></a>`
+      : ""
+    const titled = options.titleIn?.startsWith("label") === true || options.firstLabeled === true && index === 0
+      ? `${enlarge}<a href="/items/${index}" aria-label="${
+        options.titleIn === "labelBesideAlt" ? `Go to ${title}` : title
+      }"><img src="/images/thumb-${index}.jpg" alt="${
+        options.titleIn === "labelOnlyDescribed" ? "Thumbnail" : options.titleIn === "labelBesideAlt" ? title : ""
+      }"></a>${beside}`
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`

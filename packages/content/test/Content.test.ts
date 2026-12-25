@@ -981,29 +981,54 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
     Effect.gen(function*() {
-      // With `labelOnly`, the label is the only place an item's title appears; with `label`, the item also shows it
-      // as text beside its picture, and with `labelOnlyDescribed`, the picture has alternative text that Markdown
-      // writes as the link's: both are written as before.
+      // Named: the label is the only place an item's title appears, beside a picture with no alternative text or
+      // with one that says something else, after an icon to save the item, and where Readability keeps every item.
+      // As before: the item shows its title beside its picture, in capitals or with a word emphasized and a badge,
+      // or after a gallery's picture link whose label it does not show; or the picture's alternative text is the
+      // title.
+      const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
+        { options: { titleIn: "labelOnly" }, named: true },
+        { options: { titleIn: "labelOnlyDescribed" }, named: true },
+        { options: { titleIn: "labelOnly", saveIcon: true }, named: true },
+        { options: { titleIn: "labelOnly", evenItems: true }, named: true },
+        { options: { titleIn: "label" }, named: false },
+        { options: { titleIn: "label", enlargeLink: true }, named: false },
+        { options: { titleIn: "labelShouted" }, named: false },
+        { options: { titleIn: "labelEmphasized" }, named: false },
+        { options: { titleIn: "labelBesideAlt" }, named: false }
+      ]
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
-          for (const titleIn of ["labelOnly", "label", "labelOnlyDescribed"] as const) {
-            const label = `${shape.name} in ${mode}, ${titleIn}`
+          for (const { named, options } of cases) {
+            const label = `${shape.name} in ${mode}, ${JSON.stringify(options)}`
             const { markdown = "", text = "" } = yield* render(
-              Pages.listingWithLongItem(shape, { titleIn }),
+              Pages.listingWithLongItem(shape, options),
               ["markdown", "text"],
               { mode }
             )
             Pages.listedTitles.forEach((title, index) => {
-              const described = titleIn === "labelOnlyDescribed" ? "Thumbnail" : ""
+              const described = options.titleIn === "labelOnlyDescribed"
+                ? "Thumbnail"
+                : options.titleIn === "labelBesideAlt"
+                ? title
+                : ""
               const picture = `![${described}](https://example.com/images/thumb-${index}.jpg)`
-              const link = titleIn === "labelOnly"
+              const link = named
                 ? `[${picture} ${title}](https://example.com/items/${index})`
                 : `[${picture}](https://example.com/items/${index})`
               assert.include(markdown, link, `${label}: ${markdown}`)
-              const times = titleIn === "labelOnlyDescribed" ? 0 : 1
-              assert.strictEqual(markdown.split(title).length - 1, times, `${label}: ${title}`)
-              assert.strictEqual(text.split(title).length - 1, times, `${label}: ${title}`)
+              if (named) {
+                assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
+                assert.include(text, `${title} by harbor_${index}`, `${label}: ${text}`)
+              }
             })
+            assert.notInclude(markdown, "Enlarge photo", label)
+            assert.notInclude(markdown, "Go to", label)
+            if (options.titleIn === "label") {
+              for (const title of Pages.listedTitles) {
+                assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
+              }
+            }
           }
         }
       }

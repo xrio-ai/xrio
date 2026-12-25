@@ -13,6 +13,7 @@ import {
   listingsOf,
   markItems,
   nameLabeledPicture,
+  nameLabeledPicturesIn,
   pruneToItems,
   restoreItems,
   titlePlaceOf,
@@ -1272,8 +1273,9 @@ const wrappedInPlace = (element: Element): Element => {
   return wrapper
 }
 
-/** The pick, its items' marks taken off, and where its text came from. */
+/** The pick, each listed item in it named where only a picture link's label names it (`nameLabeledPicturesIn`), its items' marks taken off, and where its text came from. */
 const unmarkedPick = (picked: Element): { readonly content: Element; readonly shares: Shares } => {
+  nameLabeledPicturesIn(picked)
   unmarkItems(picked)
   return { content: picked, shares: sharesOf(picked) }
 }

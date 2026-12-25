@@ -928,24 +928,65 @@ export const linkLabelsShown = (item: Element): void => {
 }
 
 /**
+ * Whether `item` shows `label` as its title, whatever its case: an element
+ * outside any link and code whose whole text is the label, in no paragraph
+ * that holds more (`isTitleContext`); or a heading, or an element whose
+ * class names a title (`titleClass`), whose text holds it, as a heading
+ * that emphasizes a word of it or ends in a badge does.
+ */
+const showsTitle = (item: Element, label: string): boolean => {
+  const named = label.toLowerCase()
+  return [item, ...item.querySelectorAll("*")].some((element) => {
+    const shown = wholeTextOf(element)
+    const text = shown.toLowerCase()
+    if (text === named) return isTitleContext(element, shown)
+    const titled = headingNames.has(element.localName) || titleClass.test(element.getAttribute("class") ?? "")
+    return titled && text.includes(named) && element.closest("a, code, pre") === null
+  })
+}
+
+/** Whether a picture's alternative text and a link's label say the same name, one holding the other, whatever their case. */
+const describes = (picture: Element, label: string): boolean => {
+  const described = collapseWhiteSpace(picture.getAttribute("alt") ?? "").trim().toLowerCase()
+  const named = label.toLowerCase()
+  return described !== "" && (described.includes(named) || named.includes(described))
+}
+
+/**
  * Names the title link of `item`, a listed item's copy, by its `aria-label`
  * where that label is the only place the item's title appears: no link of
- * the item outside its prose shows text, the first named by an `aria-label`
- * shows only pictures with no alternative text, as a store's product card
- * can link its picture alone, and the item does not show the label as a
- * title (`labelShownIn`). Markdown writes such a link as the picture alone,
- * and text writes nothing of it, so the item was listed with no name; the
- * label is written in the link, after the picture. A picture's alternative
- * text, which Markdown writes, names the link already, and the label, which
- * can then only say where the link goes, is left out.
+ * the item outside its prose shows text, none named by an `aria-label` has
+ * its label shown as the item's title (`showsTitle`), and the first so named
+ * that holds a picture, as a store's product card can link its picture
+ * alone, holds none whose alternative text says the same name
+ * (`describes`). Markdown writes such a link as its pictures alone, and text
+ * writes nothing of it, so the item was listed with no name; the label is
+ * written in the link, after the picture, and the link set apart from what
+ * follows it. A link of the item before it that holds no picture, as an icon
+ * to save the item, is not its title.
  */
 export const nameLabeledPicture = (item: Element): void => {
   const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
   if (links.some((link) => textLengthOf(link) > 0)) return
-  const link = links.find(isLabeled)
+  const labeled = links.filter(isLabeled)
+  if (labeled.some((link) => showsTitle(item, labelOf(link)))) return
+  const link = labeled.find((each) => each.querySelector("img") !== null)
   if (link === undefined) return
-  const pictures = [...link.querySelectorAll("img")]
-  if (pictures.length === 0 || pictures.some((picture) => (picture.getAttribute("alt") ?? "").trim() !== "")) return
   const label = labelOf(link)
-  if (labelShownIn(item, label) === undefined) link.append(` ${label}`)
+  if ([...link.querySelectorAll("img")].some((picture) => describes(picture, label))) return
+  link.append(` ${label}`)
+  link.after(" ")
+}
+
+/**
+ * Names, as `nameLabeledPicture` does, each listed item that a main content
+ * Readability picked holds, marked by `markItems`: the outermost element of
+ * each item's key there, as when Readability keeps a store's whole grid.
+ */
+export const nameLabeledPicturesIn = (content: Element): void => {
+  for (const element of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
+    const keys = element.getAttribute(itemsMark)?.split(" ") ?? []
+    const above = element === content ? [] : element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
+    if (keys.some((key) => !above.includes(key))) nameLabeledPicture(element)
+  }
 }
