@@ -1798,7 +1798,60 @@ const itemsUnderHeadings = (
       if (shownTextOf(around) !== text) break
       anchor = around
     }
+    leaveOutKeptBeside(picked, anchor, besideItemsIn(listed, items))
     anchor.after(listed)
+  }
+}
+
+/**
+ * The outermost elements of `listed`, a listing's copy made ready, that
+ * show text and neither hold nor sit inside any of `items`: what the
+ * listing's container holds beside its items, as a note after its cards.
+ */
+const besideItemsIn = (listed: Element, items: ReadonlyArray<Element | undefined>): ReadonlyArray<Element> => {
+  const given = items.filter((item) => item !== undefined)
+  const found: Array<Element> = []
+  const pending = [listed]
+  for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
+    for (const child of element.children) {
+      if (given.includes(child)) continue
+      if (given.some((item) => child.contains(item))) pending.push(child)
+      else if (textKeyOf(child) !== "") found.push(child)
+    }
+  }
+  return found
+}
+
+/** The text `element` shows, its runs of white space one space, as two copies of one block are compared. */
+const textKeyOf = (element: Element): string => shownTextOf(element).replaceAll(/\s+/g, " ").trim()
+
+/**
+ * Takes out of `picked` each outermost element after `anchor` that shows the
+ * same text as one of `beside`, each once: what Readability kept of a
+ * listing's container beside its items, as a note after cards it removed
+ * whole, where the listing's copy, which holds it too, goes after `anchor`,
+ * so that it is given once, where the page shows it. Readability can parse
+ * the page again before it picks, so the two are told apart by their text,
+ * not as one node.
+ */
+const leaveOutKeptBeside = (picked: Element, anchor: Element, beside: ReadonlyArray<Element>): void => {
+  const wanted = new Map<string, number>()
+  for (const block of beside) countKey(wanted, textKeyOf(block))
+  for (let node: Element | null = anchor; node !== null && node !== picked; node = node.parentElement) {
+    const following: Array<Element> = []
+    for (let next = node.nextElementSibling; next !== null; next = next.nextElementSibling) following.push(next)
+    for (const next of following) {
+      for (const element of [next, ...next.querySelectorAll("*")]) {
+        if (wanted.size === 0) return
+        if (!picked.contains(element)) continue
+        const key = textKeyOf(element)
+        const left = wanted.get(key)
+        if (left === undefined) continue
+        if (left > 1) wanted.set(key, left - 1)
+        else wanted.delete(key)
+        element.remove()
+      }
+    }
   }
 }
 

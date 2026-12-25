@@ -2001,7 +2001,8 @@ describe("Content.render, a listing's page", () => {
       // each add a sentence, it keeps.
       // So too where each section is a `<section>` or a region, where the page hides a span inside each button's
       // paragraph, where a hidden link or an icon's link stands in a paragraph of its own before each button, and where
-      // each section holds its heading and its cards right inside it; the heading once in each.
+      // each section holds its heading and its cards right inside it, and where a hidden second heading follows the
+      // section's heading in its wrapper; the heading once in each.
       const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
         {},
         { section: "section" },
@@ -2009,7 +2010,8 @@ describe("Content.render, a listing's page", () => {
         { hiddenInButton: true },
         { beforeButton: "hiddenLink" },
         { beforeButton: "iconLink" },
-        { section: "direct" }
+        { section: "direct" },
+        { section: "section", hiddenHeading: true }
       ]
       const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
       for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
@@ -2067,10 +2069,13 @@ describe("Content.render, a listing's page", () => {
     Effect.gen(function*() {
       // A visitor's note in the section's container, between its first two cards or after its last, which Readability
       // keeps beside the section's heading: the cards go where the page shows them around it, and the note is given
-      // once, not again inside a copy of the container.
+      // once, not again inside a copy of the container, also where the cards are `<div>`s, which Readability removes
+      // whole.
       const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
         { section: "direct", note: "after" },
         { section: "direct", note: "between" },
+        { section: "direct", note: "after", divCards: true },
+        { section: "direct", note: "between", divCards: true },
         { section: "section", note: "after" }
       ]
       const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]

@@ -466,7 +466,8 @@ const headingMark = "data-xrio-heading"
  * The heading right before a listing's first item in its section
  * (`sectionAround`), with no text a reader sees between them, by
  * `lengthOf`: the element before the item, or before an element around it,
- * that shows text, where that text is all a heading's, as a section's
+ * that shows text, where that text is all its last heading's that shows
+ * text, as a section's
  * heading inside the listing's container above its first card, or in a
  * wrapper of its own above the grid of its cards. Undefined where text of
  * another kind comes first, or none does inside the section.
@@ -479,9 +480,10 @@ export const headingBefore = (listing: Listing, lengthOf: (element: Element) => 
         return undefined
       }
       if (!isElement(before) || lengthOf(before) === 0) continue
+      // The last heading that shows text, not one kept hidden beside it for other screens.
       const heading = headingNames.has(before.localName)
         ? before
-        : [...before.querySelectorAll("h1, h2, h3, h4, h5, h6")].at(-1)
+        : [...before.querySelectorAll("h1, h2, h3, h4, h5, h6")].findLast((each) => lengthOf(each) > 0)
       return heading !== undefined && lengthOf(heading) === lengthOf(before) ? heading : undefined
     }
     if (isSection(node.parentElement ?? node)) return undefined

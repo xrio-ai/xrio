@@ -2886,7 +2886,10 @@ export const guideBasics = [
  * the section (`direct`), or after its list in its grid otherwise;
  * `besideHeading`, beside the second section's heading, a badge of the class
  * `badge` in its wrapper, or a help block of the class `help` between it and
- * the cards, either of which a stylesheet can hide. The second section's grid, or its cards where they stand in the section,
+ * the cards, either of which a stylesheet can hide; `divCards`, the second
+ * section's cards each a `<div>` where they stand in the section (`direct`);
+ * `hiddenHeading`, a hidden second heading right after the second section's
+ * heading in its wrapper, as a page keeps for other screens. The second section's grid, or its cards where they stand in the section,
  * carry the class `basics`.
  */
 export interface GuidesHubOptions {
@@ -2897,6 +2900,8 @@ export interface GuidesHubOptions {
   readonly iconInHeading?: boolean
   readonly note?: "between" | "after"
   readonly besideHeading?: "badge" | "help"
+  readonly divCards?: boolean
+  readonly hiddenHeading?: boolean
 }
 
 /** The note `guidesHub` can show among the second section's cards (`GuidesHubOptions.note`). */
@@ -2912,7 +2917,9 @@ const guideCard = (
   picture: boolean,
   options: GuidesHubOptions
 ) =>
-  (options.section === "direct" ? `<article class="card${picture ? "" : " basics"}">` : `<li><div class="card">`) +
+  (options.section === "direct"
+    ? `<${cardTag(picture, options)} class="card${picture ? "" : " basics"}">`
+    : `<li><div class="card">`) +
   (picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : "") +
   `<div class="card-body"><h3 class="card-heading">${title}` +
   (options.iconInHeading === true
@@ -2926,7 +2933,11 @@ const guideCard = (
   `<p class="button-container">${options.hiddenInButton === true ? "<span hidden>Guide reference</span>" : ""}` +
   (options.hintInButton === true ? `<span class="hint">Open: </span>` : "") +
   `<a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
-  `</div>${options.section === "direct" ? "</article>" : "</div></li>"}`
+  `</div>${options.section === "direct" ? `</${cardTag(picture, options)}>` : "</div></li>"}`
+
+/** The element of a card of `guidesHub` that stands right inside its section (`direct`): a `<div>` for the second section's where `divCards` asks, else an `<article>`. */
+const cardTag = (picture: boolean, options: GuidesHubOptions) =>
+  !picture && options.divCards === true ? "div" : "article"
 
 /**
  * A section of `guidesHub`: its heading in a wrapper of its own, and its
@@ -2954,7 +2965,8 @@ const guideSection = (heading: string, cards: ReadonlyArray<string>, options: Gu
     : options.section === "region"
     ? [`<div class="band section" role="region">`, "</div>"]
     : [`<div class="band section">`, "</div>"]
-  return `${open}<div class="band-content"><h2>${heading}</h2>${badge}</div>${help}` +
+  const alternate = extras.hiddenHeading === true ? `<h2 hidden>${heading.split(" ").at(-1) ?? ""}</h2>` : ""
+  return `${open}<div class="band-content"><h2>${heading}</h2>${alternate}${badge}</div>${help}` +
     `<div class="band-grid ${grid}"><div class="grid block"><ul>${cards.join("")}</ul>${
       extras.note === undefined ? "" : note
     }</div></div>${close}`
