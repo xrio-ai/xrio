@@ -68,6 +68,40 @@ TEST_F(WindowsMathSwitchboardTest, KeepsTheLibraryChosen) {
   EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
 }
 
+// Choosing Windows makes every function compute with its Windows
+// counterpart, whatever that returns, and choosing the system with the
+// system's.
+TEST_F(WindowsMathSwitchboardTest, ChoosesTheLibrarysTable) {
+  const SessionMathFunctions& windows =
+      SessionMathFunctionsOf(SessionMathLibrary::kWindows);
+  EXPECT_EQ(windows.log, &WindowsLog);
+  EXPECT_EQ(windows.log2, &WindowsLog2);
+  EXPECT_EQ(windows.exp, &WindowsExp);
+  EXPECT_EQ(windows.pow, &WindowsPow);
+  EXPECT_EQ(windows.hypot, &WindowsHypot);
+  EXPECT_EQ(windows.sin, &WindowsSin);
+  EXPECT_EQ(windows.cos, &WindowsCos);
+  EXPECT_EQ(windows.tan, &WindowsTan);
+  EXPECT_EQ(windows.asin, &WindowsAsin);
+  EXPECT_EQ(windows.acos, &WindowsAcos);
+  EXPECT_EQ(windows.atan, &WindowsAtan);
+  EXPECT_EQ(windows.atan2, &WindowsAtan2);
+  EXPECT_EQ(windows.log2f, &WindowsLog2f);
+  EXPECT_EQ(windows.exp2f, &WindowsExp2f);
+  EXPECT_EQ(windows.powf, &WindowsPowf);
+  EXPECT_EQ(windows.hypotf, &WindowsHypotf);
+  EXPECT_EQ(windows.sinf, &WindowsSinf);
+  EXPECT_EQ(windows.cosf, &WindowsCosf);
+  EXPECT_EQ(windows.tanf, &WindowsTanf);
+  EXPECT_EQ(windows.acosf, &WindowsAcosf);
+  EXPECT_EQ(windows.atan2f, &WindowsAtan2f);
+  SetSessionMathLibrary(SessionMathLibrary::kWindows);
+  EXPECT_EQ(&CurrentSessionMathFunctions(), &windows);
+  SetSessionMathLibrary(SessionMathLibrary::kSystem);
+  EXPECT_EQ(&CurrentSessionMathFunctions(),
+            &SessionMathFunctionsOf(SessionMathLibrary::kSystem));
+}
+
 // Each function, for each library: the system's must be std's exactly, and
 // Windows' the port's, so that a function routed to the wrong one fails here
 // once its port differs from the system's.
