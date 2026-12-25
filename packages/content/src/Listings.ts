@@ -552,6 +552,10 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   return { besideTexts, titles }
 }
 
+/** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
+export const holdsListedPart = (root: Element): boolean =>
+  root.hasAttribute(itemsMark) || root.querySelector(`[${itemsMark}]`) !== null
+
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
   for (const mark of [itemsMark, titleMark]) {

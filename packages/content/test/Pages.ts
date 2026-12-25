@@ -2280,14 +2280,19 @@ const storeIntroduction = `<div class="category-intro">
 export const storeProductPrice = (index: number): string =>
   `$${8 + (index * 7) % 40}.${String((index * 13) % 100).padStart(2, "0")}`
 
-/** Card `index` of `storeListing`: a picture's link, its name's link in a `<div>`, a price and a rating. */
-const storeCard = (index: number): string => {
+/**
+ * Card `index` of `storeListing`: a picture's link, its name's link in a
+ * `<div>`, a price and a rating; or, `labelOnly`, the picture's link named
+ * by its `aria-label` alone, the only place the name appears.
+ */
+const storeCard = (index: number, labelOnly: boolean): string => {
   const path = `/products/${index + 1}`
   const rating = (3.5 + (index % 15) / 10).toFixed(1)
-  return `<li class="product-card"><a class="product-image" href="${path}"><img src="/images/${
+  const label = labelOnly ? ` aria-label="${storeProductName(index)}"` : ""
+  const name = labelOnly ? "" : `\n<div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>`
+  return `<li class="product-card"><a class="product-image" href="${path}"${label}><img src="/images/${
     index + 1
-  }.jpg" alt=""></a>
-<div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>
+  }.jpg" alt=""></a>${name}
 <span class="price">${storeProductPrice(index)}</span> <span class="rating">${rating} out of 5 stars, ${
     10 + index * 3
   } reviews</span>
@@ -2300,14 +2305,25 @@ const storeCard = (index: number): string => {
  * paragraph, so that Readability picks the introduction and leaves out every
  * card. Its heading names the page by its title, or, with `heading`,
  * otherwise; with `productsAfterMain`, the `<main>` ends after the
- * introduction and the cards follow it.
+ * introduction and the cards follow it; with `labelOnly`, each card names
+ * its product by its picture link's `aria-label` alone; `head` is put in
+ * its `<head>`, as a declaration of what the page is.
  */
-export const storeListing = (options: { readonly heading?: string; readonly productsAfterMain?: boolean } = {}) => {
+export const storeListing = (
+  options: {
+    readonly heading?: string
+    readonly productsAfterMain?: boolean
+    readonly labelOnly?: boolean
+    readonly head?: string
+  } = {}
+) => {
   const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
 <ul class="product-grid">
-${Array.from({ length: 60 }, (_, index) => storeCard(index)).join("\n")}
+${Array.from({ length: 60 }, (_, index) => storeCard(index, options.labelOnly === true)).join("\n")}
 </ul>`
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title>${
+    options.head ?? ""
+  }</head>
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
 <main>
@@ -2315,6 +2331,52 @@ ${Array.from({ length: 60 }, (_, index) => storeCard(index)).join("\n")}
 ${storeIntroduction}
 ${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
+</body></html>`
+}
+
+// Made-up towns a store delivers to, for `storeBesideMenu`.
+const townStarts = ["Ash", "Bram", "Cal", "Dun", "Elm", "Fen", "Gar", "Hol", "Kel", "Lin"]
+const townEnds = ["ford", "by", "wick", "ton", "mere", "stead"]
+
+/** The name of town `index` of `storeBesideMenu`'s list. */
+export const townName = (index: number): string =>
+  `${townStarts[index % townStarts.length]}${townEnds[index % townEnds.length]} ${Math.floor(index / 30) + 1}`
+
+/** The name of part `index` of `storeBesideMenu`'s growers' guide. */
+export const guidePartName = (index: number): string => `Growers' guide, part ${index + 1}`
+
+/**
+ * The introduction of `storeListing` under its heading, beside a list that
+ * shows more text than it and is the site's navigation, not its content:
+ * with `towns`, 300 towns it delivers to, each a short link; with `guide`,
+ * 30 parts of a growers' guide, each a link and a sentence, in a `<nav>`
+ * inside the `<main>`.
+ */
+export const storeBesideMenu = (menu: "towns" | "guide") => {
+  const list = menu === "towns"
+    ? `<div class="towns"><h2>Towns we deliver to</h2><ul>
+${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">${townName(index)}</a></li>`).join("\n")}
+</ul></div>`
+    : `<nav class="guide-pages"><ul>
+${
+      Array.from(
+        { length: 30 },
+        (_, index) =>
+          `<li><a href="/guide/${index + 1}">${
+            guidePartName(index)
+          }</a> <span>What to sow, prune and lift in week ${index + 1}.</span></li>`
+      ).join("\n")
+    }
+</ul></nav>`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+<body>
+<header><a href="/">Fernvale Workshop</a></header>
+<main>
+<h1>Garden Tools</h1>
+${storeIntroduction}
+${list}
+</main>
+<footer><p>Fernvale Workshop, a made-up store.</p></footer>
 </body></html>`
 }
 

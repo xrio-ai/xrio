@@ -3887,15 +3887,77 @@ const secondSearches = (html: string) =>
     ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
   )
 
+// A page's declaration that it is an article, one work of its own.
+const declaredArticle = `<meta property="og:type" content="article">`
+
+describe("Content.render, a block picked beside a listing", () => {
+  it.effect("gives a store's introduction and then every product, whatever its heading, in http and headless Mode", () =>
+    Effect.gen(function*() {
+      const pages = [
+        ["named by its title", Pages.storeListing()],
+        ["named otherwise", Pages.storeListing({ heading: "Everything for the Potting Bench" })],
+        ["products named by their picture links' labels", Pages.storeListing({ labelOnly: true })]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page] of pages) {
+          for (const format of ["markdown", "text"] as const) {
+            const { rendered, warnings } = yield* inspectThenRender(page, [format], { mode })
+            const given = rendered[format] ?? ""
+            const at = `${label}, ${mode}, ${format}`
+            const introduction = given.indexOf("tested by our own growers")
+            assert.isAtLeast(introduction, 0, at)
+            for (let index = 0; index < 60; index++) {
+              assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, product ${index}`)
+              assert.include(given, Pages.storeProductPrice(index), `${at}, product ${index}`)
+            }
+            // The introduction first, as the page shows it, and nothing of the page's frame.
+            assert.isBelow(introduction, given.indexOf(Pages.storeProductPrice(0)), at)
+            assert.notInclude(given, "a made-up store", at)
+            assert.deepStrictEqual(warnings, [], at)
+          }
+        }
+      }
+    }))
+
+  it.effect("adds nothing to the block picked on a page that declares itself one work of its own", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.storeListing({ head: declaredArticle }), ["markdown"], { mode })
+        assert.include(markdown, "tested by our own growers", mode)
+        assert.notInclude(markdown, Pages.storeProductPrice(0), mode)
+      }
+    }))
+
+  it.effect("adds no listing that is the site's navigation, short links or a menu inside the main region", () =>
+    Effect.gen(function*() {
+      const pages = [
+        ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
+        ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, entry] of pages) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+          assert.include(markdown, "tested by our own growers", `${label}, ${mode}`)
+          assert.notInclude(markdown, entry, `${label}, ${mode}`)
+        }
+      }
+    }))
+})
+
 describe("Content.render, a main content that holds a small share of the page", () => {
   it.effect("warns where a listing's page gives its introduction and none of its items, whatever its heading, in http and headless Mode", () =>
     Effect.gen(function*() {
       const pages = [
-        // Its heading names it, and the part around that heading holds the items the main content leaves out.
-        [Pages.storeListing(), ["headingContentLeftOut", "smallShareOfPage"]],
+        // It declares itself an article, so its products are not added; its heading names it, and the part around
+        // that heading holds the items the main content leaves out.
+        [Pages.storeListing({ head: declaredArticle }), ["headingContentLeftOut", "smallShareOfPage"]],
         // Its heading names it otherwise than its title, so no part around the page's own heading is read.
-        [Pages.storeListing({ heading: "Everything for the Potting Bench" }), ["smallShareOfPage"]],
-        // The part around its heading, the main region, holds the introduction alone.
+        [
+          Pages.storeListing({ heading: "Everything for the Potting Bench", head: declaredArticle }),
+          ["smallShareOfPage"]
+        ],
+        // The part around its heading, the main region, holds the introduction alone, and the products, outside it,
+        // are no listing it adds.
         [Pages.storeListing({ productsAfterMain: true }), ["smallShareOfPage"]]
       ] as const
       for (const mode of ["http", "headless"] as const) {
