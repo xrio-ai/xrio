@@ -956,6 +956,31 @@ const wholeNames = (text: string, name: string) =>
 /** A page's linked data, `data`, in the script that holds it. */
 const linkedData = (data: object) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`
 
+// A page's declaration that it is an article, one work of its own.
+const declaredArticle = `<meta property="og:type" content="article">`
+
+/** `page` with `declaration` in its `<head>`. */
+const declaredAs = (page: string, declaration: string) => page.replace("<head>", `<head>${declaration}`)
+
+// How many stories `Pages.articleAmongAlikeBlocks` lists beside its article.
+const storiesShown = 20
+
+/**
+ * Asserts that `text` holds the article of `Pages.articleAmongAlikeBlocks`
+ * whole and first, and `stories` of the stories beside it, after it: a
+ * page that declares nothing of itself, whose stories show more text than
+ * the article, gets them after it, a listing it did not need.
+ */
+const assertArticleKept = (text: string, stories: number, label: string) => {
+  for (const sentence of ["The Moon pulls on the oceans.", "Storms add a surge on top."]) {
+    assert.include(text, sentence, label)
+  }
+  assert.strictEqual(text.split("A story about the coast").length - 1, stories, label)
+  if (stories > 0) {
+    assert.isBelow(text.indexOf("Storms add a surge on top."), text.indexOf("A story about the coast"), label)
+  }
+}
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1571,13 +1596,13 @@ describe("Content.render, a listing's page", () => {
           const label = `${headingInBlock ? "heading in its block" : "heading above"}${
             previews ? ", stories with previews," : ""
           } in ${mode}`
-          const rendered = yield* mainContentOutcomes(
-            render(Pages.articleAmongAlikeBlocks(headingInBlock, previews), ["text"], { mode })
-          )
+          const page = Pages.articleAmongAlikeBlocks(headingInBlock, previews)
+          const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
           assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-          const { text = "" } = rendered.value
-          assert.include(text, "Storms add a surge on top.", label)
-          assert.notInclude(text, "A story about the coast", label)
+          // Stories that show more text than the article follow it, on a page that declares nothing of itself.
+          assertArticleKept(rendered.value.text ?? "", previews ? storiesShown : 0, label)
+          const { text = "" } = yield* render(declaredAs(page, declaredArticle), ["text"], { mode })
+          assertArticleKept(text, 0, `${label}, declared an article`)
         }
       }
     }))
@@ -1597,13 +1622,13 @@ describe("Content.render, a listing's page", () => {
           for (const logo of [false, true]) {
             for (const mode of ["http", "headless"] as const) {
               const label = `${heading}, titled "${title}", ${around} around it, logo ${logo}, in ${mode}`
-              const rendered = yield* mainContentOutcomes(
-                render(Pages.bylinedArticleAmongAlikeBlocks(heading, title, around, logo), ["text"], { mode })
-              )
+              const page = Pages.bylinedArticleAmongAlikeBlocks(heading, title, around, logo)
+              const rendered = yield* mainContentOutcomes(render(page, ["text"], { mode }))
               assert.deepStrictEqual(rendered.outcomes, ["found"], label)
-              const { text = "" } = rendered.value
-              assert.include(text, "Storms add a surge on top.", label)
-              assert.notInclude(text, "A story about the coast", label)
+              // Its stories show previews, so they follow it where the page declares nothing of itself.
+              assertArticleKept(rendered.value.text ?? "", storiesShown, label)
+              const { text = "" } = yield* render(declaredAs(page, declaredArticle), ["text"], { mode })
+              assertArticleKept(text, 0, `${label}, declared an article`)
             }
           }
         }
@@ -3886,9 +3911,6 @@ const secondSearches = (html: string) =>
     spansOf(inspectThenRender(html, ["markdown"])),
     ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
   )
-
-// A page's declaration that it is an article, one work of its own.
-const declaredArticle = `<meta property="og:type" content="article">`
 
 describe("Content.render, a block picked beside a listing", () => {
   it.effect("gives a store's introduction and then every product, whatever its heading, in http and headless Mode", () =>
