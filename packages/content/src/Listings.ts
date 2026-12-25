@@ -63,16 +63,20 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is a link outside the prose: in no paragraph, or the
- * whole text of its paragraph. A listed item's title links to the item,
- * while a link in a paragraph's text is the prose's own, as an article's
- * is; a paragraph that holds a link and nothing else is a button's, as a
- * card that shows a heading and a "Learn about" link writes it.
+ * Whether an element is a link outside any paragraph: a listed item's title
+ * links to the item, while a link in a paragraph's text is the prose's own,
+ * as an article's is.
  */
-const isLinkOutsideProse = (link: Element): boolean => {
-  if (link.localName !== "a" || !link.hasAttribute("href")) return false
+const isLinkOutsideProse = (link: Element): boolean =>
+  link.localName === "a" && link.hasAttribute("href") && link.closest("p") === null
+
+/**
+ * Whether a link is a button's: the whole text of its paragraph, as a card
+ * that shows a heading and a "Learn about" link writes it, so no prose's.
+ */
+const isButtonLink = (link: Element): boolean => {
   const paragraph = link.closest("p")
-  return paragraph === null || wholeTextOf(paragraph) === wholeTextOf(link)
+  return paragraph !== null && wholeTextOf(paragraph) === wholeTextOf(link)
 }
 
 /** Whether a link is named by a non-empty `aria-label`. */
@@ -136,14 +140,21 @@ export interface Shown {
  * (`isLinkOutsideProse`): its first link that shows text, alone; or, when
  * none does, every link a reader sees that is named by its `aria-label`, as
  * a card's picture is when the card writes its title beside it as plain
- * text, or a link drawn over the whole card. A link that shows no text
+ * text, or a link drawn over the whole card; or, when none is so, its first
+ * button's link that shows text (`isButtonLink`), alone, as a card of a
+ * heading and a "Learn about" link has no other, which Readability leaves
+ * out whole, its link being too much of its text. A link that shows no text
  * beside one that does is a button's, as an icon to edit a post, not the
  * title's; a hidden one is no reader's.
  */
 const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
   const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
   const showsText = links.find((link) => shown.lengthOf(link) > 0)
-  return showsText === undefined ? links.filter((link) => isLabeled(link) && shown.isShown(link)) : [showsText]
+  if (showsText !== undefined) return [showsText]
+  const labeled = links.filter((link) => isLabeled(link) && shown.isShown(link))
+  if (labeled.length > 0) return labeled
+  const button = [...item.querySelectorAll("p a[href]")].find((link) => isButtonLink(link) && shown.lengthOf(link) > 0)
+  return button === undefined ? [] : [button]
 }
 
 /**
