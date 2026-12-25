@@ -869,6 +869,50 @@ export const restoreItems = (
   const parts = outermostMarked(content, itemsMark, prefix)
   if (parts.size < 2) return false
   const beside = besideAnchorsOf(content, besideTexts, prefix, holdersOf([...parts.values()].flat(), content))
+  placeItems(items, parts, beside)
+  return true
+}
+
+/**
+ * Gives `content`, Readability's pick from a page whose items `markItems`
+ * marked, every item of `listing`, one of `listings`, when the pick holds
+ * none of its items but holds text that stands in the listing's container
+ * beside them (`besideTexts`), as an introduction the page puts above the
+ * items inside the element that holds them: what each of `items`, by the
+ * item's index, holds, as its copy made ready to be read, after what the
+ * pick holds that comes before it in the page, or before what comes after
+ * it, so that the items and that text keep the page's order, and the text
+ * is given once. False, changing nothing, when the pick holds no such text,
+ * or any part of an item.
+ */
+export const placeItemsBeside = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  listing: Listing,
+  items: ReadonlyArray<Element | undefined>,
+  besideTexts: BesideTexts
+): boolean => {
+  const prefix = `${listings.indexOf(listing)}.`
+  if (outermostMarked(content, itemsMark, prefix).size > 0) return false
+  const beside = besideAnchorsOf(content, besideTexts, prefix, new Set())
+  if (beside.size === 0) return false
+  placeItems(items, new Map(), beside)
+  return true
+}
+
+/**
+ * Puts what each of `items`, by its index, holds in place of the parts of
+ * it a pick holds (`parts`), and an item the pick holds nothing of after
+ * what comes before it in the page, an item or a text beside the items
+ * (`beside`, by how many items come before it), or before the first that
+ * comes after it, so that the items and what the pick kept beside them keep
+ * the page's order.
+ */
+const placeItems = (
+  items: ReadonlyArray<Element | undefined>,
+  parts: ReadonlyMap<number, ReadonlyArray<Element>>,
+  beside: ReadonlyMap<number, ReadonlyArray<ChildNode>>
+): void => {
   let before: Array<ChildNode> = []
   let last: ChildNode | undefined
   const passBeside = (count: number): void => {
@@ -900,7 +944,6 @@ export const restoreItems = (
     last = end
   })
   passBeside(items.length)
-  return true
 }
 
 /**

@@ -2299,6 +2299,16 @@ const storeCard = (index: number, labelOnly: boolean): string => {
 <button type="button">Add to cart</button></li>`
 }
 
+/** The caption of photo `index` of `storeListing`'s gallery, one of 30. */
+export const galleryCaption = (index: number): string =>
+  `The potting bench in week ${index + 1}, seed trays drying beside the cold frame.`
+
+/** Entry `index` of a growers' guide: a link to the part and a sentence of what it holds. */
+const guideEntry = (index: number): string =>
+  `<a href="/guide/${index + 1}">${guidePartName(index)}</a> <span>What to sow, prune and lift in week ${
+    index + 1
+  }.</span>`
+
 /**
  * A store's listing of 60 products under a heading and an introduction of
  * a little over 1,000 characters, each card as `storeCard` makes it, none of it a
@@ -2308,8 +2318,13 @@ const storeCard = (index: number, labelOnly: boolean): string => {
  * introduction and the cards follow it; with `labelOnly`, each card names
  * its product by its picture link's `aria-label` alone; with
  * `headingInGrid`, the heading opens the grid, above its cards, and none
- * stands above the introduction; `head` is put in its `<head>`, as a
- * declaration of what the page is.
+ * stands above the introduction; with `gallery`, the heading stands above
+ * the `<main>`, beside a gallery of 30 captioned photos (`galleryCaption`)
+ * that shows more than twice the introduction's text; with `batches`, the
+ * cards are in two grids of 30, as a page that draws them in two batches;
+ * with `guideMenu`, a `<nav>` of 120 parts of a growers' guide, each a link
+ * and a sentence, larger than the grid, stands in the `<main>` before it;
+ * `head` is put in its `<head>`, as a declaration of what the page is.
  */
 export const storeListing = (
   options: {
@@ -2317,24 +2332,47 @@ export const storeListing = (
     readonly productsAfterMain?: boolean
     readonly labelOnly?: boolean
     readonly headingInGrid?: boolean
+    readonly gallery?: boolean
+    readonly batches?: boolean
+    readonly guideMenu?: boolean
     readonly head?: string
   } = {}
 ) => {
   const heading = `<h1>${options.heading ?? "Garden Tools"}</h1>`
-  const cards = Array.from({ length: 60 }, (_, index) => storeCard(index, options.labelOnly === true)).join("\n")
-  const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
-<ul class="product-grid">
-${options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""}${cards}
-</ul>`
+  const cards = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, index) => storeCard(from + index, options.labelOnly === true)).join("\n")
+  const grids = options.batches === true
+    ? `<ul class="product-grid">\n${cards(0, 30)}\n</ul>\n<ul class="product-grid">\n${cards(30, 60)}\n</ul>`
+    : `<ul class="product-grid">\n${
+      options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""
+    }${cards(0, 60)}\n</ul>`
+  const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
+  const menu = options.guideMenu === true
+    ? `<nav class="guide-pages"><ul>\n${
+      Array.from({ length: 120 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")
+    }\n</ul></nav>\n`
+    : ""
+  const gallery = options.gallery === true
+    ? `<div class="hero">${heading}<div class="gallery">\n${
+      Array.from(
+        { length: 30 },
+        (_, index) =>
+          `<figure><img src="/images/bench-${index + 1}.jpg" alt=""><figcaption>${
+            galleryCaption(index)
+          }</figcaption></figure>`
+      ).join("\n")
+    }\n</div></div>\n`
+    : ""
+  const above = options.headingInGrid === true || options.gallery === true ? "" : heading
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title>${
     options.head ?? ""
   }</head>
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
-<main>
-${options.headingInGrid === true ? "" : heading}
+${gallery}<main>
+${above}
 ${storeIntroduction}
-${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
+${menu}${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
 </body></html>`
 }
@@ -2355,24 +2393,21 @@ export const guidePartName = (index: number): string => `Growers' guide, part ${
  * shows more text than it and is the site's navigation, not its content:
  * with `towns`, 300 towns it delivers to, each a short link; with `guide`,
  * 30 parts of a growers' guide, each a link and a sentence, in a `<nav>`
- * inside the `<main>`.
+ * inside the `<main>`; with `guideInEntries`, the same parts in a list,
+ * each wrapped in a `<nav>` of its own.
  */
-export const storeBesideMenu = (menu: "towns" | "guide") => {
+export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries") => {
   const list = menu === "towns"
     ? `<div class="towns"><h2>Towns we deliver to</h2><ul>
 ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">${townName(index)}</a></li>`).join("\n")}
 </ul></div>`
-    : `<nav class="guide-pages"><ul>
-${
-      Array.from(
-        { length: 30 },
-        (_, index) =>
-          `<li><a href="/guide/${index + 1}">${guidePartName(index)}</a> <span>What to sow, prune and lift in week ${
-            index + 1
-          }.</span></li>`
-      ).join("\n")
-    }
-</ul></nav>`
+    : menu === "guide"
+    ? `<nav class="guide-pages"><ul>\n${
+      Array.from({ length: 30 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")
+    }\n</ul></nav>`
+    : `<ul class="guide-pages">\n${
+      Array.from({ length: 30 }, (_, index) => `<li><nav>${guideEntry(index)}</nav></li>`).join("\n")
+    }\n</ul>`
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
 <body>
 <header><a href="/">Fernvale Workshop</a></header>

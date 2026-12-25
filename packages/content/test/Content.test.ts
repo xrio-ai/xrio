@@ -967,13 +967,13 @@ const storiesShown = 20
 
 /**
  * Asserts that `text` holds the article of `Pages.articleAmongAlikeBlocks`
- * whole and first, and `stories` of the stories beside it, after it: a
+ * whole and first, once, and `stories` of the stories beside it, after it: a
  * page that declares nothing of itself, whose stories show more text than
  * the article, gets them after it, a listing it did not need.
  */
 const assertArticleKept = (text: string, stories: number, label: string) => {
   for (const sentence of ["The Moon pulls on the oceans.", "Storms add a surge on top."]) {
-    assert.include(text, sentence, label)
+    assert.strictEqual(text.split(sentence).length - 1, 1, `${label}: ${sentence}`)
   }
   assert.strictEqual(text.split("A story about the coast").length - 1, stories, label)
   if (stories > 0) {
@@ -3955,6 +3955,90 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
+  it.effect("puts a heading of the listing's that names the page on top, once", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          // The grid's heading repeats the page's title, as the page's own heading would.
+          const { [format]: given = "" } = yield* render(Pages.storeListing({ headingInGrid: true }), [format], {
+            mode
+          })
+          const top = format === "markdown" ? "# Garden Tools" : "Garden Tools"
+          assert.isTrue(given.startsWith(`${top}\n`), `${mode}, ${format}: ${given.slice(0, 60)}`)
+          assert.strictEqual(given.split("Garden Tools").length - 1, 1, `${mode}, ${format}`)
+          assert.strictEqual(wholeNames(given, Pages.storeProductName(59)), 1, `${mode}, ${format}`)
+        }
+      }
+    }))
+
+  it.effect("gives an introduction that stands with the items in one container once, the items after it", () =>
+    Effect.gen(function*() {
+      // Two grids of 30, so that the listing is found in the element that holds the introduction too.
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const { [format]: given = "" } = yield* render(Pages.storeListing({ batches: true }), [format], { mode })
+          assert.strictEqual(given.split("tested by our own growers").length - 1, 1, `${mode}, ${format}`)
+          for (let index = 0; index < 60; index++) {
+            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${mode}, ${format}, ${index}`)
+          }
+          assert.isBelow(
+            given.indexOf("tested by our own growers"),
+            given.indexOf(Pages.storeProductName(0)),
+            `${mode}, ${format}`
+          )
+        }
+      }
+    }))
+
+  it.effect("passes over a larger menu inside the main region for the listing beside it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.storeListing({ guideMenu: true }), ["markdown"], { mode })
+        assert.include(markdown, "tested by our own growers", mode)
+        assert.notInclude(markdown, Pages.guidePartName(0), mode)
+        for (let index = 0; index < 60; index++) {
+          assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), 1, `${mode}, ${index}`)
+        }
+      }
+    }))
+
+  it.effect("keeps the region of the page's heading a browser's read gives, with the listing beside it", () =>
+    Effect.gen(function*() {
+      // The heading and a gallery of captioned photos above the main region, which a page read with a browser gives
+      // with the block picked inside it; read as served, no region is searched for.
+      const page = Pages.storeListing({ gallery: true })
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+        assert.include(markdown, "tested by our own growers", mode)
+        for (const index of [0, 29]) {
+          const caption = Pages.galleryCaption(index)
+          assert.strictEqual(markdown.split(caption).length - 1, mode === "headless" ? 1 : 0, `${mode}, ${index}`)
+        }
+        for (let index = 0; index < 60; index++) {
+          assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), 1, `${mode}, ${index}`)
+        }
+      }
+    }))
+
+  it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing after it", () =>
+    Effect.gen(function*() {
+      // An open delivery dialog, taken out before the search, and products named by long links, so that the
+      // introduction and the grid together are mostly links, while the introduction alone is not.
+      const page = Pages.storeListing()
+        .replace(
+          "<body>",
+          `<body><div role="dialog" aria-modal="true"><h2>Choose a delivery day</h2><p>Deliveries run Tuesday to Saturday.</p></div>`
+        )
+        .replaceAll(/(<div class="product-title"><a href="[^"]+">)([^<]+)(<\/a>)/g, "$1$2, hand-forged and oiled$3")
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+        assert.include(markdown, "tested by our own growers", mode)
+        assert.notInclude(markdown, "Choose a delivery day", mode)
+        assert.notInclude(markdown, "a made-up store", mode)
+        assert.strictEqual(wholeNames(markdown, Pages.storeProductName(59)), 1, mode)
+      }
+    }))
+
   it.effect("adds nothing to the block picked on a page that declares itself one work of its own", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
@@ -3968,7 +4052,8 @@ describe("Content.render, a block picked beside a listing", () => {
     Effect.gen(function*() {
       const pages = [
         ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
-        ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)]
+        ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)],
+        ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page, entry] of pages) {

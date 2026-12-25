@@ -21,6 +21,7 @@ import {
   ownCopyOf,
   partKeyOf,
   type PickedPart,
+  placeItemsBeside,
   pruneToItems,
   restoreItems,
   type Shown,
@@ -46,11 +47,14 @@ import { setsWordsApart } from "./Text.ts"
 export interface MainContent {
   readonly element: Element
   /**
-   * Readability's pick as `element` holds it: `element` itself, or, where
-   * the page's largest listing follows the pick (`listingAfterPick`), the
-   * part before that listing; what tells whether the content shows a
-   * heading of its own and whether it is a dialog's menu, which a listing
-   * added after it tells nothing of.
+   * The part of `element` that stands for Readability's pick: `element`
+   * itself, as the pick, or a listing given in its place or around it; or,
+   * where the page's largest listing follows the pick (`listingAfterPick`),
+   * the part before that listing, the pick with the listing's heading that
+   * names the page, if it holds one. What tells whether the content shows a
+   * heading of its own, whether it is a dialog's menu, and whether the
+   * region of the page's heading may stand for it, which a listing added
+   * after it tells nothing of.
    */
   readonly pick: Element
   readonly title: string | undefined
@@ -1120,19 +1124,18 @@ interface PageListings {
   readonly listings: ReadonlyArray<Listing>
   readonly shown: Shown
   readonly pageLength: number
-  /** The listing whose items show the most text, if any (`LargestListing`). */
+  /** The largest listing that is not the site's navigation, if any (`LargestListing`). */
   readonly largest?: LargestListing
 }
 
 /**
- * A page's listing whose items show the most text, how much they show, and
- * whether it is mostly the site's navigation (`isNavigationListing`), read
- * before Readability rearranges the page.
+ * Of a page's listings that are not mostly the site's navigation
+ * (`isNavigationListing`), the one whose items show the most text, and how
+ * much they show, read before Readability rearranges the page.
  */
 interface LargestListing {
   readonly listing: Listing
   readonly length: number
-  readonly navigation: boolean
 }
 
 // Roles of a site's menus beside those of its frame (`frameRoles`): a menu
@@ -1141,6 +1144,29 @@ const menuRoles: ReadonlySet<string> = new Set(["menu", "menubar", "tree", "tabl
 
 /** Whether an element is part of the page's frame (`isFrame`) or a menu (`menuRoles`). */
 const isFrameOrMenu = (element: Element): boolean => isFrame(element) || hasRoleIn(element, menuRoles)
+
+// The roles of a site's navigation, a `<nav>`'s among them, and of its menus.
+const navigationRoles: ReadonlySet<string> = new Set(["navigation", ...menuRoles])
+
+/**
+ * Whether an element is a `<nav>` or has a navigation's or a menu's role
+ * (`navigationRoles`): unlike a `<header>` or a `<footer>`, which a listed
+ * card can hold as its own, navigation inside an item is the site's.
+ */
+const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
+
+/** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
+const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
+  [...item.querySelectorAll("*")].filter((element) => isNavigation(element) && !hasAncestorWithin(element, item))
+    .reduce((sum, element) => sum + lengthOf(element), 0)
+
+/** Whether an element between `element` and `root`, `root` left out, is navigation (`isNavigation`). */
+const hasAncestorWithin = (element: Element, root: Element): boolean => {
+  for (let node = element.parentElement; node !== null && node !== root; node = node.parentElement) {
+    if (isNavigation(node)) return true
+  }
+  return false
+}
 
 // A menu's entry, or a place's name in a list of places, shows at most this
 // many characters; a product's or a story's card shows more.
@@ -1157,9 +1183,11 @@ const linkLengthOf = (element: Element, lengthOf: (element: Element) => number):
  * `lengthOf`: more than half of the text its items show stands in the
  * page's frame or a menu at any depth (`isFrameOrMenu`), where `listingsIn`
  * leaves out only the listings of the frame's outermost parts, so that a
- * menu inside a section is found; or more than half of its items are short
- * entries (`longestShortEntry`) that show mostly the text of their links,
- * as a menu's, a table of contents' or a list of towns' are.
+ * menu inside a section is found, or inside navigation an item holds
+ * (`navigationLengthIn`), as a list of entries each wrapped in a `<nav>`; or
+ * more than half of its items are short entries (`longestShortEntry`) that
+ * show mostly the text of their links, as a menu's, a table of contents' or
+ * a list of towns' are.
  */
 const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => number): boolean => {
   let length = 0
@@ -1168,30 +1196,29 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
   for (const item of listing.items) {
     const itemLength = lengthOf(item)
     length += itemLength
-    if (isFrameOrMenu(item) || hasAncestor(item, isFrameOrMenu)) framed += itemLength
+    framed += isFrameOrMenu(item) || hasAncestor(item, isFrameOrMenu)
+      ? itemLength
+      : navigationLengthIn(item, lengthOf)
     if (itemLength <= longestShortEntry && linkLengthOf(item, lengthOf) * 2 > itemLength) shortEntries += 1
   }
   return framed * 2 > length || shortEntries * 2 > listing.items.length
 }
 
-/** Of `listings`, the one whose items show the most text, by `lengthOf` (`LargestListing`); the first of equals. */
+/**
+ * Of `listings`, the one whose items show the most text, by `lengthOf`, of
+ * those that are not mostly the site's navigation (`isNavigationListing`),
+ * so that a larger menu inside a section is passed over for the listing
+ * beside it (`LargestListing`); the first of equals.
+ */
 const largestOf = (
   listings: ReadonlyArray<Listing>,
   lengthOf: (element: Element) => number
-): LargestListing | undefined => {
-  let largest: Listing | undefined
-  let largestLength = 0
-  for (const listing of listings) {
-    const length = listing.items.reduce((sum, item) => sum + lengthOf(item), 0)
-    if (length > largestLength) {
-      largest = listing
-      largestLength = length
-    }
-  }
-  return largest === undefined
-    ? undefined
-    : { listing: largest, length: largestLength, navigation: isNavigationListing(largest, lengthOf) }
-}
+): LargestListing | undefined =>
+  listings
+    .map((listing) => ({ listing, length: listing.items.reduce((sum, item) => sum + lengthOf(item), 0) }))
+    .filter(({ length }) => length > 0)
+    .toSorted((one, other) => other.length - one.length)
+    .find(({ listing }) => !isNavigationListing(listing, lengthOf))
 
 /**
  * The listings of the page (`listingsOf`), as it shows them, but those in
@@ -1355,7 +1382,8 @@ const listedOrPicked = (
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks,
   pageUrl: URL,
-  ownContent: boolean
+  ownContent: boolean,
+  title: string | undefined
 ): Taken => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
@@ -1364,7 +1392,8 @@ const listedOrPicked = (
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
     if (!holdsListedPart(picked)) {
-      return listingAfterPick(picked, pickedLength, page, copies, pageUrl) ?? unmarkedPick(picked, pageUrl)
+      return listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title) ??
+        unmarkedPick(picked, pageUrl)
     }
     titlesGivenBack(picked, page.listings, copies, marks)
     return unmarkedPick(picked, pageUrl)
@@ -1395,38 +1424,46 @@ interface Taken {
 }
 
 // A pick that holds no part of a listed item and shows less than this share
-// of the page's text, beside a listing whose items show more, is a block
-// beside the page's content, as a store's introduction above its products:
-// measured on the saved pages of protected sites, where most such picks
-// beside a listing were a listing page's introduction, a cookie notice or a
-// carousel, while an article's own text shows more than this beside its
-// related links.
+// of the page's text, beside a listing whose items show more, is taken for a
+// block beside the page's content, as a store's introduction above its
+// products. A measured choice, not a bound: on saved pages of many sites,
+// most such picks beside a listing were a listing page's introduction, a
+// cookie notice or a carousel, while some were an article's own text beside
+// a larger list of related stories, which then gets that list after it.
 const mostPickShareBesideListing = 0.4
 
 /**
- * The pick and, after it, the page's largest listing (`LargestListing`),
- * given a pick that holds no part of any listed item, where Readability
- * picked a block beside that listing: the pick, long enough to be taken,
- * shows less than `mostPickShareBesideListing` of the page's text, and the
- * listing's items show more than the pick, as a store's introduction above
- * a grid of products whose cards hold no paragraph Readability would score.
- * The pick stays whole and first, and the listing follows it, its copy made
- * ready (`readyItemsOf`), rather than the whole page, which would add every
- * other part of the page too. Undefined, for the pick alone, where the
- * listing is mostly the site's navigation (`LargestListing.navigation`),
- * where the pick is mostly what stands aside of the page's content
- * (`isMostlyAside`), which gives the whole page as it is, or where the
- * listing's copy made ready is so.
+ * The pick and, after it, the page's largest listing that is not the site's
+ * navigation (`LargestListing`), given a pick that holds no part of any
+ * listed item, where Readability picked a block beside that listing: the
+ * pick, long enough to be taken, shows less than
+ * `mostPickShareBesideListing` of the page's text, and the listing's items
+ * show more than the pick, as a store's introduction above a grid of
+ * products whose cards hold no paragraph Readability would score. The pick
+ * stays whole and first, and the listing follows it, its copy made ready
+ * (`readyItemsOf`), rather than the whole page, which would add every other
+ * part of the page too; a heading of the listing's that names the page
+ * (`namesThePage`, by `title`), where the pick holds none, goes above the
+ * pick, where the page's own heading stands, and is not given again. A pick
+ * that stands in the listing's container beside its items, as an
+ * introduction inside the element that holds them, gets the items where the
+ * page shows them instead (`placeItemsBeside`), since the listing's copy
+ * holds that text too. Undefined, for the pick alone, where the pick is
+ * mostly what stands aside of the page's content (`isMostlyAside`), which
+ * gives the whole page as it is, or where the listing's copy made ready is
+ * so.
  */
 const listingAfterPick = (
   picked: Element,
   pickedLength: number,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
-  pageUrl: URL
+  marks: ItemMarks,
+  pageUrl: URL,
+  title: string | undefined
 ): Taken | undefined => {
   const largest = page.largest
-  if (largest === undefined || largest.navigation || largest.length <= pickedLength) return undefined
+  if (largest === undefined || largest.length <= pickedLength) return undefined
   if (pickedLength >= mostPickShareBesideListing * page.pageLength || isMostlyAside(sharesIn(picked))) {
     return undefined
   }
@@ -1434,12 +1471,21 @@ const listingAfterPick = (
   if (copy === undefined) return undefined
   const { items, listed, given } = readyItemsOf(copy)
   if (isMostlyAside(sharesIn(listed))) return undefined
+  if (placeItemsBeside(picked, page.listings, largest.listing, items, marks.besideTexts)) {
+    return unmarkedPick(picked, pageUrl)
+  }
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(listed)
-  const content = picked.ownerDocument.createElement("div")
-  content.append(picked, listed)
-  return { content, shares: sharesOf(content), itemNames, pick: picked }
+  const heading = title === undefined || holdsHeadingOf(picked, title)
+    ? undefined
+    : [...listed.querySelectorAll("h1, h2")].find((each) => namesThePage(title, shownTextOf(each)))
+  const document = picked.ownerDocument
+  const pick = document.createElement("div")
+  pick.append(...(heading === undefined ? [] : [heading]), picked)
+  const content = document.createElement("div")
+  content.append(pick, listed)
+  return { content, shares: sharesOf(content), itemNames, pick }
 }
 
 /**
@@ -1659,21 +1705,22 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
+  const titleText = collapseWhiteSpace(article?.title ?? "")
+  const title = titleText === "" ? undefined : titleText
   const { content, shares, itemNames, pick } = listedOrPicked(
     picked,
     listings,
     listingCopies,
     marks,
     options.pageUrl,
-    options.ownContent
+    options.ownContent,
+    title
   )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(pick))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
-  const titleText = collapseWhiteSpace(article?.title ?? "")
-  const title = titleText === "" ? undefined : titleText
   return {
     element: content,
     pick,
@@ -2185,12 +2232,12 @@ type HeadingCase =
  */
 const headingCaseOf = (main: MainContent, page: Document): HeadingCase | undefined => {
   const title = main.title
-  if (title === undefined || holdsHeadingOf(main.element, title)) return undefined
+  if (title === undefined || holdsHeadingOf(main.pick, title)) return undefined
   const heading = pageHeadingOf(page, title)
   if (heading === undefined) return undefined
   // Only these can be main regions (`isMainRegion`).
   const mains = mainRegionsOf([...page.querySelectorAll("main, [role]")])
-  const pickLength = shownTextLengthOf(main.element)
+  const pickLength = shownTextLengthOf(main.pick)
   if (mains.length === 0 || mains.some((region) => region.contains(heading))) {
     return pickLength < leastMainContentCharacters ? { _tag: "ShortPick", heading, mains, pickLength } : undefined
   }
@@ -2278,7 +2325,7 @@ export const headingRegionOf = (
   // sees, and the region is not given; the heading is still the one the HTML alone gives, so that no page the rule
   // did not widen is widened.
   if (drawn !== undefined && isUndrawnIn(drawn, heading)) return undefined
-  const placed = [...main.element.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>
+  const placed = [...main.pick.querySelectorAll(`[${placeMark}]`)].flatMap((element) =>
     places[Number(element.getAttribute(placeMark))] ?? []
   )
   const pick = innermostHolderOf(placed)
@@ -2304,7 +2351,7 @@ export const headingRegionOf = (
     placed,
     headingIsPicks,
     copy,
-    shownTextOf(main.element),
+    shownTextOf(main.pick),
     drawn,
     pageNames
   )
