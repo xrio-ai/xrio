@@ -63,12 +63,17 @@ const isOfKind = (element: Element, kind: Kind): boolean =>
   element.localName === kind.tag && (kind.className === undefined || classesOf(element).includes(kind.className))
 
 /**
- * Whether an element is a link outside any paragraph: a listed item's title
- * links to the item, while a link in a paragraph's text is the prose's own,
- * as an article's is.
+ * Whether an element is a link outside the prose: in no paragraph, or the
+ * whole text of its paragraph. A listed item's title links to the item,
+ * while a link in a paragraph's text is the prose's own, as an article's
+ * is; a paragraph that holds a link and nothing else is a button's, as a
+ * card that shows a heading and a "Learn about" link writes it.
  */
-const isLinkOutsideProse = (link: Element): boolean =>
-  link.localName === "a" && link.hasAttribute("href") && link.closest("p") === null
+const isLinkOutsideProse = (link: Element): boolean => {
+  if (link.localName !== "a" || !link.hasAttribute("href")) return false
+  const paragraph = link.closest("p")
+  return paragraph === null || wholeTextOf(paragraph) === wholeTextOf(link)
+}
 
 /** Whether a link is named by a non-empty `aria-label`. */
 const isLabeled = (link: Element): boolean => (link.getAttribute("aria-label") ?? "").trim() !== ""
