@@ -1410,11 +1410,11 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     [["exp", "sin", "log2f", "powf"], ["compressor"], notRecorded, "c02a760560000000"]
   ]),
   ...rowsOf("analyserFrequencies", [
-    [["hypot", "cos", "log2f"], ["analyserSine"], notRecorded, notRecorded],
-    [["hypot", "cos", "log2f"], ["analyserSawtooth"], notRecorded, notRecorded]
+    [["hypot", "cos", "log2f"], ["analyserSine"], notRecorded, "2f5fe8c3"],
+    [["hypot", "cos", "log2f"], ["analyserSawtooth"], notRecorded, "e36bd450"]
   ]),
   ...rowsOf("decodedAudio", [
-    [["sin", "cos"], ["22050to44100"], notRecorded, notRecorded],
-    [["sin", "cos"], ["44100to48000"], notRecorded, notRecorded]
+    [["sin", "cos"], ["22050to44100"], notRecorded, "0828181e"],
+    [["sin", "cos"], ["44100to48000"], notRecorded, "805b9655"]
   ])
 ]
