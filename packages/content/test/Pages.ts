@@ -2362,9 +2362,9 @@ ${
       Array.from(
         { length: 30 },
         (_, index) =>
-          `<li><a href="/guide/${index + 1}">${
-            guidePartName(index)
-          }</a> <span>What to sow, prune and lift in week ${index + 1}.</span></li>`
+          `<li><a href="/guide/${index + 1}">${guidePartName(index)}</a> <span>What to sow, prune and lift in week ${
+            index + 1
+          }.</span></li>`
       ).join("\n")
     }
 </ul></nav>`
