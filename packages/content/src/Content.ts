@@ -108,7 +108,8 @@ export interface Inspected {
  * A page in the requested Formats, and what those the caller is given warn
  * of (`FormatOptions.warningsFor`): `headingContentLeftOut`, where Markdown
  * or text of the main content leave out most of what the page shows under
- * its own heading. None when not asked.
+ * its own heading, and `smallShareOfPage`, where they hold a small share of
+ * what the page shows outside its frame. None when not asked.
  */
 export interface Formatted {
   readonly rendered: Rendered

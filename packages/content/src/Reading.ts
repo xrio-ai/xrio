@@ -6,7 +6,7 @@ import { clean, copyWith, removeNoscript, removeTitles, type TakenOut, unwrapNos
 import { Drawn, type DrawnParts, drawnPartsOf } from "./Drawn.ts"
 import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts"
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
-import { leavesOut, mayLeaveOut } from "./LeftOut.ts"
+import { holdsSmallShare, leavesOut, mayLeaveOut, shareOfPageGiven } from "./LeftOut.ts"
 import { linksOf } from "./Links.ts"
 import {
   behindModalOf,
@@ -166,7 +166,8 @@ export const RenderedPage = Schema.Struct({
    * What the Formats the caller is given warn of (`FormatOptions.warningsFor`):
    * `headingContentLeftOut`, where their Markdown or text of the main
    * content hold under half of the words the page shows under its own
-   * heading (`leavesOutHeadingContent`).
+   * heading, and `smallShareOfPage`, where they hold a small share of the
+   * words the page shows outside its frame (`warningsOf`).
    */
   warnings: Schema.Array(Warning),
   /**
@@ -802,13 +803,13 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
   const checked = !wantsDrawn && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
       outcome.outcome === "found"
-    ? yield* Effect.timed(leavesOutHeadingContent(
+    ? yield* Effect.timed(warningsOf(
       { format: warnedOf, made: given },
       document,
       { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
     ))
     : undefined
-  const result = page(parsedHere, outcome, checked?.[1] === true ? ["headingContentLeftOut"] : [])
+  const result = page(parsedHere, outcome, checked?.[1] ?? [])
   return {
     ...result,
     ...(checked === undefined ? {} : { warningsMs: Duration.toMillis(checked[0]) }),
@@ -929,7 +930,7 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   return { outcome: found.outcome, wantsDrawn: "wantsDrawn" in found }
 })
 
-/** What `leavesOutHeadingContent` reads a cleaned page with, beside the page itself. */
+/** What `warningsOf` reads a cleaned page with, beside the page itself. */
 interface LeftOutReading {
   /** The URL the page's relative URLs resolve against. */
   readonly base: URL
@@ -952,25 +953,27 @@ interface LeftOutReading {
 }
 
 /**
- * Whether the main content `given` gives, as Markdown or as text, the
- * Format the caller is given (`FormatOptions.warningsFor`), leaves out most
- * of what `page`, cleaned and without its `<noscript>`s and `<title>`s,
- * shows under its own heading (`Warning`'s `headingContentLeftOut`). What
- * a reader sees is read by one rule for the whole check, the gate, the
- * heading and the part under it (`unseenByReaderIn`), given what a browser
- * never draws as `reading.shownScriptsRan` says (`unshownWhere`), and what
- * `reading.unshownFallbacks` holds. Read only
- * where its words hold under half of the words the page shows outside its
- * frame (`mayLeaveOut`), and on a page of no more than
- * `reading.mostElements` elements, since the part under the heading is
- * found by a second search (`searchUnderHeading`). Measured on 3,982 pages
- * a browser read, a sixth of them passed that gate, and the search took
- * them 43.2 ms at the median and 146 ms at the 90th percentile, 1.5 s at
- * most, before the gate read what a page marks hidden behind a modal
- * dialog, which looks at every element once more. A check that fails, as a
- * search can, finds none.
+ * What the main content `given` gives, as Markdown or as text, the Format
+ * the caller is given (`FormatOptions.warningsFor`), warns of, given the
+ * share of the words `page`, cleaned and without its `<noscript>`s and
+ * `<title>`s, shows outside its frame that it holds (`shareOfPageGiven`):
+ * `headingContentLeftOut`, where it leaves out most of what the page shows
+ * under its own heading; and `smallShareOfPage`, where that share is small
+ * (`holdsSmallShare`), whatever the page's heading. What a reader sees is
+ * read by one rule for the whole check, the share, the heading and the part
+ * under it (`unseenByReaderIn`), given what a browser never draws as
+ * `reading.shownScriptsRan` says (`unshownWhere`), and what
+ * `reading.unshownFallbacks` holds. The part under the heading is read only
+ * where the share is under half (`mayLeaveOut`), and on a page of no more
+ * than `reading.mostElements` elements, since it is found by a second search
+ * (`searchUnderHeading`). Measured on 3,982 pages a browser read, a sixth of
+ * them passed that gate, and the search took them 43.2 ms at the median and
+ * 146 ms at the 90th percentile, 1.5 s at most, before the gate read what a
+ * page marks hidden behind a modal dialog, which looks at every element once
+ * more. A share that cannot be read gives no warning; a search that fails,
+ * as a search can, gives no `headingContentLeftOut`.
  */
-const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(function*(
+const warningsOf = Effect.fn("Content.warningsOf")(function*(
   given: { readonly format: "markdown" | "text"; readonly made: string },
   page: Document,
   reading: LeftOutReading
@@ -983,20 +986,25 @@ const leavesOutHeadingContent = Effect.fn("Content.leavesOutHeadingContent")(fun
         (node) => neverDrawn(node) || reading.unshownFallbacks.has(node)
       )
       const words = given.format === "markdown" ? readerWordsOf(given.made) : comparableWordsIn(given.made)
-      return mayLeaveOut(words, bodyOf(page), unseenByReader, reading.title) &&
-          !holdsMoreElementsThan(page, reading.mostElements)
-        ? { words, unseenByReader }
-        : undefined
+      const share = shareOfPageGiven(words, bodyOf(page), unseenByReader, reading.title)
+      return {
+        words,
+        unseenByReader,
+        small: holdsSmallShare(share),
+        search: mayLeaveOut(share) && !holdsMoreElementsThan(page, reading.mostElements)
+      }
     },
     catch: unreadable
   })
-  return yield* Effect.flatMap(
-    gated,
-    (passed) =>
-      passed === undefined
-        ? Effect.succeed(false)
-        : searchUnderHeading(passed.words, page, reading, passed.unseenByReader)
-  ).pipe(Effect.catch(() => Effect.succeed(false)))
+  return yield* Effect.flatMap(gated, ({ search, small, unseenByReader, words }) =>
+    (search
+      ? searchUnderHeading(words, page, reading, unseenByReader).pipe(Effect.catch(() => Effect.succeed(false)))
+      : Effect.succeed(false)).pipe(
+        Effect.map((leftOut): ReadonlyArray<Warning> => [
+          ...(leftOut ? ["headingContentLeftOut" as const] : []),
+          ...(small ? ["smallShareOfPage" as const] : [])
+        ])
+      )).pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<Warning>>([])))
 })
 
 /**

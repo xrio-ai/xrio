@@ -1911,3 +1911,59 @@ export const itemOpenInDialog =
 </main>
 <footer><a href="/terms">Terms</a> <p>© 2026 Fernvale Stays.</p></footer>
 </body></html>`
+
+// Shop words for the cards of `storeListing`, 60 made-up products from them.
+const shopAdjectives = ["Copper", "Cedar", "Ash", "Slate", "Linen", "Birch", "Moss", "Iron", "Clay", "Willow"]
+const shopThings = ["Hand Trowel", "Seed Tray", "Pruning Shears", "Watering Can", "Kneeling Pad", "Plant Labels"]
+
+/** The name of product `index` of `storeListing`. */
+export const storeProductName = (index: number): string =>
+  `${shopAdjectives[index % shopAdjectives.length]} ${shopThings[index % shopThings.length]} No. ${index + 1}`
+
+// About 1,000 characters of a store's introduction in four paragraphs: a
+// block Readability picks over cards that hold no paragraph.
+const storeIntroduction = `<div class="category-intro">
+<p>Every tool in this range was tested by our own growers through a full season of digging, potting and pruning. We favour simple shapes, honest materials and replacement parts that stay in stock for years.</p>
+<p>Handles are oiled by hand, blades are sharpened before they leave the workshop, and nothing ships in plastic. If a tool fails in normal use within five years, write to us and we will repair or replace it. Small orders travel by bicycle courier within the city, and larger ones by rail freight.</p>
+<p>Our growers keep notes on what works in heavy clay, light sand and the pots on a balcony, and those notes shape the next batch. Seasonal kits gather the tools a new gardener needs most, from the first spring sowing to the last autumn tidy. Gift cards never expire, and a note can travel with any order.</p>
+<p>Questions about a tool, a planting plan or a delivery are answered by the same small team that packs the boxes, and we print our catalogue once a year on paper made from garden waste, so that each season's notes reach the next.</p>
+</div>`
+
+/** Card `index` of `storeListing`: a picture's link, its name's link in a `<div>`, a price and a rating. */
+const storeCard = (index: number): string => {
+  const path = `/products/${index + 1}`
+  const cents = String((index * 13) % 100).padStart(2, "0")
+  const rating = (3.5 + (index % 15) / 10).toFixed(1)
+  return `<li class="product-card"><a class="product-image" href="${path}"><img src="/images/${
+    index + 1
+  }.jpg" alt=""></a>
+<div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>
+<span class="price">$${8 + (index * 7) % 40}.${cents}</span> <span class="rating">${rating} out of 5 stars, ${
+    10 + index * 3
+  } reviews</span>
+<button type="button">Add to cart</button></li>`
+}
+
+/**
+ * A store's listing of 60 products under a heading and an introduction of
+ * a little over 1,000 characters, each card as `storeCard` makes it, none of it a
+ * paragraph, so that Readability picks the introduction and leaves out every
+ * card. Its heading names the page by its title, or, with `heading`,
+ * otherwise; with `productsAfterMain`, the `<main>` ends after the
+ * introduction and the cards follow it.
+ */
+export const storeListing = (options: { readonly heading?: string; readonly productsAfterMain?: boolean } = {}) => {
+  const list = `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
+<ul class="product-grid">
+${Array.from({ length: 60 }, (_, index) => storeCard(index)).join("\n")}
+</ul>`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+<body>
+<header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
+<main>
+<h1>${options.heading ?? "Garden Tools"}</h1>
+${storeIntroduction}
+${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
+<footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
+</body></html>`
+}

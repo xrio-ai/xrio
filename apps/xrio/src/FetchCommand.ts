@@ -324,7 +324,11 @@ const warningLines = (asked: Mode): Record<Warning, string> => ({
     + `${asked === "http" ? "--mode auto with " : ""}--wait-for-selector or --wait-for-text waits for it`,
   headingContentLeftOut: "The main content given holds under half of the words the page shows under its own heading, "
     + "as when only one block of a listing, a thread or an article was taken, though about three such pages in ten "
-    + "are whole; --full-page gives the whole page"
+    + "are whole; --full-page gives the whole page",
+  smallShareOfPage: "The main content given holds under 30% of the words the page shows outside its frame, as "
+    + "when a listing's page gave prose beside its items and not the items, though a short article on a long page is "
+    + "flagged too; the frame is its header, menus and footer where they hold no heading, article or main region, "
+    + "and its side panels unless one holds the heading that names the page; --full-page gives the whole page"
 })
 
 const isKnownWarning = Schema.is(Warning)
