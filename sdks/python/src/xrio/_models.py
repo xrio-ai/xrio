@@ -709,10 +709,11 @@ class Meta(_Result):
     that names the page. Fetch it again with
     ``full_page`` for the rest.
 
-    ``smallShareOfPage``: the main content given holds under 30% of the words the page shows outside its header, menus,
-    footer and side panels, a side panel counted where it holds the heading that names the page, whatever its heading,
-    as when a listing's page gave prose beside its items and not the items, though a short article on a long page is
-    flagged too. Fetch it again with ``full_page`` for the rest.
+    ``smallShareOfPage``: the main content given holds under 30% of the words the page shows outside its frame,
+    whatever its heading, as when a listing's page gave prose beside its items and not the items, though a short article
+    on a long page is flagged too; the frame is its header, menus and footer where they hold no heading, article or main
+    region, and its side panels unless one holds the heading that names the page. Fetch it again with ``full_page`` for
+    the rest.
     """
 
 
