@@ -203,7 +203,8 @@ describe("RestApi", () => {
     const search = spec.paths["/v1/search"]?.post?.description ?? ""
     assert.include(
       search,
-      "One read first as the server sent it, in http mode, is fetched once more as a browser builds it"
+      "One the site refused, read first as the server sent it, in http mode, is fetched once more as a browser builds "
+        + "it, in a new Session, where the site's limits and the Search's time allow"
     )
   })
 
@@ -231,8 +232,9 @@ describe("RestApi", () => {
   })
 
   it("says that a Search whose results page the site's limits hold past its time left is tried once more on another backend", () => {
-    const held = "whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is "
-      + "tried once more on another backend"
+    const held =
+      "whose results page the site's limits, as a refusal's Retry-After or the Engine's own interval between "
+      + "its requests, hold past the time it has left, is tried once more on another backend"
     assert.include(describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend"), held)
     assert.include(spec.paths["/v1/search"]?.post?.description ?? "", held)
   })
@@ -240,15 +242,18 @@ describe("RestApi", () => {
   it("names every case in which a Search that names no backend is tried once more on another backend", () => {
     const cases = "a Search its site refuses, whose results page cannot be read or, fetched once more, is not taken as "
       + "an answer to the query, as one with too few results for a first page or with results about something else, "
-      + "or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is "
-      + "tried once more on another backend"
+      + "or whose results page the site's limits, as a refusal's Retry-After or the Engine's own interval between its "
+      + "requests, hold past the time it has left, is tried once more on another backend"
     // While the first backend is held, a Search starts on the other, and goes back to the first on more than these.
-    const held = "once the other has answered two Searches that name none in a row with results, in time, the first "
-      + "having ended with no results about the query, but for an end on a page the site's limits held past the time "
-      + "left with no page of that try refused, or not having ended yet once its page read without a browser had "
-      + "been asked of its site, such Searches start on the other for ten minutes, but for a query whose first results page either backend reads only in a browser, and one that "
-      + "ends there without results, but for an error of the Engine's own, is tried once more on the first while it "
-      + "has time left"
+    // Only Searches that start on the first and end while it is not held count toward the hold, and a first answer
+    // too thin for the Searcher's checks counts as one it did not take.
+    const held = "once, of the Searches that name none, start on the first and end while it is not held, the other has "
+      + "answered two in a row with results, in time, the first having ended without an answer the Searcher takes "
+      + "about the query, but for an end on a page the site's limits held past the time left with no page of that try "
+      + "refused, or not having ended yet once its page read without a browser had been asked of its site, such "
+      + "Searches start on the other for ten minutes, but for a query whose first results page either backend reads "
+      + "only in a browser, and one that ends there without results, but for an error of the Engine's own, is tried "
+      + "once more on the first while it has time left"
     const backend = describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend")
     const search = spec.paths["/v1/search"]?.post?.description ?? ""
     for (const description of [backend, search]) {

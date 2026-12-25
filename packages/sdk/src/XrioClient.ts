@@ -89,11 +89,12 @@ export class XrioClient extends Context.Service<XrioClient, {
    * Searches the web for a query, and answers with the results a Search
    * Backend's results pages list, its `meta.backend` naming the backend
    * that answered, or fails with the error the Search ended with: a results
-   * page the site refused is never a result. One read first as the server
-   * sent it is fetched once more as a browser builds it, and one a browser
-   * built that the site refused ends the Search with `Blocked`, but for a
-   * Search that names no backend, which may then end otherwise on the other
-   * backend, as `SearchRequest.backend` says.
+   * page the site refused is never a result. One the site refused, read
+   * first as the server sent it, is fetched once more as a browser builds
+   * it where the site's limits and the Search's time allow, and one a
+   * browser built that the site refused ends the Search with `Blocked`, but
+   * for a Search that names no backend, which may then end otherwise on the
+   * other backend, as `SearchRequest.backend` says.
    */
   readonly search: (request: SearchRequest) => Effect.Effect<ReadSearchResponse, Failure<Calls.SearchError>>
   /**
