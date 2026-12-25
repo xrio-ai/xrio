@@ -129,6 +129,11 @@ export interface Shown {
    * known: a span a stylesheet hides shows none.
    */
   readonly drawnLengthOf?: (element: Element) => number
+  /**
+   * Whether the browser drew anything of an element, where that is known: an
+   * icon's link a stylesheet hides is drawn nothing of.
+   */
+  readonly isDrawn?: (element: Element) => boolean
 }
 
 /**
@@ -137,8 +142,9 @@ export interface Shown {
  * none does, every link a reader sees that is named by its `aria-label`, as
  * a card's picture is when the card writes its title beside it as plain
  * text, or a link drawn over the whole card; or, when none is so, in an
- * item that holds a heading and every link of which a reader sees is a
- * button's (`isButtonLink`), its first such link that shows text, alone, as
+ * item that holds a heading and every link of which a reader sees, of those
+ * the browser drew where that is known, is a button's (`isButtonLink`), its
+ * first such link that shows text, alone, as
  * a card of a heading and a "Learn about" link has no other, which
  * Readability leaves out whole, its link being too much of its text. A link
  * that shows no text
@@ -153,7 +159,7 @@ const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
   if (labeled.length > 0) return labeled
   if (item.querySelector("h1, h2, h3, h4, h5, h6") === null) return []
   const seen = [item, ...item.querySelectorAll("a[href]")].filter((link) =>
-    link.localName === "a" && shown.isShown(link)
+    link.localName === "a" && shown.isShown(link) && shown.isDrawn?.(link) !== false
   )
   if (!seen.every((link) => isButtonLink(link, shown))) return []
   const button = seen.find((link) => shown.lengthOf(link) > 0)

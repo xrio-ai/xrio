@@ -2062,6 +2062,66 @@ describe("Content.render, a listing's page", () => {
         }
       }
     }))
+
+  it.effect("gives the cards of a heading and a button where the page shows them beside a note the pick kept, once", () =>
+    Effect.gen(function*() {
+      // A visitor's note in the section's container, between its first two cards or after its last, which Readability
+      // keeps beside the section's heading: the cards go where the page shows them around it, and the note is given
+      // once, not again inside a copy of the container.
+      const layouts: ReadonlyArray<Pages.GuidesHubOptions> = [
+        { section: "direct", note: "after" },
+        { section: "direct", note: "between" },
+        { section: "section", note: "after" }
+      ]
+      const modes: ReadonlyArray<ResolvedMode> = ["http", "headless"]
+      for (const [mode, layout] of modes.flatMap((each) => layouts.map((one) => [each, one] as const))) {
+        const rendered = yield* render(Pages.guidesHub(layout), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${JSON.stringify(layout)}, ${format}`
+          assert.strictEqual(occurrences(value, Pages.guideNote), 1, `${label}: ${value}`)
+          const heading = value.indexOf("Start with the gardening basics")
+          const note = value.indexOf(Pages.guideNote)
+          Pages.guideBasics.forEach(([, title], index) => {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+            if (layout.note === "between" && index > 0) assert.isAbove(value.indexOf(title), note, `${label}: ${title}`)
+            else assert.isBelow(value.indexOf(title), note, `${label}: ${title}: ${value}`)
+          })
+        }
+      }
+    }))
+
+  it.effect("reads a heading's place and a card's links by what the browser drew, where it is known", () =>
+    Effect.gen(function*() {
+      // A badge beside the section's heading, or a help block between it and the cards, that a stylesheet hides leaves
+      // the heading right before the cards; an icon's link a stylesheet hides inside each card's heading is no link a
+      // reader sees, so the button is still the card's only one.
+      const cases: ReadonlyArray<readonly [Pages.GuidesHubOptions, string]> = [
+        [{ besideHeading: "badge" }, ".badge"],
+        [{ besideHeading: "help" }, ".help"],
+        [{ iconInHeading: true }, ".print"],
+        [{ section: "section", besideHeading: "badge" }, ".badge"],
+        [{ section: "direct", besideHeading: "help" }, ".help"],
+        [{ section: "section", iconInHeading: true }, ".print"]
+      ]
+      for (const [layout, undrawn] of cases) {
+        const html = Pages.guidesHub(layout)
+        const rendered = yield* render(html, ["markdown", "text"], {
+          mode: "headless",
+          drawn: drawnAs(html, { undrawn })
+        })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${JSON.stringify(layout)}, ${format}`
+          const heading = value.indexOf("Start with the gardening basics")
+          for (const [, title] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+          }
+        }
+      }
+    }))
 })
 
 describe("Content.render, a main content that is not what the page shows", () => {

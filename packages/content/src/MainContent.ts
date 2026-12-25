@@ -1376,7 +1376,10 @@ const listingsIn = (
   const shown = {
     lengthOf,
     isShown: (element: Element) => lengths.has(element),
-    ...(drawing === undefined ? {} : { drawnLengthOf: (element: Element) => drawnLengthOf(element, lengthOf, drawing) })
+    ...(drawing === undefined ? {} : {
+      drawnLengthOf: (element: Element) => drawnLengthOf(element, lengthOf, drawing),
+      isDrawn: (element: Element) => !drawing.undrawn(element)
+    })
   }
   const found = listingsOf(elements, shown).map(({ container, items }): Listing => {
     const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
@@ -1387,7 +1390,9 @@ const listingsIn = (
   )
   const drawn = drawing === undefined ? {} : { drawing }
   const headings = new Map(listings.flatMap((listing) => {
-    const heading = isNavigationListing(listing, lengthOf) ? undefined : headingBefore(listing, lengthOf)
+    const heading = isNavigationListing(listing, lengthOf)
+      ? undefined
+      : headingBefore(listing, shown.drawnLengthOf ?? lengthOf)
     return heading === undefined ? [] : [[listing, heading] as const]
   }))
   const largest = largestOf(listings, found, lengthOf, drawing)
@@ -1542,7 +1547,7 @@ const listedOrPicked = (
     } else {
       titlesGivenBack(picked, page, copies, marks)
     }
-    itemsUnderHeadings(picked, page, copies)
+    itemsUnderHeadings(picked, page, copies, marks)
     return unmarkedPick(picked, pageUrl)
   }
   const copy = taken ? copies.get(found) : undefined
@@ -1748,7 +1753,11 @@ const titlesGivenBack = (
  * Gives `picked` the items of each listing whose heading it holds
  * (`headingsIn`) and no part of whose items it holds (`holdsPartOf`), its
  * copy made ready (`readyItemsOf`), after that heading, or after the element
- * around it that shows nothing else: Readability can keep a section's
+ * around it that shows nothing else; or, where the pick holds the elements
+ * of several of its items, emptied, each item in its place (`restoreItems`),
+ * so that what the pick kept beside them, as a note after the cards, which
+ * the container's copy holds too, is given once:
+ * Readability can keep a section's
  * heading and leave out every card under it, as cards that show a heading
  * and a button, whose link is too much of their text. A listing whose copy
  * made ready is mostly what stands beside a page's content
@@ -1759,12 +1768,17 @@ const titlesGivenBack = (
  * (`PageListings.headings`). A listing inside one given so, or around it, is
  * not given too. Each is made ready on a copy of its own (`ownCopyOf`).
  */
-const itemsUnderHeadings = (picked: Element, page: PageListings, copies: ReadonlyMap<Listing, ListingCopy>): void => {
+const itemsUnderHeadings = (
+  picked: Element,
+  page: PageListings,
+  copies: ReadonlyMap<Listing, ListingCopy>,
+  marks: ItemMarks
+): void => {
   const given: Array<Element> = []
   for (const [index, heading] of headingsIn(picked)) {
     const listing = page.listings[index]
     const shared = listing === undefined ? undefined : copies.get(listing)
-    if (shared === undefined || holdsPartOf(picked, index)) continue
+    if (listing === undefined || shared === undefined || holdsPartOf(picked, index)) continue
     if (given.some((other) => other.contains(shared.container) || shared.container.contains(other))) continue
     const copy = ownCopyOf(shared)
     if (copy === undefined) continue
@@ -1774,6 +1788,10 @@ const itemsUnderHeadings = (picked: Element, page: PageListings, copies: Readonl
     // The heading stands in the pick already, where the listing's container held it too.
     headingsIn(listed).get(index)?.remove()
     if (items.every((item) => item === undefined) || isMostlyAside(sharesOf(listed))) continue
+    given.push(shared.container)
+    // Where Readability kept the items' elements and emptied them, each item goes back in its place, so that what the
+    // pick kept beside them, as a note after the cards, stays where the page shows it and is given once.
+    if (restoreItems(picked, page.listings, listing, items, marks.besideTexts)) continue
     let anchor: Element = heading
     const text = shownTextOf(heading)
     for (let around = anchor.parentElement; around !== null && around !== picked; around = around.parentElement) {
@@ -1781,7 +1799,6 @@ const itemsUnderHeadings = (picked: Element, page: PageListings, copies: Readonl
       anchor = around
     }
     anchor.after(listed)
-    given.push(shared.container)
   }
 }
 

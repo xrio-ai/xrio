@@ -2879,15 +2879,29 @@ export const guideBasics = [
  * span the page hides inside each button's paragraph, before its link;
  * `hintInButton`, a span of the class `hint` there, which a stylesheet can
  * hide; `beforeButton`, a paragraph before each button that is a hidden link,
- * or an icon's link that shows no text. The second section's grid, or its
- * cards where they stand in the section, carry the class `basics`.
+ * or an icon's link that shows no text; `iconInHeading`, an icon's link of
+ * the class `print` inside each card's heading, which a stylesheet can hide;
+ * `note`, a visitor's note (`guideNote`) in the second section's container,
+ * between its first two cards or after its last, where its cards stand in
+ * the section (`direct`), or after its list in its grid otherwise;
+ * `besideHeading`, beside the second section's heading, a badge of the class
+ * `badge` in its wrapper, or a help block of the class `help` between it and
+ * the cards, either of which a stylesheet can hide. The second section's grid, or its cards where they stand in the section,
+ * carry the class `basics`.
  */
 export interface GuidesHubOptions {
   readonly section?: "section" | "region" | "direct"
   readonly hiddenInButton?: boolean
   readonly hintInButton?: boolean
   readonly beforeButton?: "hiddenLink" | "iconLink"
+  readonly iconInHeading?: boolean
+  readonly note?: "between" | "after"
+  readonly besideHeading?: "badge" | "help"
 }
+
+/** The note `guidesHub` can show among the second section's cards (`GuidesHubOptions.note`). */
+export const guideNote =
+  "Visitors may photograph any of the beds these guides describe, but please keep to the gravel paths and leave the labels in place."
 
 /** A card of `guidesHub`: a heading, a sentence where `text` gives one, and a button, a paragraph that is one link. */
 const guideCard = (
@@ -2900,7 +2914,11 @@ const guideCard = (
 ) =>
   (options.section === "direct" ? `<article class="card${picture ? "" : " basics"}">` : `<li><div class="card">`) +
   (picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : "") +
-  `<div class="card-body"><h3 class="card-heading">${title}</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
+  `<div class="card-body"><h3 class="card-heading">${title}` +
+  (options.iconInHeading === true
+    ? `<a class="print" href="${href}/print"><img src="/icons/print.svg" alt=""></a>`
+    : "") +
+  `</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
   (options.beforeButton === "hiddenLink" ? `<p hidden><a href="${href}/print">Print this guide</a></p>` : "") +
   (options.beforeButton === "iconLink"
     ? `<p class="save"><a href="${href}/save"><img src="/icons/save.svg" alt=""></a></p>`
@@ -2913,17 +2931,33 @@ const guideCard = (
 /**
  * A section of `guidesHub`: its heading in a wrapper of its own, and its
  * cards in a grid, `grid` its class beside `band-grid`; or, `direct`, its
- * heading and cards right inside it.
+ * heading and cards right inside it. The second section's (`basics`) holds
+ * what `note` and `besideHeading` ask for.
  */
 const guideSection = (heading: string, cards: ReadonlyArray<string>, options: GuidesHubOptions, grid: string) => {
-  if (options.section === "direct") return `<section class="band"><h2>${heading}</h2>${cards.join("")}</section>`
+  const extras = grid === "basics" ? options : {}
+  const note = `<p class="note">${guideNote}</p>`
+  const badge = extras.besideHeading === "badge" ? `<span class="badge">New this month</span>` : ""
+  const help = extras.besideHeading === "help"
+    ? `<div class="help"><p>Tap any card below to open its guide in a new page.</p></div>`
+    : ""
+  if (options.section === "direct") {
+    const [first, ...rest] = cards
+    const between = extras.note === "between" ? note : ""
+    const after = extras.note === "after" ? note : ""
+    return `<section class="band"><h2>${heading}</h2>${badge}${help}${first ?? ""}${between}${
+      rest.join("")
+    }${after}</section>`
+  }
   const [open, close] = options.section === "section"
     ? [`<section class="band">`, "</section>"]
     : options.section === "region"
     ? [`<div class="band section" role="region">`, "</div>"]
     : [`<div class="band section">`, "</div>"]
-  return `${open}<div class="band-content"><h2>${heading}</h2></div>` +
-    `<div class="band-grid ${grid}"><div class="grid block"><ul>${cards.join("")}</ul></div></div>${close}`
+  return `${open}<div class="band-content"><h2>${heading}</h2>${badge}</div>${help}` +
+    `<div class="band-grid ${grid}"><div class="grid block"><ul>${cards.join("")}</ul>${
+      extras.note === undefined ? "" : note
+    }</div></div>${close}`
 }
 
 /**
