@@ -2314,3 +2314,80 @@ ${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
 </body></html>`
 }
+
+// One-sentence descriptions for the cards of `describedStoreListing`, in turn.
+const productDescriptions = [
+  "A sturdy everyday tool with a grip shaped to stay comfortable through a long afternoon of planting.",
+  "Made from recycled material and sized to fit neatly on a narrow potting bench or a sunny windowsill.",
+  "Light enough to carry around the whole garden, with a finish that shrugs off rain, mud and frost.",
+  "Packed flat in a paper sleeve, ready to use the day it arrives, and easy to clean with a quick rinse.",
+  "Balanced for small hands and large ones alike, with a hanging loop so it is always where you left it.",
+  "Built to last for many seasons, with every part available on its own should one ever wear out."
+]
+
+/**
+ * A store's listing of 60 products under a heading, each card a picture's
+ * link, its name's link in a `<div>`, a price, a rating and a one-sentence
+ * description in a paragraph: Readability picks the grid, as the
+ * descriptions are its paragraphs, and leaves out each name's `<div>`, which
+ * is all link, so that its pick keeps every card's price and description
+ * and none of their names.
+ */
+export const describedStoreListing = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+<body>
+<header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
+<main>
+<h1>Garden Tools</h1>
+<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
+<ul class="product-grid">
+${
+  Array.from({ length: 60 }, (_, index) =>
+    storeCard(index).replace(
+      "<button",
+      `<p class="product-description">${productDescriptions[index % productDescriptions.length]}</p>\n<button`
+    )).join("\n")
+}
+</ul>
+</main>
+<footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
+</body></html>`
+
+/** The posters of `forumThread`, each a link to their profile, in turn. */
+export const forumPosters = ["harbor_wren", "tidecount", "mara.quill", "north_jetty", "limpet_lore", "saltmarsh"]
+
+// What each post of `forumThread` says, in turn: a paragraph or two.
+const forumReplies = [
+  "We counted the rock pools below the north jetty again this morning, and the anemones are back in the three deepest ones after the winter storms cleared them out completely.",
+  "Same here on the south side. The limpets seem to recover first, then the barnacles, and the anemones last of all, which matches what the survey found a few years ago.",
+  "Does anyone know whether the council still keeps the old tide gauge records? I would like to compare this spring's low waters with the ones from before the breakwater was built.",
+  "They do, in the reading room of the harbor office. Ask for the bound volumes; the early ones are handwritten, but the heights are easy enough to read once you know the columns.",
+  "Thanks, I will go on Thursday. If the records go back far enough we might be able to say whether the pools now drain faster than they used to at the lowest spring tides.",
+  "Please post what you find. I have photos of the same pools from the last ten springs, taken at the same hour after low water, and could line them up with the heights."
+]
+
+/**
+ * A forum's thread of twelve posts, each its poster's name as a link to
+ * their profile in a `<div>` of its own, then what the post says in
+ * paragraphs: Readability picks the posts and leaves out each poster's
+ * `<div>`, which is all link, as a listing's titles are. `head` goes in the
+ * page's `<head>`, as a page's markup that says what the page is.
+ */
+export const forumThread = (head: string) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Rock pools after the storms | Fernvale Shore Forum</title>${head}</head>
+<body>
+<header><a href="/">Fernvale Shore Forum</a><nav><a href="/latest">Latest</a> <a href="/top">Top</a></nav></header>
+<main>
+<h1>Rock pools after the storms</h1>
+<div class="posts">
+${
+    Array.from({ length: 12 }, (_, index) =>
+      `<div class="post"><div class="poster"><a href="/u/${forumPosters[index % forumPosters.length]}">${
+        forumPosters[index % forumPosters.length]
+      }</a></div>
+<p>${forumReplies[index % forumReplies.length]}</p>
+<span class="likes">${index + 2} likes</span></div>`).join("\n")
+  }
+</div>
+</main>
+<footer><p>Fernvale Shore Forum, a made-up forum.</p></footer>
+</body></html>`

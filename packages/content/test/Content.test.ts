@@ -1597,6 +1597,46 @@ describe("Content.render, a listing's page", () => {
         }
       }
     }))
+
+  it.effect("gives every item whole where Readability keeps each item's text but leaves out most of their titles", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.describedStoreListing, ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          const given = rendered.value[format] ?? ""
+          for (let index = 0; index < 60; index++) {
+            assert.include(given, Pages.storeProductName(index), `${mode}, ${format}, product ${index}`)
+          }
+          assert.include(given, "$8.00", `${mode}, ${format}`)
+          assert.include(given, "A sturdy everyday tool", `${mode}, ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps the pick of a page that declares itself one work of its own, though its posts lost their posters' links", () =>
+    Effect.gen(function*() {
+      const linkedData = (data: object) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`
+      const declarations = [
+        `<meta property="og:type" content="article">`,
+        linkedData({ "@context": "https://schema.org", "@type": "DiscussionForumPosting", headline: "Rock pools" }),
+        linkedData({ "@context": "https://schema.org", "@graph": [{ "@type": "WebSite" }, { "@type": "QAPage" }] }),
+        linkedData({ "@type": "WebPage", mainEntity: { "@type": ["ProfilePage"] } }),
+        linkedData([{ "@type": "BreadcrumbList" }, { "@type": "NewsArticle" }])
+      ]
+      for (const mode of ["http", "headless"] as const) {
+        // A page that says nothing of what it is is read as a listing whose items lost their titles.
+        const plain = yield* render(Pages.forumThread(""), ["markdown"], { mode })
+        for (const poster of Pages.forumPosters) assert.include(plain.markdown, poster, mode)
+        for (const declaration of declarations) {
+          const { markdown = "" } = yield* render(Pages.forumThread(declaration), ["markdown"], { mode })
+          assert.include(markdown, "We counted the rock pools", `${mode}, ${declaration}`)
+          for (const poster of Pages.forumPosters) assert.notInclude(markdown, poster, `${mode}, ${declaration}`)
+        }
+      }
+    }))
 })
 
 describe("Content.render, a main content that is not what the page shows", () => {
