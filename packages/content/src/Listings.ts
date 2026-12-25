@@ -179,14 +179,6 @@ const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
   return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
 }
 
-/**
- * Whether an item is titled by a button's link (`titleLinkOf`, a link in a
- * paragraph, `isButtonLink`): a block whose only links are buttons, as a
- * hub's card or a page's section with its call to action, rather than a
- * post titled by a link to itself.
- */
-export const isButtonTitled = (item: Element, shown: Shown): boolean => titleLinkOf(item, shown)?.closest("p") != null
-
 /** Whether an element is, or holds, a title's link (`titleLinksOf`). */
 const holdsTitleLink = (element: Element, shown: Shown): boolean => titleLinksOf(element, shown).length > 0
 
@@ -724,8 +716,7 @@ const outermostMarked = (root: Element, mark: string, prefix: string): ReadonlyM
 export const listingPickedFrom = (
   content: Element,
   listings: ReadonlyArray<Listing>,
-  lengthOf: (element: Element) => number,
-  isButtonTitled: (item: Element) => boolean
+  lengthOf: (element: Element) => number
 ): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
@@ -755,7 +746,7 @@ export const listingPickedFrom = (
     const [listingIndex, itemIndex] = key.split(".").map(Number)
     const listing = listings[listingIndex ?? -1]
     const item = listing?.items[itemIndex ?? -1]
-    if (listing === undefined || item === undefined || isButtonTitled(item)) continue
+    if (listing === undefined || item === undefined) continue
     if (lengthOf(item) * 2 < listedOf(listing)) return listing
   }
   for (const [listingIndex, length] of byListing) {

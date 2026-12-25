@@ -11,7 +11,6 @@ import {
   holdsListedPart,
   holdsPartOf,
   isBesideContent,
-  isButtonTitled,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
@@ -1120,8 +1119,6 @@ interface PageListings {
   readonly drawing?: CopyDrawing
   /** The heading of each listing that is not the site's navigation and has one (`headingBefore`). */
   readonly headings?: ReadonlyMap<Listing, Element>
-  /** The listed items titled by a button's link (`isButtonTitled`). */
-  readonly buttonTitled?: ReadonlySet<Element>
 }
 
 /**
@@ -1389,18 +1386,15 @@ const listingsIn = (
     const heading = isNavigationListing(listing, lengthOf) ? undefined : headingBefore(listing.container, lengthOf)
     return heading === undefined ? [] : [[listing, heading] as const]
   }))
-  const buttonTitled = new Set(
-    listings.flatMap((listing) => listing.items.filter((item) => isButtonTitled(item, shown)))
-  )
   const largest = largestOf(listings, found, lengthOf, drawing)
-  if (largest === undefined) return { listings, shown, pageLength, headings, buttonTitled, ...drawn }
+  if (largest === undefined) return { listings, shown, pageLength, headings, ...drawn }
   const headingsOutside = [...body.querySelectorAll("h1")]
     .filter((heading) =>
       lengths.has(heading) && drawing?.undrawn(heading) !== true && !largest.listing.container.contains(heading) &&
       !hasAncestor(heading, isDialog)
     )
     .map((heading) => shownTextOf(heading))
-  return { listings, shown, pageLength, headings, buttonTitled, largest: { ...largest, headingsOutside }, ...drawn }
+  return { listings, shown, pageLength, headings, largest: { ...largest, headingsOutside }, ...drawn }
 }
 
 /**
@@ -1533,12 +1527,7 @@ const listedOrPicked = (
   title: string | undefined
 ): Taken => {
   const pickedLength = partLengthOf(picked)
-  const found = listingPickedFrom(
-    picked,
-    page.listings,
-    page.shown.lengthOf,
-    (item) => page.buttonTitled?.has(item) === true
-  )
+  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   if (found === undefined) {
