@@ -12,7 +12,7 @@ import {
   listingPickedFrom,
   listingsOf,
   markItems,
-  nameLabeledPicture,
+  nameLabeledPictures,
   nameLabeledPicturesIn,
   pruneToItems,
   restoreItems,
@@ -1251,11 +1251,9 @@ const listedOrPicked = (
   const items = copy.byIndex.map((item) => item === undefined ? undefined : wrappedInPlace(item))
   const listed = wrapped(copy.container)
   readyForReading(listed)
-  for (const item of items) {
-    if (item === undefined) continue
-    linkLabelsShown(item)
-    nameLabeledPicture(item)
-  }
+  const given = items.filter((item) => item !== undefined)
+  for (const item of given) linkLabelsShown(item)
+  nameLabeledPictures(given)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked)
   if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked)

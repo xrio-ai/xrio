@@ -8,6 +8,7 @@ import {
   isText,
   replaceWithAll
 } from "./Parsing.ts"
+import { textOf } from "./Text.ts"
 
 /**
  * A part of a page that lists items of one kind, as a feed lists posts, a
@@ -927,70 +928,101 @@ export const linkLabelsShown = (item: Element): void => {
   }
 }
 
+/** The words of a text, letters and digits, in lower case. */
+const wordsOf = (text: string): ReadonlyArray<string> =>
+  text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
+
+/** Whether `words` holds `run` as words in a row. */
+const holdsRun = (words: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean =>
+  words.some((_, start) => run.every((word, index) => words[start + index] === word))
+
 /**
- * Whether `item` shows `label` as its title, whatever its case: an element
- * outside any link and code whose whole text is the label, in no paragraph
- * that holds more (`isTitleContext`); or a heading, or an element whose
- * class names a title (`titleClass`), whose text holds it, as a heading
- * that emphasizes a word of it or ends in a badge does.
+ * Whether two texts give the same name: one holds the other's words in a
+ * row, and the shorter has at least half the longer's words, as "Oak desk"
+ * and "View Oak desk" do, while "Desk" and "Alder writing desk", or a
+ * description that mentions the name, do not.
  */
-const showsTitle = (item: Element, label: string): boolean => {
-  const named = label.toLowerCase()
-  return [item, ...item.querySelectorAll("*")].some((element) => {
-    const shown = wholeTextOf(element)
-    const text = shown.toLowerCase()
-    if (text === named) return isTitleContext(element, shown)
-    const titled = headingNames.has(element.localName) || titleClass.test(element.getAttribute("class") ?? "")
-    return titled && text.includes(named) && element.closest("a, code, pre") === null
-  })
+const sameName = (one: string, other: string): boolean => {
+  const [shorter, longer] = [wordsOf(one), wordsOf(other)].toSorted((a, b) => a.length - b.length)
+  if (shorter === undefined || longer === undefined || shorter.length === 0) return false
+  return shorter.length * 2 >= longer.length && holdsRun(longer, shorter)
 }
 
-/** Whether a picture's alternative text and a link's label say the same name, one holding the other, whatever their case. */
-const describes = (picture: Element, label: string): boolean => {
-  const described = collapseWhiteSpace(picture.getAttribute("alt") ?? "").trim().toLowerCase()
-  const named = label.toLowerCase()
-  return described !== "" && (described.includes(named) || named.includes(described))
-}
+/**
+ * Whether `item` shows a name the same as `label` (`sameName`): the text a
+ * reader sees of one of its elements, outside code, or one of its texts,
+ * as a heading, a link, a styled line or a title written straight after a
+ * picture.
+ */
+const showsName = (item: Element, label: string): boolean =>
+  [item, ...item.querySelectorAll("*")].some((element) =>
+    element.closest("code, pre") === null &&
+    (sameName(textOf(element), label) ||
+      childrenOf(element).some((node) => isText(node) && sameName(node.data, label)))
+  )
 
-/** Whether a label holds an address, a word that starts with `/` or holds `://`, as "Go to /2026/12/story/" does: an address names nothing. */
+/** Whether a label holds an address, a word that starts with `/` and goes on, or holds `://`, as "Go to /2026/12/story/" does: an address names nothing. */
 const holdsAddress = (label: string): boolean =>
-  label.split(" ").some((word) => word.startsWith("/") || word.includes("://"))
+  label.split(" ").some((word) => word.length > 1 && word.startsWith("/") || word.includes("://"))
+
+/** The labels (`labelOf`) of an item's links outside its prose that hold a picture, in lower case. */
+const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
+  [item, ...item.querySelectorAll("a[href]")]
+    .filter((link) => isLinkOutsideProse(link) && isLabeled(link) && link.querySelector("img") !== null)
+    .map((link) => labelOf(link).toLowerCase())
 
 /**
- * Names the title link of `item`, a listed item's copy, by its `aria-label`
- * where that label is the only place the item's title appears: no link of
- * the item outside its prose shows text, none named by an `aria-label` has
- * its label shown as the item's title (`showsTitle`), and the first so named
- * that holds a picture, as a store's product card can link its picture
- * alone, holds none whose alternative text says the same name
- * (`describes`), and its label holds no address (`holdsAddress`). Markdown writes such a link as its pictures alone, and text
- * writes nothing of it, so the item was listed with no name; the label is
- * written in the link, after the picture, and the link set apart from what
- * follows it. A link of the item before it that holds no picture, as an icon
- * to save the item, is not its title.
+ * Names the title link of `item`, a listed item, by its `aria-label` where
+ * that label is the only place the item's name appears: no label of a link
+ * of the item gives a name the item shows (`showsName`), and the first link
+ * named by an `aria-label` that holds a picture, as a store's product card
+ * can link its picture alone, has a label that no other item of its listing
+ * shares (`shared`), as a gallery's "Enlarge photo" is, that holds no address
+ * (`holdsAddress`), and that no alternative text of its pictures gives as
+ * the same name. Markdown writes such a link as its pictures alone, and
+ * text writes nothing of it, so the item was listed with no name; the label
+ * is written in the link, after the picture, and the link set apart from
+ * what follows it.
  */
-export const nameLabeledPicture = (item: Element): void => {
-  const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
-  if (links.some((link) => textLengthOf(link) > 0)) return
-  const labeled = links.filter(isLabeled)
-  if (labeled.some((link) => showsTitle(item, labelOf(link)))) return
-  const link = labeled.find((each) => each.querySelector("img") !== null)
+const nameLabeledPicture = (item: Element, shared: ReadonlySet<string>): void => {
+  const links = [item, ...item.querySelectorAll("a[href]")].filter((link) =>
+    isLinkOutsideProse(link) && isLabeled(link)
+  )
+  if (links.some((link) => showsName(item, labelOf(link)))) return
+  const link = links.find((each) =>
+    each.querySelector("img") !== null && !shared.has(labelOf(each).toLowerCase()) && !holdsAddress(labelOf(each))
+  )
   if (link === undefined) return
   const label = labelOf(link)
-  if (holdsAddress(label) || [...link.querySelectorAll("img")].some((picture) => describes(picture, label))) return
+  if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) return
   link.append(` ${label}`)
   link.after(" ")
 }
 
 /**
- * Names, as `nameLabeledPicture` does, each listed item that a main content
+ * Names each of `items`, the listed items given, as `nameLabeledPicture`
+ * does, a label that more than one of them hold on a picture's link left
+ * out as no item's name.
+ */
+export const nameLabeledPictures = (items: ReadonlyArray<Element>): void => {
+  const holding = new Map<string, number>()
+  for (const item of items) {
+    for (const label of new Set(pictureLabelsOf(item))) holding.set(label, (holding.get(label) ?? 0) + 1)
+  }
+  const shared = new Set([...holding].filter(([, count]) => count > 1).map(([label]) => label))
+  for (const item of items) nameLabeledPicture(item, shared)
+}
+
+/**
+ * Names, as `nameLabeledPictures` does, the listed items that a main content
  * Readability picked holds, marked by `markItems`: the outermost element of
  * each item's key there, as when Readability keeps a store's whole grid.
  */
 export const nameLabeledPicturesIn = (content: Element): void => {
-  for (const element of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
+  const items = [content, ...content.querySelectorAll(`[${itemsMark}]`)].filter((element) => {
     const keys = element.getAttribute(itemsMark)?.split(" ") ?? []
     const above = element === content ? [] : element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
-    if (keys.some((key) => !above.includes(key))) nameLabeledPicture(element)
-  }
+    return keys.some((key) => !above.includes(key))
+  })
+  nameLabeledPictures(items)
 }
