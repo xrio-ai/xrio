@@ -9,8 +9,8 @@
 namespace xrio {
 namespace {
 
-// Each calls the C library's overload for its type, as the call sites did
-// before they asked the switchboard.
+// Each calls the C library's overload for its type, as a call site that asks
+// the switchboard would without it.
 constexpr SessionMathFunctions kSystemFunctions = {
     .log = [](double x) { return std::log(x); },
     .log2 = [](double x) { return std::log2(x); },

@@ -59,6 +59,10 @@ class WindowsMathSwitchboardTest : public testing::Test {
 
 TEST_F(WindowsMathSwitchboardTest, ComputesWithTheSystemsLibraryUnlessChosen) {
   EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
+  EXPECT_NE(&SessionMathFunctionsOf(SessionMathLibrary::kSystem),
+            &SessionMathFunctionsOf(SessionMathLibrary::kWindows));
+  EXPECT_EQ(&SessionMath(),
+            &SessionMathFunctionsOf(SessionMathLibrary::kSystem));
 }
 
 TEST_F(WindowsMathSwitchboardTest, KeepsTheLibraryChosen) {
