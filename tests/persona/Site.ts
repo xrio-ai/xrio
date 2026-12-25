@@ -2,6 +2,7 @@
 import { Effect, Schema } from "effect"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { systemColorKeywords, windowsGraphics } from "./Measured.ts"
+import { readMath } from "./WindowsMath.ts"
 
 const DetailedScreen = Schema.Struct({
   width: Schema.Finite,
@@ -1320,6 +1321,15 @@ const files = (port: number): Readonly<Record<string, { readonly type: string; r
   width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight,
   screenX, screenY, outerWidth, outerHeight
 }</script>`
+  },
+  // A page whose readMath(rows) reads math functions' results where a page
+  // reads them exactly (WindowsMath.ts).
+  "/math": {
+    type: "text/html",
+    body: `<!DOCTYPE html><style>
+#stage { position: absolute; left: 0; top: 0; width: 10px; height: 10px; overflow: hidden; visibility: hidden }
+#stage div { position: relative }
+</style><body><div id="stage"></div><script>${readMath}</script>`
   },
   // A page whose window.readSoundAll(), run with a user gesture, reads its own
   // sound with running contexts and its cross-site frame's without.
