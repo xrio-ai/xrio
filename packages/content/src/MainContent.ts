@@ -1636,14 +1636,15 @@ const listedOrPicked = (
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
     // The page's own listing, of which the pick holds nothing, follows it whatever else of a listing the pick holds,
-    // as a box of related stories beside the item a board opens.
+    // as a box of related stories beside the item a board opens; the page's largest listing, beside a pick that holds
+    // no listed part, goes first, as before.
     const ownIndex = page.own === undefined ? -1 : page.listings.indexOf(page.own.listing)
-    const ownBeside = ownIndex >= 0 && !holdsPartOf(picked, ownIndex) && isOwnBeside(picked, page.own)
-    if (holdsListedPart(picked)) titlesGivenBack(picked, page, copies, marks)
-    if (ownBeside || !holdsListedPart(picked)) {
-      const after = listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title)
-      if (after !== undefined) return after
-    }
+    const own = ownIndex >= 0 && !holdsPartOf(picked, ownIndex) && isOwnBeside(picked, page.own) ? page.own : undefined
+    const holdsListed = holdsListedPart(picked)
+    if (holdsListed) titlesGivenBack(picked, page, copies, marks)
+    const added = holdsListed ? own : largestBeside(pickedLength, page) ?? own
+    const after = added === undefined ? undefined : listingAfterPick(picked, added, page, copies, marks, pageUrl, title)
+    if (after !== undefined) return after
     itemsUnderHeadings(picked, page, copies, marks)
     return unmarkedPick(picked, pageUrl)
   }
@@ -1692,17 +1693,14 @@ interface Taken {
 const mostPickShareBesideListing = 0.4
 
 /**
- * The pick and, after it, the page's largest listing that is not the site's
- * navigation (`LargestListing`), given a pick that holds no part of any
- * listed item, where Readability picked a block beside that listing: the
- * pick, long enough to be taken, shows less than
- * `mostPickShareBesideListing` of the page's text, and the listing's items
- * show more than the pick, as a store's introduction above a grid of
- * products whose cards hold no paragraph Readability would score. Or, in
- * its place, the page's own listing (`OwnLargestListing`) where it is so
- * beside the pick (`isOwnBeside`), whatever either's length, and whatever
- * else of a listing the pick holds, as a board's short cards beside the
- * long description of the one job it opens. The pick
+ * The pick and, after it, `largest`, a listing that is not the site's
+ * navigation (`LargestListing`) beside which Readability picked a block
+ * that holds none of its items: the page's largest, beside a pick of no
+ * listed item (`largestBeside`), as a store's introduction above a grid of
+ * products; or else the page's own listing (`OwnLargestListing`) where it
+ * is so beside the pick (`isOwnBeside`), whatever either's length and
+ * whatever else of a listing the pick holds, as a board's short cards
+ * beside the long description of the one job it opens. The pick
  * stays whole and first, and the listing follows it, its copy made ready
  * (`readyItemsOf`), rather than the whole page, which would add every other
  * part of the page too, and without what the browser drew nothing of
@@ -1722,18 +1720,14 @@ const mostPickShareBesideListing = 0.4
  */
 const listingAfterPick = (
   picked: Element,
-  pickedLength: number,
+  largest: LargestListing,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks,
   pageUrl: URL,
   title: string | undefined
 ): Taken | undefined => {
-  const own = isOwnBeside(picked, page.own) ? page.own : undefined
-  const largest = own ?? page.largest
-  if (largest === undefined) return undefined
-  const sizeRefuses = largest.length <= pickedLength || pickedLength >= mostPickShareBesideListing * page.pageLength
-  if ((sizeRefuses && own === undefined) || isMostlyAside(sharesIn(picked))) return undefined
+  if (isMostlyAside(sharesIn(picked))) return undefined
   const copy = copies.get(largest.listing)
   if (copy === undefined) return undefined
   const ready = readyItemsOf(copy)
@@ -1775,6 +1769,19 @@ const listingAfterPick = (
   content.append(pick, listed)
   return { content, shares: sharesOf(content), itemNames, pick, picked }
 }
+
+/**
+ * The page's largest listing (`PageListings.largest`) where Readability
+ * picked a block beside it, a pick of `pickedLength` characters: one that
+ * shows less than `mostPickShareBesideListing` of the page's text, beside a
+ * listing whose items show more than it, as a store's introduction above a
+ * grid of products whose cards hold no paragraph Readability would score.
+ */
+const largestBeside = (pickedLength: number, page: PageListings): LargestListing | undefined =>
+  page.largest !== undefined && page.largest.length > pickedLength &&
+    pickedLength < mostPickShareBesideListing * page.pageLength
+    ? page.largest
+    : undefined
 
 /**
  * Whether a listing is the page's own beside `picked` (`OwnLargestListing`): where
