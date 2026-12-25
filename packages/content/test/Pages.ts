@@ -2276,16 +2276,19 @@ const storeIntroduction = `<div class="category-intro">
 <p>Questions about a tool, a planting plan or a delivery are answered by the same small team that packs the boxes, and we print our catalogue once a year on paper made from garden waste, so that each season's notes reach the next.</p>
 </div>`
 
+/** The price of product `index` of `storeListing`. */
+export const storeProductPrice = (index: number): string =>
+  `$${8 + (index * 7) % 40}.${String((index * 13) % 100).padStart(2, "0")}`
+
 /** Card `index` of `storeListing`: a picture's link, its name's link in a `<div>`, a price and a rating. */
 const storeCard = (index: number): string => {
   const path = `/products/${index + 1}`
-  const cents = String((index * 13) % 100).padStart(2, "0")
   const rating = (3.5 + (index % 15) / 10).toFixed(1)
   return `<li class="product-card"><a class="product-image" href="${path}"><img src="/images/${
     index + 1
   }.jpg" alt=""></a>
 <div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>
-<span class="price">$${8 + (index * 7) % 40}.${cents}</span> <span class="rating">${rating} out of 5 stars, ${
+<span class="price">${storeProductPrice(index)}</span> <span class="rating">${rating} out of 5 stars, ${
     10 + index * 3
   } reviews</span>
 <button type="button">Add to cart</button></li>`
@@ -2314,3 +2317,275 @@ ${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
 </body></html>`
 }
+
+/** How `describedStoreListing` builds its cards, and what it puts around them. */
+export interface DescribedStoreOptions {
+  /** How many products it lists; 60 unless said. */
+  readonly count?: number
+  /**
+   * How its products are named: as `storeProductName` names them, each
+   * ending in its number; by two words alone, which name 30 products apart;
+   * or all by one name, as a product's variants, each with a page of its own.
+   */
+  readonly names?: "numbered" | "plain" | "same"
+  /**
+   * What each description says beside its sentence: nothing; the product's
+   * name before it, as a search result's summary can; the name in a
+   * sentence of its own before it, "<name> is", or so after a sprout's
+   * emoji, a character outside the basic plane; or, after it, a longer
+   * model's name that starts with the product's, as `No. 10` and `No. 1B`
+   * start with `No. 1`.
+   */
+  readonly description?:
+    | "sentence"
+    | "namedFirst"
+    | "namedInSentence"
+    | "sproutInSentence"
+    | "longerModel"
+    | "suffixedModel"
+  /**
+   * How each card gives its name: its name's link in a `<div>`; the same
+   * with a product code the page hides inside the link; a picture's link
+   * named only by an `aria-label`; or one link around its picture and its
+   * name, the name in a `<div>` whose class Readability leaves out; or its
+   * picture's link inside its name's `<div>`, so that both are left out.
+   */
+  readonly title?: "link" | "hiddenCode" | "labelOnly" | "aroundPicture" | "pictureInTitle"
+  /** How each card links its maker before its name: not at all; to one maker for every card; or to a maker of its own. */
+  readonly makerLink?: "none" | "shared" | "distinct"
+  /**
+   * What each card holds after its description: care notes a closed
+   * `<details>` folds; a frost diagram it folds the same way; the card's
+   * own picture, described as a frost warning, folded the same way; an
+   * icon's link to the manual, named by its `aria-label`, folded the same
+   * way; a `<nav>` of three guides; or the same three as icons named by
+   * their `aria-label`.
+   */
+  readonly extra?: "foldedCare" | "foldedDiagram" | "foldedPictureNote" | "foldedManual" | "guides" | "iconGuides"
+  /** The one card that holds `extra`, by its index, where not every card does. */
+  readonly extraOnly?: number
+  /**
+   * Whether the first card holds only its picture's link, its name's link
+   * and its `extra`, with no price, description or button, and no white
+   * space between its elements.
+   */
+  readonly bareFirst?: boolean
+  /** Whether each card's price and rating touch, with no space between their elements, as a page's markup can. */
+  readonly touching?: boolean
+  /** Whether a buying guide of twelve paragraphs stands above the grid, in a `<section>` of its own. */
+  readonly guide?: boolean
+  /**
+   * Whether a second grid of as many products, styled apart, follows the
+   * first under a heading of its own, its products numbered after the first's.
+   */
+  readonly secondGrid?: boolean
+  /**
+   * How many shelves the products stand on, in turn, each a `<section>` of
+   * its own with a heading, a sentence and a grid of its share; none unless
+   * said.
+   */
+  readonly shelves?: number
+  /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
+  readonly head?: string
+}
+
+// One-sentence descriptions for the cards of `describedStoreListing`, in turn.
+const productDescriptions = [
+  "A sturdy everyday tool with a grip shaped to stay comfortable through a long afternoon of planting.",
+  "Made from recycled material and sized to fit neatly on a narrow potting bench or a sunny windowsill.",
+  "Light enough to carry around the whole garden, with a finish that shrugs off rain, mud and frost.",
+  "Packed flat in a paper sleeve, ready to use the day it arrives, and easy to clean with a quick rinse.",
+  "Balanced for small hands and large ones alike, with a hanging loop so it is always where you left it.",
+  "Built to last for many seasons, with every part available on its own should one ever wear out."
+]
+
+/** The description sentence of product `index` of `describedStoreListing`. */
+export const storeProductSentence = (index: number): string =>
+  productDescriptions[index % productDescriptions.length] ?? ""
+
+/** The name of product `index` of `describedStoreListing`, as `names` says (`DescribedStoreOptions.names`). */
+export const describedProductName = (index: number, names: DescribedStoreOptions["names"] = "numbered"): string =>
+  names === "same"
+    ? "Cedar Seed Tray"
+    : names === "plain"
+    ? `${shopAdjectives[index % shopAdjectives.length]} ${shopThings[index % shopThings.length]}`
+    : storeProductName(index)
+
+/** The care note of product `index` of `describedStoreListing`, which a closed `<details>` folds. */
+export const storeCareNote = (index: number): string =>
+  `Wipe clean after use and store number ${index + 1} somewhere dry through the winter months.`
+
+/** The guides each card of `describedStoreListing` links in a `<nav>`, with `extra: "guides"` or `"iconGuides"`. */
+export const storeGuides = ["Installation manual", "Replacement parts", "Sizing guide"]
+
+// The paragraphs of the buying guide above `describedStoreListing`'s grid, with `guide`, each about 200 characters.
+const buyingGuide = Array.from(
+  { length: 12 },
+  (_, index) =>
+    `<p>Step ${
+      index + 1
+    } of choosing a tool: think about the beds you dig, the soil you have and how often you work it, then hold the handle before you buy, since a grip that suits your hand matters more than a famous name.</p>`
+).join("\n")
+
+/** Card `index` of `describedStoreListing`, as `options` says, with the class `card`. */
+const describedCard = (index: number, options: DescribedStoreOptions, card = "product-card"): string => {
+  const path = `/products/${index + 1}`
+  const name = describedProductName(index, options.names)
+  const picture = `<img src="/images/${index + 1}.jpg" alt="">`
+  const title = options.title === "labelOnly"
+    ? `<a class="product-image" href="${path}" aria-label="${name}">${picture}</a>`
+    : options.title === "aroundPicture"
+    ? `<a class="product-link" href="${path}">${picture}<div class="sidebar">${name}</div></a>`
+    : options.title === "pictureInTitle"
+    ? `<div class="product-title"><a class="product-image" href="${path}">${picture}</a> <a href="${path}">${name}</a></div>`
+    : `<a class="product-image" href="${path}">${picture}</a>
+<div class="product-title"><a href="${path}">${name}${
+      options.title === "hiddenCode" ? `<span hidden> Code FW-${1000 + index}</span>` : ""
+    }</a></div>`
+  const sentence = storeProductSentence(index)
+  const description = options.description === "namedFirst"
+    ? `${name}: ${sentence}`
+    : options.description === "namedInSentence"
+    ? `${name} is an excellent choice. ${sentence}`
+    : options.description === "sproutInSentence"
+    ? `\u{1F331} ${name} is an excellent choice. ${sentence}`
+    : options.description === "longerModel"
+    ? `${sentence} Compare with the ${name}0.`
+    : options.description === "suffixedModel"
+    ? `${sentence} Compare with the ${name}B.`
+    : sentence
+  const guides = storeGuides.map((each, at) => `<a href="${path}/guide-${at}">${each}</a>`).join(" ")
+  const icons = storeGuides.map((each, at) => `<a href="${path}/guide-${at}" aria-label="${each}">↗</a>`).join(" ")
+  const extra = options.extraOnly !== undefined && options.extraOnly !== index
+    ? ""
+    : options.extra === "foldedCare"
+    ? `<details><summary>Care</summary><p>${storeCareNote(index)}</p></details>`
+    : options.extra === "foldedDiagram"
+    ? `<details><summary>Care</summary><img src="/diagrams/frost-${index + 1}.png" alt="Frost warning ${
+      index + 1
+    }"></details>`
+    : options.extra === "foldedPictureNote"
+    ? `<details><summary>Care</summary><img src="/images/${index + 1}.jpg" alt="Frost warning ${index + 1}"></details>`
+    : options.extra === "foldedManual"
+    ? `<details><summary>Resources</summary><a href="${path}/manual" aria-label="Manual">↗</a></details>`
+    : options.extra === "guides"
+    ? `<nav class="product-guides">${guides}</nav>`
+    : options.extra === "iconGuides"
+    ? `<nav class="product-guides">${icons}</nav>`
+    : ""
+  const maker = options.makerLink === "shared"
+    ? `<span class="maker"><a href="/makers/fernvale">By Fernvale Workshop</a></span> `
+    : options.makerLink === "distinct"
+    ? `<span class="maker"><a href="/makers/${index + 1}">By maker number ${index + 1}</a></span> `
+    : ""
+  if (options.bareFirst === true && index === 0) {
+    return `<li class="${card}"><a class="product-image" href="${path}">${picture}</a><div class="product-title"><a href="${path}">${name}</a></div>${
+      extra.replace("<summary>Care</summary>", "")
+    }</li>`
+  }
+  return `<li class="${card}">${maker}${title}
+<span class="price">${storeProductPrice(index)}</span>${options.touching === true ? "" : " "}<span class="rating">${
+    (3.5 + (index % 15) / 10).toFixed(1)
+  } out of 5 stars</span>
+<p class="product-description">${description}</p>
+${extra}<button type="button">Add to cart</button></li>`
+}
+
+/** The sentence that opens shelf `index` of `describedStoreListing`, with `shelves`. */
+export const storeShelfSentence = (index: number): string =>
+  `Shelf ${index + 1} holds the tools our customers reach for most often in this part of the season.`
+
+/** `describedStoreListing`'s products on `count` shelves, each a `<section>` with a heading, a sentence and a grid. */
+const storeShelves = (count: number, options: DescribedStoreOptions): string => {
+  const each = Math.ceil((options.count ?? 60) / count)
+  return Array.from({ length: count }, (_shelf, shelf) =>
+    `<section class="shelf"><h2>Shelf ${shelf + 1}</h2>
+<p class="shelf-note">${storeShelfSentence(shelf)}</p>
+<ul class="product-grid">
+${
+      Array.from(
+        { length: Math.min(each, (options.count ?? 60) - shelf * each) },
+        (_, index) => describedCard(shelf * each + index, options)
+      ).join("\n")
+    }
+</ul></section>`).join("\n")
+}
+
+/**
+ * A store's listing of products under a heading, each card as `options`
+ * says, by default a picture's link, its name's link in a `<div>`, a price,
+ * a rating and a one-sentence description in a paragraph: Readability picks
+ * the grid, as the descriptions are its paragraphs, and leaves out each
+ * name's `<div>`, which is all link, so that its pick keeps every card's
+ * price and description and none of their names.
+ */
+export const describedStoreListing = (options: DescribedStoreOptions = {}) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title>${
+    options.head ?? ""
+  }</head>
+<body>
+<header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
+<main>
+<h1>Garden Tools</h1>
+${options.guide === true ? `<section class="catalog-guide">\n${buyingGuide}\n</section>` : ""}
+<div class="sort-bar"><span>${options.count ?? 60} products</span> <a href="?sort=price">Sort by price</a></div>
+${options.secondGrid === true ? "<h2>Hand tools</h2>\n" : ""}${
+    options.shelves === undefined
+      ? `<ul class="product-grid">\n${
+        Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")
+      }\n</ul>`
+      : storeShelves(options.shelves, options)
+  }
+${
+    options.secondGrid === true
+      ? `<h2>Planters</h2>\n<ul class="planter-grid">\n${
+        Array.from(
+          { length: options.count ?? 60 },
+          (_, index) => describedCard((options.count ?? 60) + index, options, "planter-card")
+        ).join("\n")
+      }\n</ul>`
+      : ""
+  }
+</main>
+<footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>
+</body></html>`
+
+/** The posters of `forumThread`, each a link to their profile, in turn. */
+export const forumPosters = ["harbor_wren", "tidecount", "mara.quill", "north_jetty", "limpet_lore", "saltmarsh"]
+
+// What each post of `forumThread` says, in turn: a paragraph or two.
+const forumReplies = [
+  "We counted the rock pools below the north jetty again this morning, and the anemones are back in the three deepest ones after the winter storms cleared them out completely.",
+  "Same here on the south side. The limpets seem to recover first, then the barnacles, and the anemones last of all, which matches what the survey found a few years ago.",
+  "Does anyone know whether the council still keeps the old tide gauge records? I would like to compare this spring's low waters with the ones from before the breakwater was built.",
+  "They do, in the reading room of the harbor office. Ask for the bound volumes; the early ones are handwritten, but the heights are easy enough to read once you know the columns.",
+  "Thanks, I will go on Thursday. If the records go back far enough we might be able to say whether the pools now drain faster than they used to at the lowest spring tides.",
+  "Please post what you find. I have photos of the same pools from the last ten springs, taken at the same hour after low water, and could line them up with the heights."
+]
+
+/**
+ * A forum's thread of twelve posts, each its poster's name as a link to
+ * their profile in a `<div>` of its own, then what the post says in
+ * paragraphs: Readability picks the posts and leaves out each poster's
+ * `<div>`, which is all link, as a listing's titles are. `head` goes in the
+ * page's `<head>`, as a page's markup that says what the page is.
+ */
+export const forumThread = (head: string) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Rock pools after the storms | Fernvale Shore Forum</title>${head}</head>
+<body>
+<header><a href="/">Fernvale Shore Forum</a><nav><a href="/latest">Latest</a> <a href="/top">Top</a></nav></header>
+<main>
+<h1>Rock pools after the storms</h1>
+<div class="posts">
+${
+    Array.from({ length: 12 }, (_, index) =>
+      `<div class="post"><div class="poster"><a href="/u/${forumPosters[index % forumPosters.length]}">${
+        forumPosters[index % forumPosters.length]
+      }</a></div>
+<p>${forumReplies[index % forumReplies.length]}</p>
+<span class="likes">${index + 2} likes</span></div>`).join("\n")
+  }
+</div>
+</main>
+<footer><p>Fernvale Shore Forum, a made-up forum.</p></footer>
+</body></html>`

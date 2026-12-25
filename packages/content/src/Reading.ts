@@ -29,7 +29,7 @@ import {
   unmarkPlaces,
   unseenByReaderIn
 } from "./MainContent.ts"
-import { metadataOf } from "./Metadata.ts"
+import { declaresOwnContent, metadataOf } from "./Metadata.ts"
 import {
   baseOf,
   baseUrlOf,
@@ -515,7 +515,8 @@ const coverOf = (
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
  * `deepestPageForMainContent`. `pageUrl` is the page's own address, which
- * the names of its listed items read (`mainContentOf`).
+ * the names of its listed items read, and `ownContent` whether it declares
+ * its content one work of its own (`mainContentOf`).
  *
  * The region leaves out what `drawn` says the browser did not draw. Where a
  * browser drew the page but what it drew is `unknown`, a pick the region
@@ -527,6 +528,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   page: Document,
   base: URL,
   pageUrl: URL,
+  ownContent: boolean,
   scriptsRan: boolean,
   copyAgain: ((node: Node) => Node) | undefined,
   mostElements: number,
@@ -539,6 +541,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
         page,
         base,
         pageUrl,
+        ownContent,
         scriptsRan,
         copyAgain !== undefined,
         mostElements,
@@ -550,7 +553,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       const parts = drawn === "unknown" ? undefined : drawn
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
       return coverOf(main, page, places, base, parts, copyAgain)
     },
     catch: unreadable
@@ -571,19 +574,23 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * no more than `mostElements` elements; for such a pick on a page whose
  * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
- * `pageUrl` is the page's own address.
+ * `pageUrl` is the page's own address, and `ownContent` whether it declares
+ * its content one work of its own.
  */
 const searchedWithoutPlaces = (
   copy: Document | undefined,
   page: Document,
   base: URL,
   pageUrl: URL,
+  ownContent: boolean,
   scriptsRan: boolean,
   withPlaces: boolean,
   mostElements: number,
   drawn: DrawnParts | "unknown" | undefined
 ) => {
-  const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
+  const main = copy === undefined
+    ? undefined
+    : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
     mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
@@ -697,6 +704,10 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     : yield* Effect.try({ try: () => drawnPartsOf(document, told) ?? "unknown", catch: unreadable })
   const baseElement = baseOf(document, { scripting: scriptsRan })
   const base = baseUrlOf(baseElement, pageUrl)
+  // What the page declares itself, read for its main content before cleaning takes out the scripts that hold its
+  // linked data.
+  const ownContent = (wanted.has("markdown") || wanted.has("text")) && !options.fullPage &&
+    (yield* Effect.try({ try: () => declaresOwnContent(document, pageUrl, base), catch: unreadable }))
   // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
   // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
   // its pick is given alone.
@@ -789,6 +800,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       document,
       base,
       pageUrl,
+      ownContent,
       scriptsRan,
       lost,
       mostElements: tooLargeToAsk ? 0 : mostElements,
@@ -817,7 +829,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? yield* Effect.timed(warningsOf(
       { format: warnedOf, made: given },
       document,
-      { base, pageUrl, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
+      { base, pageUrl, ownContent, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
     ))
     : undefined
   const result = page(parsedHere, outcome, checked?.[1] ?? [])
@@ -836,6 +848,8 @@ interface Covering {
   readonly base: URL
   /** The page's own URL (`findMainContent`). */
   readonly pageUrl: URL
+  /** Whether the page declares its content one work of its own (`declaresOwnContent`), read before it was cleaned. */
+  readonly ownContent: boolean
   /** Whether the page's scripts ran, as its Mode says. */
   readonly scriptsRan: boolean
   /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
@@ -866,7 +880,7 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   budget: ReturnType<typeof allowance>,
   rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] }
 ) {
-  const { document, base, pageUrl, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
+  const { document, base, pageUrl, ownContent, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
   const found = typeof search === "string"
     ? wholePage(search)
     : yield* findMainContent(
@@ -874,6 +888,7 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
       document,
       base,
       pageUrl,
+      ownContent,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
       mostElements,
@@ -950,6 +965,8 @@ interface LeftOutReading {
   readonly base: URL
   /** The page's own URL, which the names of its listed items read (`mainContentOf`). */
   readonly pageUrl: URL
+  /** Whether the page declares its content one work of its own (`mainContentOf`). */
+  readonly ownContent: boolean
   /** Whether the page's scripts ran, as its Mode says, for how it is searched for its main content. */
   readonly scriptsRan: boolean
   /** Whether its scripts ran where its HTML was taken, for what its reader was shown (`RenderOptions.scriptsRan`). */
@@ -1038,7 +1055,7 @@ const warningsOf = Effect.fn("Content.warningsOf")(function*(
 const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
   given: ReadonlyArray<string>,
   page: Document,
-  { base, pageUrl, scriptsRan, lost, title }: LeftOutReading,
+  { base, pageUrl, ownContent, scriptsRan, lost, title }: LeftOutReading,
   unseenByReader: (node: Node) => boolean
 ) {
   return yield* Effect.try({
@@ -1047,7 +1064,7 @@ const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
       if (!isDocument(copy)) return false
       const places = markPlaces(copy, page)
       if (places.length === 0) return false
-      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
       if (main === undefined || notContentBecause(main) !== undefined) return false
       const region = ownHeadingRegionOf(main, page, places, unseenByReader)
       return region !== undefined && leavesOut(given, regionTextOf(region, unseenByReader, title))
@@ -1096,7 +1113,7 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     removeFolded(page)
     removeTitles(page)
     // Readability's pick, before a listing takes its place: the Verdict asks of it whether it is a short notice.
-    const main = mainContentOf(copy, base, { scriptsRan, listings: false, pageUrl })
+    const main = mainContentOf(copy, base, { scriptsRan, listings: false, pageUrl, ownContent: false })
     if (main === undefined) return undefined
     const notContent = notContentBecause(main)
     if (notContent !== undefined && notContent !== "frame") return undefined

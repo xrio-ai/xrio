@@ -949,6 +949,13 @@ const assertCalendar = (rendered: { readonly markdown?: string; readonly text?: 
   assert.notInclude(text, "Copyright Harbor Hall", label)
 }
 
+/** How many times `text` holds `name` as a whole name, with no letter or digit straight after it, as `No. 3` in `No. 33`. */
+const wholeNames = (text: string, name: string) =>
+  text.split(name).slice(1).filter((after) => !/^[\p{L}\p{Nd}]/u.test(after)).length
+
+/** A page's linked data, `data`, in the script that holds it. */
+const linkedData = (data: object) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1524,7 +1531,12 @@ describe("Content.render, a listing's page", () => {
   it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
     for (const listings of [false, true]) {
       const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
-      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl) })
+      const main = mainContentOf(document, new URL(pageUrl), {
+        scriptsRan: true,
+        listings,
+        pageUrl: new URL(pageUrl),
+        ownContent: false
+      })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
       if (listings) assert.include(text, "Selling a used sounding line", "listings: true")
@@ -1593,6 +1605,365 @@ describe("Content.render, a listing's page", () => {
               assert.include(text, "Storms add a surge on top.", label)
               assert.notInclude(text, "A story about the coast", label)
             }
+          }
+        }
+      }
+    }))
+
+  it.effect("gives every item whole where Readability keeps each item's text but leaves out most of their titles", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* mainContentOutcomes(
+          render(Pages.describedStoreListing(), ["markdown", "text"], { mode })
+        )
+        assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
+        for (const format of ["markdown", "text"] as const) {
+          const given = rendered.value[format] ?? ""
+          for (let index = 0; index < 60; index++) {
+            assert.isAtLeast(
+              wholeNames(given, Pages.storeProductName(index)),
+              1,
+              `${mode}, ${format}, product ${index}`
+            )
+            assert.include(given, Pages.storeProductPrice(index), `${mode}, ${format}, product ${index}`)
+          }
+          for (let index = 0; index < 6; index++) {
+            const sentence = Pages.storeProductSentence(index)
+            assert.strictEqual(given.split(sentence).length - 1, 10, `${mode}, ${format}, ${sentence}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps the pick where its items show their titles as text, though it left out their title links", () =>
+    Effect.gen(function*() {
+      const cases: ReadonlyArray<Pages.DescribedStoreOptions> = [
+        { description: "namedFirst" },
+        { title: "hiddenCode", description: "namedFirst" },
+        { names: "plain", description: "namedInSentence", count: 12 },
+        { names: "plain", description: "sproutInSentence", count: 12 }
+      ]
+      for (const options of cases) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.describedStoreListing(options), ["markdown"], { mode })
+          assert.notInclude(markdown, "Add to cart", label)
+          assert.notInclude(markdown, "FW-1", label)
+          for (let index = 0; index < (options.count ?? 60); index++) {
+            const name = Pages.describedProductName(index, options.names)
+            assert.strictEqual(wholeNames(markdown, name), 1, `${label}, product ${index}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("leaves a listing whose items are named as the pick names them, and items that share one name with links of their own", () =>
+    Effect.gen(function*() {
+      // A picture link named by its label whose name the description shows, and a product's variants, each named
+      // in its description: the pick keeps each name, so it is kept as it is, its buttons left out.
+      const cases: ReadonlyArray<Pages.DescribedStoreOptions> = [
+        { title: "labelOnly", description: "namedFirst" },
+        { names: "same", description: "namedFirst" }
+      ]
+      for (const options of cases) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.describedStoreListing(options), ["markdown"], { mode })
+          assert.notInclude(markdown, "Add to cart", label)
+          for (let index = 0; index < 60; index++) {
+            const name = Pages.describedProductName(index, options.names)
+            assert.isAtLeast(wholeNames(markdown, name), 1, `${label}, product ${index}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives back only titles left out as whole names, and the item's own title, whatever surrounds the grid and parts its texts", () =>
+    Effect.gen(function*() {
+      // A longer or suffixed model's name in each description; a maker's link before each name, one for every card
+      // or one each; a price and rating that touch; one link around each picture and name; a long buying guide; a
+      // second grid, styled apart, under a heading of its own.
+      const cases: ReadonlyArray<Pages.DescribedStoreOptions> = [
+        { description: "longerModel" },
+        { description: "suffixedModel" },
+        { makerLink: "shared" },
+        { makerLink: "distinct", count: 12 },
+        { touching: true },
+        { title: "aroundPicture" },
+        { guide: true, count: 12 },
+        { secondGrid: true, count: 12 }
+      ]
+      for (const options of cases) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.describedStoreListing(options), ["markdown"], { mode })
+          for (let index = 0; index < (options.count ?? 60) * (options.secondGrid === true ? 2 : 1); index++) {
+            assert.isAtLeast(wholeNames(markdown, Pages.storeProductName(index)), 1, `${label}, product ${index}`)
+          }
+          if (options.guide === true) assert.include(markdown, "Step 12 of choosing a tool", label)
+        }
+      }
+    }))
+
+  it.effect("gives back once a listing whose items hold listings of their own, and nothing from beside it", () =>
+    Effect.gen(function*() {
+      // Shelves, each a section with a heading, a sentence and a grid: the shelves are a listing, and so is each
+      // grid inside them, every one of them without its titles in the pick.
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "", text = "" } = yield* render(
+          Pages.describedStoreListing({ shelves: 4, count: 48 }),
+          ["markdown", "text"],
+          { mode }
+        )
+        for (const [format, given] of [["markdown", markdown], ["text", text]] as const) {
+          const label = `${mode}, ${format}`
+          for (let index = 0; index < 48; index++) {
+            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${label}, product ${index}`)
+            assert.strictEqual(given.split(Pages.storeProductPrice(index)).length - 1, 1, `${label}, product ${index}`)
+          }
+          for (let shelf = 0; shelf < 4; shelf++) {
+            assert.strictEqual(given.split(Pages.storeShelfSentence(shelf)).length - 1, 1, `${label}, shelf ${shelf}`)
+          }
+          assert.notInclude(given, "a made-up store", label)
+        }
+      }
+    }))
+
+  it.effect("keeps the pick where giving its items back for their titles would lose what it holds of them", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const folded = yield* render(Pages.describedStoreListing({ extra: "foldedCare" }), ["markdown", "text"], {
+          mode
+        })
+        const guides = yield* render(Pages.describedStoreListing({ extra: "guides" }), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          for (let index = 0; index < 60; index++) {
+            assert.include(folded[format], Pages.storeCareNote(index), `${mode}, ${format}, product ${index}`)
+          }
+          for (const guide of Pages.storeGuides) {
+            assert.strictEqual(guides[format]?.split(guide).length, 61, `${mode}, ${format}, ${guide}`)
+          }
+        }
+        // Icons' links and folded diagrams, which hold no word of their own, the second ones beside a title link or
+        // a product's picture that giving the items back would add.
+        const icons = yield* render(Pages.describedStoreListing({ extra: "iconGuides", count: 12 }), ["markdown"], {
+          mode
+        })
+        const diagrams = yield* render(Pages.describedStoreListing({ extra: "foldedDiagram" }), ["markdown"], { mode })
+        const manuals = yield* render(Pages.describedStoreListing({ extra: "foldedManual", count: 12 }), ["markdown"], {
+          mode
+        })
+        const pictured = yield* render(
+          Pages.describedStoreListing({ title: "pictureInTitle", extra: "foldedDiagram", count: 12 }),
+          ["markdown"],
+          { mode }
+        )
+        // The card's own picture folded with a description, the card showing it with none.
+        const described = yield* render(
+          Pages.describedStoreListing({ title: "pictureInTitle", extra: "foldedPictureNote", count: 12 }),
+          ["markdown"],
+          { mode }
+        )
+        for (let index = 0; index < 12; index++) {
+          for (let guide = 0; guide < 3; guide++) {
+            assert.include(icons.markdown, `/products/${index + 1}/guide-${guide}`, `${mode}, product ${index}`)
+          }
+          assert.include(manuals.markdown, `/products/${index + 1}/manual"`, `${mode}, product ${index}`)
+          assert.include(pictured.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
+          assert.include(described.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
+        }
+        // One card of which the pick holds its picture and its folded diagram, and no text.
+        const bare = yield* render(
+          Pages.describedStoreListing({ bareFirst: true, extra: "foldedDiagram", extraOnly: 0, count: 12 }),
+          ["markdown"],
+          { mode }
+        )
+        assert.include(bare.markdown, "Frost warning 1]", mode)
+        // A folded manual on one card of four shelves: that shelf's grid keeps its pick, and the others' titles
+        // come back, though the shelves' own listing keeps its pick.
+        const shelved = yield* render(
+          Pages.describedStoreListing({ shelves: 4, count: 48, extra: "foldedManual", extraOnly: 0 }),
+          ["markdown"],
+          { mode }
+        )
+        assert.include(shelved.markdown, `/products/1/manual"`, mode)
+        for (let index = 12; index < 48; index++) {
+          assert.isAtLeast(
+            wholeNames(shelved.markdown ?? "", Pages.storeProductName(index)),
+            1,
+            `${mode}, product ${index}`
+          )
+        }
+        for (let index = 0; index < 60; index++) {
+          assert.include(diagrams.markdown, `Frost warning ${index + 1}]`, `${mode}, product ${index}`)
+        }
+      }
+    }))
+
+  it.effect("gives a listing's titles back on a page whose linked data lists stories, names an article elsewhere, or features one", () =>
+    Effect.gen(function*() {
+      const graphs = [
+        [{ "@type": "CollectionPage", url: pageUrl }, { "@type": "ItemList" }, { "@type": "NewsArticle" }],
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: "https://example.com/news/1" }],
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", "@id": "#featured-story" }],
+        // A story at another view of the page, as hash routing names one.
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#/featured-story` }],
+        [{ "@type": "WebPage", url: pageUrl }, { "@type": "NewsArticle", url: `${pageUrl}#!/featured-story` }]
+      ]
+      // A catalog whose address names its category by its query, beside a story another query names.
+      const catalogUrl = "https://example.com/browse?category=garden"
+      const pages = [
+        ...graphs.map((graph) => [graph, pageUrl] as const),
+        [
+          [{ "@type": "WebPage", url: catalogUrl }, {
+            "@type": "NewsArticle",
+            url: "https://example.com/browse?story=10"
+          }],
+          catalogUrl
+        ] as const
+      ]
+      for (const [graph, url] of pages) {
+        const head = linkedData({ "@context": "https://schema.org", "@graph": graph })
+        for (const mode of ["http", "headless"] as const) {
+          const { markdown = "" } = yield* render(Pages.describedStoreListing({ head }), ["markdown"], { mode, url })
+          for (let index = 0; index < 60; index++) {
+            assert.include(
+              markdown,
+              Pages.storeProductName(index),
+              `${JSON.stringify(graph)}, ${mode}, product ${index}`
+            )
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps the pick of a page that declares itself one work of its own, though its posts lost their posters' links", () =>
+    Effect.gen(function*() {
+      const threadUrl = "https://example.com/forum/rock-pools"
+      const declarations: ReadonlyArray<readonly [string, string]> = [
+        [`<meta property="og:type" content="article">`, pageUrl],
+        [
+          linkedData({ "@context": "https://schema.org", "@type": "DiscussionForumPosting", headline: "Rock pools" }),
+          pageUrl
+        ],
+        [
+          linkedData({ "@context": "https://schema.org", "@graph": [{ "@type": "WebSite" }, { "@type": "QAPage" }] }),
+          pageUrl
+        ],
+        [linkedData({ "@type": "WebPage", mainEntity: { "@type": ["ProfilePage"] } }), pageUrl],
+        [linkedData([{ "@type": "BreadcrumbList" }, { "@type": "NewsArticle" }]), pageUrl],
+        [linkedData({ "@type": "https://schema.org/DiscussionForumPosting" }), pageUrl],
+        [`<meta property="og:type" content="profile">`, pageUrl],
+        // Its own address, whatever its `@id` says.
+        [
+          linkedData({ "@type": "DiscussionForumPosting", url: pageUrl, "@id": "https://example.com/threads/7" }),
+          pageUrl
+        ],
+        // The thread's second page, whose main entity is the thread, named by its `@id`.
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", url: `${threadUrl}/page/2`, mainEntity: { "@id": `${threadUrl}#thread` } },
+              {
+                "@type": "DiscussionForumPosting",
+                "@id": `${threadUrl}#thread`
+              }
+            ]
+          }),
+          `${threadUrl}/page/2`
+        ],
+        // The thread named by its `@id` as the page's main entity, its type and address given by nodes apart: a node
+        // that only names it, or gives only its address, before the one that gives its type; the page itself named
+        // only by a fragment.
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", url: pageUrl, mainEntity: { "@id": "#thread" } },
+              { "@id": "#thread" },
+              { "@type": "DiscussionForumPosting", "@id": "#thread" }
+            ]
+          }),
+          pageUrl
+        ],
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", url: pageUrl, mainEntity: { "@id": "#thread" } },
+              { "@id": "#thread", url: pageUrl },
+              { "@id": "#thread", "@type": "DiscussionForumPosting" }
+            ]
+          }),
+          pageUrl
+        ],
+        [
+          linkedData({
+            "@graph": [
+              { "@type": "WebPage", "@id": "#webpage", mainEntity: { "@id": "#thread" } },
+              { "@type": "DiscussionForumPosting", "@id": "#thread" }
+            ]
+          }),
+          pageUrl
+        ],
+        // A relative address, resolved against the page's base.
+        [`<base href="/">${linkedData({ "@type": "DiscussionForumPosting", url: "blog/tides" })}`, pageUrl]
+      ]
+      const posts = `<div class="posts" itemscope itemtype="https://schema.org/DiscussionForumPosting">`
+      // A thread whose microdata says so in its body: as its one outermost item, beside its footer's item, or as
+      // its page's main entity; and so beside a related thread's teaser in an `<aside>`, or as its one outermost
+      // item beside a story its footer recommends.
+      const asMainEntity = Pages.forumThread("").replace(
+        "<main>",
+        `<main itemscope itemtype="https://schema.org/WebPage">`
+      )
+        .replace(`<div class="posts">`, posts.replace("itemscope", `itemprop="mainEntity" itemscope`))
+      const microdata = [
+        Pages.forumThread("").replace(`<div class="posts">`, posts),
+        Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
+          "<footer>",
+          `<footer itemscope itemtype="https://schema.org/Organization">`
+        ),
+        asMainEntity,
+        asMainEntity.replace(
+          "</main>",
+          `</main>\n<aside itemscope itemtype="https://schema.org/DiscussionForumPosting"><a href="/forum/tide-tables">Related: tide tables for spring</a></aside>`
+        ),
+        Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
+          "<footer>",
+          `<footer><div itemscope itemtype="https://schema.org/NewsArticle"><a href="/news/jetty">Recommended: the jetty's repair</a></div>`
+        ),
+        // Beside a footer's scope that names a story as its main entity, or a sidebar's that names a product.
+        asMainEntity.replace(
+          "<footer>",
+          `<footer itemscope itemtype="https://schema.org/WebPage"><div itemprop="mainEntity" itemscope itemtype="https://schema.org/NewsArticle"><a href="/news/jetty">Recommended: the jetty's repair</a></div>`
+        ),
+        Pages.forumThread("").replace(`<div class="posts">`, posts).replace(
+          "</main>",
+          `</main>\n<aside itemscope itemtype="https://schema.org/ItemPage"><div itemprop="mainEntity" itemscope itemtype="https://schema.org/Product"><a href="/shop/net">A rock pool net</a></div></aside>`
+        ),
+        // A question's page whose main entity is the question; and the thread declared on the page's root.
+        Pages.forumThread("").replace("<main>", `<main itemscope itemtype="https://schema.org/QAPage">`).replace(
+          `<div class="posts">`,
+          `<div class="posts" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">`
+        ),
+        Pages.forumThread("").replace(
+          `<html lang="en">`,
+          `<html lang="en" itemscope itemtype="https://schema.org/DiscussionForumPosting">`
+        )
+      ]
+      const pages = [
+        ...declarations.map(([head, url]) => [Pages.forumThread(head), url] as const),
+        ...microdata.map((page) => [page, pageUrl] as const)
+      ]
+      for (const mode of ["http", "headless"] as const) {
+        // A page that says nothing of what it is is read as a listing whose items lost their titles.
+        const plain = yield* render(Pages.forumThread(""), ["markdown"], { mode })
+        for (const poster of Pages.forumPosters) assert.include(plain.markdown, poster, mode)
+        for (const [index, [page, url]] of pages.entries()) {
+          const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode, url })
+          assert.include(markdown, "We counted the rock pools", `${mode}, declaration ${index}`)
+          for (const poster of Pages.forumPosters) {
+            assert.notInclude(markdown, poster, `${mode}, declaration ${index}`)
+            assert.notInclude(text, poster, `${mode}, declaration ${index}`)
           }
         }
       }

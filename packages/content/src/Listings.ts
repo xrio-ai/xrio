@@ -6,7 +6,8 @@ import {
   descendantsOf,
   isElement,
   isText,
-  replaceWithAll
+  replaceWithAll,
+  routeFragment
 } from "./Parsing.ts"
 import { textOf } from "./Text.ts"
 
@@ -415,6 +416,11 @@ const itemsMark = "data-xrio-items"
 
 const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 
+// Marks each listed item's title link (`titleLinkOf`) with the keys of the
+// items it titles, as `itemsMark` writes them, so that a pick that kept an
+// item's text and left out its title shows it (`listingPickedFrom`).
+const titleMark = "data-xrio-title"
+
 /**
  * The place of each text of a listing's container outside its items, as a
  * notice above a calendar's events or between them: the listing's index and
@@ -440,21 +446,90 @@ const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<El
   return holding
 }
 
+/** Adds `key` to the keys `element`'s attribute `mark` holds. */
+const addKey = (element: Element, mark: string, key: string): void => {
+  const keys = element.getAttribute(mark)
+  element.setAttribute(mark, keys === null ? key : `${keys} ${key}`)
+}
+
+/** `text` without its white space, so that texts split across elements compare alike. */
+const withoutSpaces = (text: string): string => text.replaceAll(/\s+/g, "")
+
+/**
+ * The name an item's title link gives a reader, without white space,
+ * whether the link shows it as text, and where the link leads.
+ */
+interface TitleName {
+  readonly name: string
+  readonly shownAsText: boolean
+  readonly href: string
+}
+
+/** What `markItems` gives back of the items it marked. */
+export interface ItemMarks {
+  /** The place among the items of each text of a listing's container outside them (`BesideTexts`). */
+  readonly besideTexts: BesideTexts
+  /** The name each item's title link gives, by the item's key (`TitleName`). */
+  readonly titles: ReadonlyMap<string, TitleName>
+}
+
+/**
+ * The name `link` gives a reader, as `shown` shows the page: the text it
+ * shows, what it hides left out, as a product code a page keeps for its
+ * scripts; or, where it shows none, its `aria-label`.
+ */
+const titleNameOf = (link: Element, shown: Shown): TitleName => {
+  const text = descendantsOf(link).filter((node): node is Text => {
+    const parent = node.parentElement
+    return isText(node) && parent !== null && shown.isShown(parent)
+  }).map((node) => node.data).join("")
+  const name = withoutSpaces(text)
+  const href = link.getAttribute("href") ?? ""
+  return name === ""
+    ? { name: withoutSpaces(labelOf(link)), shownAsText: false, href }
+    : { name, shownAsText: true, href }
+}
+
+/**
+ * The link that names `item` itself (`titleLinkOf`), or, where that link
+ * leads where no other link of the item does, as a maker's or a brand's
+ * before the product's own, the first link that shows text and leads where
+ * another of the item's links does, as a card's picture and its name lead
+ * to the product's page.
+ */
+const ownTitleLinkOf = (item: Element, shown: Shown): Element | undefined => {
+  const title = titleLinkOf(item, shown)
+  if (title === undefined || shown.lengthOf(title) === 0) return title
+  const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
+  const leadingTo = new Map<string, number>()
+  for (const link of links) {
+    const href = link.getAttribute("href") ?? ""
+    leadingTo.set(href, (leadingTo.get(href) ?? 0) + 1)
+  }
+  const sharesItsAddress = (link: Element): boolean => (leadingTo.get(link.getAttribute("href") ?? "") ?? 0) > 1
+  if (sharesItsAddress(title)) return title
+  return links.find((link) => shown.lengthOf(link) > 0 && sharesItsAddress(link)) ?? title
+}
+
 /**
  * Gives every element of every item of `listings` its key (`itemsMark`),
- * and returns the place among the items of each text of a listing's
- * container outside them (`BesideTexts`).
+ * and each item's own title link (`ownTitleLinkOf`), as `shown` shows the
+ * page, the item's key too (`titleMark`), and returns the place among the
+ * items of each text of a listing's container outside them, and the name
+ * each item's title link gives (`ItemMarks`).
  */
-export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
+export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemMarks => {
   const besideTexts = new Map<Text, Array<string>>()
+  const titles = new Map<string, TitleName>()
   listings.forEach((listing, listingIndex) => {
     const indexes = new Map(listing.items.map((item, index) => [item, index]))
     for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
-      for (const element of [item, ...item.querySelectorAll("*")]) {
-        const keys = element.getAttribute(itemsMark)
-        element.setAttribute(itemsMark, keys === null ? key : `${keys} ${key}`)
-      }
+      for (const element of [item, ...item.querySelectorAll("*")]) addKey(element, itemsMark, key)
+      const title = ownTitleLinkOf(item, shown)
+      if (title === undefined) continue
+      addKey(title, titleMark, key)
+      titles.set(key, titleNameOf(title, shown))
     }
     const holding = holdersOf(listing.items, listing.container)
     let before = 0
@@ -474,12 +549,14 @@ export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
       }
     }
   })
-  return besideTexts
+  return { besideTexts, titles }
 }
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}]`)]) element.removeAttribute(itemsMark)
+  for (const mark of [itemsMark, titleMark]) {
+    for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
+  }
 }
 
 /**
@@ -593,6 +670,173 @@ export const listingPickedFrom = (
     if (length * 2 < listedOf(listing) || picked * 2 < listing.items.length) return listing
   }
   return undefined
+}
+
+/**
+ * Whether `text` holds `name`, given without white space, as a whole name,
+ * the two compared without their white space, as a name a page splits
+ * across elements reads: where a digit ends it, neither a letter nor a
+ * digit follows it straight, and where a letter ends it, no lower-case
+ * letter does, nor a digit precedes one a digit starts, so that the model
+ * `No. 1` is not found in `No. 10` or `No. 1B`, nor `Tool` in `Tools`;
+ * white space parts any two, and a capital may follow a letter straight,
+ * as where a page writes a title and a date in one line, `TidesMarch 3`.
+ */
+const holdsName = (text: string, name: string): boolean => {
+  if (name === "") return false
+  let bare = ""
+  // Whether white space stood before each UTF-16 unit of `bare`, and after its last, by the units `indexOf` counts,
+  // so that a character outside the basic plane, as an emoji, keeps the two in step.
+  const spaced: Array<boolean> = []
+  let space = true
+  for (let at = 0; at < text.length; at++) {
+    const unit = text.charAt(at)
+    if (/\s/u.test(unit)) {
+      space = true
+      continue
+    }
+    bare += unit
+    spaced.push(space)
+    space = false
+  }
+  spaced.push(true)
+  const first = name.charAt(0)
+  const last = name.at(-1) ?? ""
+  for (let at = bare.indexOf(name); at !== -1; at = bare.indexOf(name, at + 1)) {
+    const end = at + name.length
+    const before = spaced[at] === true ? "" : bare.charAt(at - 1)
+    const after = spaced[end] === true ? "" : bare.charAt(end)
+    if (/\p{Nd}/u.test(first) && /\p{Nd}/u.test(before)) continue
+    if (/\p{Nd}/u.test(last) && /[\p{L}\p{Nd}]/u.test(after)) continue
+    if (/\p{L}/u.test(last) && /\p{Ll}/u.test(after)) continue
+    return true
+  }
+  return false
+}
+
+/** What makes the titles of items of one listing the same: the same name, by a link to the same place. */
+const sharedOf = (key: string, title: TitleName): string => `${key.split(".")[0]} ${title.href} ${title.name}`
+
+/** What a pick holds of an item: its text, and its links and pictures as `partKeyOf` tells them, each by how often. */
+export interface PickedPart {
+  readonly text: string
+  readonly links: ReadonlyMap<string, number>
+  readonly pictures: ReadonlyMap<string, number>
+}
+
+/** An address as written, read as a URL where it is one, so that one Readability writes again compares with a copy's. */
+const addressIn = (written: string): string => URL.parse(written)?.href ?? written
+
+/**
+ * A link or a picture as compared with another's: where a link leads, or a
+ * picture's source with its alternative text, so that one file shown twice
+ * in an item, described in one place only, is told apart.
+ */
+export const partKeyOf = (element: Element): string =>
+  element.localName === "img"
+    ? `${addressIn(element.getAttribute("src") ?? "")} ${element.getAttribute("alt") ?? ""}`
+    : addressIn(element.getAttribute("href") ?? "")
+
+/** Counts one more of `key` in `counts`. */
+export const countKey = (counts: Map<string, number>, key: string): void => {
+  counts.set(key, (counts.get(key) ?? 0) + 1)
+}
+
+/** A listing whose items a pick holds parts of without most of their titles, and what the pick holds of each, by its index. */
+export interface TitlesLeftOut {
+  readonly listing: Listing
+  readonly picked: ReadonlyMap<number, PickedPart>
+}
+
+/**
+ * Each of `listings`, in turn, several of whose items `content`,
+ * Readability's pick from a page whose items `markItems` marked, holds
+ * parts of, more than half of its text, or at least half of the listing's
+ * items, as a store's grid below a long buying guide, when fewer than half
+ * of those items keep their title, with what it holds of
+ * each: Readability leaves out a block that is all link, as a card's title
+ * often is, and keeps the card's description and price, so that the
+ * listing is given with no item named. An item keeps its title where what
+ * the pick holds of it holds the name its title link gives (`titles`,
+ * `holdsName`), or, for a link that shows no text and is named by its
+ * label, where the pick holds the link, which Markdown names. A name other
+ * items of the listing give by a link to the same place, as each card's
+ * "By our workshop", names none of them; items with one name and links of
+ * their own, as a product's variants, are each named.
+ */
+export const titlesLeftOut = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  marks: ItemMarks
+): ReadonlyArray<TitlesLeftOut> => {
+  const texts = new Map<string, Array<string>>()
+  // The keys of the items the pick holds parts of, by their listing's index, in the page's order.
+  const keysOf = new Map<number, Array<string>>()
+  // How much of the pick's text, white space collapsed, is the items' of each listing, and how much it holds in all.
+  const listedLengths = new Map<number, number>()
+  let total = 0
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const length = collapseWhiteSpace(node.data).length
+    total += length
+    const marked = node.parentElement?.closest(`[${itemsMark}]`)
+    const counted = new Set<number>()
+    for (const key of (marked?.getAttribute(itemsMark) ?? "").split(" ")) {
+      if (key === "") continue
+      const listingOfKey = Number(key.split(".")[0])
+      if (!counted.has(listingOfKey)) listedLengths.set(listingOfKey, (listedLengths.get(listingOfKey) ?? 0) + length)
+      counted.add(listingOfKey)
+      const held = texts.get(key)
+      if (held !== undefined) {
+        held.push(node.data)
+        continue
+      }
+      texts.set(key, [node.data])
+      const listing = Number(key.split(".")[0])
+      const keys = keysOf.get(listing)
+      if (keys === undefined) keysOf.set(listing, [key])
+      else keys.push(key)
+    }
+  }
+  // The links and pictures the pick holds of each item (`partKeyOf`), each by how often.
+  const links = new Map<string, Map<string, number>>()
+  const pictures = new Map<string, Map<string, number>>()
+  for (const element of content.querySelectorAll("a[href], img")) {
+    const byKey = element.localName === "img" ? pictures : links
+    for (const key of (element.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ")) {
+      if (key === "") continue
+      const counts = byKey.get(key) ?? new Map<string, number>()
+      byKey.set(key, counts)
+      countKey(counts, partKeyOf(element))
+    }
+  }
+  const linked = new Set<string>()
+  for (const link of content.querySelectorAll(`[${titleMark}]`)) {
+    for (const key of (link.getAttribute(titleMark) ?? "").split(" ")) linked.add(key)
+  }
+  const named = new Map<string, number>()
+  for (const [key, title] of marks.titles) named.set(sharedOf(key, title), (named.get(sharedOf(key, title)) ?? 0) + 1)
+  const keepsTitle = (key: string): boolean => {
+    const title = marks.titles.get(key)
+    if (title === undefined || (named.get(sharedOf(key, title)) ?? 0) > 1) return false
+    return holdsName((texts.get(key) ?? []).join(" "), title.name) || (!title.shownAsText && linked.has(key))
+  }
+  return [...keysOf].toSorted(([one], [other]) => one - other).flatMap(([listingIndex, keys]) => {
+    const listing = listings[listingIndex]
+    if (listing === undefined || keys.length < 2) return []
+    if ((listedLengths.get(listingIndex) ?? 0) * 2 <= total && keys.length * 2 < listing.items.length) return []
+    if (keys.filter(keepsTitle).length * 2 >= keys.length) return []
+    // Every item the pick holds any part of, text, link or picture, as giving the items back replaces each.
+    const held = new Set(
+      [...keys, ...links.keys(), ...pictures.keys()].filter((key) => key.startsWith(`${listingIndex}.`))
+    )
+    const picked = new Map([...held].map((key) => [Number(key.split(".")[1]), {
+      text: (texts.get(key) ?? []).join(" "),
+      links: links.get(key) ?? new Map(),
+      pictures: pictures.get(key) ?? new Map()
+    }]))
+    return [{ listing, picked }]
+  })
 }
 
 /**
@@ -760,6 +1004,22 @@ export const copiesOf = (listings: ReadonlyArray<Listing>): ReadonlyMap<Listing,
     if (container !== undefined) result.set(listing, { container, items: new Set(items), byIndex })
   }
   return result
+}
+
+/**
+ * A copy of `copy` of its own, its container copied again and each item
+ * found in it by its path, so that making it ready changes no other
+ * listing's copy that shares the page's copy with it (`copiesOf`).
+ */
+export const ownCopyOf = (copy: ListingCopy): ListingCopy | undefined => {
+  const cloned = copy.container.cloneNode(true)
+  if (!isElement(cloned)) return undefined
+  const indexOf = childIndexes()
+  const copiedChildren = childLists()
+  const byIndex = copy.byIndex.map((item) =>
+    item === undefined ? undefined : elementAt(cloned, pathTo(copy.container, item, indexOf), copiedChildren)
+  )
+  return { container: cloned, items: new Set(byIndex.flatMap((item) => item ?? [])), byIndex }
 }
 
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
@@ -994,10 +1254,6 @@ const holdsAddress = (label: string): boolean =>
 
 // The path of a picture's file, by its extension.
 const pictureFile = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)$/i
-
-// A fragment that names another view of the page, as hash routing writes one, `#/items/7` or `#!/items/7`, rather
-// than a place on it.
-const routeFragment = /^#!?\//
 
 /**
  * Whether a link leads to a picture's file, as a gallery's link to a photo
