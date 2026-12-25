@@ -1011,8 +1011,8 @@ describe("Content.render, a listing's page", () => {
           const label = `${shape.name} in ${mode}`
           // Beside an icon to save each item, a link that holds nothing too, whose label no text shows, or not; and
           // the link drawn over the card holding nothing, or only an empty element it is styled by, or the card's
-          // title in a paragraph of its own.
-          for (const titleIn of ["cover", "spannedCover", "paragraphCover"] as const) {
+          // title in a paragraph of its own, or in a heading beside a badge.
+          for (const titleIn of ["cover", "spannedCover", "paragraphCover", "badgedCover"] as const) {
             for (const saveIcon of [false, true]) {
               const each = `${label}, ${titleIn}, save icon ${saveIcon}`
               const rendered = yield* render(
@@ -1065,6 +1065,23 @@ describe("Content.render, a listing's page", () => {
           assert.include(markdown, "[Details](https://example.com/items/0/details)", `${label}: ${markdown}`)
           assert.include(markdown, "Open the `Details` panel to view availability.", `${label}: ${markdown}`)
           assert.include(markdown, "See **Details** for sizes.", `${label}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("keeps in a listing widened to a later batch an item it found whose title is given as few of the others give theirs", () =>
+    Effect.gen(function*() {
+      // The longest item, whose text the main content is picked from, titled by a picture link named by its
+      // aria-label among items whose title links show text, in the first of two batches.
+      for (const shape of Pages.listingShapes.filter((each) => each.item !== "tr")) {
+        for (const mode of ["http", "headless"] as const) {
+          const label = `${shape.name} in ${mode}`
+          const { markdown = "" } = yield* render(
+            Pages.listingWithLongItem(shape, { split: true, firstLabeled: true }),
+            ["markdown"],
+            { mode }
+          )
+          for (const title of Pages.listedTitles) assert.include(markdown, title, `${label}: ${markdown}`)
         }
       }
     }))

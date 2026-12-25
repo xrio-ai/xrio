@@ -1133,9 +1133,18 @@ export interface ListingOptions {
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
    * `<span>` it is styled by; or, with `paragraphCover`, as `cover` with the
-   * title in a `<p>` of its own styled as a title.
+   * title in a `<p>` of its own styled as a title; or, with `badgedCover`, as
+   * `cover` with a badge, `New`, in the `<h3>` after the title.
    */
-  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover" | "spannedCover" | "paragraphCover"
+  readonly titleIn?:
+    | "heading"
+    | "div"
+    | "label"
+    | "cover"
+    | "plainCover"
+    | "spannedCover"
+    | "paragraphCover"
+    | "badgedCover"
   /**
    * The first item's title link after a link that shows only an icon, named
    * by its `aria-label`, as the button a post's own author sees to edit it.
@@ -1153,7 +1162,8 @@ export interface ListingOptions {
   /**
    * The first item holds a toolbar of two links that hold nothing, named
    * `Details` and `Save item` by their `aria-label`, a paragraph that
-   * writes `Details` as inline code, and one that writes it in bold.
+   * writes `Details` as inline code, one that writes it in bold, and a code
+   * block of it alone.
    */
   readonly labelInCode?: boolean
   /**
@@ -1162,6 +1172,12 @@ export interface ListingOptions {
    * `ofKindBefore`'s tiles give theirs.
    */
   readonly lastLabeled?: boolean
+  /**
+   * The first item's title link a picture that shows no text, named by its
+   * `aria-label`, with its title plain text in a `<div>` beside it, as
+   * `titleIn: "label"` gives every item's.
+   */
+  readonly firstLabeled?: boolean
   /**
    * Twelve elements of the items' tag and class before the listing, in its
    * section: a menu of the site's sections, each a link that shows its name,
@@ -1212,17 +1228,23 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const titled = options.titleIn === "label"
+    const titled = options.titleIn === "label" || options.firstLabeled === true && index === 0
       ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
         `<div class="title">${title}</div>`
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`
       : options.titleIn === "cover" || options.titleIn === "plainCover" || options.titleIn === "spannedCover" ||
-          options.titleIn === "paragraphCover"
+          options.titleIn === "paragraphCover" || options.titleIn === "badgedCover"
       ? `<a${options.titleIn === "plainCover" ? "" : ` class="cover"`} href="/items/${index}" aria-label="${title}">${
         options.titleIn === "spannedCover" ? `<span class="cover-shade"></span>` : ""
-      }</a>${options.titleIn === "paragraphCover" ? `<p class="title">${title}</p>` : `<h3>${title}</h3>`}`
+      }</a>${
+        options.titleIn === "paragraphCover"
+          ? `<p class="title">${title}</p>`
+          : options.titleIn === "badgedCover"
+          ? `<h3>${title}<span class="badge">New</span></h3>`
+          : `<h3>${title}</h3>`
+      }`
       : options.titleIn === "div"
       ? `<div class="title">${link}</div>`
       : `<h3>${link}</h3>`
@@ -1243,7 +1265,8 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const toolbar = options.labelInCode === true && index === 0
       ? `<div class="toolbar"><a href="/items/0/details" aria-label="Details"></a>` +
         `<a href="/items/0/save" aria-label="Save item"></a></div>` +
-        "<p>Open the <code>Details</code> panel to view availability.</p><p>See <b>Details</b> for sizes.</p>"
+        "<p>Open the <code>Details</code> panel to view availability.</p><p>See <b>Details</b> for sizes.</p>" +
+        "<div><pre><code>Details</code></pre></div>"
       : ""
     return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${picture}${text}${details}`
   }

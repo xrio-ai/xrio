@@ -78,25 +78,40 @@ const labelOf = (link: Element): string => collapseWhiteSpace(link.getAttribute(
 const wholeTextOf = (element: Element): string => collapseWhiteSpace(element.textContent ?? "").trim()
 
 /**
- * The element of `item` whose whole text is `label`, as a title written
- * beside its link is, among those `counts` keeps: outside any link and code,
- * holding no link, and in no paragraph that holds more than `label`, since a
- * word in a paragraph's prose or in code is the prose's own, while a card
- * may write its title as a paragraph of its own; the innermost when several
- * nested are so. Undefined when none is so.
+ * Whether text inside `element` that reads `label` can be a title: outside
+ * any link and code, and in no paragraph that holds more than `label`, since
+ * a word in a paragraph's prose or in code is the prose's own, while a card
+ * may write its title as a paragraph of its own.
+ */
+const isTitleContext = (element: Element, label: string): boolean => {
+  if (element.closest("a, code, pre") !== null) return false
+  const paragraph = element.closest("p")
+  return paragraph === null || wholeTextOf(paragraph) === label
+}
+
+/**
+ * Where `item` shows `label` as a title written beside its link is, among
+ * the elements `counts` keeps (`isTitleContext`): the element whose whole
+ * text is `label`, holding no link and no code, the innermost when several
+ * nested are so; else a text of its own that reads `label`, as a heading's
+ * beside a badge in it, `Title<span>New</span>`. Undefined when none is so.
  */
 const labelShownIn = (
   item: Element,
   label: string,
   counts: (element: Element) => boolean = () => true
-): Element | undefined => {
-  const shown = [...item.querySelectorAll("*")].filter((element) => {
-    if (wholeTextOf(element) !== label || element.closest("a, code, pre") !== null) return false
-    const paragraph = element.closest("p")
-    return (paragraph === null || wholeTextOf(paragraph) === label) && element.querySelector("a") === null &&
-      counts(element)
+): Element | Text | undefined => {
+  const shown = [...item.querySelectorAll("*")].filter((element) =>
+    wholeTextOf(element) === label && element.querySelector("a, code, pre") === null &&
+    isTitleContext(element, label) && counts(element)
+  )
+  const innermost = shown.find((element) => !shown.some((other) => other !== element && element.contains(other)))
+  if (innermost !== undefined) return innermost
+  return descendantsOf(item).find((node): node is Text => {
+    const parent = node.parentElement
+    return isText(node) && parent !== null && collapseWhiteSpace(node.data).trim() === label &&
+      isTitleContext(parent, label) && counts(parent)
   })
-  return shown.find((element) => !shown.some((other) => other !== element && element.contains(other)))
 }
 
 /**
@@ -267,7 +282,10 @@ const sectionOfGroup = (container: Element): Element => isSection(container) ? c
  * a picture or a link drawn over them. An element titled so whose title is
  * given otherwise is none of the items, though its text counts towards the
  * container's, as an element holding no title link does: so are category
- * tiles drawn with a feed's tag and class.
+ * tiles drawn with a feed's tag and class. Those rules choose only what
+ * widening adds: the found group's own items stay (`keepingFound`). With
+ * the listing, `inSection`, every element of `kind` in the section, in the
+ * page's order.
  */
 const widenedTo = (
   ofKind: ReadonlyArray<Element>,
@@ -276,20 +294,35 @@ const widenedTo = (
   labeled: boolean,
   titleOf: (element: Element) => { readonly key: string; readonly labeled: boolean } | undefined,
   lengthOf: (element: Element) => number
-): Listing | undefined => {
+): Widened | undefined => {
   const titledAlike = (element: Element): boolean => titles.has(titleOf(element)?.key ?? "")
-  const inSection = ofKind.filter((element) =>
-    sectionAround(element) === section && (!labeled || titleOf(element) === undefined || titledAlike(element))
-  )
-  const holder = holderOf(inSection)
+  const inSection = ofKind.filter((element) => sectionAround(element) === section)
+  const joined = inSection.filter((element) => !labeled || titleOf(element) === undefined || titledAlike(element))
+  const holder = holderOf(joined)
   if (holder === undefined) return undefined
-  const shown = inSection.reduce((sum, element) => sum + lengthOf(element), 0)
+  const shown = joined.reduce((sum, element) => sum + lengthOf(element), 0)
   if (shown * 2 <= lengthOf(holder)) return undefined
-  const items = inSection.filter((item) => {
+  const items = joined.filter((item) => {
     const title = titleOf(item)
     return title !== undefined && (!title.labeled || titledAlike(item))
   })
-  return { container: holder, items }
+  return { container: holder, items, inSection }
+}
+
+/** A widened listing (`widenedTo`), with every element of its kind in its section, in the page's order. */
+interface Widened extends Listing {
+  readonly inSection: ReadonlyArray<Element>
+}
+
+/**
+ * `wide` with the found group's `items` among its items, in the page's
+ * order: a story the found group holds stays though its title is given as
+ * few of the others give theirs, as by a picture among stories titled by
+ * text, since the main content may have been picked from it.
+ */
+const keepingFound = (wide: Widened, items: ReadonlyArray<Element>): Listing => {
+  const kept = new Set([...wide.items, ...items])
+  return { container: wide.container, items: wide.inSection.filter((element) => kept.has(element)) }
 }
 
 /** The elements of `kind` among `elements` (`isOfKind`), but those inside another of them. */
@@ -319,7 +352,7 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
   const { lengthOf } = shown
   const listings = new Map<Element, Listing>()
   const byKind = new Map<string, ReadonlyArray<Element>>()
-  const widened = new Map<string, Map<Element, Listing | undefined>>()
+  const widened = new Map<string, Map<Element, Widened | undefined>>()
   // How each element gives its title: by a label or by text, and where (`titlePlaceOf`), read once.
   const titles = new Map<Element, { readonly key: string; readonly labeled: boolean } | undefined>()
   const titleOf = (element: Element) => {
@@ -361,8 +394,9 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
       bySection.set(section, widenedTo(ofKind, section, foundTitles, labeled, titleOf, lengthOf))
     }
     const wide = bySection.get(section)
-    const listing = wide !== undefined && wide.items.length > found.items.length && wide.container.contains(container)
-      ? wide
+    const kept = wide !== undefined && wide.container.contains(container) ? keepingFound(wide, found.items) : undefined
+    const listing = kept !== undefined && kept.items.length > found.items.length
+      ? kept
       : { container: found.container, items: found.items }
     if (listing.items.length >= leastListingItems && !listings.has(listing.container)) {
       listings.set(listing.container, listing)
@@ -882,8 +916,13 @@ export const linkLabelsShown = (item: Element): void => {
     for (const attribute of link.attributes) {
       if (attribute.name !== "aria-label") titleLink.setAttribute(attribute.name, attribute.value)
     }
-    appendAll(titleLink, childrenOf(shown))
-    shown.append(titleLink)
+    if (isText(shown)) {
+      replaceWithAll(shown, [titleLink])
+      titleLink.append(shown)
+    } else {
+      appendAll(titleLink, childrenOf(shown))
+      shown.append(titleLink)
+    }
     link.remove()
   }
 }
