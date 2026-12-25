@@ -936,6 +936,12 @@ const wordsOf = (text: string): ReadonlyArray<string> =>
 const holdsRun = (words: ReadonlyArray<string>, run: ReadonlyArray<string>): boolean =>
   words.some((_, start) => run.every((word, index) => words[start + index] === word))
 
+/** Whether `text` holds all of `name`, its words in a row, as "Oak desk, top view" holds "Oak desk". */
+const holdsAll = (text: string, name: string): boolean => {
+  const words = wordsOf(name)
+  return words.length > 0 && holdsRun(wordsOf(text), words)
+}
+
 /**
  * Whether two texts give the same name: one holds the other's words in a
  * row, and the shorter has more than half the longer's words, as "Oak desk"
@@ -1008,8 +1014,10 @@ export type ItemNames = ReadonlyMap<Element, string>
  * not lead to a picture's file or the page itself (`isPicturesOwn`), as a
  * gallery's link to a photo can, has a label that no other item of its
  * listing shares (`shared`), as a gallery's "Enlarge photo" is, that holds
- * no address (`holdsAddress`), and that no alternative text of its pictures
- * gives as the same name. Markdown writes such a link as its pictures
+ * no address (`holdsAddress`), and all of which no alternative text of its
+ * pictures holds (`holdsAll`): alternative text that gives part of it, as
+ * "Oak desk" of "Oak desk XL", leaves out what tells the item from others,
+ * and the label is written beside it. Markdown writes such a link as its pictures
  * alone, and text writes nothing of it, so the item was listed with no
  * name. `base` is the address the page's links resolve against.
  */
@@ -1028,7 +1036,7 @@ const labelNameOf = (
   )
   if (link === undefined) return undefined
   const label = labelOf(link)
-  if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) {
+  if ([...link.querySelectorAll("img")].some((picture) => holdsAll(picture.getAttribute("alt") ?? "", label))) {
     return undefined
   }
   if (links.some((each) => !isShared(each) && showsName(item, labelOf(each)))) return undefined

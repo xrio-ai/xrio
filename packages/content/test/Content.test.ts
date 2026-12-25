@@ -982,14 +982,15 @@ describe("Content.render, a listing's page", () => {
   it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
     Effect.gen(function*() {
       // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
-      // one that gives another name or half of its words or fewer, with a slash in it; after an icon to save the
-      // item, named by half the words of a badge the item shows; after a gallery's picture link every item
+      // one that holds part of it or another name, as the name without its size, or the name beside a label of
+      // `Go to` and the name, with a slash in it; after an icon to save the item, named by half the words of a badge
+      // the item shows; after a gallery's picture link every item
       // holds, though the item shows that label as a caption, or one whose label names each photo and that leads to
       // the picture's file or to the page itself; and where Readability keeps every item. As before: the item shows
       // its name beside its picture, in capitals, with a word emphasized and a badge, broken in two lines, written
       // straight after the link, or within the label, as `View` and the name; the picture's alternative text gives
-      // the same name, as without its size or beside `Go to`; the label is the item's address; or a link of the item
-      // shows text, here a brand's, which is taken for its title link as listings are found (`Pages.labelFormOf`).
+      // the whole label; the label is the item's address; or a link of the item shows text, here a brand's, which is
+      // taken for its title link as listings are found (`Pages.labelFormOf`).
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
@@ -1003,8 +1004,8 @@ describe("Content.render, a listing's page", () => {
         { options: { titleIn: "labelOnly", enlargeLink: "captioned" }, named: true },
         { options: { titleIn: "labelOnly", enlargeLink: "numbered" }, named: true },
         { options: { titleIn: "labelOnly", enlargeLink: "named" }, named: true },
-        { options: { titleIn: "labelVariant" }, named: false },
-        { options: { titleIn: "labelBesideAlt" }, named: false },
+        { options: { titleIn: "labelVariant" }, named: true },
+        { options: { titleIn: "labelBesideAlt" }, named: true },
         { options: { titleIn: "label" }, named: false },
         { options: { titleIn: "label", enlargeLink: "shared" }, named: false },
         { options: { titleIn: "labelShouted" }, named: false },
