@@ -557,9 +557,16 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
 // known to hold a listing of its own.
 const shortItemMark = "data-xrio-short-item"
 
-/** Marks each of `items`, the items of listings too short to be kept, with `shortItemMark`. */
+/**
+ * Marks each of `items`, the items of listings too short to be kept, and
+ * every element inside it, with `shortItemMark`, as `markItems` marks the
+ * elements of an item, since Readability can put an element of its own in
+ * the place of one it reads.
+ */
 export const markShortItems = (items: Iterable<Element>): void => {
-  for (const item of items) item.setAttribute(shortItemMark, "")
+  for (const item of items) {
+    for (const element of [item, ...item.querySelectorAll("*")]) element.setAttribute(shortItemMark, "")
+  }
 }
 
 /**

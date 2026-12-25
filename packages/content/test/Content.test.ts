@@ -4104,17 +4104,18 @@ describe("Content.render, a block picked beside a listing", () => {
 
   it.effect("adds nothing to a block picked that holds a short listing of its own", () =>
     Effect.gen(function*() {
-      // Five specials in the introduction, too few to be a listing kept for its own sake, beside the grid.
+      // Five specials in the introduction, each a block of its own unlike the grid's cards, too few to be a listing
+      // kept for its own sake, beside the grid.
       const specials = Array.from(
         { length: 5 },
         (_, index) =>
-          `<li><a href="/specials/${index + 1}">Bulb planter No. ${
+          `<div class="special"><a href="/specials/${index + 1}">Bulb planter No. ${
             index + 1
-          }</a>, half price this week while the spring stock lasts, with a spare blade.</li>`
+          }</a>, half price this week while the spring stock lasts, with a spare blade.</div>`
       ).join("")
       const page = Pages.storeListing().replace(
         `<div class="category-intro">`,
-        `<div class="category-intro"><ul class="specials">${specials}</ul>`
+        `<div class="category-intro"><div class="specials">${specials}</div>`
       )
       for (const mode of ["http", "headless"] as const) {
         const { markdown = "" } = yield* render(page, ["markdown"], { mode })
