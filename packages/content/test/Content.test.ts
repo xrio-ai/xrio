@@ -1082,6 +1082,23 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("leaves a picture link as it is whose label wraps the name its item shows, by half its words", () =>
+    Effect.gen(function*() {
+      // `Card image: Willow Chair` beside a heading `Willow Chair`: the label holds the name the card shows, which is
+      // half its words, so the card has its name, once.
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.chairsWithCardImages, ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${format}`
+          assert.notInclude(value, "Card image", `${label}: ${value}`)
+          for (const chair of Pages.chairGrids.inStock) {
+            assert.strictEqual(occurrences(value, chair), 1, `${label}: ${chair}: ${value}`)
+          }
+        }
+      }
+    }))
+
   it.effect("names each listed item of a pick the region of the page's heading is given with, once, the region whole", () =>
     Effect.gen(function*() {
       // The grid Readability takes stands beside the header with the page's heading and its notes, which the region

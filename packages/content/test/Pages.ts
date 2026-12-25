@@ -1137,18 +1137,33 @@ export const chairGrids = {
   madeToOrder: ["Willow Chair", "Rowan Stool", "Spruce Bench", "Linden Rocker", "Sycamore Armchair", "Hawthorn Lounger"]
 }
 
-/** A grid of `chairs`, its cards numbered from `from` (`chairsInTwoGrids`). */
-const chairGrid = (chairs: ReadonlyArray<string>, from: number) =>
+/**
+ * A grid of `chairs`, its cards numbered from `from` (`chairsInTwoGrids`),
+ * each picture link named by its chair's name, or, where `cardImages`, by
+ * `Card image:` and the name, beside the name in a heading.
+ */
+const chairGrid = (chairs: ReadonlyArray<string>, from: number, cardImages = false) =>
   `<ul class="grid">${
     chairs.map((chair, at) => {
       const index = from + at
       const wood = chair.split(" ")[0]?.toLowerCase() ?? ""
-      return `<li class="card"><a href="/items/${index}" aria-label="${chair}">` +
-        `<img src="/images/${index}.jpg" alt=""></a>` +
+      return `<li class="card"><a href="/items/${index}" aria-label="${cardImages ? "Card image: " : ""}${chair}">` +
+        `<img src="/images/${index}.jpg" alt=""></a>${cardImages ? `<h3>${chair}</h3>` : ""}` +
         `<p>A solid ${wood} frame, oiled by hand, delivered in ${at + 2} weeks to any harbor town.</p>` +
         `<span class="price">$${120 + index * 10}</span></li>`
     }).join("")
   }</ul>`
+
+/**
+ * A store's page of the chairs in stock (`chairGrids`), each card's picture
+ * link named `Card image:` and the chair's name, which the card shows in a
+ * heading beside it.
+ */
+export const chairsWithCardImages = `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/chairs">Chairs</a></nav></header>
+<main><h1>Chairs</h1>${chairGrid(chairGrids.inStock, 0, true)}</main>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
 
 /**
  * A store's page of chairs in two grids under headings of their own, those

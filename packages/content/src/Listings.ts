@@ -943,19 +943,24 @@ const holdsAll = (text: string, name: string): boolean => {
 }
 
 /**
- * Whether two texts give the same name: one holds the other's words in a
- * row, and the shorter has more than half the longer's words, as "Oak desk"
- * and "View Oak desk" do, while "Desk" and "Oak desk", "Save" and "Save
- * 20%", or a description that mentions the name, do not.
+ * Whether `shown`, a text an item shows, gives the name `label` gives: the
+ * label holds it, words in a row, and it has at least half the label's
+ * words, as "Oak desk" of "View Oak desk" or "AI agents" of "Card image: AI
+ * agents", since a label wraps a name in what its link does; or it holds
+ * the label, and the label has more than half its words, as "Oak desk XL"
+ * holds "Oak desk", while "Save 20%" does not give "Save", nor a
+ * description that mentions the name.
  */
-const sameName = (one: string, other: string): boolean => {
-  const [shorter, longer] = [wordsOf(one), wordsOf(other)].toSorted((a, b) => a.length - b.length)
-  if (shorter === undefined || longer === undefined || shorter.length === 0) return false
-  return shorter.length * 2 > longer.length && holdsRun(longer, shorter)
+const givesName = (shown: string, label: string): boolean => {
+  const shownWords = wordsOf(shown)
+  const labelWords = wordsOf(label)
+  if (shownWords.length === 0 || labelWords.length === 0) return false
+  return shownWords.length * 2 >= labelWords.length && holdsRun(labelWords, shownWords) ||
+    labelWords.length * 2 > shownWords.length && holdsRun(shownWords, labelWords)
 }
 
 /**
- * Whether `item` shows a name the same as `label` (`sameName`): the text a
+ * Whether `item` shows the name `label` gives (`givesName`): the text a
  * reader sees of one of its elements, outside code, or one of its texts,
  * as a heading, a link, a styled line or a title written straight after a
  * picture.
@@ -966,8 +971,8 @@ const showsName = (item: Element, label: string): boolean => {
   const most = wordsOf(label).length * 2
   return [item, ...item.querySelectorAll("*")].some((element) =>
     element.closest("code, pre") === null &&
-    (wordsOf(element.textContent ?? "").length <= most && sameName(textOf(element), label) ||
-      childrenOf(element).some((node) => isText(node) && sameName(node.data, label)))
+    (wordsOf(element.textContent ?? "").length <= most && givesName(textOf(element), label) ||
+      childrenOf(element).some((node) => isText(node) && givesName(node.data, label)))
   )
 }
 
