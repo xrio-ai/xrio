@@ -1208,35 +1208,44 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
 /**
  * Of `listings`, the one whose items show the most text, by `lengthOf`, of
  * those that are not the site's navigation: not mostly navigation
- * themselves (`isNavigationListing`), and with no item that holds an item
- * of a listing of `found`, every listing the page holds, short ones among
- * them, that is navigation, or stands inside one, as a table of contents'
- * sections, each holding its short list of pages, are part of it. So a
- * larger menu beside a listing is passed over for that listing, and nothing
- * of a menu is given (`LargestListing`); the first of equals.
+ * themselves (`isNavigationListing`), nor showing more than half of their
+ * items' text inside items of a listing of `found`, every listing the page
+ * holds, short ones among them, that is: a table of contents' sections, each
+ * holding its short list of pages, are part of it, while a list of stories,
+ * each with a small menu of its topics, is not. So a larger menu beside a
+ * listing is passed over for that listing, and nothing of a menu is given
+ * (`LargestListing`); the first of equals.
  */
 const largestOf = (
   listings: ReadonlyArray<Listing>,
   found: ReadonlyArray<Listing>,
   lengthOf: (element: Element) => number
 ): LargestListing | undefined => {
-  const navigation = found.filter((listing) => isNavigationListing(listing, lengthOf))
-  const navigationItems = new Set(navigation.flatMap((listing) => listing.items))
-  // Every element around an item of the site's navigation, so that an item that holds one is found in one look.
-  const aroundNavigation = new Set<Element>()
+  const navigation = new Set(found.filter((listing) => isNavigationListing(listing, lengthOf)))
+  const navigationItems = new Set([...navigation].flatMap((listing) => listing.items))
+  const inNavigation = (element: Element): boolean =>
+    navigationItems.has(element) || hasAncestor(element, (around) => navigationItems.has(around))
+  // The text of the site's navigation each element holds, by the outermost items of its listings, read in one walk
+  // up from each.
+  const held = new Map<Element, number>()
   for (const item of navigationItems) {
-    for (let node = item.parentElement; node !== null && !aroundNavigation.has(node); node = node.parentElement) {
-      aroundNavigation.add(node)
+    if (hasAncestor(item, (around) => navigationItems.has(around))) continue
+    const length = lengthOf(item)
+    for (let node = item.parentElement; node !== null; node = node.parentElement) {
+      held.set(node, (held.get(node) ?? 0) + length)
     }
   }
-  const isPartOfNavigation = (item: Element): boolean =>
-    navigationItems.has(item) || aroundNavigation.has(item) ||
-    hasAncestor(item, (around) => navigationItems.has(around))
+  const navigationLengthOf = (item: Element): number => inNavigation(item) ? lengthOf(item) : held.get(item) ?? 0
   return listings
-    .filter((listing) => !listing.items.some(isPartOfNavigation))
-    .map((listing) => ({ listing, length: listing.items.reduce((sum, item) => sum + lengthOf(item), 0) }))
-    .filter(({ length }) => length > 0)
+    .filter((listing) => !navigation.has(listing))
+    .map((listing) => ({
+      listing,
+      length: listing.items.reduce((sum, item) => sum + lengthOf(item), 0),
+      navigationLength: listing.items.reduce((sum, item) => sum + navigationLengthOf(item), 0)
+    }))
+    .filter(({ length, navigationLength }) => length > 0 && navigationLength * 2 <= length)
     .toSorted((one, other) => other.length - one.length)
+    .map(({ listing, length }) => ({ listing, length }))
     .at(0)
 }
 
