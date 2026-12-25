@@ -1276,12 +1276,9 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     !hasAncestor(element, isDialog)
   )
   const shown = { lengthOf, isShown: (element: Element) => lengths.has(element) }
-  const found = listingsOf(elements, shown).map((listing) => {
-    const places = new Map(listing.items.map((item) => [item, titlePlaceOf(item, shown)]))
-    return {
-      ...listing,
-      items: listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
-    }
+  const found = listingsOf(elements, shown).map(({ container, items }): Listing => {
+    const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
+    return { container, items: items.filter((item) => !holdsPageHeading(item, items, places, lengthOf)) }
   })
   const listings = found.filter((listing) =>
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
