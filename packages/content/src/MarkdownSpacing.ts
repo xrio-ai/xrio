@@ -82,8 +82,8 @@ const piecesApart = (): TransformPlugin => {
   let apart = false
   // What was written last ends with text, not with what opens an inline element, as a link's `[`.
   let afterText = false
-  // A space was written before the piece being written.
-  let spaced = false
+  // A space is owed before the next text, written before the element that holds it, or in front of it.
+  let spaced: "none" | "written" | "owed" = "none"
   let preDepth = 0
   return {
     beforeNodeProcess: (event, state) => {
@@ -109,9 +109,15 @@ const piecesApart = (): TransformPlugin => {
       if (apart && afterText && preDepth === 0) {
         const last = state.buffer.at(-1)?.at(-1)
         if (last !== undefined && !startsWithSpace(last)) {
-          state.buffer.push(" ")
-          state.lastContentCache = " "
-          spaced = true
+          if (node.type === TEXT_NODE) {
+            // In front of the text, as the writer puts the space it adds itself.
+            spaced = "owed"
+          } else {
+            // Before what the element opens, as the writer puts the space it adds before a link.
+            state.buffer.push(" ")
+            state.lastContentCache = " "
+            spaced = "written"
+          }
         }
       }
       apart = false
@@ -119,10 +125,13 @@ const piecesApart = (): TransformPlugin => {
     },
     processTextNode: (node) => {
       if (node.value.trim() === "") return undefined
-      const trimmed = spaced && startsWithSpace(node.value) ? node.value.trimStart() : node.value
-      spaced = false
+      const owed = spaced
+      spaced = "none"
       afterText = true
-      return trimmed === node.value ? undefined : { content: trimmed, skip: false }
+      if (owed === "owed") return { content: ` ${node.value}`, skip: false }
+      // A space written before the element that holds the text stands for the text's own.
+      if (owed === "written" && startsWithSpace(node.value)) return { content: node.value.trimStart(), skip: false }
+      return undefined
     }
   }
 }
