@@ -11,6 +11,7 @@ import { linksOf } from "./Links.ts"
 import { nameItems } from "./Listings.ts"
 import {
   behindModalOf,
+  drawingByPlaces,
   headingRegionOf,
   leastMainContentCharacters,
   leastMainContentShare,
@@ -276,11 +277,13 @@ export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<
 /**
  * The heading to put on top of the main content, and where it comes from,
  * or undefined when it shows its own. When Readability took out a heading for
- * repeating its title, that heading goes back (`takenOut`); otherwise a
+ * repeating its title, that heading goes back (`takenOut`) unless the pick
+ * shows one of its text (`MainContent.pick`), whatever a listing given after
+ * it holds, as a product named so; otherwise a
  * heading made from the page's title as Readability reads it, from its
- * `<title>` or its metadata, goes on top of content without an `<h1>`
- * (`title`). `document` is the
- * page before Readability changed it.
+ * `<title>` or its metadata, goes on top of content whose pick holds no
+ * `<h1>` (`MainContent.pick`), whatever a listing given after it holds
+ * (`title`). `document` is the page before Readability changed it.
  */
 const headingOf = (
   document: Document,
@@ -289,9 +292,9 @@ const headingOf = (
   if (main.title === undefined) return undefined
   const removed = removedHeadingOf(document, main.title)
   if (removed === undefined) {
-    return main.element.querySelector("h1") === null ? { text: main.title, from: "title" } : undefined
+    return main.pick.querySelector("h1") === null ? { text: main.title, from: "title" } : undefined
   }
-  const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+  const shown = [...main.pick.querySelectorAll("h1, h2, h3, h4, h5, h6")]
     .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
   return shown ? undefined : { text: removed, from: "takenOut" }
 }
@@ -364,12 +367,21 @@ const withBlocksOf = (result: string, given: string): string => {
 /**
  * Whether `made`, Markdown or text with the region of the page's heading,
  * gives a block of `given`, what was given before, more often than `given`
- * does, blocks read as `withBlocksOf` reads them.
+ * does, blocks read as `withBlocksOf` reads them; with `pick`, the pick as
+ * Readability gave it where a listing was added to it, only a block that
+ * pick holds, so that one the listing's copy alone holds, as a section's
+ * heading the page shows twice, is none.
  */
-const givesTwice = ({ given, made }: { readonly made: string | undefined; readonly given: string | undefined }) => {
+const givesTwice = (
+  { given, made }: { readonly made: string | undefined; readonly given: string | undefined },
+  pick?: string
+) => {
   if (made === undefined || given === undefined) return false
   const madeCounts = blockCountsOf(made)
-  return [...blockCountsOf(given)].some(([block, times]) => (madeCounts.get(block) ?? 0) > times)
+  const read = pick === undefined ? undefined : blockCountsOf(pick)
+  return [...blockCountsOf(given)].some(([block, times]) =>
+    (read === undefined || read.has(block)) && (madeCounts.get(block) ?? 0) > times
+  )
 }
 
 /** How often each block of `text` stands in it, blocks read as `withBlocksOf` reads them. */
@@ -521,7 +533,10 @@ const coverOf = (
  * The region leaves out what `drawn` says the browser did not draw. Where a
  * browser drew the page but what it drew is `unknown`, a pick the region
  * may replace is not searched again: the pick is given, with `wantsDrawn`,
- * since the region would give text the browser may not show.
+ * since the region would give text the browser may not show. Where what it
+ * drew is known, a pick the page's largest listing was added to
+ * (`MainContent.picked`) is searched again too, so that the places of the
+ * copy's elements tell which listing the browser drew (`drawingByPlaces`).
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -553,7 +568,13 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       const parts = drawn === "unknown" ? undefined : drawn
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
+      const main = mainContentOf(copy, base, {
+        scriptsRan,
+        listings: true,
+        pageUrl,
+        ownContent,
+        ...(parts === undefined ? {} : { drawing: drawingByPlaces(places, parts) })
+      })
       return coverOf(main, page, places, base, parts, copyAgain)
     },
     catch: unreadable
@@ -571,8 +592,11 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * for a pick that the region of the page's own heading may replace
  * (`mayTakeHeadingRegion`), which needs them, and is not too little of the
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
- * no more than `mostElements` elements; for such a pick on a page whose
- * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * no more than `mostElements` elements, or, where what the browser drew is
+ * known, a pick the page's largest listing was added to
+ * (`MainContent.picked`), whose listing those places check against what it
+ * drew; for a pick the region may replace on a page whose drawing is
+ * `unknown`, the pick with `wantsDrawn`. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  * `pageUrl` is the page's own address, and `ownContent` whether it declares
  * its content one work of its own.
@@ -591,8 +615,12 @@ const searchedWithoutPlaces = (
   const main = copy === undefined
     ? undefined
     : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, ownContent })
-  const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  const searchAgain = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
+    !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+  const mayTakeRegion = searchAgain && mayTakeHeadingRegion(main, page)
+  // What the browser drew is read for a listing added to the pick only through the places of a second search.
+  const listingToCheck = searchAgain && typeof drawn === "object" && main.picked !== undefined
+  if (listingToCheck) return undefined
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
@@ -939,9 +967,17 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   )
   // Where what the browser did not draw was cut from the region, a block of the pick given more often than the pick
   // gives it, as a line of the page's header that says what a block says once a hidden word after it is cut, gives the
-  // pick alone, as where the region is not given.
+  // pick alone, as where the region is not given. Where a listing was added to the pick, only the blocks of the pick
+  // as Readability gave it (`MainContent.picked`) are read so: a block the listing's copy alone holds, as a section's
+  // heading the page shows above a gallery and again above the grid, is no block of the pick given twice.
+  const picked = before?.pick.picked
+  const pickedFormats = before === undefined || picked === undefined || typeof drawn !== "object"
+    ? undefined
+    : yield* formatsOf(picked, before.heading, undefined)
   const formats = before !== undefined && typeof drawn === "object" &&
-      [regionFormats.markdown, regionFormats.text].some((made) => made !== undefined && givesTwice(made))
+      [[regionFormats.markdown, pickedFormats?.markdown], [regionFormats.text, pickedFormats?.text]].some((
+        [made, pickAlone]
+      ) => made !== undefined && givesTwice(made, pickAlone?.made))
     ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
     : regionFormats
   if (formats.markdown !== undefined) {

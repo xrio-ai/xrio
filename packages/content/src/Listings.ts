@@ -552,6 +552,10 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   return { besideTexts, titles }
 }
 
+/** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
+export const holdsListedPart = (root: Element): boolean =>
+  root.hasAttribute(itemsMark) || root.querySelector(`[${itemsMark}]`) !== null
+
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
   for (const mark of [itemsMark, titleMark]) {
@@ -865,6 +869,98 @@ export const restoreItems = (
   const parts = outermostMarked(content, itemsMark, prefix)
   if (parts.size < 2) return false
   const beside = besideAnchorsOf(content, besideTexts, prefix, holdersOf([...parts.values()].flat(), content))
+  placeItems(items, parts, beside)
+  return true
+}
+
+/**
+ * Gives `content`, Readability's pick from a page whose items `markItems`
+ * marked, every item of `listing`, one of `listings`, when the pick holds
+ * none of its items but holds text that stands in the listing's container
+ * beside them (`besideTexts`), as an introduction the page puts above the
+ * items inside the element that holds them: what each of `items`, by the
+ * item's index, holds, as its copy made ready to be read, after what the
+ * pick holds that comes before it in the page, or before what comes after
+ * it, so that the items and that text keep the page's order, and the text
+ * is given once. Each such text is placed by the outermost element around
+ * it in the pick that holds no such text of another place
+ * (`besideAnchorsApartOf`), since Readability can put the introduction and
+ * a note between two batches of items in one element of its own. False,
+ * changing nothing, when the pick holds no such text, or any part of an
+ * item.
+ */
+export const placeItemsBeside = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  listing: Listing,
+  items: ReadonlyArray<Element | undefined>,
+  besideTexts: BesideTexts
+): boolean => {
+  const prefix = `${listings.indexOf(listing)}.`
+  if (outermostMarked(content, itemsMark, prefix).size > 0) return false
+  const beside = besideAnchorsApartOf(content, besideTexts, prefix)
+  if (beside.size === 0) return false
+  placeItems(items, new Map(), beside)
+  return true
+}
+
+/**
+ * The outermost element of `content` around each text of `besideTexts` that
+ * a key of the listing `prefix` names, of those that hold no such text of
+ * another place among the items, or the text itself, by how many of the
+ * listing's items come before it in the page, each once, in `content`'s
+ * order.
+ */
+const besideAnchorsApartOf = (
+  content: Element,
+  besideTexts: BesideTexts,
+  prefix: string
+): ReadonlyMap<number, ReadonlyArray<ChildNode>> => {
+  const placed: Array<readonly [Text, number]> = []
+  const placesIn = new Map<Element, Set<number>>()
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const key = besideTexts.get(node)?.find((each) => each.startsWith(prefix))
+    if (key === undefined) continue
+    const before = Number(key.slice(prefix.length))
+    placed.push([node, before])
+    for (let parent = node.parentElement; parent !== null && parent !== content; parent = parent.parentElement) {
+      const places = placesIn.get(parent) ?? new Set()
+      places.add(before)
+      placesIn.set(parent, places)
+    }
+  }
+  const anchors = new Map<number, Array<ChildNode>>()
+  const seen = new Set<ChildNode>()
+  for (const [node, before] of placed) {
+    let anchor: ChildNode = node
+    for (
+      let parent = node.parentElement;
+      parent !== null && parent !== content && placesIn.get(parent)?.size === 1;
+      parent = parent.parentElement
+    ) {
+      anchor = parent
+    }
+    if (seen.has(anchor)) continue
+    seen.add(anchor)
+    anchors.set(before, [...(anchors.get(before) ?? []), anchor])
+  }
+  return anchors
+}
+
+/**
+ * Puts what each of `items`, by its index, holds in place of the parts of
+ * it a pick holds (`parts`), and an item the pick holds nothing of after
+ * what comes before it in the page, an item or a text beside the items
+ * (`beside`, by how many items come before it), or before the first that
+ * comes after it, so that the items and what the pick kept beside them keep
+ * the page's order.
+ */
+const placeItems = (
+  items: ReadonlyArray<Element | undefined>,
+  parts: ReadonlyMap<number, ReadonlyArray<Element>>,
+  beside: ReadonlyMap<number, ReadonlyArray<ChildNode>>
+): void => {
   let before: Array<ChildNode> = []
   let last: ChildNode | undefined
   const passBeside = (count: number): void => {
@@ -896,7 +992,6 @@ export const restoreItems = (
     last = end
   })
   passBeside(items.length)
-  return true
 }
 
 /**
