@@ -2481,7 +2481,7 @@ export const guidePartName = (index: number): string => `Growers' guide, part ${
  * inside the `<main>`; with `guideInEntries`, the same parts in a list,
  * each wrapped in a `<nav>` of its own; with `contents`, a table of contents
  * of 12 sections, each a link above its list of 25 pages (`contentsPage`);
- * with `iconLinks`, 60 parts of the guide in a list, each a link that holds
+ * with `iconLinks`, 120 parts of the guide in a list, each a link that holds
  * an icon beside the part's name.
  */
 export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "contents" | "iconLinks") => {
@@ -2504,7 +2504,7 @@ ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">$
     : menu === "iconLinks"
     ? `<ul class="guide-pages">\n${
       Array.from(
-        { length: 60 },
+        { length: 120 },
         (_, index) =>
           `<li><a href="/guide/${index + 1}"><img src="/icons/${index + 1}.svg" alt=""> ${
             guidePartName(index)
