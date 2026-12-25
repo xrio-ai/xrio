@@ -96,9 +96,9 @@ TEST_F(WindowsMathSwitchboardTest, ChoosesTheLibrarysTable) {
   EXPECT_EQ(windows.acosf, &WindowsAcosf);
   EXPECT_EQ(windows.atan2f, &WindowsAtan2f);
   SetSessionMathLibrary(SessionMathLibrary::kWindows);
-  EXPECT_EQ(&CurrentSessionMathFunctions(), &windows);
+  EXPECT_EQ(&SessionMath(), &windows);
   SetSessionMathLibrary(SessionMathLibrary::kSystem);
-  EXPECT_EQ(&CurrentSessionMathFunctions(),
+  EXPECT_EQ(&SessionMath(),
             &SessionMathFunctionsOf(SessionMathLibrary::kSystem));
 }
 
@@ -131,30 +131,30 @@ TEST_F(WindowsMathSwitchboardTest, ChoosesTheLibrarysTable) {
   }
 
 TEST_F(WindowsMathSwitchboardTest, RoutesEachDoubleFunction) {
-  EXPECT_UNARY(SessionLog, WindowsLog, std::log, kDoubles);
-  EXPECT_UNARY(SessionLog2, WindowsLog2, std::log2, kDoubles);
-  EXPECT_UNARY(SessionExp, WindowsExp, std::exp, kDoubles);
-  EXPECT_BINARY(SessionPow, WindowsPow, std::pow, kDoubles);
-  EXPECT_BINARY(SessionHypot, WindowsHypot, std::hypot, kDoubles);
-  EXPECT_UNARY(SessionSin, WindowsSin, std::sin, kDoubles);
-  EXPECT_UNARY(SessionCos, WindowsCos, std::cos, kDoubles);
-  EXPECT_UNARY(SessionTan, WindowsTan, std::tan, kDoubles);
-  EXPECT_UNARY(SessionAsin, WindowsAsin, std::asin, kDoubles);
-  EXPECT_UNARY(SessionAcos, WindowsAcos, std::acos, kDoubles);
-  EXPECT_UNARY(SessionAtan, WindowsAtan, std::atan, kDoubles);
-  EXPECT_BINARY(SessionAtan2, WindowsAtan2, std::atan2, kDoubles);
+  EXPECT_UNARY(SessionMath().log, WindowsLog, std::log, kDoubles);
+  EXPECT_UNARY(SessionMath().log2, WindowsLog2, std::log2, kDoubles);
+  EXPECT_UNARY(SessionMath().exp, WindowsExp, std::exp, kDoubles);
+  EXPECT_BINARY(SessionMath().pow, WindowsPow, std::pow, kDoubles);
+  EXPECT_BINARY(SessionMath().hypot, WindowsHypot, std::hypot, kDoubles);
+  EXPECT_UNARY(SessionMath().sin, WindowsSin, std::sin, kDoubles);
+  EXPECT_UNARY(SessionMath().cos, WindowsCos, std::cos, kDoubles);
+  EXPECT_UNARY(SessionMath().tan, WindowsTan, std::tan, kDoubles);
+  EXPECT_UNARY(SessionMath().asin, WindowsAsin, std::asin, kDoubles);
+  EXPECT_UNARY(SessionMath().acos, WindowsAcos, std::acos, kDoubles);
+  EXPECT_UNARY(SessionMath().atan, WindowsAtan, std::atan, kDoubles);
+  EXPECT_BINARY(SessionMath().atan2, WindowsAtan2, std::atan2, kDoubles);
 }
 
 TEST_F(WindowsMathSwitchboardTest, RoutesEachFloatFunction) {
-  EXPECT_UNARY(SessionLog2f, WindowsLog2f, std::log2, kFloats);
-  EXPECT_UNARY(SessionExp2f, WindowsExp2f, std::exp2, kFloats);
-  EXPECT_BINARY(SessionPowf, WindowsPowf, std::pow, kFloats);
-  EXPECT_BINARY(SessionHypotf, WindowsHypotf, std::hypot, kFloats);
-  EXPECT_UNARY(SessionSinf, WindowsSinf, std::sin, kFloats);
-  EXPECT_UNARY(SessionCosf, WindowsCosf, std::cos, kFloats);
-  EXPECT_UNARY(SessionTanf, WindowsTanf, std::tan, kFloats);
-  EXPECT_UNARY(SessionAcosf, WindowsAcosf, std::acos, kFloats);
-  EXPECT_BINARY(SessionAtan2f, WindowsAtan2f, std::atan2, kFloats);
+  EXPECT_UNARY(SessionMath().log2f, WindowsLog2f, std::log2, kFloats);
+  EXPECT_UNARY(SessionMath().exp2f, WindowsExp2f, std::exp2, kFloats);
+  EXPECT_BINARY(SessionMath().powf, WindowsPowf, std::pow, kFloats);
+  EXPECT_BINARY(SessionMath().hypotf, WindowsHypotf, std::hypot, kFloats);
+  EXPECT_UNARY(SessionMath().sinf, WindowsSinf, std::sin, kFloats);
+  EXPECT_UNARY(SessionMath().cosf, WindowsCosf, std::cos, kFloats);
+  EXPECT_UNARY(SessionMath().tanf, WindowsTanf, std::tan, kFloats);
+  EXPECT_UNARY(SessionMath().acosf, WindowsAcosf, std::acos, kFloats);
+  EXPECT_BINARY(SessionMath().atan2f, WindowsAtan2f, std::atan2, kFloats);
 }
 
 #undef EXPECT_UNARY

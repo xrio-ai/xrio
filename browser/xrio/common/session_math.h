@@ -52,33 +52,10 @@ struct SessionMathFunctions {
 // The table of `library`'s functions.
 const SessionMathFunctions& SessionMathFunctionsOf(SessionMathLibrary library);
 
-// The table this process computes with, which every function below calls.
-const SessionMathFunctions& CurrentSessionMathFunctions();
-
-// Each computes its C library namesake with the process's library. They
-// depend on nothing but the C++ standard library, so that V8 can call them
-// as well as Blink and ui/gfx.
-double SessionLog(double x);
-double SessionLog2(double x);
-double SessionExp(double x);
-double SessionPow(double base, double exponent);
-double SessionHypot(double x, double y);
-double SessionSin(double x);
-double SessionCos(double x);
-double SessionTan(double x);
-double SessionAsin(double x);
-double SessionAcos(double x);
-double SessionAtan(double x);
-double SessionAtan2(double y, double x);
-float SessionLog2f(float x);
-float SessionExp2f(float x);
-float SessionPowf(float base, float exponent);
-float SessionHypotf(float x, float y);
-float SessionSinf(float x);
-float SessionCosf(float x);
-float SessionTanf(float x);
-float SessionAcosf(float x);
-float SessionAtan2f(float y, float x);
+// The functions this process computes with, those of its chosen library, as
+// `SessionMath().log(x)`. They depend on nothing but the C++ standard
+// library, so that V8 can call them as well as Blink and ui/gfx.
+const SessionMathFunctions& SessionMath();
 
 }  // namespace xrio
 
