@@ -2844,6 +2844,22 @@ describe("Content.render, the region of the page's own heading", () => {
       assert.deepStrictEqual(rendered, unknown)
     }))
 
+  it.effect("gives the region where the header writes in two blocks the line the event's block writes as one", () =>
+    Effect.gen(function*() {
+      // The venue's address in a button of two blocks in the header, and on one line above the event's status: with
+      // the two blocks written apart, the header's line in Markdown reads as the block's, which is no line given twice.
+      // Text gives the button's line as the block's on `main` too, so Markdown is asked for alone.
+      const html = eventWithHeldNotice.replace(
+        "<h1>Harbor Lights Quartet</h1>",
+        `<h1>Harbor Lights Quartet</h1><button class="venue"><div>12 Pier Street,</div><div><span>Fernvale</span></div></button>`
+      ).replace(`<div class="status">`, `<p class="where">12 Pier Street, Fernvale</p><div class="status">`)
+      const { markdown = "" } = yield* render(html, ["markdown"], { drawn: drawnAs(html, { undrawn: ".held-notice" }) })
+      for (const expected of ["Doors open at 7:00 PM", "Step-free access", Pages.seatMapNote]) {
+        assert.include(markdown, expected)
+      }
+      assert.strictEqual(occurrences(markdown, "12 Pier Street, Fernvale"), 3)
+    }))
+
   it.effect("leaves out a hidden run of text though the block says the same", () =>
     Effect.gen(function*() {
       // An item of the header whose own text is hidden by `visibility: hidden` around a child shown, its text what a

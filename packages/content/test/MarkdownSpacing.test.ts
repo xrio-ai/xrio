@@ -43,6 +43,38 @@ describe("markdownFromHtml", () => {
         "<ul><li><a href=\"/tray\"><div>Seed tray</div><div><span>In stock</span></div></a></li></ul>",
         "- [Seed tray In stock](/tray)"
       ],
+      // An icon whose marker the writer takes back, or an empty element, before the second block's text.
+      [
+        "<ul><li><div>Lindwick</div><div><i class=\"seller-icon\"></i><span>Trusted seller</span></div></li></ul>",
+        "- Lindwick Trusted seller"
+      ],
+      ["<ul><li><div>Lindwick</div><div><span></span>Trusted seller</div></li></ul>", "- Lindwick Trusted seller"],
+      // A link or inline code after bold text, two code spans, and text after a `>` or an address the writer links.
+      [
+        "<ul><li><div><b>$8.00</b></div><div><a href=\"/offers\">See offers</a></div></li></ul>",
+        "- **$8.00** [See offers](/offers)"
+      ],
+      [
+        "<ul><li><div><b>Install with</b></div><div><code>npm install</code></div></li></ul>",
+        "- **Install with** `npm install`"
+      ],
+      [
+        "<table><tr><td><div><code>npm install</code></div><div><code>npm test</code></div></td></tr></table>",
+        "| `npm install` `npm test` |\n| --- |"
+      ],
+      [
+        "<table><tr><td><div>XS &gt;</div><div><span>Ships Friday</span></div></td></tr></table>",
+        "| XS > Ships Friday |\n| --- |"
+      ],
+      [
+        "<ul><li><div><a href=\"https://seller.example.test/\">https://seller.example.test/</a></div><div><span>Trusted seller</span></div></li></ul>",
+        "- <https://seller.example.test/> Trusted seller"
+      ],
+      // A figure's caption.
+      [
+        "<figure><figcaption><div>Seed tray</div><div><span>In stock</span></div></figcaption></figure>",
+        "*Seed tray In stock*"
+      ],
       // A button's label in a block of its own.
       ["<ul><li><span>Seed tray</span><div><button><span>Save</span></button></div></li></ul>", "- Seed tray Save"]
     ]
@@ -54,6 +86,22 @@ describe("markdownFromHtml", () => {
       // A word split across inline elements, as a model name and its suffix letter.
       ["<ul><li><span>No. 1</span><span>B</span></li></ul>", "- No. 1B"],
       ["<ul><li><div>Seed tray No. 1<span>B</span></div></li></ul>", "- Seed tray No. 1B"],
+      // A block the page hides draws nothing, and parts nothing.
+      ["<ul><li><span>Seed tray No. 1</span><div hidden></div><span>B</span></li></ul>", "- Seed tray No. 1B"],
+      ["<ul><li><span>Seed tray No. 1</span><dialog></dialog><span>B</span></li></ul>", "- Seed tray No. 1B"],
+      [
+        "<ul><li><span>Seed tray No. 1</span><div style=\"display: none\"></div><span>B</span></li></ul>",
+        "- Seed tray No. 1B"
+      ],
+      // An HTML tag the writer gives as written, and a code fence after a caption's block, its two fences alike.
+      [
+        "<table><tr><td>Policy:<br><a href=\"https://example.test/p\">https://example.test/p</a></td></tr></table>",
+        "| Policy:<br><https://example.test/p> |\n| --- |"
+      ],
+      [
+        "<figure><figcaption><div>Seed tray</div><a href=\"/x\"><pre><code>npm install</code></pre></a></figcaption></figure>",
+        "*Seed tray [```\nnpm install\n```](/x)*"
+      ],
       // What follows a word with no space before it, as a comma or a colon, as the writer gives it after a block.
       ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
       ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
