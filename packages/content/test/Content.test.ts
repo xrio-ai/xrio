@@ -982,28 +982,36 @@ describe("Content.render, a listing's page", () => {
   it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
     Effect.gen(function*() {
       // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
-      // one that gives another or a shorter name, with a slash in it, after an icon to save the item or a gallery's
-      // picture link every item holds, and where Readability keeps every item. As before: the item shows its name
-      // beside its picture, in capitals, with a word emphasized and a badge, broken in two lines, written straight
-      // after the link, or within the label, as `View` and the name; the picture's alternative text gives the name;
-      // the label is the item's address; or a link of the item shows text, here a brand's, which is taken for its
-      // title link as listings are found (`Pages.labelFormOf`).
+      // one that gives another name or half of its words or fewer, with a slash in it; after an icon to save the
+      // item, named by half the words of a badge the item shows; after a gallery's picture link every item
+      // holds, though the item shows that label as a caption, or one whose label names each photo and that leads to
+      // the picture's file or to the page itself; and where Readability keeps every item. As before: the item shows
+      // its name beside its picture, in capitals, with a word emphasized and a badge, broken in two lines, written
+      // straight after the link, or within the label, as `View` and the name; the picture's alternative text gives
+      // the same name, as without its size or beside `Go to`; the label is the item's address; or a link of the item
+      // shows text, here a brand's, which is taken for its title link as listings are found (`Pages.labelFormOf`).
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
         { options: { titleIn: "labelShortAlt" }, named: true },
         { options: { titleIn: "labelSlashed" }, named: true },
         { options: { titleIn: "labelOnly", saveIcon: true }, named: true },
-        { options: { titleIn: "labelOnly", enlargeLink: true }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "shared" }, named: true },
         { options: { titleIn: "labelOnly", evenItems: true }, named: true },
+        { options: { titleIn: "labelHalfAlt" }, named: true },
+        { options: { titleIn: "labelOnly", saveIcon: true, saveBadge: true }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "captioned" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "numbered" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "named" }, named: true },
+        { options: { titleIn: "labelVariant" }, named: false },
+        { options: { titleIn: "labelBesideAlt" }, named: false },
         { options: { titleIn: "label" }, named: false },
-        { options: { titleIn: "label", enlargeLink: true }, named: false },
+        { options: { titleIn: "label", enlargeLink: "shared" }, named: false },
         { options: { titleIn: "labelShouted" }, named: false },
         { options: { titleIn: "labelEmphasized" }, named: false },
         { options: { titleIn: "labelBroken" }, named: false },
         { options: { titleIn: "labelBare" }, named: false },
         { options: { titleIn: "labelAction" }, named: false },
-        { options: { titleIn: "labelBesideAlt" }, named: false },
         { options: { titleIn: "labelAddress" }, named: false },
         { options: { titleIn: "labelOnly", brandLink: true }, named: false }
       ]
@@ -1038,8 +1046,37 @@ describe("Content.render, a listing's page", () => {
                 assert.strictEqual(text.split(shown).length - 1, times, `${label}: ${title}`)
               }
             })
-            for (const unnamed of ["Enlarge photo", "Go to", "View "]) assert.notInclude(markdown, unnamed, label)
+            // No other label is written, and a caption once an item.
+            const count = Pages.listedTitles.length
+            const shown = {
+              "Enlarge photo": options.enlargeLink === "captioned" ? count : 0,
+              "Go to": named && titleIn === "labelBesideAlt" ? count : 0
+            }
+            for (const [unnamed, times] of Object.entries(shown)) {
+              assert.strictEqual(markdown.split(unnamed).length - 1, times, `${label}: ${unnamed}`)
+            }
+            assert.notInclude(markdown, "View ", label)
           }
+        }
+      }
+    }))
+
+  it.effect("names the item of each of two listings that share its picture link's label, in each", () =>
+    Effect.gen(function*() {
+      // `Willow Chair` comes first in both grids, in stock and made to order: a label more than one item of a listing
+      // holds names none of them, as a gallery's does, but one item of each of two listings is each one's name.
+      const chairs = [...Pages.chairGrids.inStock, ...Pages.chairGrids.madeToOrder]
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.chairsInTwoGrids(), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${format}`
+          chairs.forEach((chair, index) => {
+            const times = chair === "Willow Chair" ? 2 : 1
+            assert.strictEqual(occurrences(value, chair), times, `${label}: ${chair}: ${value}`)
+            const link = `[![](https://example.com/images/${index}.jpg) ${chair}](https://example.com/items/${index})`
+            if (format === "markdown") assert.include(value, link, label)
+          })
         }
       }
     }))

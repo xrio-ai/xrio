@@ -1131,6 +1131,40 @@ ${
 </ul></div></div>
 </div></body></html>`
 
+/** The chairs of `chairsInTwoGrids`, in stock and made to order: the first of each, `Willow Chair`, in both. */
+export const chairGrids = {
+  inStock: ["Willow Chair", "Aspen Stool", "Juniper Bench", "Hazel Rocker", "Poplar Armchair", "Larch Lounger"],
+  madeToOrder: ["Willow Chair", "Rowan Stool", "Spruce Bench", "Linden Rocker", "Sycamore Armchair", "Hawthorn Lounger"]
+}
+
+/**
+ * A store's page of chairs in two grids under headings of their own, those
+ * in stock and those made to order (`chairGrids`), each card its picture's
+ * link, named by its `aria-label`, the only place its name appears, a
+ * sentence on its frame and its price; Readability keeps both grids.
+ */
+export const chairsInTwoGrids = () => {
+  const grid = (chairs: ReadonlyArray<string>, from: number) =>
+    `<ul class="grid">${
+      chairs.map((chair, at) => {
+        const index = from + at
+        const wood = chair.split(" ")[0]?.toLowerCase() ?? ""
+        return `<li class="card"><a href="/items/${index}" aria-label="${chair}">` +
+          `<img src="/images/${index}.jpg" alt=""></a>` +
+          `<p>A solid ${wood} frame, oiled by hand, delivered in ${at + 2} weeks to any harbor town.</p>` +
+          `<span class="price">$${120 + index * 10}</span></li>`
+      }).join("")
+    }</ul>`
+  return `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/chairs">Chairs</a></nav></header>
+<main><h1>Chairs</h1>
+<section><h2>In stock</h2>${grid(chairGrids.inStock, 0)}</section>
+<section><h2>Made to order</h2>${grid(chairGrids.madeToOrder, 6)}</section>
+</main>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
+}
+
 /** How a card whose title link is a picture named by its `aria-label` shows its title (`labelFormOf`). */
 export type LabelForm =
   | "label"
@@ -1145,6 +1179,8 @@ export type LabelForm =
   | "labelBare"
   | "labelBroken"
   | "labelAction"
+  | "labelHalfAlt"
+  | "labelVariant"
 
 /** Whether a listing's `titleIn` is a form of a picture link named by its `aria-label`. */
 export const isLabelForm = (titleIn: ListingOptions["titleIn"]): titleIn is LabelForm =>
@@ -1164,7 +1200,11 @@ export const isLabelForm = (titleIn: ListingOptions["titleIn"]): titleIn is Labe
  * `labelEmphasized`, in an `<h3>` with its first word emphasized and a badge,
  * `New`, after it; with `labelBare`, written straight after the link before
  * a line break; with `labelBroken`, in an `<h3>` broken in two lines; with
- * `labelAction`, in an `<h3>`, the label `View` and the title.
+ * `labelAction`, in an `<h3>`, the label `View` and the title; with
+ * `labelHalfAlt`, nothing, beside alternative text that is the title's last
+ * half of its words, rounded down, as `Desk` of `Oak Desk`; with
+ * `labelVariant`, nothing, the label the title and a size, `XL`, beside
+ * alternative text that is the title alone.
  */
 export const labelFormOf = (form: LabelForm, title: string, index: number) => {
   const words = title.split(" ")
@@ -1190,7 +1230,9 @@ export const labelFormOf = (form: LabelForm, title: string, index: number) => {
       alt: "",
       after: `<h3>${words.slice(0, half).join(" ")}<br>${words.slice(half).join(" ")}</h3>`
     },
-    labelAction: { label: `View ${title}`, alt: "", after: `<h3>${title}</h3>` }
+    labelAction: { label: `View ${title}`, alt: "", after: `<h3>${title}</h3>` },
+    labelHalfAlt: { label: title, alt: words.slice(words.length - Math.floor(words.length / 2)).join(" "), after: "" },
+    labelVariant: { label: `${title} XL`, alt: title, after: "" }
   }
   return forms[form]
 }
@@ -1265,11 +1307,18 @@ export interface ListingOptions {
   readonly hiddenLink?: boolean
   /** Each item's title after a link that holds nothing and is named by its `aria-label`, an icon to save the item. */
   readonly saveIcon?: boolean
+  /** With `saveIcon`, the icon named `Save`, and a badge after the item's byline, `Save 20%`. */
+  readonly saveBadge?: boolean
   /**
    * With a `titleIn` that starts `label`, each item's picture link after a
-   * picture link named `Enlarge photo` by its `aria-label`, as a gallery's.
+   * gallery's picture link, named by its `aria-label`: with `shared`,
+   * `Enlarge photo`, to the picture's file; with `captioned`, so, to the
+   * item's photos, beside a caption that shows the label; with `numbered`,
+   * `Enlarge photo` and the item's number, to the picture's file; with
+   * `named`, `Enlarge photo of` and the item's title, to a part of the page
+   * itself.
    */
-  readonly enlargeLink?: boolean
+  readonly enlargeLink?: "shared" | "captioned" | "numbered" | "named"
   /** Every item's text the same length, two paragraphs, so that Readability keeps the whole listing. */
   readonly evenItems?: boolean
   /** Each item's byline followed by a link that shows its brand's name, `Harbor Goods`. */
@@ -1354,9 +1403,17 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const enlarge = options.enlargeLink === true
-      ? `<a href="/images/full/${index}.jpg" aria-label="Enlarge photo"><img src="/images/small-${index}.jpg" alt=""></a>`
-      : ""
+    const gallery = {
+      shared: { to: `/images/full/${index}.jpg`, label: "Enlarge photo", caption: "" },
+      captioned: { to: `/items/${index}/photos`, label: "Enlarge photo", caption: "<span>Enlarge photo</span>" },
+      numbered: { to: `/images/full/${index}.jpg`, label: `Enlarge photo ${index + 1}`, caption: "" },
+      named: { to: `#photo-${index}`, label: `Enlarge photo of ${title}`, caption: "" }
+    }
+    const enlargeWith = options.enlargeLink === undefined ? undefined : gallery[options.enlargeLink]
+    const enlarge = enlargeWith === undefined
+      ? ""
+      : `<a href="${enlargeWith.to}" aria-label="${enlargeWith.label}">` +
+        `<img src="/images/small-${index}.jpg" alt=""></a>${enlargeWith.caption}`
     const labelForm = isLabelForm(options.titleIn)
       ? options.titleIn
       : options.firstLabeled === true && index === 0
@@ -1389,7 +1446,9 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const hidden = options.hiddenLink === true && index === 0
       ? `<div hidden><a href="/account" aria-label="Account"></a></div>`
       : ""
-    const save = options.saveIcon === true ? `<a href="/items/${index}/save" aria-label="Save item"></a>` : ""
+    const save = options.saveIcon === true
+      ? `<a href="/items/${index}/save" aria-label="${options.saveBadge === true ? "Save" : "Save item"}"></a>`
+      : ""
     const stray = options.strayLabel !== true
       ? ""
       : index === 0
@@ -1404,7 +1463,8 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
         "<div><pre><code>Details</code></pre></div>"
       : ""
     const brand = options.brandLink === true ? `<a href="/brands/harbor">Harbor Goods</a>` : ""
-    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${brand}${picture}${text}${details}`
+    const badge = options.saveBadge === true ? `<span class="badge">Save 20%</span>` : ""
+    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${badge}${brand}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`

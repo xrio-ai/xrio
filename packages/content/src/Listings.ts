@@ -938,14 +938,14 @@ const holdsRun = (words: ReadonlyArray<string>, run: ReadonlyArray<string>): boo
 
 /**
  * Whether two texts give the same name: one holds the other's words in a
- * row, and the shorter has at least half the longer's words, as "Oak desk"
- * and "View Oak desk" do, while "Desk" and "Alder writing desk", or a
- * description that mentions the name, do not.
+ * row, and the shorter has more than half the longer's words, as "Oak desk"
+ * and "View Oak desk" do, while "Desk" and "Oak desk", "Save" and "Save
+ * 20%", or a description that mentions the name, do not.
  */
 const sameName = (one: string, other: string): boolean => {
   const [shorter, longer] = [wordsOf(one), wordsOf(other)].toSorted((a, b) => a.length - b.length)
   if (shorter === undefined || longer === undefined || shorter.length === 0) return false
-  return shorter.length * 2 >= longer.length && holdsRun(longer, shorter)
+  return shorter.length * 2 > longer.length && holdsRun(longer, shorter)
 }
 
 /**
@@ -969,6 +969,22 @@ const showsName = (item: Element, label: string): boolean => {
 const holdsAddress = (label: string): boolean =>
   label.split(" ").some((word) => word.length > 1 && word.startsWith("/") || word.includes("://"))
 
+// The path of a picture's file, by its extension.
+const pictureFile = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)$/i
+
+/**
+ * Whether a link leads to a picture's file, as a gallery's link to a photo
+ * at full size does, or to the page itself, `base` the address its links
+ * resolve against, as one that opens a photo over the page can: such a link
+ * is the picture's own, not its item's.
+ */
+const isPicturesOwn = (link: Element, base: URL): boolean => {
+  const to = URL.parse(link.getAttribute("href") ?? "", base)
+  return to !== null &&
+    (pictureFile.test(to.pathname) ||
+      to.origin === base.origin && to.pathname === base.pathname && to.search === base.search)
+}
+
 /** The labels (`labelOf`) of an item's links outside its prose that hold a picture, in lower case. */
 const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
   [item, ...item.querySelectorAll("a[href]")]
@@ -985,37 +1001,47 @@ export type ItemNames = ReadonlyMap<Element, string>
  * The title link of `item`, a listed item, with its `aria-label`, where that
  * label is the only place the item's name appears: no link of the item
  * outside its prose shows text, which would be its title link, as listings
- * are found by (`titleLinksOf`), no label of a link of the item gives a name
- * the item shows (`showsName`), and the first link
- * named by an `aria-label` that holds a picture, as a store's product card
- * can link its picture alone, has a label that no other item of its listing
- * shares (`shared`), as a gallery's "Enlarge photo" is, that holds no address
- * (`holdsAddress`), and that no alternative text of its pictures gives as
- * the same name. Markdown writes such a link as its pictures alone, and
- * text writes nothing of it, so the item was listed with no name.
+ * are found by (`titleLinksOf`), no label of a link of the item that no
+ * other item of its listing shares gives a name the item shows
+ * (`showsName`), and the first link named by an `aria-label` that holds a
+ * picture, as a store's product card can link its picture alone, and does
+ * not lead to a picture's file or the page itself (`isPicturesOwn`), as a
+ * gallery's link to a photo can, has a label that no other item of its
+ * listing shares (`shared`), as a gallery's "Enlarge photo" is, that holds
+ * no address (`holdsAddress`), and that no alternative text of its pictures
+ * gives as the same name. Markdown writes such a link as its pictures
+ * alone, and text writes nothing of it, so the item was listed with no
+ * name. `base` is the address the page's links resolve against.
  */
-const labelNameOf = (item: Element, shared: ReadonlySet<string>): readonly [Element, string] | undefined => {
+const labelNameOf = (
+  item: Element,
+  shared: ReadonlySet<string>,
+  base: URL
+): readonly [Element, string] | undefined => {
   const outsideProse = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
   if (outsideProse.some((link) => textLengthOf(link) > 0)) return undefined
   const links = outsideProse.filter(isLabeled)
+  const isShared = (link: Element): boolean => shared.has(labelOf(link).toLowerCase())
   const link = links.find((each) =>
-    each.querySelector("img") !== null && !shared.has(labelOf(each).toLowerCase()) && !holdsAddress(labelOf(each))
+    each.querySelector("img") !== null && !isPicturesOwn(each, base) && !isShared(each) &&
+    !holdsAddress(labelOf(each))
   )
   if (link === undefined) return undefined
   const label = labelOf(link)
   if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) {
     return undefined
   }
-  if (links.some((each) => showsName(item, labelOf(each)))) return undefined
+  if (links.some((each) => !isShared(each) && showsName(item, labelOf(each)))) return undefined
   return [link, label]
 }
 
 /**
- * The names of `items`, the listed items given, as `labelNameOf` finds
- * them, a label that more than one of them hold on a picture's link left
- * out as no item's name.
+ * The names of `items`, the listed items given of one listing, as
+ * `labelNameOf` finds them, a label that more than one of them hold on a
+ * picture's link left out as no item's name; `base` is the address the
+ * page's links resolve against.
  */
-export const itemNamesOf = (items: ReadonlyArray<Element>): ItemNames => {
+export const itemNamesOf = (items: ReadonlyArray<Element>, base: URL): ItemNames => {
   const holding = new Map<string, number>()
   for (const item of items) {
     for (const label of new Set(pictureLabelsOf(item))) holding.set(label, (holding.get(label) ?? 0) + 1)
@@ -1023,25 +1049,35 @@ export const itemNamesOf = (items: ReadonlyArray<Element>): ItemNames => {
   const shared = new Set([...holding].filter(([, count]) => count > 1).map(([label]) => label))
   const names = new Map<Element, string>()
   for (const item of items) {
-    const found = labelNameOf(item, shared)
+    const found = labelNameOf(item, shared, base)
     if (found !== undefined) names.set(...found)
   }
   return names
 }
 
 /**
- * The names, as `itemNamesOf` finds them, of the listed items that a main
- * content Readability picked holds, marked by `markItems`: the outermost
- * element of each item's key there, as when Readability keeps a store's
- * whole grid.
+ * The names, as `itemNamesOf` finds them for each listing, of the listed
+ * items that a main content Readability picked holds, marked by
+ * `markItems`: the outermost element of each item's key there, as when
+ * Readability keeps a store's whole grid, or two; `base` is the address the
+ * page's links resolve against.
  */
-export const itemNamesIn = (content: Element): ItemNames => {
-  const items = [content, ...content.querySelectorAll(`[${itemsMark}]`)].filter((element) => {
-    const keys = element.getAttribute(itemsMark)?.split(" ") ?? []
+export const itemNamesIn = (content: Element, base: URL): ItemNames => {
+  const byListing = new Map<string, Array<Element>>()
+  for (const element of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
     const above = element === content ? [] : element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
-    return keys.some((key) => !above.includes(key))
-  })
-  return itemNamesOf(items)
+    const keys = (element.getAttribute(itemsMark)?.split(" ") ?? []).filter((key) => !above.includes(key))
+    for (const listing of new Set(keys.map((key) => key.split(".")[0] ?? ""))) {
+      const items = byListing.get(listing)
+      if (items === undefined) byListing.set(listing, [element])
+      else items.push(element)
+    }
+  }
+  const names = new Map<Element, string>()
+  for (const items of byListing.values()) {
+    for (const [link, name] of itemNamesOf(items, base)) names.set(link, name)
+  }
+  return names
 }
 
 /**

@@ -1238,7 +1238,9 @@ const isMostlyAside = (shares: Shares): boolean =>
  * that is one item gives the listing in its place. A pick too short to be
  * taken gives the whole page, which holds the listing and every other part
  * of a page such as a store's front, with several. A reader who asks for a
- * listing's page wants its items, not the ones Readability kept.
+ * listing's page wants its items, not the ones Readability kept. `base` is
+ * the address the page's links resolve against, which names its items
+ * (`itemNamesOf`).
  *
  * The listing is its copy, with only its items and the headings around them
  * (`pruneToItems`), made ready as Readability makes its pick
@@ -1248,14 +1250,15 @@ const listedOrPicked = (
   picked: Element,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
-  besideTexts: BesideTexts
+  besideTexts: BesideTexts,
+  base: URL
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   const copy = found === undefined || !taken ? undefined : copies.get(found)
-  if (found === undefined || copy === undefined) return unmarkedPick(picked)
+  if (found === undefined || copy === undefined) return unmarkedPick(picked, base)
   pruneToItems(copy)
   // Each item in an element of its own while it is made ready, which can
   // replace the item itself, as it unwraps a card that is one link.
@@ -1265,9 +1268,9 @@ const listedOrPicked = (
   const given = items.filter((item) => item !== undefined)
   for (const item of given) linkLabelsShown(item)
   const listedShares = sharesOf(listed)
-  if (isMostlyAside(listedShares)) return unmarkedPick(picked)
-  if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked)
-  const itemNames = itemNamesOf(given)
+  if (isMostlyAside(listedShares)) return unmarkedPick(picked, base)
+  if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked, base)
+  const itemNames = itemNamesOf(given, base)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
@@ -1282,11 +1285,16 @@ const wrappedInPlace = (element: Element): Element => {
   return wrapper
 }
 
-/** The pick, its items' marks taken off, where its text came from, and the names of the listed items it holds (`itemNamesIn`). */
+/**
+ * The pick, its items' marks taken off, where its text came from, and the
+ * names of the listed items it holds (`itemNamesIn`), its links resolved
+ * against `base`.
+ */
 const unmarkedPick = (
-  picked: Element
+  picked: Element,
+  base: URL
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
-  const itemNames = itemNamesIn(picked)
+  const itemNames = itemNamesIn(picked, base)
   unmarkItems(picked)
   return { content: picked, shares: sharesOf(picked), itemNames }
 }
@@ -1386,7 +1394,7 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares, itemNames } = listedOrPicked(picked, listings, listingCopies, besideTexts)
+  const { content, shares, itemNames } = listedOrPicked(picked, listings, listingCopies, besideTexts, base)
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
