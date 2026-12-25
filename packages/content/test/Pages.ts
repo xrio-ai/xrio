@@ -2280,28 +2280,56 @@ const storeIntroduction = `<div class="category-intro">
 export const storeProductPrice = (index: number): string =>
   `$${8 + (index * 7) % 40}.${String((index * 13) % 100).padStart(2, "0")}`
 
+/** The members' price that card `index` of `storeListing` shows on narrow screens alone, with `narrowPrices`. */
+export const storeNarrowPrice = (index: number): string => `Members pay $${4 + index % 9}.${index % 10}0`
+
 /**
  * Card `index` of `storeListing`: a picture's link, its name's link in a
  * `<div>`, a price and a rating; or, `labelOnly`, the picture's link named
- * by its `aria-label` alone, the only place the name appears.
+ * by its `aria-label` alone, the only place the name appears; with
+ * `compact`, no rating and no button, so that it shows its name and price
+ * alone; with `narrowPrice`, a members' price (`storeNarrowPrice`) in an
+ * element of its own after the price.
  */
-const storeCard = (index: number, labelOnly: boolean): string => {
+const storeCard = (
+  index: number,
+  options: { readonly labelOnly: boolean; readonly compact: boolean; readonly narrowPrice: boolean }
+): string => {
   const path = `/products/${index + 1}`
   const rating = (3.5 + (index % 15) / 10).toFixed(1)
-  const label = labelOnly ? ` aria-label="${storeProductName(index)}"` : ""
-  const name = labelOnly ? "" : `\n<div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>`
+  const label = options.labelOnly ? ` aria-label="${storeProductName(index)}"` : ""
+  const name = options.labelOnly
+    ? ""
+    : `\n<div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>`
+  const narrow = options.narrowPrice ? ` <span class="narrow-price">${storeNarrowPrice(index)}</span>` : ""
+  const rest = options.compact ? "" : ` <span class="rating">${rating} out of 5 stars, ${10 + index * 3} reviews</span>
+<button type="button">Add to cart</button>`
   return `<li class="product-card"><a class="product-image" href="${path}"${label}><img src="/images/${
     index + 1
   }.jpg" alt=""></a>${name}
-<span class="price">${storeProductPrice(index)}</span> <span class="rating">${rating} out of 5 stars, ${
-    10 + index * 3
-  } reviews</span>
-<button type="button">Add to cart</button></li>`
+<span class="price">${storeProductPrice(index)}</span>${narrow}${rest}</li>`
 }
 
 /** The caption of photo `index` of `storeListing`'s gallery, one of 30. */
 export const galleryCaption = (index: number): string =>
   `The potting bench in week ${index + 1}, seed trays drying beside the cold frame.`
+
+/** The name of accessory `index` of `storeListing`'s grid of accessories, with `accessories`. */
+export const storeAccessoryName = (index: number): string => `Spare part kit ${index + 1}`
+
+/**
+ * Card `index` of `storeListing`'s grid of accessories: its name's link, a
+ * price and a long description in a `<span>` of class `details`, which a
+ * stylesheet may hide, and which, in no paragraph, Readability does not
+ * score.
+ */
+const accessoryCard = (index: number): string =>
+  `<li class="accessory-card"><a href="/accessories/${index + 1}">${storeAccessoryName(index)}</a> <span>$${
+    3 + index
+  }.50</span> <span class="details">${
+    "Spare blades, springs and washers for the tools of this range, packed in a tin that keeps them dry through the winter. "
+      .repeat(4)
+  }</span></li>`
 
 /** Entry `index` of a growers' guide: a link to the part and a sentence of what it holds. */
 const guideEntry = (index: number): string =>
@@ -2319,6 +2347,10 @@ export interface StoreOptions {
   readonly batches?: boolean
   readonly guideMenu?: boolean
   readonly productsInSection?: boolean
+  readonly compact?: boolean
+  readonly narrowPrices?: boolean
+  readonly guideAmongCards?: boolean
+  readonly accessories?: boolean
   readonly head?: string
 }
 
@@ -2338,13 +2370,34 @@ export interface StoreOptions {
  * with `guideMenu`, a `<nav>` of 120 parts of a growers' guide, each a link
  * and a sentence, larger than the grid, stands in the `<main>` before it;
  * with `productsInSection`, the grid and what stands above it are in a
- * `<section>` of their own, apart from the introduction; `head` is put in
- * its `<head>`, as a declaration of what the page is.
+ * `<section>` of their own, apart from the introduction; with `compact`,
+ * each card shows its picture, its name and its price alone; with
+ * `narrowPrices`, each card also holds a members' price
+ * (`storeNarrowPrice`), of class `narrow-price`; with `guideAmongCards`, an
+ * entry before the 31st card holds a headed `<nav>` of 12 parts of a
+ * growers' guide, each a link and a sentence; with `accessories`, a grid of
+ * 20 accessories (`storeAccessoryName`), each with a long description of
+ * class `details`, follows the products; `head` is put in its `<head>`, as a
+ * declaration of what the page is.
  */
 export const storeListing = (options: StoreOptions = {}) => {
   const heading = `<h1>${options.heading ?? "Garden Tools"}</h1>`
+  const card = {
+    labelOnly: options.labelOnly === true,
+    compact: options.compact === true,
+    narrowPrice: options.narrowPrices === true
+  }
+  const guide = options.guideAmongCards === true
+    ? [
+      `<li class="guide-box"><nav><h2>From the growers' guide</h2><ul>\n${
+        Array.from({ length: 12 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")
+      }\n</ul></nav></li>`
+    ]
+    : []
   const cards = (from: number, to: number) =>
-    Array.from({ length: to - from }, (_, index) => storeCard(from + index, options.labelOnly === true)).join("\n")
+    Array.from({ length: to - from }, (_, index) => storeCard(from + index, card))
+      .flatMap((each, index) => from + index === 30 ? [...guide, each] : [each])
+      .join("\n")
   const grids = options.batches === true
     ? `<ul class="product-grid">\n${cards(0, 30)}\n</ul>\n<ul class="product-grid">\n${cards(30, 60)}\n</ul>`
     : `<ul class="product-grid">\n${
@@ -2352,7 +2405,14 @@ export const storeListing = (options: StoreOptions = {}) => {
     }${cards(0, 60)}\n</ul>`
   const sorted =
     `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
-  const list = options.productsInSection === true ? `<section class="products">\n${sorted}\n</section>` : sorted
+  const accessories = options.accessories === true
+    ? `\n<ul class="accessory-grid">\n${
+      Array.from({ length: 20 }, (_, index) => accessoryCard(index)).join("\n")
+    }\n</ul>`
+    : ""
+  const list = options.productsInSection === true
+    ? `<section class="products">\n${sorted}\n</section>${accessories}`
+    : `${sorted}${accessories}`
   const menu = options.guideMenu === true
     ? `<nav class="guide-pages"><ul>\n${
       Array.from({ length: 120 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")

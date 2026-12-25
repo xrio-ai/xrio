@@ -3919,7 +3919,9 @@ describe("Content.render, a block picked beside a listing", () => {
         ["named by its title", Pages.storeListing()],
         ["named otherwise", Pages.storeListing({ heading: "Everything for the Potting Bench" })],
         ["products named by their picture links' labels", Pages.storeListing({ labelOnly: true })],
-        ["products in a section of their own", Pages.storeListing({ productsInSection: true })]
+        ["products in a section of their own", Pages.storeListing({ productsInSection: true })],
+        // Each card a picture, a short name's link and a price, which a menu's short entries hold no picture beside.
+        ["compact cards, a picture, a name and a price each", Pages.storeListing({ compact: true })]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page] of pages) {
@@ -4013,16 +4015,29 @@ describe("Content.render, a block picked beside a listing", () => {
         { gallery: true, headingInGrid: true }
       ]
       for (const options of cases) {
-        for (const mode of ["http", "headless"] as const) {
-          const at = `${JSON.stringify(options)}, ${mode}`
-          const { markdown = "" } = yield* render(Pages.storeListing(options), ["markdown"], { mode })
-          assert.include(markdown, "tested by our own growers", at)
-          for (const index of [0, 29]) {
-            const caption = Pages.galleryCaption(index)
-            assert.strictEqual(markdown.split(caption).length - 1, mode === "headless" ? 1 : 0, `${at}, ${index}`)
-          }
-          for (let index = 0; index < 60; index++) {
-            assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+        const page = Pages.storeListing(options)
+        // Read as served, read with a browser, and read with a browser that says it drew all of the page.
+        const reads = [
+          ["http", undefined],
+          ["headless", undefined],
+          ["headless, all drawn", drawnAs(page, {})]
+        ] as const
+        for (const [label, drawn] of reads) {
+          for (const format of ["markdown", "text"] as const) {
+            const at = `${JSON.stringify(options)}, ${label}, ${format}`
+            const mode = label === "http" ? "http" : "headless"
+            const { [format]: given = "" } = yield* render(page, [format], {
+              mode,
+              ...(drawn === undefined ? {} : { drawn })
+            })
+            assert.include(given, "tested by our own growers", at)
+            for (let index = 0; index < 30; index++) {
+              const caption = Pages.galleryCaption(index)
+              assert.strictEqual(given.split(caption).length - 1, mode === "headless" ? 1 : 0, `${at}, ${index}`)
+            }
+            for (let index = 0; index < 60; index++) {
+              assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+            }
           }
         }
       }
@@ -4049,6 +4064,31 @@ describe("Content.render, a block picked beside a listing", () => {
       })
       for (let index = 0; index < 60; index++) {
         assert.strictEqual(wholeNames(markdown, Pages.storeProductName(index)), index < 30 ? 1 : 0, `batch, ${index}`)
+      }
+    }))
+
+  it.effect("leaves out what the browser drew nothing of inside the cards it drew, in what it gives and in the ranking", () =>
+    Effect.gen(function*() {
+      // Each card's members' price, for narrow screens, which a stylesheet hides; and a grid of 20 accessories beside
+      // the products, whose long descriptions a stylesheet hides, so that the products show more than they.
+      const narrow = Pages.storeListing({ narrowPrices: true })
+      const withAccessories = Pages.storeListing({ accessories: true })
+      const reads = [
+        ["narrow prices", narrow, drawnAs(narrow, { undrawn: ".narrow-price" })],
+        ["accessories", withAccessories, drawnAs(withAccessories, { undrawn: ".details" })]
+      ] as const
+      for (const [label, page, drawn] of reads) {
+        for (const format of ["markdown", "text"] as const) {
+          const at = `${label}, ${format}`
+          const { [format]: given = "" } = yield* render(page, [format], { mode: "headless", drawn })
+          assert.include(given, "tested by our own growers", at)
+          for (let index = 0; index < 60; index++) {
+            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, product ${index}`)
+            assert.include(given, Pages.storeProductPrice(index), `${at}, product ${index}`)
+            assert.notInclude(given, Pages.storeNarrowPrice(index), `${at}, product ${index}`)
+          }
+          assert.notInclude(given, "Spare blades", at)
+        }
       }
     }))
 
@@ -4102,6 +4142,25 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
+  it.effect("puts the page's heading on top, though a product's heading after the block picked repeats it", () =>
+    Effect.gen(function*() {
+      // Readability takes out the page's heading, which repeats its title, and the first product is named by it too.
+      const page = Pages.storeListing().replace(
+        `<div class="product-title"><a href="/products/1">${Pages.storeProductName(0)}</a></div>`,
+        `<h2 class="product-title"><a href="/products/1">Garden Tools</a></h2>`
+      )
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const { [format]: given = "" } = yield* render(page, [format], { mode })
+          const at = `${mode}, ${format}`
+          const top = format === "markdown" ? "# Garden Tools" : "Garden Tools"
+          assert.isTrue(given.startsWith(`${top}\n`), `${at}: ${given.slice(0, 60)}`)
+          assert.isBelow(given.indexOf("tested by our own growers"), given.lastIndexOf("Garden Tools"), at)
+          assert.strictEqual(wholeNames(given, Pages.storeProductName(59)), 1, at)
+        }
+      }
+    }))
+
   it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing added to it", () =>
     Effect.gen(function*() {
       // An open delivery dialog, taken out before the search, and products named by long links with no comma, which
@@ -4150,6 +4209,22 @@ describe("Content.render, a block picked beside a listing", () => {
           const { markdown = "" } = yield* render(page, ["markdown"], { mode })
           assert.include(markdown, "tested by our own growers", `${label}, ${mode}`)
           assert.notInclude(markdown, entry, `${label}, ${mode}`)
+        }
+      }
+    }))
+
+  it.effect("gives the listing's items without a menu that stands among them in an entry of its own", () =>
+    Effect.gen(function*() {
+      const page = Pages.storeListing({ guideAmongCards: true })
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const at = `${mode}, ${format}`
+          const { [format]: given = "" } = yield* render(page, [format], { mode })
+          for (let index = 0; index < 60; index++) {
+            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+          }
+          assert.notInclude(given, "From the growers' guide", at)
+          assert.notInclude(given, Pages.guidePartName(0), at)
         }
       }
     }))

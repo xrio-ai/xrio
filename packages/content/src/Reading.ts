@@ -277,7 +277,9 @@ export const escapeMarkdown = (text: string): string => text.replace(/[\\`*_[\]<
 /**
  * The heading to put on top of the main content, and where it comes from,
  * or undefined when it shows its own. When Readability took out a heading for
- * repeating its title, that heading goes back (`takenOut`); otherwise a
+ * repeating its title, that heading goes back (`takenOut`) unless the pick
+ * shows one of its text (`MainContent.pick`), whatever a listing given after
+ * it holds, as a product named so; otherwise a
  * heading made from the page's title as Readability reads it, from its
  * `<title>` or its metadata, goes on top of content whose pick holds no
  * `<h1>` (`MainContent.pick`), whatever a listing given after it holds
@@ -292,7 +294,7 @@ const headingOf = (
   if (removed === undefined) {
     return main.pick.querySelector("h1") === null ? { text: main.title, from: "title" } : undefined
   }
-  const shown = [...main.element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+  const shown = [...main.pick.querySelectorAll("h1, h2, h3, h4, h5, h6")]
     .some((heading) => collapseWhiteSpace(heading.textContent ?? "") === removed)
   return shown ? undefined : { text: removed, from: "takenOut" }
 }
