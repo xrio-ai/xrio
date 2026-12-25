@@ -6,14 +6,16 @@ import {
   type BesideTexts,
   copiesOf,
   isBesideContent,
+  type ItemNames,
+  itemNamesIn,
+  itemNamesOf,
   linkLabelsShown,
   type Listing,
   type ListingCopy,
   listingPickedFrom,
   listingsOf,
   markItems,
-  nameLabeledPictures,
-  nameLabeledPicturesIn,
+  nameItems,
   pruneToItems,
   restoreItems,
   titlePlaceOf,
@@ -75,6 +77,15 @@ export interface MainContent {
    * content is mostly images and links.
    */
   readonly outsideMain: boolean
+  /**
+   * The links of its listed items that only a picture link's `aria-label`
+   * names, each with that label (`itemNamesOf`), not yet written in them:
+   * what decides whether the pick is taken, and the region of the page's
+   * heading given with it (`headingRegionOf`), reads the pick as the page
+   * shows it, and Markdown and text write the names (`nameItems`) in what is
+   * then given.
+   */
+  readonly itemNames: ItemNames
 }
 
 /**
@@ -1238,7 +1249,7 @@ const listedOrPicked = (
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   besideTexts: BesideTexts
-): { readonly content: Element; readonly shares: Shares } => {
+): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.lengthOf)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
@@ -1253,14 +1264,14 @@ const listedOrPicked = (
   readyForReading(listed)
   const given = items.filter((item) => item !== undefined)
   for (const item of given) linkLabelsShown(item)
-  nameLabeledPictures(given)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked)
   if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked)
+  const itemNames = itemNamesOf(given)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
-  return { content: listed, shares: listedShares }
+  return { content: listed, shares: listedShares, itemNames }
 }
 
 /** Puts `element` inside a new `<div>` where it stands, and returns the `<div>`. */
@@ -1271,11 +1282,13 @@ const wrappedInPlace = (element: Element): Element => {
   return wrapper
 }
 
-/** The pick, each listed item in it named where only a picture link's label names it (`nameLabeledPicturesIn`), its items' marks taken off, and where its text came from. */
-const unmarkedPick = (picked: Element): { readonly content: Element; readonly shares: Shares } => {
-  nameLabeledPicturesIn(picked)
+/** The pick, its items' marks taken off, where its text came from, and the names of the listed items it holds (`itemNamesIn`). */
+const unmarkedPick = (
+  picked: Element
+): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
+  const itemNames = itemNamesIn(picked)
   unmarkItems(picked)
-  return { content: picked, shares: sharesOf(picked) }
+  return { content: picked, shares: sharesOf(picked), itemNames }
 }
 
 // A box of links holds at least this many, as a box of related posts does.
@@ -1373,7 +1386,7 @@ export const mainContentOf = (
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares } = listedOrPicked(picked, listings, listingCopies, besideTexts)
+  const { content, shares, itemNames } = listedOrPicked(picked, listings, listingCopies, besideTexts)
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
@@ -1388,7 +1401,8 @@ export const mainContentOf = (
     fromFooter: mostlyFooter,
     fromFrame: mostlyFrame &&
       outsideFrameLength + restoredHeadingLengthOf(headings, title, content) < pageLength - frameLength,
-    outsideMain: hasMain && mostlyOutsideMain
+    outsideMain: hasMain && mostlyOutsideMain,
+    itemNames
   }
 }
 
@@ -1540,7 +1554,10 @@ const undrawnTextMark = "data-xrio-undrawn-text"
 // Marks an element of the copy with the places, among the texts right inside it, of the text cleaning put in place of
 // what the browser drew nothing of (`DrawnParts.standIns`).
 const standInsMark = "data-xrio-stand-ins"
-const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark, standInsMark]
+// Marks the links of the page's listed items in the copy of their region with the names of the pick's copies of them
+// (`MainContent.itemNames`), so that the region's copy of each is named as the pick's is.
+const itemNameMark = "data-xrio-item-name"
+const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark, standInsMark, itemNameMark]
 
 /**
  * A copy of `region`, a part of the page around its own heading, made by
@@ -1574,6 +1591,11 @@ const regionMarks = [regionKeptMark, pickPartMark, undrawnMark, undrawnTextMark,
  * page turned an image's `alt` beside it into text. The marks this needs
  * are the copy's own: an element of the page that carries one of their
  * names gives the copy none of it.
+ *
+ * Given with the copy are the names of the copies of `names`' links, the
+ * page's links of the listed items the pick names (`MainContent.itemNames`),
+ * not yet written in them, so that the copy is measured as the page shows
+ * it.
  */
 const regionCopyOf = (
   region: Element,
@@ -1582,8 +1604,9 @@ const regionCopyOf = (
   headingIsPicks: boolean,
   copy: (element: Element) => Node,
   pickText: string,
-  drawn: DrawnParts | undefined
-): Element | undefined => {
+  drawn: DrawnParts | undefined,
+  names: ItemNames
+): { readonly copied: Element; readonly names: ItemNames } | undefined => {
   const undrawnTexts: Array<ReadonlyArray<Run>> = []
   // The heading, where it is the pick's title, stands whole as a part of the pick, every element in it.
   const picks = headingIsPicks ? [heading, ...heading.querySelectorAll("*"), ...parts] : parts
@@ -1597,7 +1620,8 @@ const regionCopyOf = (
     ...[...drawn?.undrawnText ?? []].filter(([element]) => region.contains(element)).map(([element, runs]) =>
       [element, undrawnTextMark, String(undrawnTexts.push(runs) - 1)] as const
     ),
-    ...standInsIn(region, drawn?.standIns ?? noTexts)
+    ...standInsIn(region, drawn?.standIns ?? noTexts),
+    ...[...names].filter(([link]) => region.contains(link)).map(([link, name]) => [link, itemNameMark, name] as const)
   ]
   // The page's own attributes of the marks' names, set aside while the region is copied.
   const pagesOwn = [region, ...region.querySelectorAll("*")].flatMap((element) =>
@@ -1652,12 +1676,18 @@ const regionCopyOf = (
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)
   }
+  const copiedNames = new Map(
+    [copied, ...copied.querySelectorAll(`[${itemNameMark}]`)].flatMap((link) => {
+      const name = link.getAttribute(itemNameMark)
+      return name === null ? [] : [[link, name] as const]
+    })
+  )
   for (const mark of regionMarks) {
     for (const element of copied.querySelectorAll(`[${mark}]`)) element.removeAttribute(mark)
     copied.removeAttribute(mark)
   }
   loadLazyImages(copied)
-  return copied
+  return { copied, names: copiedNames }
 }
 
 const noTexts: ReadonlySet<Text> = new Set()
@@ -1946,7 +1976,10 @@ export const mayTakeHeadingRegion = (main: MainContent, page: Document): boolean
  * which Markdown and text put back above it, with them where the region does
  * not show it. That places the pick's parts; that every block of the pick is
  * in what Markdown and text give is held where they are made
- * (`withBlocksOf`).
+ * (`withBlocksOf`). The region and the pick's parts beside it name the
+ * listed items the pick names (`MainContent.itemNames`), each copy of an
+ * item's link as the pick's, once the region is taken (`nameItems`), so
+ * that the pick and the region given in its place give each item alike.
  */
 export const headingRegionOf = (
   main: MainContent,
@@ -1978,22 +2011,30 @@ export const headingRegionOf = (
   // parts and all, so the region gives it whole too, as a part of the pick, and not twice.
   const headingIsPicks = takenOutHeading !== undefined &&
     collapseWhiteSpace(heading.textContent ?? "") === takenOutHeading
-  const copied = regionCopyOf(
+  // The page's link of each listed item the pick names, by its place.
+  const pageNames = new Map([...main.itemNames].flatMap(([link, name]) => {
+    const mark = link.getAttribute(placeMark)
+    const place = mark === null ? undefined : places[Number(mark)]
+    return place === undefined ? [] : [[place, name] as const]
+  }))
+  const regionCopy = regionCopyOf(
     region,
     heading,
     placed,
     headingIsPicks,
     copy,
     shownTextOf(main.element),
-    drawn
+    drawn,
+    pageNames
   )
-  if (copied === undefined || !showsTwice(copied, pickLength)) return undefined
-  const content = wrapped(copied)
+  if (regionCopy === undefined || !showsTwice(regionCopy.copied, pickLength)) return undefined
+  const content = wrapped(regionCopy.copied)
   turnStrayTablePartsIntoDivs(content)
   absolutizeUrls(content, base)
+  const names = new Map(regionCopy.names)
   const beside = pickPartsOutside(main.element, region, places)
-  const before = beside.before.map(copyOfPickPart)
-  const after = beside.after.map(copyOfPickPart)
+  const before = beside.before.map((part) => copyOfPickPart(part, main.itemNames, names))
+  const after = beside.after.map((part) => copyOfPickPart(part, main.itemNames, names))
   // A heading Readability took out of the pick, which Markdown and text put back above it, given with the pick's
   // parts where the region does not show it.
   if (takenOutHeading !== undefined && !shownTextOf(content).includes(takenOutHeading)) {
@@ -2004,13 +2045,27 @@ export const headingRegionOf = (
   }
   content.prepend(...before)
   content.append(...after)
+  nameItems(names)
   return content
 }
 
-/** A copy of a part of the pick, without the marks of its places (`markPlaces`). */
-const copyOfPickPart = (part: Node): Node => {
+/**
+ * A copy of a part of the pick, without the marks of its places
+ * (`markPlaces`), the copy of each link of `pickNames`, the pick's
+ * (`MainContent.itemNames`), it holds put in `names` with its name.
+ */
+const copyOfPickPart = (part: Node, pickNames: ItemNames, names: Map<Element, string>): Node => {
   const copied = part.cloneNode(true)
-  if (isElement(copied)) unmarkPlaces(copied)
+  if (isElement(part) && isElement(copied)) {
+    const originals = [part, ...part.querySelectorAll("*")]
+    const copies = [copied, ...copied.querySelectorAll("*")]
+    originals.forEach((element, index) => {
+      const name = pickNames.get(element)
+      const copy = copies[index]
+      if (name !== undefined && copy !== undefined) names.set(copy, name)
+    })
+    unmarkPlaces(copied)
+  }
   return copied
 }
 

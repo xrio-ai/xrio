@@ -1044,6 +1044,31 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("names each listed item of a pick the region of the page's heading is given with, once, the region whole", () =>
+    Effect.gen(function*() {
+      // The grid Readability takes stands beside the header with the page's heading and its notes, which the region
+      // around the heading gives back: with four sentences a card and its price, the grid shows under half of the
+      // region, named or not; with five and no price, under a thousand characters before its items are named, and
+      // more after. The region is read against the pick as the page shows it, and its own copy of each card named as
+      // the pick's is.
+      for (const [sentences, priced] of [[4, true], [5, false]] as const) {
+        const rendered = yield* render(Pages.catalogUnderNotes(sentences, priced), ["markdown", "text"])
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${sentences} sentences, ${format}`
+          for (const index of [0, 13]) assert.include(value, Pages.catalogNote(index), `${label}: ${value}`)
+          Pages.catalogDesks.forEach((desk, index) => {
+            assert.strictEqual(occurrences(value, desk), 1, `${label}: ${desk}: ${value}`)
+            const picture = `https://example.com/images/${index}.jpg`
+            if (format === "markdown") {
+              assert.strictEqual(occurrences(value, picture), 1, `${label}: ${desk}: ${value}`)
+              assert.include(value, `[![](${picture}) ${desk}](https://example.com/items/${index})`, label)
+            }
+          })
+        }
+      }
+    }))
+
   it.effect("gives every post of a feed whose longest post shows an icon link, or holds a hidden link, named by its aria-label before its title link", () =>
     Effect.gen(function*() {
       // The icon's link is the post's own button, and the hidden link no reader's, not its title: the post's title

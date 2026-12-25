@@ -8,6 +8,7 @@ import { FormatsTooLong, type PageRefused, UnreadableContent } from "./Errors.ts
 import { jsonArrayLength, jsonLength, jsonObjectLength } from "./JsonLength.ts"
 import { holdsSmallShare, leavesOut, mayLeaveOut, shareOfPageGiven } from "./LeftOut.ts"
 import { linksOf } from "./Links.ts"
+import { nameItems } from "./Listings.ts"
 import {
   behindModalOf,
   headingRegionOf,
@@ -462,7 +463,9 @@ const parse = Effect.fn("Content.parse")(function*(html: string, options: { read
  * none is put above it (`holdsHeading`); or else the whole
  * page when the pick holds too little of the page's, as
  * `leastMainContentCharacters` says. The whole page's text is read only for
- * a pick short enough to be too little.
+ * a pick short enough to be too little. The pick's listed items are named
+ * (`MainContent.itemNames`) once all this is read of it, in the pick and in
+ * the region, which names its own copies (`headingRegionOf`).
  */
 const coverOf = (
   main: MainContent | undefined,
@@ -480,6 +483,7 @@ const coverOf = (
   const takenOut = tooLittle ? undefined : takenOutHeadingOf(page, main)
   const region = tooLittle ? undefined : headingRegionOf(main, page, places, copyPart, base, takenOut, drawn)
   if (places.length > 0) unmarkPlaces(main.element)
+  if (!tooLittle) nameItems(main.itemNames)
   // The region holds the page's own heading where the page shows it, so no heading is put above it.
   if (region !== undefined) {
     return {

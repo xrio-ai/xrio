@@ -1088,6 +1088,49 @@ const listedText = (title: string, index: number, shortened: boolean, authorHead
     : paragraphs.join("")
 }
 
+/** The desks `catalogUnderNotes` lists, each named only by its picture link's `aria-label`. */
+export const catalogDesks = [
+  "Alder Writing Desk",
+  "Birch Standing Desk",
+  "Cedar Corner Desk",
+  "Maple Drafting Desk",
+  "Walnut Roll Desk",
+  "Elm Folding Desk"
+]
+
+/** A note of the fourteen under `catalogUnderNotes`'s heading, at `index`. */
+export const catalogNote = (index: number) =>
+  `Showroom ${index + 1} on Pier Street holds every desk, with a two-year warranty and free assembly.`
+
+/**
+ * A store's catalog of desks, as `catalogDesks` names them: a header with
+ * the page's heading and fourteen notes (`catalogNote`) in short list items
+ * Readability scores none of, beside a grid of six cards it takes for the
+ * main content, each its picture's link, named by its `aria-label`, the
+ * only place its name appears, `sentences` sentences on its wood and, where
+ * `priced`, its price. With four and prices, the grid shows under half of
+ * what the region around the heading shows, with each name or without; with
+ * five and none, a little under a thousand characters without the names,
+ * and more with them.
+ */
+export const catalogUnderNotes = (sentences: number, priced: boolean) =>
+  `<!DOCTYPE html><html><head><title>Desks | Harbor Furniture</title></head><body>
+<div id="shop">
+<div class="catalog-top"><header><h1>Desks</h1>${
+    listOf(Array.from({ length: 14 }, (_, index) => catalogNote(index)))
+  }</header></div>
+<div class="catalog-wrapper"><div class="catalog"><ul class="grid">
+${
+    catalogDesks.map((desk, index) => {
+      const wood = desk.split(" ")[0]?.toLowerCase() ?? ""
+      return `<li class="card"><a href="/items/${index}" aria-label="${desk}"><img src="/images/${index}.jpg" alt=""></a>` +
+        `<p>${Array.from({ length: sentences }, () => `Solid ${wood} wood, oiled by hand.`).join(" ")}</p>` +
+        (priced ? `<span class="price">$${200 + index * 10}</span>` : "") + "</li>"
+    }).join("\n")
+  }
+</ul></div></div>
+</div></body></html>`
+
 /** How a card whose title link is a picture named by its `aria-label` shows its title (`labelFormOf`). */
 export type LabelForm =
   | "label"

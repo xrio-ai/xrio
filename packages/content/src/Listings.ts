@@ -976,8 +976,14 @@ const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
     .map((link) => labelOf(link).toLowerCase())
 
 /**
- * Names the title link of `item`, a listed item, by its `aria-label` where
- * that label is the only place the item's name appears: no link of the item
+ * The links of listed items that only a picture link's `aria-label` names,
+ * each with that label, to be written in it (`nameItems`).
+ */
+export type ItemNames = ReadonlyMap<Element, string>
+
+/**
+ * The title link of `item`, a listed item, with its `aria-label`, where that
+ * label is the only place the item's name appears: no link of the item
  * outside its prose shows text, which would be its title link, as listings
  * are found by (`titleLinksOf`), no label of a link of the item gives a name
  * the item shows (`showsName`), and the first link
@@ -986,49 +992,65 @@ const pictureLabelsOf = (item: Element): ReadonlyArray<string> =>
  * shares (`shared`), as a gallery's "Enlarge photo" is, that holds no address
  * (`holdsAddress`), and that no alternative text of its pictures gives as
  * the same name. Markdown writes such a link as its pictures alone, and
- * text writes nothing of it, so the item was listed with no name; the label
- * is written in the link, after the picture, and the link set apart from
- * what follows it.
+ * text writes nothing of it, so the item was listed with no name.
  */
-const nameLabeledPicture = (item: Element, shared: ReadonlySet<string>): void => {
+const labelNameOf = (item: Element, shared: ReadonlySet<string>): readonly [Element, string] | undefined => {
   const outsideProse = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
-  if (outsideProse.some((link) => textLengthOf(link) > 0)) return
+  if (outsideProse.some((link) => textLengthOf(link) > 0)) return undefined
   const links = outsideProse.filter(isLabeled)
   const link = links.find((each) =>
     each.querySelector("img") !== null && !shared.has(labelOf(each).toLowerCase()) && !holdsAddress(labelOf(each))
   )
-  if (link === undefined) return
+  if (link === undefined) return undefined
   const label = labelOf(link)
-  if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) return
-  if (links.some((each) => showsName(item, labelOf(each)))) return
-  link.append(` ${label}`)
-  link.after(" ")
+  if ([...link.querySelectorAll("img")].some((picture) => sameName(picture.getAttribute("alt") ?? "", label))) {
+    return undefined
+  }
+  if (links.some((each) => showsName(item, labelOf(each)))) return undefined
+  return [link, label]
 }
 
 /**
- * Names each of `items`, the listed items given, as `nameLabeledPicture`
- * does, a label that more than one of them hold on a picture's link left
+ * The names of `items`, the listed items given, as `labelNameOf` finds
+ * them, a label that more than one of them hold on a picture's link left
  * out as no item's name.
  */
-export const nameLabeledPictures = (items: ReadonlyArray<Element>): void => {
+export const itemNamesOf = (items: ReadonlyArray<Element>): ItemNames => {
   const holding = new Map<string, number>()
   for (const item of items) {
     for (const label of new Set(pictureLabelsOf(item))) holding.set(label, (holding.get(label) ?? 0) + 1)
   }
   const shared = new Set([...holding].filter(([, count]) => count > 1).map(([label]) => label))
-  for (const item of items) nameLabeledPicture(item, shared)
+  const names = new Map<Element, string>()
+  for (const item of items) {
+    const found = labelNameOf(item, shared)
+    if (found !== undefined) names.set(...found)
+  }
+  return names
 }
 
 /**
- * Names, as `nameLabeledPictures` does, the listed items that a main content
- * Readability picked holds, marked by `markItems`: the outermost element of
- * each item's key there, as when Readability keeps a store's whole grid.
+ * The names, as `itemNamesOf` finds them, of the listed items that a main
+ * content Readability picked holds, marked by `markItems`: the outermost
+ * element of each item's key there, as when Readability keeps a store's
+ * whole grid.
  */
-export const nameLabeledPicturesIn = (content: Element): void => {
+export const itemNamesIn = (content: Element): ItemNames => {
   const items = [content, ...content.querySelectorAll(`[${itemsMark}]`)].filter((element) => {
     const keys = element.getAttribute(itemsMark)?.split(" ") ?? []
     const above = element === content ? [] : element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
     return keys.some((key) => !above.includes(key))
   })
-  nameLabeledPictures(items)
+  return itemNamesOf(items)
+}
+
+/**
+ * Writes each name of `names` in its link, after the picture, and sets the
+ * link apart from what follows it.
+ */
+export const nameItems = (names: ItemNames): void => {
+  for (const [link, label] of names) {
+    link.append(` ${label}`)
+    link.after(" ")
+  }
 }
