@@ -2419,11 +2419,10 @@ export const guidePartName = (index: number): string => `Growers' guide, part ${
  * with `towns`, 300 towns it delivers to, each a short link; with `guide`,
  * 30 parts of a growers' guide, each a link and a sentence, in a `<nav>`
  * inside the `<main>`; with `guideInEntries`, the same parts in a list,
- * each wrapped in a `<nav>` of its own, or, with `guideInAsides`, an
- * `<aside>` of its own; with `contents`, a table of contents
+ * each wrapped in a `<nav>` of its own; with `contents`, a table of contents
  * of 12 sections, each a link above its list of 25 pages (`contentsPage`).
  */
-export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "guideInAsides" | "contents") => {
+export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "contents") => {
   const list = menu === "towns"
     ? `<div class="towns"><h2>Towns we deliver to</h2><ul>
 ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">${townName(index)}</a></li>`).join("\n")}
@@ -2445,13 +2444,7 @@ ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">$
       Array.from({ length: 30 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")
     }\n</ul></nav>`
     : `<ul class="guide-pages">\n${
-      Array.from(
-        { length: 30 },
-        (_, index) =>
-          menu === "guideInAsides"
-            ? `<li><aside aria-label="Guide navigation">${guideEntry(index)}</aside></li>`
-            : `<li><nav>${guideEntry(index)}</nav></li>`
-      ).join("\n")
+      Array.from({ length: 30 }, (_, index) => `<li><nav>${guideEntry(index)}</nav></li>`).join("\n")
     }\n</ul>`
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
 <body>

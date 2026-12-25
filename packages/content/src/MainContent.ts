@@ -17,7 +17,6 @@ import {
   listingPickedFrom,
   listingsOf,
   markItems,
-  markShortItems,
   nameItems,
   ownCopyOf,
   partKeyOf,
@@ -1133,8 +1132,6 @@ interface PageListings {
   readonly pageLength: number
   /** The largest listing that is not the site's navigation, if any (`LargestListing`). */
   readonly largest?: LargestListing
-  /** The items of the listings found that are too short to be kept, which `markShortItems` marks. */
-  readonly shortItems: ReadonlyArray<Element>
   /** Whether the browser drew nothing of an element, where what it drew is known. */
   readonly undrawn: (element: Element) => boolean
 }
@@ -1157,22 +1154,20 @@ const menuRoles: ReadonlySet<string> = new Set(["menu", "menubar", "tree", "tabl
 /** Whether an element is part of the page's frame (`isFrame`) or a menu (`menuRoles`). */
 const isFrameOrMenu = (element: Element): boolean => isFrame(element) || hasRoleIn(element, menuRoles)
 
-// The roles of a site's navigation, a `<nav>`'s among them, of its menus and
-// of a side panel, an `<aside>`'s.
-const navigationRoles: ReadonlySet<string> = new Set(["navigation", "complementary", ...menuRoles])
+// The roles of a site's navigation, a `<nav>`'s among them, and of its menus.
+const navigationRoles: ReadonlySet<string> = new Set(["navigation", ...menuRoles])
 
 /**
- * Whether an element is a `<nav>` or an `<aside>`, or has a navigation's, a
- * menu's or a side panel's role (`navigationRoles`): unlike a `<header>` or
- * a `<footer>`, which a listed card can hold as its own, these inside an
- * item are the site's.
+ * Whether an element is a `<nav>` or has a navigation's or a menu's role
+ * (`navigationRoles`): unlike a `<header>`, a `<footer>` or an `<aside>`,
+ * which a listed card can hold as its own, or be, navigation inside an item
+ * is the site's.
  */
-const isNavigation = (element: Element): boolean =>
-  element.localName === "nav" || element.localName === "aside" || hasRoleIn(element, navigationRoles)
+const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
 
 /** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
 const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
-  [...item.querySelectorAll("nav, aside, [role]")].filter((element) =>
+  [...item.querySelectorAll("nav, [role]")].filter((element) =>
     isNavigation(element) && !hasAncestorWithin(element, item)
   )
     .reduce((sum, element) => sum + lengthOf(element), 0)
@@ -1287,8 +1282,7 @@ const largestOf = (
  * and marking and copying the many such lists a page holds, as an article
  * whose every paragraph holds a link, costs memory for nothing. With them,
  * the largest that is not the site's navigation, nor what the browser drew
- * nothing of (`undrawn`, `largestOf`), and the items of those too short to be
- * kept.
+ * nothing of (`undrawn`, `largestOf`).
  */
 const listingsIn = (
   document: Document,
@@ -1313,10 +1307,9 @@ const listingsIn = (
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
   const largest = largestOf(listings, found, lengthOf, undrawn)
-  const shortItems = found.filter((listing) => !listings.includes(listing)).flatMap((listing) => listing.items)
   return largest === undefined
-    ? { listings, shown, pageLength, shortItems, undrawn }
-    : { listings, shown, pageLength, largest, shortItems, undrawn }
+    ? { listings, shown, pageLength, undrawn }
+    : { listings, shown, pageLength, largest, undrawn }
 }
 
 /**
@@ -1789,10 +1782,8 @@ export const mainContentOf = (
       listings: [],
       shown: { lengthOf: () => 0, isShown: () => false },
       pageLength,
-      shortItems: [],
       undrawn: () => false
     }
-  markShortItems(listings.shortItems)
   const marks = markItems(listings.listings, listings.shown)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()

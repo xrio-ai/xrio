@@ -552,33 +552,13 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   return { besideTexts, titles }
 }
 
-// Marks the items of a page's listings that are too short to be marked and
-// copied as listings (`markShortItems`), so that a pick that holds one is
-// known to hold a listing of its own.
-const shortItemMark = "data-xrio-short-item"
-
-/**
- * Marks each of `items`, the items of listings too short to be kept, and
- * every element inside it, with `shortItemMark`, as `markItems` marks the
- * elements of an item, since Readability can put an element of its own in
- * the place of one it reads.
- */
-export const markShortItems = (items: Iterable<Element>): void => {
-  for (const item of items) {
-    for (const element of [item, ...item.querySelectorAll("*")]) element.setAttribute(shortItemMark, "")
-  }
-}
-
-/**
- * Whether `root`, or an element inside it, is part of an item `markItems`
- * marked, or is an item `markShortItems` marked.
- */
+/** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
 export const holdsListedPart = (root: Element): boolean =>
-  [itemsMark, shortItemMark].some((mark) => root.hasAttribute(mark) || root.querySelector(`[${mark}]`) !== null)
+  root.hasAttribute(itemsMark) || root.querySelector(`[${itemsMark}]`) !== null
 
-/** Takes the marks `markItems` and `markShortItems` gave off `root` and every element inside it. */
+/** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const mark of [itemsMark, titleMark, shortItemMark]) {
+  for (const mark of [itemsMark, titleMark]) {
     for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
   }
 }

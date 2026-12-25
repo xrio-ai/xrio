@@ -4102,28 +4102,6 @@ describe("Content.render, a block picked beside a listing", () => {
       }
     }))
 
-  it.effect("adds nothing to a block picked that holds a short listing of its own", () =>
-    Effect.gen(function*() {
-      // Five specials in the introduction, each a block of its own unlike the grid's cards, too few to be a listing
-      // kept for its own sake, beside the grid.
-      const specials = Array.from(
-        { length: 5 },
-        (_, index) =>
-          `<div class="special"><a href="/specials/${index + 1}">Bulb planter No. ${
-            index + 1
-          }</a>, half price this week while the spring stock lasts, with a spare blade.</div>`
-      ).join("")
-      const page = Pages.storeListing().replace(
-        `<div class="category-intro">`,
-        `<div class="category-intro"><div class="specials">${specials}</div>`
-      )
-      for (const mode of ["http", "headless"] as const) {
-        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
-        assert.include(markdown, "Bulb planter No. 5", mode)
-        assert.notInclude(markdown, Pages.storeProductPrice(0), mode)
-      }
-    }))
-
   it.effect("reads the block picked alone for whether it is a dialog's menu, not the listing added to it", () =>
     Effect.gen(function*() {
       // An open delivery dialog, taken out before the search, and products named by long links with no comma, which
@@ -4165,7 +4143,6 @@ describe("Content.render, a block picked beside a listing", () => {
         ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
         ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)],
         ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)],
-        ["guide, each entry in an aside of its own", Pages.storeBesideMenu("guideInAsides"), Pages.guidePartName(0)],
         ["a table of contents, its sections each holding its pages", Pages.storeBesideMenu("contents"), "Sowing"]
       ] as const
       for (const mode of ["http", "headless"] as const) {
