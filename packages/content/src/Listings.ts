@@ -952,6 +952,10 @@ const describes = (picture: Element, label: string): boolean => {
   return described !== "" && (described.includes(named) || named.includes(described))
 }
 
+/** Whether a label holds an address, a word that starts with `/` or holds `://`, as "Go to /2026/12/story/" does: an address names nothing. */
+const holdsAddress = (label: string): boolean =>
+  label.split(" ").some((word) => word.startsWith("/") || word.includes("://"))
+
 /**
  * Names the title link of `item`, a listed item's copy, by its `aria-label`
  * where that label is the only place the item's title appears: no link of
@@ -959,7 +963,7 @@ const describes = (picture: Element, label: string): boolean => {
  * its label shown as the item's title (`showsTitle`), and the first so named
  * that holds a picture, as a store's product card can link its picture
  * alone, holds none whose alternative text says the same name
- * (`describes`). Markdown writes such a link as its pictures alone, and text
+ * (`describes`), and its label holds no address (`holdsAddress`). Markdown writes such a link as its pictures alone, and text
  * writes nothing of it, so the item was listed with no name; the label is
  * written in the link, after the picture, and the link set apart from what
  * follows it. A link of the item before it that holds no picture, as an icon
@@ -973,7 +977,7 @@ export const nameLabeledPicture = (item: Element): void => {
   const link = labeled.find((each) => each.querySelector("img") !== null)
   if (link === undefined) return
   const label = labelOf(link)
-  if ([...link.querySelectorAll("img")].some((picture) => describes(picture, label))) return
+  if (holdsAddress(label) || [...link.querySelectorAll("img")].some((picture) => describes(picture, label))) return
   link.append(` ${label}`)
   link.after(" ")
 }
