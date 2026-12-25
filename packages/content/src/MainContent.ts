@@ -18,6 +18,7 @@ import {
   nameItems,
   pruneToItems,
   restoreItems,
+  type Shown,
   titlePlaceOf,
   unmarkItems,
   unwrapCardLinks
@@ -1094,10 +1095,10 @@ const holdsPageHeading = (
   return others.filter((other) => places.get(other) === place).length * 2 < others.length
 }
 
-/** The listings of a page, how much text each of its elements shows, and how much the page shows. */
+/** The listings of a page, how it shows each of its elements (`Shown`), and how much text the page shows. */
 interface PageListings {
   readonly listings: ReadonlyArray<Listing>
-  readonly lengthOf: (element: Element) => number
+  readonly shown: Shown
   readonly pageLength: number
 }
 
@@ -1132,7 +1133,7 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     const items = listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
     return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
   })
-  return { listings, lengthOf, pageLength }
+  return { listings, shown, pageLength }
 }
 
 /**
@@ -1240,7 +1241,9 @@ const isMostlyAside = (shares: Shares): boolean =>
  * of a page such as a store's front, with several. A reader who asks for a
  * listing's page wants its items, not the ones Readability kept. `pageUrl`
  * is the page's own address, which the names of its items read
- * (`itemNamesOf`).
+ * (`itemNamesOf`); `ownContent`, whether the page declares its content one
+ * work of its own, which keeps a pick that left out its items' titles
+ * (`listingPickedFrom`).
  *
  * The listing is its copy, with only its items and the headings around them
  * (`pruneToItems`), made ready as Readability makes its pick
@@ -1251,10 +1254,11 @@ const listedOrPicked = (
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   besideTexts: BesideTexts,
-  pageUrl: URL
+  pageUrl: URL,
+  ownContent: boolean
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
-  const found = listingPickedFrom(picked, page.listings, page.lengthOf)
+  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf, ownContent)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   const copy = found === undefined || !taken ? undefined : copies.get(found)
@@ -1372,12 +1376,15 @@ const readyForReading = (root: Element): void => {
  * a listing gives the listing instead, and one built around several of its
  * items gets them all, whole (`listedOrPicked`), its items named where
  * only a picture link's label names them (`MainContent.itemNames`), as read
- * on the page at `options.pageUrl`; without, the pick is Readability's.
+ * on the page at `options.pageUrl`, and a pick that left out most of its
+ * items' titles gets them whole unless `options.ownContent` says the page
+ * declares its content one work of its own (`declaresOwnContent`); without,
+ * the pick is Readability's.
  */
 export const mainContentOf = (
   document: Document,
   base: URL,
-  options: { readonly scriptsRan: boolean; readonly listings: boolean; readonly pageUrl: URL }
+  options: { readonly scriptsRan: boolean; readonly listings: boolean; readonly pageUrl: URL; readonly ownContent: boolean }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
   putTitleAloneInHead(document)
@@ -1389,13 +1396,22 @@ export const mainContentOf = (
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
-  const listings = options.listings ? listingsIn(document, pageLength) : { listings: [], lengthOf: () => 0, pageLength }
-  const besideTexts = markItems(listings.listings)
+  const listings = options.listings
+    ? listingsIn(document, pageLength)
+    : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
+  const besideTexts = markItems(listings.listings, listings.shown)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
-  const { content, shares, itemNames } = listedOrPicked(picked, listings, listingCopies, besideTexts, options.pageUrl)
+  const { content, shares, itemNames } = listedOrPicked(
+    picked,
+    listings,
+    listingCopies,
+    besideTexts,
+    options.pageUrl,
+    options.ownContent
+  )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(content))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")

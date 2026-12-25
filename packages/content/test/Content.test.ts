@@ -1524,7 +1524,7 @@ describe("Content.render, a listing's page", () => {
   it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
     for (const listings of [false, true]) {
       const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
-      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl) })
+      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl), ownContent: false })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
       if (listings) assert.include(text, "Selling a used sounding line", "listings: true")

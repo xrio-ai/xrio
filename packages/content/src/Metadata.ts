@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Option } from "effect"
 import type { PageMetadata } from "xrio-contract"
 import { collapseWhiteSpace, isWebUrl, titlesOf } from "./Parsing.ts"
 
@@ -47,3 +48,54 @@ export const metadataOf = (document: Document, base: URL): PageMetadata => {
     ...(canonicalUrl === undefined ? {} : { canonicalUrl })
   }
 }
+
+// The schema.org types of a page whose content is one work of its own, an
+// article, a question with its answers, a forum's post or a person's profile,
+// as its linked data names them.
+const ownContentTypes: ReadonlySet<string> = new Set([
+  "AnalysisNewsArticle",
+  "Article",
+  "BlogPosting",
+  "DiscussionForumPosting",
+  "LiveBlogPosting",
+  "NewsArticle",
+  "OpinionNewsArticle",
+  "ProfilePage",
+  "QAPage",
+  "Report",
+  "ReportageNewsArticle",
+  "ScholarlyArticle",
+  "TechArticle"
+])
+
+const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(text))
+
+/**
+ * The schema.org types a linked-data value names: its `@type`, a name or a
+ * list of them, and those of the values its `@graph` and `mainEntity` hold,
+ * where a page puts its own beside its site's and its breadcrumbs'.
+ */
+const linkedTypesOf = (value: unknown): ReadonlyArray<string> => {
+  if (Array.isArray(value)) return value.flatMap(linkedTypesOf)
+  if (value === null || typeof value !== "object") return []
+  const { "@type": type, "@graph": graph, mainEntity } = value as Record<string, unknown>
+  const own = typeof type === "string" ? [type] : Array.isArray(type) ? type.filter((each) => typeof each === "string") : []
+  return [...own, ...linkedTypesOf(graph), ...linkedTypesOf(mainEntity)]
+}
+
+/**
+ * Whether a page's markup says its content is one work of its own, not a
+ * list of others: OpenGraph's `og:type` of `article`, or a schema.org type of
+ * `ownContentTypes` in its linked data (`application/ld+json`). Read before
+ * cleaning, which takes out the scripts that hold the linked data; a script
+ * that holds no JSON says nothing.
+ */
+export const declaresOwnContent = (document: Document): boolean =>
+  metaContent(document, "og:type")?.toLowerCase() === "article" ||
+  [...document.querySelectorAll("script")].some((script) =>
+    (script.getAttribute("type") ?? "").trim().toLowerCase() === "application/ld+json" &&
+    Option.match(parseJson(script.textContent ?? ""), {
+      onNone: () => false,
+      onSome: (data) => linkedTypesOf(data).some((type) => ownContentTypes.has(type))
+    })
+  )

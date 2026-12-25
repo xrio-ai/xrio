@@ -415,6 +415,11 @@ const itemsMark = "data-xrio-items"
 
 const keyOf = (listing: number, item: number): string => `${listing}.${item}`
 
+// Marks each listed item's title link (`titleLinkOf`) with the keys of the
+// items it titles, as `itemsMark` writes them, so that a pick that kept an
+// item's text and left out its title shows it (`listingPickedFrom`).
+const titleMark = "data-xrio-title"
+
 /**
  * The place of each text of a listing's container outside its items, as a
  * notice above a calendar's events or between them: the listing's index and
@@ -440,21 +445,27 @@ const holdersOf = (items: Iterable<Element>, container: Element): ReadonlySet<El
   return holding
 }
 
+/** Adds `key` to the keys `element`'s attribute `mark` holds. */
+const addKey = (element: Element, mark: string, key: string): void => {
+  const keys = element.getAttribute(mark)
+  element.setAttribute(mark, keys === null ? key : `${keys} ${key}`)
+}
+
 /**
  * Gives every element of every item of `listings` its key (`itemsMark`),
- * and returns the place among the items of each text of a listing's
- * container outside them (`BesideTexts`).
+ * and each item's title link (`titleLinkOf`), as `shown` shows the page,
+ * the item's key too (`titleMark`), and returns the place among the items
+ * of each text of a listing's container outside them (`BesideTexts`).
  */
-export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
+export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): BesideTexts => {
   const besideTexts = new Map<Text, Array<string>>()
   listings.forEach((listing, listingIndex) => {
     const indexes = new Map(listing.items.map((item, index) => [item, index]))
     for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
-      for (const element of [item, ...item.querySelectorAll("*")]) {
-        const keys = element.getAttribute(itemsMark)
-        element.setAttribute(itemsMark, keys === null ? key : `${keys} ${key}`)
-      }
+      for (const element of [item, ...item.querySelectorAll("*")]) addKey(element, itemsMark, key)
+      const title = titleLinkOf(item, shown)
+      if (title !== undefined) addKey(title, titleMark, key)
     }
     const holding = holdersOf(listing.items, listing.container)
     let before = 0
@@ -479,7 +490,9 @@ export const markItems = (listings: ReadonlyArray<Listing>): BesideTexts => {
 
 /** Takes the marks `markItems` gave off `root` and every element inside it. */
 export const unmarkItems = (root: Element): void => {
-  for (const element of [root, ...root.querySelectorAll(`[${itemsMark}]`)]) element.removeAttribute(itemsMark)
+  for (const mark of [itemsMark, titleMark]) {
+    for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
+  }
 }
 
 /**
@@ -548,12 +561,19 @@ const outermostMarked = (root: Element, mark: string, prefix: string): ReadonlyM
  * is less than half of the text its items show: Readability can also build
  * its pick around a listing and then leave out most of its items, or most of
  * each item's text, as it leaves out blocks whose text is mostly links, when
- * the page's content is that listing. Undefined when no listing is so.
+ * the page's content is that listing. So too when fewer than half of the
+ * items the pick holds parts of keep their title link (`titleMark`), as
+ * where Readability leaves out each card's title, a block that is all link,
+ * and keeps its description and price, but on a page that declares its
+ * content one work of its own (`ownContent`, `declaresOwnContent`): there an
+ * item's title link is its author's name, as a forum post's or a comment's,
+ * which the pick may leave out. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
   listings: ReadonlyArray<Listing>,
-  lengthOf: (element: Element) => number
+  lengthOf: (element: Element) => number,
+  ownContent: boolean
 ): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
@@ -586,11 +606,16 @@ export const listingPickedFrom = (
     if (listing === undefined || item === undefined) continue
     if (lengthOf(item) * 2 < listedOf(listing)) return listing
   }
+  const titled = new Set<string>()
+  for (const link of content.querySelectorAll(`[${titleMark}]`)) {
+    for (const key of (link.getAttribute(titleMark) ?? "").split(" ")) titled.add(key)
+  }
   for (const [listingIndex, length] of byListing) {
     const listing = listings[listingIndex]
-    const picked = itemsOf.get(listingIndex)?.size ?? 0
-    if (listing === undefined || length * 2 <= total || picked < 2) continue
-    if (length * 2 < listedOf(listing) || picked * 2 < listing.items.length) return listing
+    const items = itemsOf.get(listingIndex) ?? new Set()
+    if (listing === undefined || length * 2 <= total || items.size < 2) continue
+    if (length * 2 < listedOf(listing) || items.size * 2 < listing.items.length) return listing
+    if (!ownContent && [...items].filter((key) => titled.has(key)).length * 2 < items.size) return listing
   }
   return undefined
 }
