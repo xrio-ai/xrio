@@ -1011,16 +1011,18 @@ describe("Content.render, a listing's page", () => {
         for (const mode of ["http", "headless"] as const) {
           for (const { named, options } of cases) {
             const label = `${shape.name} in ${mode}, ${JSON.stringify(options)}`
+            const { titleIn } = options
+            if (!Pages.isLabelForm(titleIn)) {
+              assert.fail(label)
+              continue
+            }
             const { markdown = "", text = "" } = yield* render(
               Pages.listingWithLongItem(shape, options),
               ["markdown", "text"],
               { mode }
             )
             Pages.listedTitles.forEach((title, index) => {
-              const form = Pages.isLabelForm(options.titleIn)
-                ? Pages.labelFormOf(options.titleIn, title, index)
-                : undefined
-              if (form === undefined) return assert.fail(label)
+              const form = Pages.labelFormOf(titleIn, title, index)
               const picture = `![${form.alt}](https://example.com/images/thumb-${index}.jpg)`
               const link = named
                 ? `[${picture} ${form.label}](https://example.com/items/${index})`
