@@ -188,37 +188,44 @@ const sectionOfGroup = (container: Element): Element => isSection(container) ? c
 
 /**
  * The listing of every item of `kind` among `elements` (`isOfKind`) in the
- * section `section` (`sectionAround`), those inside another left out, whose
- * title link sits in one of `places`, the places of the found group's items
- * (`titlePlaceOf`, read by `placeOf`), with the element that holds them all
- * as its container, when that element shows mostly their text, by
- * `lengthOf`: a feed that draws its first posts in one element and loads the
- * rest into another beside them lists them all, while items of the same
- * template in a box of their own beside it are not its. An element of the
- * kind whose title link sits elsewhere is drawn from another template that
- * shares the items' tag and class, as a menu's entry or a category's tile
- * can, and is none of them; one that holds no title link counts towards the
- * text the container shows, as an advertisement among the items does.
+ * section `section` (`sectionAround`), those inside another left out, with
+ * the element that holds them all as its container, when that element shows
+ * mostly their text, by `lengthOf`: a feed that draws its first posts in one
+ * element and loads the rest into another beside them lists them all, while
+ * items of the same template in a box of their own beside it are not its.
  * Undefined otherwise, as when items of the kind are also a menu's elsewhere
  * in the section.
+ *
+ * A title link named only by its `aria-label` (`isLabelTitled`) says less of
+ * a template than one that shows text, so where it is one side's, an
+ * element joins the items only when its title sits where the found group's
+ * items hold theirs, in one of `places` (`titlePlaceOf`, read by `placeOf`).
+ * With `labeled`, the found group's items titled so, an element whose title
+ * sits elsewhere is left out, as a menu's entries are beside cards that each
+ * link through a picture or a link drawn over them. An element titled so
+ * whose title sits elsewhere is none of the items, though its text counts
+ * towards the container's, as an element holding no title link does: so are
+ * category tiles drawn with a feed's tag and class.
  */
 const widenedTo = (
   ofKind: ReadonlyArray<Element>,
   section: Element,
   places: ReadonlySet<string>,
+  labeled: boolean,
   placeOf: (element: Element) => string | undefined,
+  isLabelTitled: (element: Element) => boolean,
   lengthOf: (element: Element) => number
 ): Listing | undefined => {
-  const inSection = ofKind.filter((element) => {
-    if (sectionAround(element) !== section) return false
-    const place = placeOf(element)
-    return place === undefined || places.has(place)
-  })
+  const placedAlike = (element: Element): boolean => places.has(placeOf(element) ?? "")
+  const inSection = ofKind.filter((element) =>
+    sectionAround(element) === section && (!labeled || placeOf(element) === undefined || placedAlike(element))
+  )
   const holder = holderOf(inSection)
   if (holder === undefined) return undefined
   const shown = inSection.reduce((sum, element) => sum + lengthOf(element), 0)
   if (shown * 2 <= lengthOf(holder)) return undefined
-  return { container: holder, items: inSection.filter((item) => placeOf(item) !== undefined) }
+  const items = inSection.filter((item) => placeOf(item) !== undefined && (placedAlike(item) || !isLabelTitled(item)))
+  return { container: holder, items }
 }
 
 /** The elements of `kind` among `elements` (`isOfKind`), but those inside another of them. */
@@ -240,8 +247,8 @@ const outermostOfKind = (elements: ReadonlyArray<Element>, kind: Kind): Readonly
  * `leastListingItems` items, each container once. `lengthOf` is how much text
  * an element shows, 0 for what a reader does not see. The items of a kind
  * are read once, each element's title place once, and each section's widened
- * listing once for each set of title places, which many groups of a page can
- * share, as a directory's do.
+ * listing once for each kind of found group (`widenedTo`), which many groups
+ * of a page can share, as a directory's do.
  */
 export const listingsOf = (
   elements: ReadonlyArray<Element>,
@@ -255,6 +262,10 @@ export const listingsOf = (
     if (!places.has(element)) places.set(element, titlePlaceOf(element, lengthOf))
     return places.get(element)
   }
+  const isLabelTitled = (element: Element): boolean => {
+    const link = titleLinkOf(element, lengthOf)
+    return link !== undefined && lengthOf(link) === 0
+  }
   for (const container of elements) {
     const found = foundIn(container, lengthOf)
     if (found === undefined) continue
@@ -265,14 +276,17 @@ export const listingsOf = (
       byKind.set(key, ofKind)
     }
     const foundPlaces: ReadonlySet<string> = new Set(found.items.flatMap((item) => placeOf(item) ?? []))
-    const widenedKey = `${key}\n${[...foundPlaces].toSorted().join("\n")}`
+    const labeled = found.items.filter(isLabelTitled).length * 2 > found.items.length
+    const widenedKey = `${key}\n${labeled}\n${[...foundPlaces].toSorted().join("\n")}`
     let bySection = widened.get(widenedKey)
     if (bySection === undefined) {
       bySection = new Map()
       widened.set(widenedKey, bySection)
     }
     const section = sectionOfGroup(container)
-    if (!bySection.has(section)) bySection.set(section, widenedTo(ofKind, section, foundPlaces, placeOf, lengthOf))
+    if (!bySection.has(section)) {
+      bySection.set(section, widenedTo(ofKind, section, foundPlaces, labeled, placeOf, isLabelTitled, lengthOf))
+    }
     const wide = bySection.get(section)
     const listing = wide !== undefined && wide.items.length > found.items.length && wide.container.contains(container)
       ? wide

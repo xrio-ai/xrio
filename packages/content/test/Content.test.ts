@@ -1013,14 +1013,19 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("leaves out of a listing the elements of its items' kind beside it whose titles sit elsewhere in them", () =>
     Effect.gen(function*() {
-      // A menu of the site's sections, or tiles of its categories, drawn with the items' own tag and class.
-      for (const ofKindBefore of ["menu", "tiles"] as const) {
+      // A menu of the site's sections beside items whose links are drawn over them and named by their aria-label,
+      // or tiles of its categories, each a picture link named so, beside items whose title links show text: both
+      // drawn with the items' own tag and class.
+      const cases = [["menu", "cover"], ["tiles", "heading"]] as const
+      for (const [ofKindBefore, titleIn] of cases) {
         for (const shape of Pages.listingShapes.filter((each) => each.item !== "tr")) {
           for (const mode of ["http", "headless"] as const) {
             const label = `${ofKindBefore}, ${shape.name} in ${mode}`
-            const rendered = yield* render(Pages.listingWithLongItem(shape, { ofKindBefore }), ["markdown", "text"], {
-              mode
-            })
+            const rendered = yield* render(
+              Pages.listingWithLongItem(shape, { ofKindBefore, titleIn }),
+              ["markdown", "text"],
+              { mode }
+            )
             assertListed(rendered, label)
             assert.notInclude(rendered.markdown ?? "", ofKindBefore === "menu" ? "Section 3" : "Category 3", label)
           }
