@@ -237,6 +237,14 @@ describe("RestApi", () => {
     assert.include(spec.paths["/v1/search"]?.post?.description ?? "", held)
   })
 
+  it("names every case in which a Search that names no backend is tried once more on another backend", () => {
+    const cases = "a Search its site refuses, whose results page cannot be read or twice does not answer the query, or "
+      + "whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried "
+      + "once more on another backend"
+    assert.include(describedAs(asSchema(component("SearchRequestEncoded")["properties"]), "backend"), cases)
+    assert.include(spec.paths["/v1/search"]?.post?.description ?? "", cases)
+  })
+
   it("asks every operation but the Engine's proof, its challenge and its stop for the Engine's key as a bearer token, and those for none", () => {
     assert.deepStrictEqual(spec.components.securitySchemes, {
       bearer: {

@@ -213,9 +213,10 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
    * The Search Backend to search with, and no other. Without one, the
    * backend the Engine's settings name, and no other, and without that, the
    * Engine's own, in which case a Search its site refuses, whose results
-   * page cannot be read, or whose results page the site's limits, as a
-   * refusal's `Retry-After`, hold past the time it has left, is tried once
-   * more on another backend; the result's `meta.backend` says which answered.
+   * page cannot be read or twice does not answer the query, or whose results
+   * page the site's limits, as a refusal's `Retry-After`, hold past the time
+   * it has left, is tried once more on another backend; the result's
+   * `meta.backend` says which answered.
    * Where the other backend's first results page is read without a browser,
    * it is also asked beside the first, by that read alone, once the first
    * has not answered within a short wait, but for a query whose results
@@ -236,7 +237,7 @@ export class SearchRequest extends Schema.Class<SearchRequest>("SearchRequest")(
   backend: Schema.optionalKey(
     described(
       SearchBackendName,
-      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's first results page is read without a browser, it is also asked for beside the first, but for a query whose results page on the first shows a part only a browser's page holds, and in full, whatever the query, once half the Search's time has passed without an answer; the first backend to answer with results about the query answers, or else one with results about something else; before half that time, the other answers while the first still loads only with as many results as the Search wants; the answer's meta.backend names the one that answered"
+      "The Search Backend to search with, and no other. Without one, the one the Engine's settings name, and no other, or else the Engine's own, in which case a Search its site refuses, whose results page cannot be read or twice does not answer the query, or whose results page the site's limits, as a refusal's Retry-After, hold past the time it has left, is tried once more on another backend; where that other backend's first results page is read without a browser, it is also asked for beside the first, but for a query whose results page on the first shows a part only a browser's page holds, and in full, whatever the query, once half the Search's time has passed without an answer; the first backend to answer with results about the query answers, or else one with results about something else; before half that time, the other answers while the first still loads only with as many results as the Search wants; the answer's meta.backend names the one that answered"
     )
   ),
   /**
