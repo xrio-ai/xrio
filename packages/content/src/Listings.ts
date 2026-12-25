@@ -454,24 +454,44 @@ const addKey = (element: Element, mark: string, key: string): void => {
 /** `text` without its white space, so that texts split across elements compare alike. */
 const withoutSpaces = (text: string): string => text.replaceAll(/\s+/g, "")
 
+/** The name an item's title link gives a reader, without white space, and whether the link shows it as text. */
+interface TitleName {
+  readonly name: string
+  readonly shownAsText: boolean
+}
+
 /** What `markItems` gives back of the items it marked. */
 export interface ItemMarks {
   /** The place among the items of each text of a listing's container outside them (`BesideTexts`). */
   readonly besideTexts: BesideTexts
-  /** The text each item's title link shows, by the item's key, without white space; none for a link that shows none. */
-  readonly titles: ReadonlyMap<string, string>
+  /** The name each item's title link gives, by the item's key (`TitleName`). */
+  readonly titles: ReadonlyMap<string, TitleName>
+}
+
+/**
+ * The name `link` gives a reader, as `shown` shows the page: the text it
+ * shows, what it hides left out, as a product code a page keeps for its
+ * scripts; or, where it shows none, its `aria-label`.
+ */
+const titleNameOf = (link: Element, shown: Shown): TitleName => {
+  const text = descendantsOf(link).filter((node): node is Text => {
+    const parent = node.parentElement
+    return isText(node) && parent !== null && shown.isShown(parent)
+  }).map((node) => node.data).join("")
+  const name = withoutSpaces(text)
+  return name === "" ? { name: withoutSpaces(labelOf(link)), shownAsText: false } : { name, shownAsText: true }
 }
 
 /**
  * Gives every element of every item of `listings` its key (`itemsMark`),
  * and each item's title link (`titleLinkOf`), as `shown` shows the page,
  * the item's key too (`titleMark`), and returns the place among the items
- * of each text of a listing's container outside them, and the text of each
- * item's title link (`ItemMarks`).
+ * of each text of a listing's container outside them, and the name each
+ * item's title link gives (`ItemMarks`).
  */
 export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemMarks => {
   const besideTexts = new Map<Text, Array<string>>()
-  const titles = new Map<string, string>()
+  const titles = new Map<string, TitleName>()
   listings.forEach((listing, listingIndex) => {
     const indexes = new Map(listing.items.map((item, index) => [item, index]))
     for (const [item, itemIndex] of indexes) {
@@ -480,8 +500,7 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
       const title = titleLinkOf(item, shown)
       if (title === undefined) continue
       addKey(title, titleMark, key)
-      const text = withoutSpaces(title.textContent ?? "")
-      if (shown.lengthOf(title) > 0 && text !== "") titles.set(key, text)
+      titles.set(key, titleNameOf(title, shown))
     }
     const holding = holdersOf(listing.items, listing.container)
     let before = 0
@@ -577,26 +596,15 @@ const outermostMarked = (root: Element, mark: string, prefix: string): ReadonlyM
  * is less than half of the text its items show: Readability can also build
  * its pick around a listing and then leave out most of its items, or most of
  * each item's text, as it leaves out blocks whose text is mostly links, when
- * the page's content is that listing. So too when fewer than half of the
- * items the pick holds parts of keep their title, its link (`titleMark`) or
- * the text it shows (`titles`, `markItems`) among what the pick holds of the
- * item, as where Readability leaves out each card's title, a block that is
- * all link, and keeps its description and price, but on a page that declares its
- * content one work of its own (`ownContent`, `declaresOwnContent`): there an
- * item's title link is its author's name, as a forum post's or a comment's,
- * which the pick may leave out. Undefined when no listing is so.
+ * the page's content is that listing. Undefined when no listing is so.
  */
 export const listingPickedFrom = (
   content: Element,
   listings: ReadonlyArray<Listing>,
-  lengthOf: (element: Element) => number,
-  titles: ReadonlyMap<string, string>,
-  ownContent: boolean
+  lengthOf: (element: Element) => number
 ): Listing | undefined => {
   let total = 0
   const lengths = new Map<string, number>()
-  // What the pick holds of each item, in the page's order, to be searched for the item's title.
-  const texts = new Map<string, Array<string>>()
   const byListing = new Map<number, number>()
   const itemsOf = new Map<number, Set<string>>()
   for (const node of descendantsOf(content)) {
@@ -609,9 +617,6 @@ export const listingPickedFrom = (
     for (const key of (marked?.getAttribute(itemsMark) ?? "").split(" ")) {
       if (key === "") continue
       lengths.set(key, (lengths.get(key) ?? 0) + length)
-      const held = texts.get(key)
-      if (held === undefined) texts.set(key, [node.data])
-      else held.push(node.data)
       const listing = Number(key.split(".")[0])
       if (!counted.has(listing)) byListing.set(listing, (byListing.get(listing) ?? 0) + length)
       counted.add(listing)
@@ -629,20 +634,110 @@ export const listingPickedFrom = (
     if (listing === undefined || item === undefined) continue
     if (lengthOf(item) * 2 < listedOf(listing)) return listing
   }
+  for (const [listingIndex, length] of byListing) {
+    const listing = listings[listingIndex]
+    const picked = itemsOf.get(listingIndex)?.size ?? 0
+    if (listing === undefined || length * 2 <= total || picked < 2) continue
+    if (length * 2 < listedOf(listing) || picked * 2 < listing.items.length) return listing
+  }
+  return undefined
+}
+
+/**
+ * Whether `text`, without white space, holds `name` as a whole name: where
+ * a digit ends it, no digit follows, nor precedes one a digit starts, and
+ * where a letter ends it, no lower-case letter follows, so that the model
+ * `A1` is not found in `A10`, nor `Tool` in `Tools`; a capital may follow,
+ * as where a page writes a title and a date in one line, `TidesMarch 3`.
+ */
+const holdsName = (text: string, name: string): boolean => {
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const before = text.slice(0, at).at(-1) ?? ""
+    const after = text.charAt(at + name.length)
+    const end = name.at(-1) ?? ""
+    if (/\p{Nd}/u.test(name.charAt(0)) && /\p{Nd}/u.test(before)) continue
+    if (/\p{Nd}/u.test(end) && /\p{Nd}/u.test(after)) continue
+    if (/\p{L}/u.test(end) && /\p{Ll}/u.test(after)) continue
+    return true
+  }
+  return false
+}
+
+/** A listing whose items a pick holds parts of without most of their titles, and what the pick holds of each, by its index. */
+export interface TitlesLeftOut {
+  readonly listing: Listing
+  readonly picked: ReadonlyMap<number, string>
+}
+
+/**
+ * The first of `listings` several of whose items `content`, Readability's
+ * pick from a page whose items `markItems` marked, holds parts of, more
+ * than half of its text, when fewer than half of those items keep their
+ * title, with what it holds of
+ * each: Readability leaves out a block that is all link, as a card's title
+ * often is, and keeps the card's description and price, so that the
+ * listing is given with no item named. An item keeps its title where what
+ * the pick holds of it holds the name its title link gives (`titles`,
+ * `holdsName`), or, for a link that shows no text and is named by its
+ * label, where the pick holds the link, which Markdown names. A name other
+ * items of the listing share, as each card's "By our workshop", names none
+ * of them. Undefined when no listing is so.
+ */
+export const titlesLeftOut = (
+  content: Element,
+  listings: ReadonlyArray<Listing>,
+  marks: ItemMarks
+): TitlesLeftOut | undefined => {
+  const texts = new Map<string, Array<string>>()
+  // The keys of the items the pick holds parts of, by their listing's index, in the page's order.
+  const keysOf = new Map<number, Array<string>>()
+  // How much of the pick's text, white space collapsed, is the items' of each listing, and how much it holds in all.
+  const listedLengths = new Map<number, number>()
+  let total = 0
+  for (const node of descendantsOf(content)) {
+    if (!isText(node)) continue
+    const length = collapseWhiteSpace(node.data).length
+    total += length
+    const marked = node.parentElement?.closest(`[${itemsMark}]`)
+    const counted = new Set<number>()
+    for (const key of (marked?.getAttribute(itemsMark) ?? "").split(" ")) {
+      if (key === "") continue
+      const listingOfKey = Number(key.split(".")[0])
+      if (!counted.has(listingOfKey)) listedLengths.set(listingOfKey, (listedLengths.get(listingOfKey) ?? 0) + length)
+      counted.add(listingOfKey)
+      const held = texts.get(key)
+      if (held !== undefined) {
+        held.push(node.data)
+        continue
+      }
+      texts.set(key, [node.data])
+      const listing = Number(key.split(".")[0])
+      keysOf.set(listing, [...(keysOf.get(listing) ?? []), key])
+    }
+  }
   const linked = new Set<string>()
   for (const link of content.querySelectorAll(`[${titleMark}]`)) {
     for (const key of (link.getAttribute(titleMark) ?? "").split(" ")) linked.add(key)
   }
-  const keepsTitle = (key: string): boolean => {
-    const title = titles.get(key)
-    return linked.has(key) || (title !== undefined && withoutSpaces((texts.get(key) ?? []).join("")).includes(title))
+  const named = new Map<string, number>()
+  for (const [key, { name }] of marks.titles) {
+    const shared = `${key.split(".")[0]} ${name}`
+    named.set(shared, (named.get(shared) ?? 0) + 1)
   }
-  for (const [listingIndex, length] of byListing) {
+  const keepsTitle = (key: string): boolean => {
+    const title = marks.titles.get(key)
+    if (title === undefined || title.name === "" || (named.get(`${key.split(".")[0]} ${title.name}`) ?? 0) > 1) {
+      return false
+    }
+    return holdsName(withoutSpaces((texts.get(key) ?? []).join("")), title.name) ||
+      (!title.shownAsText && linked.has(key))
+  }
+  for (const [listingIndex, keys] of [...keysOf].toSorted(([one], [other]) => one - other)) {
     const listing = listings[listingIndex]
-    const items = itemsOf.get(listingIndex) ?? new Set()
-    if (listing === undefined || length * 2 <= total || items.size < 2) continue
-    if (length * 2 < listedOf(listing) || items.size * 2 < listing.items.length) return listing
-    if (!ownContent && [...items].filter(keepsTitle).length * 2 < items.size) return listing
+    if (listing === undefined || (listedLengths.get(listingIndex) ?? 0) * 2 <= total || keys.length < 2) continue
+    if (keys.filter(keepsTitle).length * 2 >= keys.length) continue
+    const picked = new Map(keys.map((key) => [Number(key.split(".")[1]), (texts.get(key) ?? []).join(" ")]))
+    return { listing, picked }
   }
   return undefined
 }

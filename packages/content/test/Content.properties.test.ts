@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Arbitrary, Effect, Exit, Schema } from "effect"
+import { parseHTML } from "linkedom"
 import { ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
+import { declaresOwnContent } from "../src/Metadata.ts"
 
 // Pages no browser drew, which these tests give Content directly.
 const noBrowser = { _tag: "NoBrowser" } as const
@@ -267,6 +269,82 @@ describe("Content.render, for any markup", () => {
           for (const word of shown) assert.include(output, word, `${mode}: ${html}`)
           for (const word of unshown) assert.notInclude(output, word, `${mode}: ${html}`)
         }
+      })
+  )
+})
+
+// Types a page's linked data gives nodes that say nothing of whether the page is one work of its own.
+const OtherType = Schema.Literals(["WebSite", "Organization", "BreadcrumbList", "ImageObject", "Person", "ItemList"])
+
+// Types that say a page is one work of its own.
+const OwnType = Schema.Literals([
+  "Article",
+  "NewsArticle",
+  "BlogPosting",
+  "DiscussionForumPosting",
+  "QAPage",
+  "ProfilePage"
+])
+
+/** Where a page's linked data puts the node of its own type: alone, in a list, in a `@graph`, or as its page's `mainEntity`. */
+const Placement = Schema.Literals(["alone", "list", "graph", "mainEntity"])
+
+/** The address the node of its own type names: none, the page's, the page's with a fragment or a query, or another page's. */
+const Address = Schema.Literals(["none", "page", "fragment", "query", "elsewhere"])
+
+const declaredUrl = "https://example.com/dir/page"
+
+/** A page whose linked data is `data`, one script for each, read as a document. */
+const linkedDataPage = (data: ReadonlyArray<unknown>) =>
+  parseHTML(
+    `<!doctype html><html><head>${
+      data.map((each) => `<script type="application/ld+json">${JSON.stringify(each)}</script>`).join("")
+    }</head><body><p>Text</p></body></html>`
+  ).document
+
+describe("Content's reading of what a page declares itself", () => {
+  it.effect.prop(
+    "takes a page for one work of its own where its linked data gives it, or its main entity, such a type, and no collection's",
+    [Schema.Array(OtherType).check(Schema.isMaxLength(4)), OwnType, Schema.Boolean, Placement, Address, Schema.Boolean],
+    ([others, own, fullName, placement, address, collection]) =>
+      Effect.sync(() => {
+        const at = address === "page"
+          ? { url: declaredUrl }
+          : address === "fragment"
+          ? { "@id": `${declaredUrl}#main` }
+          : address === "query"
+          ? { url: `${declaredUrl}?from=feed` }
+          : address === "elsewhere"
+          ? { url: "https://example.com/dir/other" }
+          : {}
+        const node = { "@type": fullName ? `https://schema.org/${own}` : own, ...at }
+        const otherNodes = others.map((type) => ({ "@type": type }))
+        const nodes = collection ? [{ "@type": "CollectionPage" }, ...otherNodes] : otherNodes
+        const data = placement === "alone"
+          ? [node, ...nodes]
+          : placement === "list"
+          ? [[...nodes, node]]
+          : placement === "graph"
+          ? [{ "@context": "https://schema.org", "@graph": [...nodes, node] }]
+          : [{ "@graph": [...nodes, { "@type": "WebPage", url: declaredUrl, mainEntity: node }] }]
+        const expected = !collection && (placement === "mainEntity" || address !== "elsewhere")
+        assert.strictEqual(
+          declaresOwnContent(linkedDataPage(data), new URL(declaredUrl)),
+          expected,
+          JSON.stringify(data)
+        )
+      })
+  )
+
+  it.effect.prop(
+    "never fails on what a script of linked data holds, JSON or not",
+    [Schema.String],
+    ([text]) =>
+      Effect.sync(() => {
+        const { document } = parseHTML(
+          `<!doctype html><html><head><script type="application/ld+json">${text}</script></head><body></body></html>`
+        )
+        assert.isBoolean(declaresOwnContent(document, new URL(declaredUrl)))
       })
   )
 })

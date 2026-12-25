@@ -2276,16 +2276,19 @@ const storeIntroduction = `<div class="category-intro">
 <p>Questions about a tool, a planting plan or a delivery are answered by the same small team that packs the boxes, and we print our catalogue once a year on paper made from garden waste, so that each season's notes reach the next.</p>
 </div>`
 
+/** The price of product `index` of `storeListing`. */
+export const storeProductPrice = (index: number): string =>
+  `$${8 + (index * 7) % 40}.${String((index * 13) % 100).padStart(2, "0")}`
+
 /** Card `index` of `storeListing`: a picture's link, its name's link in a `<div>`, a price and a rating. */
 const storeCard = (index: number): string => {
   const path = `/products/${index + 1}`
-  const cents = String((index * 13) % 100).padStart(2, "0")
   const rating = (3.5 + (index % 15) / 10).toFixed(1)
   return `<li class="product-card"><a class="product-image" href="${path}"><img src="/images/${
     index + 1
   }.jpg" alt=""></a>
 <div class="product-title"><a href="${path}">${storeProductName(index)}</a></div>
-<span class="price">$${8 + (index * 7) % 40}.${cents}</span> <span class="rating">${rating} out of 5 stars, ${
+<span class="price">${storeProductPrice(index)}</span> <span class="rating">${rating} out of 5 stars, ${
     10 + index * 3
   } reviews</span>
 <button type="button">Add to cart</button></li>`
@@ -2315,6 +2318,31 @@ ${options.productsAfterMain === true ? `</main>\n${list}` : `${list}\n</main>`}
 </body></html>`
 }
 
+/** How `describedStoreListing` builds its cards, and what it puts around them. */
+export interface DescribedStoreOptions {
+  /** How many products it lists; 60 unless said. */
+  readonly count?: number
+  /**
+   * What each description says beside its sentence: nothing; the product's
+   * name before it, as a search result's summary can; or, after it, a
+   * longer model's name that starts with the product's, as `No. 10` starts
+   * with `No. 1`.
+   */
+  readonly description?: "sentence" | "namedFirst" | "longerModel"
+  /**
+   * How each card gives its name: its name's link in a `<div>`; the same
+   * with a product code the page hides inside the link; or a picture's link
+   * named only by an `aria-label`.
+   */
+  readonly title?: "link" | "hiddenCode" | "labelOnly"
+  /** Whether each card links its maker, the same for every card, before its name. */
+  readonly makerLink?: boolean
+  /** What each card holds after its description: care notes a closed `<details>` folds, or a `<nav>` of three guides. */
+  readonly extra?: "foldedCare" | "guides"
+  /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
+  readonly head?: string
+}
+
 // One-sentence descriptions for the cards of `describedStoreListing`, in turn.
 const productDescriptions = [
   "A sturdy everyday tool with a grip shaped to stay comfortable through a long afternoon of planting.",
@@ -2325,32 +2353,69 @@ const productDescriptions = [
   "Built to last for many seasons, with every part available on its own should one ever wear out."
 ]
 
+/** The description sentence of product `index` of `describedStoreListing`. */
+export const storeProductSentence = (index: number): string =>
+  productDescriptions[index % productDescriptions.length] ?? ""
+
+/** The care note of product `index` of `describedStoreListing`, which a closed `<details>` folds. */
+export const storeCareNote = (index: number): string =>
+  `Wipe clean after use and store number ${index + 1} somewhere dry through the winter months.`
+
+/** The guides each card of `describedStoreListing` links in a `<nav>`, with `extra: "guides"`. */
+export const storeGuides = ["Installation manual", "Replacement parts", "Sizing guide"]
+
+/** Card `index` of `describedStoreListing`, as `options` says. */
+const describedCard = (index: number, options: DescribedStoreOptions): string => {
+  const path = `/products/${index + 1}`
+  const name = storeProductName(index)
+  const picture = `<img src="/images/${index + 1}.jpg" alt="">`
+  const title = options.title === "labelOnly"
+    ? `<a class="product-image" href="${path}" aria-label="${name}">${picture}</a>`
+    : `<a class="product-image" href="${path}">${picture}</a>
+<div class="product-title"><a href="${path}">${name}${
+      options.title === "hiddenCode" ? `<span hidden> Code FW-${1000 + index}</span>` : ""
+    }</a></div>`
+  const description = options.description === "namedFirst"
+    ? `${name}: ${storeProductSentence(index)}`
+    : options.description === "longerModel"
+    ? `${storeProductSentence(index)} Compare with the ${name}0.`
+    : storeProductSentence(index)
+  const guides = storeGuides.map((each, at) => `<a href="${path}/guide-${at}">${each}</a>`).join(" ")
+  const extra = options.extra === "foldedCare"
+    ? `<details><summary>Care</summary><p>${storeCareNote(index)}</p></details>`
+    : options.extra === "guides"
+    ? `<nav class="product-guides">${guides}</nav>`
+    : ""
+  const maker = options.makerLink === true
+    ? `<span class="maker"><a href="/makers/fernvale">By Fernvale Workshop</a></span> `
+    : ""
+  return `<li class="product-card">${maker}${title}
+<span class="price">${storeProductPrice(index)}</span> <span class="rating">${
+    (3.5 + (index % 15) / 10).toFixed(1)
+  } out of 5 stars</span>
+<p class="product-description">${description}</p>
+${extra}<button type="button">Add to cart</button></li>`
+}
+
 /**
- * A store's listing of 60 products under a heading, each card a picture's
- * link, its name's link in a `<div>`, a price, a rating and a one-sentence
- * description in a paragraph: Readability picks the grid, as the
- * descriptions are its paragraphs, and leaves out each name's `<div>`, which
- * is all link, so that its pick keeps every card's price and description
- * and none of their names. With `namedInDescription`, each description
- * starts with the product's name, as a search result's summary can.
+ * A store's listing of products under a heading, each card as `options`
+ * says, by default a picture's link, its name's link in a `<div>`, a price,
+ * a rating and a one-sentence description in a paragraph: Readability picks
+ * the grid, as the descriptions are its paragraphs, and leaves out each
+ * name's `<div>`, which is all link, so that its pick keeps every card's
+ * price and description and none of their names.
  */
-export const describedStoreListing = (namedInDescription = false) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
+export const describedStoreListing = (options: DescribedStoreOptions = {}) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title>${
+    options.head ?? ""
+  }</head>
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
 <main>
 <h1>Garden Tools</h1>
-<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>
+<div class="sort-bar"><span>${options.count ?? 60} products</span> <a href="?sort=price">Sort by price</a></div>
 <ul class="product-grid">
-${
-    Array.from({ length: 60 }, (_, index) =>
-      storeCard(index).replace(
-        "<button",
-        `<p class="product-description">${namedInDescription ? `${storeProductName(index)}: ` : ""}${
-          productDescriptions[index % productDescriptions.length]
-        }</p>\n<button`
-      )).join("\n")
-  }
+${Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")}
 </ul>
 </main>
 <footer><p>Fernvale Workshop, a made-up store.</p><a href="/contact">Contact</a></footer>

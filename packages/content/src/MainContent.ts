@@ -20,6 +20,7 @@ import {
   restoreItems,
   type Shown,
   titlePlaceOf,
+  titlesLeftOut,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
@@ -1242,9 +1243,14 @@ const isMostlyAside = (shares: Shares): boolean =>
  * of a page such as a store's front, with several. A reader who asks for a
  * listing's page wants its items, not the ones Readability kept. `pageUrl`
  * is the page's own address, which the names of its items read
- * (`itemNamesOf`); `ownContent`, whether the page declares its content one
- * work of its own, which keeps a pick that left out its items' titles
- * (`listingPickedFrom`).
+ * (`itemNamesOf`).
+ *
+ * Where no listing is the pick so, a pick that holds parts of several items
+ * of a listing and leaves out most of their titles (`titlesLeftOut`) gets
+ * them whole in its place too, but on a page that declares its content one
+ * work of its own (`ownContent`), and where an item's copy made ready would
+ * lose a word of what the pick holds of it (`losesWords`): such a pick is
+ * the page's content around those items, and is never replaced.
  *
  * The listing is its copy, with only its items and the headings around them
  * (`pruneToItems`), made ready as Readability makes its pick
@@ -1259,7 +1265,10 @@ const listedOrPicked = (
   ownContent: boolean
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
-  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf, marks.titles, ownContent)
+  const picks = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
+  // Only where the pick is not taken from a listing so, and never on a page that declares its content its own.
+  const untitled = picks === undefined && !ownContent ? titlesLeftOut(picked, page.listings, marks) : undefined
+  const found = picks ?? untitled?.listing
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   const copy = found === undefined || !taken ? undefined : copies.get(found)
@@ -1274,13 +1283,36 @@ const listedOrPicked = (
   for (const item of given) linkLabelsShown(item)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked, pageUrl)
+  // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
+  if (untitled !== undefined && losesWords(untitled.picked, items)) return unmarkedPick(picked, pageUrl)
   if (restoreItems(picked, page.listings, found, items, marks.besideTexts)) return unmarkedPick(picked, pageUrl)
+  if (untitled !== undefined) return unmarkedPick(picked, pageUrl)
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
   unmarkItems(listed)
   return { content: listed, shares: listedShares, itemNames }
 }
+
+/** The words of `text`, each with how often it holds it. */
+const wordCountsOf = (text: string): ReadonlyMap<string, number> => {
+  const counts = new Map<string, number>()
+  for (const word of text.match(/[\p{L}\p{N}]+/gu) ?? []) counts.set(word, (counts.get(word) ?? 0) + 1)
+  return counts
+}
+
+/**
+ * Whether giving back `items`, the copies made ready of a listing's items
+ * by their index, in place of what a pick holds of them, `picked`, would
+ * lose a word of that, by how often each item holds each word: a copy made
+ * ready leaves out what a closed `<details>` folds and the boxes of links
+ * beside its content, which Readability can keep.
+ */
+const losesWords = (picked: ReadonlyMap<number, string>, items: ReadonlyArray<Element | undefined>): boolean =>
+  [...picked].some(([index, text]) => {
+    const given = wordCountsOf(items[index]?.textContent ?? "")
+    return [...wordCountsOf(text)].some(([word, count]) => (given.get(word) ?? 0) < count)
+  })
 
 /** Puts `element` inside a new `<div>` where it stands, and returns the `<div>`. */
 const wrappedInPlace = (element: Element): Element => {
