@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
-import { type DrawnParts, isUndrawnIn, type Run, undrawnRunsIn } from "./Drawn.ts"
+import { type DrawnParts, isUndrawnIn, type Run, type UndrawnRun, undrawnRunsIn } from "./Drawn.ts"
 import {
   copiesOf,
   countKey,
@@ -1132,8 +1132,8 @@ interface PageListings {
   readonly pageLength: number
   /** The largest listing that is not the site's navigation, if any (`LargestListing`). */
   readonly largest?: LargestListing
-  /** Whether the browser drew nothing of an element, where what it drew is known. */
-  readonly undrawn: (element: Element) => boolean
+  /** What the browser drew of the page, where it is known (`CopyDrawing`). */
+  readonly drawing?: CopyDrawing
 }
 
 /**
@@ -1246,18 +1246,27 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
  * holding its short list of pages, are part of it, while a list of stories,
  * each with a small menu of its topics, is not. So a larger menu beside a
  * listing is passed over for that listing, and nothing of a menu is given
- * (`LargestListing`); the first of equals. Its length is what its items
- * show that the browser drew (`drawnLengthOf`, by `undrawn`), so that a copy
- * for narrow screens that a stylesheet hides is passed over, and a listing
- * of which it hides a part, whole items or text inside them, counts for
- * what it shows.
+ * (`LargestListing`); the first of equals. Where what the browser drew is
+ * known (`drawing`), every length is of what it drew (`drawnLengthOf`), so
+ * that a copy for narrow screens that a stylesheet hides is passed over, a
+ * listing of which it hides a part, whole items or text inside them, counts
+ * for what it shows, and an entry that shows only its links is short though
+ * hidden text stands beside them.
  */
 const largestOf = (
   listings: ReadonlyArray<Listing>,
   found: ReadonlyArray<Listing>,
-  lengthOf: (element: Element) => number,
-  undrawn: (element: Element) => boolean
+  shownLengthOf: (element: Element) => number,
+  drawing: CopyDrawing | undefined
 ): Omit<LargestListing, "headingsOutside"> | undefined => {
+  const drawnLengths = new Map<Element, number>()
+  const lengthOf = drawing === undefined ? shownLengthOf : (element: Element): number => {
+    const known = drawnLengths.get(element)
+    if (known !== undefined) return known
+    const length = drawnLengthOf(element, shownLengthOf, drawing)
+    drawnLengths.set(element, length)
+    return length
+  }
   const navigation = new Set(found.filter((listing) => isNavigationListing(listing, lengthOf)))
   const navigationItems = new Set([...navigation].flatMap((listing) => listing.items))
   const inNavigation = (element: Element): boolean =>
@@ -1278,27 +1287,69 @@ const largestOf = (
     .map((listing) => ({
       listing,
       length: listing.items.reduce((sum, item) => sum + lengthOf(item), 0),
-      navigationLength: listing.items.reduce((sum, item) => sum + navigationLengthOf(item), 0),
-      drawnLength: listing.items.reduce((sum, item) => sum + drawnLengthOf(item, lengthOf, undrawn), 0)
+      navigationLength: listing.items.reduce((sum, item) => sum + navigationLengthOf(item), 0)
     }))
-    .filter(({ length, navigationLength, drawnLength }) => drawnLength > 0 && navigationLength * 2 <= length)
-    .toSorted((one, other) => other.drawnLength - one.drawnLength)
-    .map(({ listing, drawnLength }) => ({ listing, length: drawnLength }))
+    .filter(({ length, navigationLength }) => length > 0 && navigationLength * 2 <= length)
+    .toSorted((one, other) => other.length - one.length)
+    .map(({ listing, length }) => ({ listing, length }))
     .at(0)
 }
 
 /**
- * The text `element` shows, by `lengthOf`, but for that of the elements the
- * browser drew nothing of (`undrawn`), `element` itself or any inside it, as
- * a description a stylesheet hides inside a card it draws.
+ * What a browser drew of a copy of the page that `markPlaces` marked, read
+ * by the place of each of its elements in the page (`drawingByPlaces`).
+ */
+export interface CopyDrawing {
+  /** Whether it drew nothing of an element, or of one around it (`isUndrawnIn`). */
+  readonly undrawn: (element: Element) => boolean
+  /**
+   * The runs of the text right inside an element, as the browser walked
+   * them, where it left some of that text undrawn (`DrawnParts.undrawnText`),
+   * as a `visibility: hidden` element's own text beside a visible child.
+   */
+  readonly runsOf: (element: Element) => ReadonlyArray<Run> | undefined
+}
+
+/**
+ * The text `element` shows, by `lengthOf`, but for what the browser drew
+ * nothing of, as `drawing` says: the elements it drew nothing of, `element`
+ * itself or any inside it, as a description a stylesheet hides inside a card
+ * it draws, and the runs of text it left undrawn inside an element it drew.
  */
 const drawnLengthOf = (
   element: Element,
   lengthOf: (element: Element) => number,
-  undrawn: (element: Element) => boolean
+  drawing: CopyDrawing
 ): number => {
-  if (undrawn(element)) return 0
-  return undrawnIn(element, undrawn).reduce((length, part) => length - lengthOf(part), lengthOf(element))
+  if (drawing.undrawn(element)) return 0
+  const hiddenIn = (root: Element): number =>
+    (drawing.runsOf(root) ?? []).reduce((sum, run) => run.drawn ? sum : sum + run.text.trim().length, 0) +
+    [...root.children].reduce((sum, child) => sum + (drawing.undrawn(child) ? lengthOf(child) : hiddenIn(child)), 0)
+  return Math.max(0, lengthOf(element) - hiddenIn(element))
+}
+
+/**
+ * Takes out of `root` what the browser drew nothing of inside it, as
+ * `drawing` says: the outermost elements it drew nothing of, and the runs
+ * of text it left undrawn right inside an element it drew, each where it
+ * stands (`undrawnRunsIn`); runs that no longer spell that element's text,
+ * as where reading it ready changed it, are left.
+ */
+const leaveOutUndrawn = (root: Element, drawing: CopyDrawing): void => {
+  for (const part of undrawnIn(root, drawing.undrawn)) part.remove()
+  for (const element of [root, ...root.querySelectorAll("*")]) {
+    const runs = drawing.runsOf(element)
+    const placed = runs === undefined ? undefined : undrawnRunsIn(element, runs)
+    if (placed !== undefined) cutRuns(placed)
+  }
+}
+
+/** Cuts each of `placed` out of its text, and a text left with nothing that shows (`undrawnRunsIn`). */
+const cutRuns = (placed: ReadonlyArray<UndrawnRun>): void => {
+  // Each text's runs cut from its end first, so that where the others stand does not move.
+  const found = placed.toSorted((one, other) => other.at - one.at)
+  for (const { text, at, length } of found) text.data = text.data.slice(0, at) + text.data.slice(at + length)
+  for (const { text } of found) if (text.parentNode !== null && text.data.trim() === "") text.remove()
 }
 
 /** The outermost elements inside `root` that the browser drew nothing of (`undrawn`), in the page's order. */
@@ -1320,13 +1371,13 @@ const undrawnIn = (root: Element, undrawn: (element: Element) => boolean): Reado
  * and marking and copying the many such lists a page holds, as an article
  * whose every paragraph holds a link, costs memory for nothing. With them,
  * the largest that is not the site's navigation, nor what the browser drew
- * nothing of (`undrawn`, `largestOf`), and what the page's headings outside
+ * nothing of (`drawing`, `largestOf`), and what the page's headings outside
  * it say (`LargestListing.headingsOutside`).
  */
 const listingsIn = (
   document: Document,
   pageLength: number,
-  undrawn: (element: Element) => boolean
+  drawing: CopyDrawing | undefined
 ): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
@@ -1345,15 +1396,16 @@ const listingsIn = (
   const listings = found.filter((listing) =>
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
-  const largest = largestOf(listings, found, lengthOf, undrawn)
-  if (largest === undefined) return { listings, shown, pageLength, undrawn }
+  const drawn = drawing === undefined ? {} : { drawing }
+  const largest = largestOf(listings, found, lengthOf, drawing)
+  if (largest === undefined) return { listings, shown, pageLength, ...drawn }
   const headingsOutside = [...body.querySelectorAll("h1")]
     .filter((heading) =>
-      lengths.has(heading) && !undrawn(heading) && !largest.listing.container.contains(heading) &&
+      lengths.has(heading) && drawing?.undrawn(heading) !== true && !largest.listing.container.contains(heading) &&
       !hasAncestor(heading, isDialog)
     )
     .map((heading) => shownTextOf(heading))
-  return { listings, shown, pageLength, largest: { ...largest, headingsOutside }, undrawn }
+  return { listings, shown, pageLength, largest: { ...largest, headingsOutside }, ...drawn }
 }
 
 /**
@@ -1550,8 +1602,8 @@ const mostPickShareBesideListing = 0.4
  * stays whole and first, and the listing follows it, its copy made ready
  * (`readyItemsOf`), rather than the whole page, which would add every other
  * part of the page too, and without what the browser drew nothing of
- * (`PageListings.undrawn`) or the site's navigation that stands beside its
- * items (`isNavigation`); a heading of the listing's that names the page
+ * (`PageListings.drawing`) or the site's navigation or a side panel that
+ * stands beside its items (`isNavigation`, `isSidePanel`); a heading of the listing's that names the page
  * (`namesThePage`, by `title`), where neither the pick nor the page outside
  * the listing shows one (`LargestListing.headingsOutside`), goes above the
  * pick, where the page's own heading stands, and is not given again; where
@@ -1586,17 +1638,18 @@ const listingAfterPick = (
   // An item the browser drew nothing of, as one of a batch a stylesheet hides, is not given.
   const items = ready.items.map((item, index) => {
     const own = copy.byIndex[index]
-    if (item === undefined || own === undefined || !page.undrawn(own)) return item
+    if (item === undefined || own === undefined || page.drawing?.undrawn(own) !== true) return item
     item.remove()
     return undefined
   })
   const given = ready.given.filter((item) => items.includes(item))
-  // Nor what it drew nothing of inside the items it drew, as a price for narrow screens, nor the site's navigation
-  // that stands beside the items, as a menu in an entry of its own among them.
-  for (const part of undrawnIn(listed, page.undrawn)) part.remove()
-  for (const part of listed.querySelectorAll("nav, [role]")) {
+  // Nor what it drew nothing of inside the items it drew, as a price for narrow screens, nor the site's navigation or
+  // a side panel that stands beside the items, as a menu in an entry of its own among them; a card that is an
+  // `<aside>`, or holds one, stays.
+  if (page.drawing !== undefined) leaveOutUndrawn(listed, page.drawing)
+  for (const part of listed.querySelectorAll("nav, aside, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))
-    if (isNavigation(part) && !holdsOrInItem) part.remove()
+    if ((isNavigation(part) || isSidePanel(part)) && !holdsOrInItem) part.remove()
   }
   // The pick as Readability gave it, read for its headings and its links once the items are in it.
   const asPicked = picked.cloneNode(true)
@@ -1824,7 +1877,7 @@ export const mainContentOf = (
     readonly listings: boolean
     readonly pageUrl: URL
     readonly ownContent: boolean
-    readonly undrawn?: (element: Element) => boolean
+    readonly drawing?: CopyDrawing
   }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
@@ -1838,13 +1891,8 @@ export const mainContentOf = (
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
   const listings = options.listings
-    ? listingsIn(document, pageLength, options.undrawn ?? (() => false))
-    : {
-      listings: [],
-      shown: { lengthOf: () => 0, isShown: () => false },
-      pageLength,
-      undrawn: () => false
-    }
+    ? listingsIn(document, pageLength, options.drawing)
+    : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
   const marks = markItems(listings.listings, listings.shown)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
@@ -1998,15 +2046,26 @@ export const markPlaces = (copy: Document, page: Document): Places => {
 }
 
 /**
- * Whether the browser drew nothing of an element of a copy of the page that
- * `markPlaces` marked, by the element in its place in the page (`places`)
- * and what the browser said it drew of it (`drawn`, `isUndrawnIn`); false
- * for an element with no place.
+ * What the browser drew of a copy of the page that `markPlaces` marked, by
+ * each element in its place in the page (`places`) and what the browser
+ * said it drew of it (`drawn`): nothing undrawn of an element with no
+ * place.
  */
-export const undrawnByPlaces = (places: Places, drawn: DrawnParts) => (element: Element): boolean => {
-  const mark = element.getAttribute(placeMark)
-  const place = mark === null ? undefined : places[Number(mark)]
-  return place !== undefined && isUndrawnIn(drawn, place)
+export const drawingByPlaces = (places: Places, drawn: DrawnParts): CopyDrawing => {
+  const placeOf = (element: Element): Element | undefined => {
+    const mark = element.getAttribute(placeMark)
+    return mark === null ? undefined : places[Number(mark)]
+  }
+  return {
+    undrawn: (element) => {
+      const place = placeOf(element)
+      return place !== undefined && isUndrawnIn(drawn, place)
+    },
+    runsOf: (element) => {
+      const place = placeOf(element)
+      return place === undefined ? undefined : drawn.undrawnText.get(place)
+    }
+  }
 }
 
 /** Takes the marks `markPlaces` gave off `root` and every element inside it. */
@@ -2154,10 +2213,7 @@ const regionCopyOf = (
     if (runs === undefined || part.hasAttribute(pickPartMark)) continue
     const placed = undrawnRunsIn(part, runs)
     if (placed === undefined) return undefined
-    // Each text's runs cut from its end first, so that where the others stand does not move.
-    const found = placed.toSorted((one, other) => other.at - one.at)
-    for (const { text, at, length } of found) text.data = text.data.slice(0, at) + text.data.slice(at + length)
-    for (const { text } of found) if (text.parentNode !== null && text.data.trim() === "") text.remove()
+    cutRuns(placed)
   }
   for (const node of descendantsOf(copied)) {
     if (isFolded(node) && !holdsKept(node)) node.parentNode?.removeChild(node)

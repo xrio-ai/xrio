@@ -11,6 +11,7 @@ import { linksOf } from "./Links.ts"
 import { nameItems } from "./Listings.ts"
 import {
   behindModalOf,
+  drawingByPlaces,
   headingRegionOf,
   leastMainContentCharacters,
   leastMainContentShare,
@@ -26,7 +27,6 @@ import {
   removedHeadingOf,
   removeFolded,
   shownTextLengthOf,
-  undrawnByPlaces,
   unmarkPlaces,
   unseenByReaderIn
 } from "./MainContent.ts"
@@ -536,7 +536,7 @@ const coverOf = (
  * since the region would give text the browser may not show. Where what it
  * drew is known, a pick the page's largest listing was added to
  * (`MainContent.picked`) is searched again too, so that the places of the
- * copy's elements tell which listing the browser drew (`undrawnByPlaces`).
+ * copy's elements tell which listing the browser drew (`drawingByPlaces`).
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -573,7 +573,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
         listings: true,
         pageUrl,
         ownContent,
-        ...(parts === undefined ? {} : { undrawn: undrawnByPlaces(places, parts) })
+        ...(parts === undefined ? {} : { drawing: drawingByPlaces(places, parts) })
       })
       return coverOf(main, page, places, base, parts, copyAgain)
     },
@@ -974,12 +974,10 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   const pickedFormats = before === undefined || picked === undefined || typeof drawn !== "object"
     ? undefined
     : yield* formatsOf(picked, before.heading, undefined)
-  const doubled = (
-    made: { readonly made: string | undefined; readonly given: string | undefined } | undefined,
-    pickAlone: { readonly made: string | undefined } | undefined
-  ) => made !== undefined && givesTwice(made, pickAlone?.made)
   const formats = before !== undefined && typeof drawn === "object" &&
-      (doubled(regionFormats.markdown, pickedFormats?.markdown) || doubled(regionFormats.text, pickedFormats?.text))
+      [[regionFormats.markdown, pickedFormats?.markdown], [regionFormats.text, pickedFormats?.text]].some((
+        [made, pickAlone]
+      ) => made !== undefined && givesTwice(made, pickAlone?.made))
     ? yield* formatsOf(before.pick.element, headingFor(document, before.pick), undefined)
     : regionFormats
   if (formats.markdown !== undefined) {

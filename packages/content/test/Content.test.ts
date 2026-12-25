@@ -4077,9 +4077,21 @@ describe("Content.render, a block picked beside a listing", () => {
       // the products, whose long descriptions a stylesheet hides, so that the products show more than they.
       const narrow = Pages.storeListing({ narrowPrices: true })
       const withAccessories = Pages.storeListing({ accessories: true })
+      // The same, each hidden part's own text undrawn beside a child the browser draws, as `visibility: hidden` with a
+      // visible child gives.
+      const narrowWithNote = narrow.replaceAll(
+        /(<span class="narrow-price">[^<]+)<\/span>/g,
+        `$1 <span class="stock">Regular stock</span></span>`
+      )
+      const accessoriesWithNote = withAccessories.replaceAll(
+        /(<span class="details">[^<]+)<\/span>/g,
+        `$1<span class="shipping">Ships in a week</span></span>`
+      )
       const reads = [
         ["narrow prices", narrow, drawnAs(narrow, { undrawn: ".narrow-price" })],
-        ["accessories", withAccessories, drawnAs(withAccessories, { undrawn: ".details" })]
+        ["accessories", withAccessories, drawnAs(withAccessories, { undrawn: ".details" })],
+        ["narrow prices' own text", narrowWithNote, drawnAs(narrowWithNote, { undrawnText: ".narrow-price" })],
+        ["accessories' own text", accessoriesWithNote, drawnAs(accessoriesWithNote, { undrawnText: ".details" })]
       ] as const
       for (const [label, page, drawn] of reads) {
         for (const format of ["markdown", "text"] as const) {
@@ -4092,8 +4104,15 @@ describe("Content.render, a block picked beside a listing", () => {
             assert.notInclude(given, Pages.storeNarrowPrice(index), `${at}, product ${index}`)
           }
           assert.notInclude(given, "Spare blades", at)
+          assert.notInclude(given, "Ships in a week", at)
         }
       }
+      // The note the browser draws inside each members' price stays.
+      const { markdown = "" } = yield* render(narrowWithNote, ["markdown"], {
+        mode: "headless",
+        drawn: drawnAs(narrowWithNote, { undrawnText: ".narrow-price" })
+      })
+      assert.strictEqual(markdown.split("Regular stock").length - 1, 60)
     }))
 
   it.effect("keeps each text beside the items in its place, a note between two batches and a block after them", () =>
@@ -4221,17 +4240,39 @@ describe("Content.render, a block picked beside a listing", () => {
 
   it.effect("gives the listing's items without a menu that stands among them in an entry of its own", () =>
     Effect.gen(function*() {
-      const page = Pages.storeListing({ guideAmongCards: true })
-      for (const mode of ["http", "headless"] as const) {
-        for (const format of ["markdown", "text"] as const) {
-          const at = `${mode}, ${format}`
-          const { [format]: given = "" } = yield* render(page, [format], { mode })
-          for (let index = 0; index < 60; index++) {
-            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+      const inNav = Pages.storeListing({ guideAmongCards: true })
+      // The same menu in a labelled `<aside>`, a sidebar's.
+      const inAside = inNav.replace(`<li class="guide-box"><nav>`, `<li class="guide-box"><aside aria-label="Guide">`)
+        .replace(`</nav></li>`, `</aside></li>`)
+      for (const [label, page] of [["nav", inNav], ["aside", inAside]] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          for (const format of ["markdown", "text"] as const) {
+            const at = `${label}, ${mode}, ${format}`
+            const { [format]: given = "" } = yield* render(page, [format], { mode })
+            for (let index = 0; index < 60; index++) {
+              assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${at}, ${index}`)
+            }
+            assert.notInclude(given, "From the growers' guide", at)
+            assert.notInclude(given, Pages.guidePartName(0), at)
           }
-          assert.notInclude(given, "From the growers' guide", at)
-          assert.notInclude(given, Pages.guidePartName(0), at)
         }
+      }
+    }))
+
+  it.effect("reads a menu's entries by what the browser drew, a hidden hint beside each link left out", () =>
+    Effect.gen(function*() {
+      // Each icon link of the guide with a hint beside it that a stylesheet hides.
+      const page = Pages.storeBesideMenu("iconLinks").replaceAll(
+        "</a></li>",
+        `</a> <span class="hint">Start here</span></li>`
+      )
+      for (const format of ["markdown", "text"] as const) {
+        const { [format]: given = "" } = yield* render(page, [format], {
+          mode: "headless",
+          drawn: drawnAs(page, { undrawn: ".hint" })
+        })
+        assert.include(given, "tested by our own growers", format)
+        assert.notInclude(given, Pages.guidePartName(0), format)
       }
     }))
 })
