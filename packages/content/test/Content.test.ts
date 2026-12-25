@@ -1010,8 +1010,9 @@ describe("Content.render, a listing's page", () => {
         for (const mode of ["http", "headless"] as const) {
           const label = `${shape.name} in ${mode}`
           // Beside an icon to save each item, a link that holds nothing too, whose label no text shows, or not; and
-          // the link drawn over the card holding nothing, or only an empty element it is styled by.
-          for (const titleIn of ["cover", "spannedCover"] as const) {
+          // the link drawn over the card holding nothing, or only an empty element it is styled by, or the card's
+          // title in a paragraph of its own.
+          for (const titleIn of ["cover", "spannedCover", "paragraphCover"] as const) {
             for (const saveIcon of [false, true]) {
               const each = `${label}, ${titleIn}, save icon ${saveIcon}`
               const rendered = yield* render(
@@ -1051,7 +1052,7 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("leaves a listed item's empty link named by its aria-label in place where only a paragraph's code shows its label", () =>
+  it.effect("leaves a listed item's empty link named by its aria-label in place where only a paragraph's prose or code shows its label", () =>
     Effect.gen(function*() {
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
@@ -1063,6 +1064,7 @@ describe("Content.render, a listing's page", () => {
           )
           assert.include(markdown, "[Details](https://example.com/items/0/details)", `${label}: ${markdown}`)
           assert.include(markdown, "Open the `Details` panel to view availability.", `${label}: ${markdown}`)
+          assert.include(markdown, "See **Details** for sizes.", `${label}: ${markdown}`)
         }
       }
     }))

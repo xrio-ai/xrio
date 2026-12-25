@@ -74,22 +74,28 @@ const isLabeled = (link: Element): boolean => (link.getAttribute("aria-label") ?
 /** A link's `aria-label`, white space collapsed. */
 const labelOf = (link: Element): string => collapseWhiteSpace(link.getAttribute("aria-label") ?? "").trim()
 
+/** An element's text, white space collapsed. */
+const wholeTextOf = (element: Element): string => collapseWhiteSpace(element.textContent ?? "").trim()
+
 /**
  * The element of `item` whose whole text is `label`, as a title written
- * beside its link is, among those `counts` keeps: outside any link,
- * paragraph or code and holding no link, since a word in a paragraph's text
- * or in code is the prose's own; the innermost when several nested are so.
- * Undefined when none is so.
+ * beside its link is, among those `counts` keeps: outside any link and code,
+ * holding no link, and in no paragraph that holds more than `label`, since a
+ * word in a paragraph's prose or in code is the prose's own, while a card
+ * may write its title as a paragraph of its own; the innermost when several
+ * nested are so. Undefined when none is so.
  */
 const labelShownIn = (
   item: Element,
   label: string,
   counts: (element: Element) => boolean = () => true
 ): Element | undefined => {
-  const shown = [...item.querySelectorAll("*")].filter((element) =>
-    collapseWhiteSpace(element.textContent ?? "").trim() === label &&
-    element.closest("a, p, code, pre") === null && element.querySelector("a") === null && counts(element)
-  )
+  const shown = [...item.querySelectorAll("*")].filter((element) => {
+    if (wholeTextOf(element) !== label || element.closest("a, code, pre") !== null) return false
+    const paragraph = element.closest("p")
+    return (paragraph === null || wholeTextOf(paragraph) === label) && element.querySelector("a") === null &&
+      counts(element)
+  })
   return shown.find((element) => !shown.some((other) => other !== element && element.contains(other)))
 }
 
@@ -254,7 +260,8 @@ const sectionOfGroup = (container: Element): Element => isSection(container) ? c
  * element joins the items only when its title is given as the found group's
  * items give theirs, by a label or by text, in the same place
  * (`titlePlaceOf`): one of `titles`, those at least half of the found
- * group's items give, read by `titleOf`. With `labeled`, the
+ * group's items give, or each its items give where none is so, read by
+ * `titleOf`. With `labeled`, the
  * found group's items titled so, an element whose title is given otherwise
  * is left out, as a menu's entries are beside cards that each link through
  * a picture or a link drawn over them. An element titled so whose title is
@@ -332,15 +339,16 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
       ofKind = outermostOfKind(elements, found.kind)
       byKind.set(key, ofKind)
     }
-    // A way of giving a title that one story of a feed has is not the listing's, so its neighbors given so are not.
+    // Where at least half of the items give their titles one way, as a feed's stories do, a way only the others
+    // have is not the listing's, so its neighbors given so are not; where none is so, as among a front page's
+    // sections, each way is.
     const counted = new Map<string, number>()
     for (const item of found.items) {
       const title = titleOf(item)?.key
       if (title !== undefined) counted.set(title, (counted.get(title) ?? 0) + 1)
     }
-    const foundTitles: ReadonlySet<string> = new Set(
-      [...counted].flatMap(([title, count]) => count * 2 >= found.items.length ? [title] : [])
-    )
+    const held = [...counted].filter(([, count]) => count * 2 >= found.items.length)
+    const foundTitles: ReadonlySet<string> = new Set((held.length > 0 ? held : [...counted]).map(([title]) => title))
     const labeled = found.items.filter((item) => titleOf(item)?.labeled === true).length * 2 > found.items.length
     const widenedKey = `${key}\n${labeled}\n${[...foundTitles].toSorted().join("\n")}`
     let bySection = widened.get(widenedKey)
@@ -858,7 +866,7 @@ const isEmptyLabeled = (link: Element): boolean =>
  * Makes each link of `item`, a listed item's copy, that shows no text, holds
  * no picture and is named by its `aria-label` (`isEmptyLabeled`), as a link
  * drawn over a whole card is, the link of the item's text outside its
- * paragraphs and code that shows that label (`labelShownIn`), as the card's
+ * prose and code that shows that label (`labelShownIn`), as the card's
  * heading: Markdown writes such a link's
  * label as its text, so the card's title was written twice, once as the link
  * and once as the heading beside it, and the heading's text did not link to

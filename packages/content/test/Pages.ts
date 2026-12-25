@@ -1132,9 +1132,10 @@ export interface ListingOptions {
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
-   * `<span>` it is styled by.
+   * `<span>` it is styled by; or, with `paragraphCover`, as `cover` with the
+   * title in a `<p>` of its own styled as a title.
    */
-  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover" | "spannedCover"
+  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover" | "spannedCover" | "paragraphCover"
   /**
    * The first item's title link after a link that shows only an icon, named
    * by its `aria-label`, as the button a post's own author sees to edit it.
@@ -1151,8 +1152,8 @@ export interface ListingOptions {
   readonly strayLabel?: boolean
   /**
    * The first item holds a toolbar of two links that hold nothing, named
-   * `Details` and `Save item` by their `aria-label`, and a paragraph that
-   * writes `Details` as inline code.
+   * `Details` and `Save item` by their `aria-label`, a paragraph that
+   * writes `Details` as inline code, and one that writes it in bold.
    */
   readonly labelInCode?: boolean
   /**
@@ -1217,10 +1218,11 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`
-      : options.titleIn === "cover" || options.titleIn === "plainCover" || options.titleIn === "spannedCover"
+      : options.titleIn === "cover" || options.titleIn === "plainCover" || options.titleIn === "spannedCover" ||
+          options.titleIn === "paragraphCover"
       ? `<a${options.titleIn === "plainCover" ? "" : ` class="cover"`} href="/items/${index}" aria-label="${title}">${
         options.titleIn === "spannedCover" ? `<span class="cover-shade"></span>` : ""
-      }</a><h3>${title}</h3>`
+      }</a>${options.titleIn === "paragraphCover" ? `<p class="title">${title}</p>` : `<h3>${title}</h3>`}`
       : options.titleIn === "div"
       ? `<div class="title">${link}</div>`
       : `<h3>${link}</h3>`
@@ -1241,7 +1243,7 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const toolbar = options.labelInCode === true && index === 0
       ? `<div class="toolbar"><a href="/items/0/details" aria-label="Details"></a>` +
         `<a href="/items/0/save" aria-label="Save item"></a></div>` +
-        "<p>Open the <code>Details</code> panel to view availability.</p>"
+        "<p>Open the <code>Details</code> panel to view availability.</p><p>See <b>Details</b> for sizes.</p>"
       : ""
     return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${picture}${text}${details}`
   }
