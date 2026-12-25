@@ -1610,7 +1610,7 @@ describe("Content.render, a listing's page", () => {
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
         const rendered = yield* mainContentOutcomes(
-          render(Pages.describedStoreListing, ["markdown", "text"], { mode })
+          render(Pages.describedStoreListing(), ["markdown", "text"], { mode })
         )
         assert.deepStrictEqual(rendered.outcomes, ["found"], mode)
         for (const format of ["markdown", "text"] as const) {
@@ -1620,6 +1620,17 @@ describe("Content.render, a listing's page", () => {
           }
           assert.include(given, "$8.00", `${mode}, ${format}`)
           assert.include(given, "A sturdy everyday tool", `${mode}, ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps the pick where its items show their titles as text, though it left out their title links", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.describedStoreListing(true), ["markdown"], { mode })
+        for (let index = 0; index < 60; index++) {
+          const name = Pages.storeProductName(index)
+          assert.strictEqual(markdown.split(name).length - 1, 1, `${mode}, product ${index}`)
         }
       }
     }))

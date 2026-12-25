@@ -3,9 +3,9 @@ import { Readability } from "@mozilla/readability"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { type DrawnParts, isUndrawnIn, type Run, undrawnRunsIn } from "./Drawn.ts"
 import {
-  type BesideTexts,
   copiesOf,
   isBesideContent,
+  type ItemMarks,
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
@@ -1225,7 +1225,8 @@ const isMostlyAside = (shares: Shares): boolean =>
 
 /**
  * The main content to take, given Readability's pick, `picked`, from a page
- * whose listings were marked (`markItems`) and copied (`copiesOf`), and
+ * whose listings were marked (`markItems`, which gave back `marks`) and
+ * copied (`copiesOf`), and
  * where its text came from (`sharesOf`): the listing, when the pick is mostly
  * one of its items, as a feed's longest post is, or a few of its items, or
  * little of each, as when Readability keeps a calendar's few described
@@ -1253,12 +1254,12 @@ const listedOrPicked = (
   picked: Element,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
-  besideTexts: BesideTexts,
+  marks: ItemMarks,
   pageUrl: URL,
   ownContent: boolean
 ): { readonly content: Element; readonly shares: Shares; readonly itemNames: ItemNames } => {
   const pickedLength = partLengthOf(picked)
-  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf, ownContent)
+  const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf, marks.titles, ownContent)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   const copy = found === undefined || !taken ? undefined : copies.get(found)
@@ -1273,7 +1274,7 @@ const listedOrPicked = (
   for (const item of given) linkLabelsShown(item)
   const listedShares = sharesOf(listed)
   if (isMostlyAside(listedShares)) return unmarkedPick(picked, pageUrl)
-  if (restoreItems(picked, page.listings, found, items, besideTexts)) return unmarkedPick(picked, pageUrl)
+  if (restoreItems(picked, page.listings, found, items, marks.besideTexts)) return unmarkedPick(picked, pageUrl)
   const itemNames = itemNamesOf(given, pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(picked)
@@ -1404,7 +1405,7 @@ export const mainContentOf = (
   const listings = options.listings
     ? listingsIn(document, pageLength)
     : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
-  const besideTexts = markItems(listings.listings, listings.shown)
+  const marks = markItems(listings.listings, listings.shown)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
@@ -1413,7 +1414,7 @@ export const mainContentOf = (
     picked,
     listings,
     listingCopies,
-    besideTexts,
+    marks,
     options.pageUrl,
     options.ownContent
   )

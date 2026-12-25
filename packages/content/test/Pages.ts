@@ -2331,9 +2331,10 @@ const productDescriptions = [
  * description in a paragraph: Readability picks the grid, as the
  * descriptions are its paragraphs, and leaves out each name's `<div>`, which
  * is all link, so that its pick keeps every card's price and description
- * and none of their names.
+ * and none of their names. With `namedInDescription`, each description
+ * starts with the product's name, as a search result's summary can.
  */
-export const describedStoreListing =
+export const describedStoreListing = (namedInDescription = false) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden Tools | Fernvale Workshop</title></head>
 <body>
 <header><a href="/">Fernvale Workshop</a><nav><a href="/garden">Garden</a> <a href="/kitchen">Kitchen</a> <a href="/about">About</a></nav></header>
@@ -2345,7 +2346,9 @@ ${
     Array.from({ length: 60 }, (_, index) =>
       storeCard(index).replace(
         "<button",
-        `<p class="product-description">${productDescriptions[index % productDescriptions.length]}</p>\n<button`
+        `<p class="product-description">${namedInDescription ? `${storeProductName(index)}: ` : ""}${
+          productDescriptions[index % productDescriptions.length]
+        }</p>\n<button`
       )).join("\n")
   }
 </ul>
