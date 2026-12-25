@@ -2846,3 +2846,68 @@ ${
 </main>
 <footer><p>Fernvale Shore Forum, a made-up forum.</p></footer>
 </body></html>`
+
+/** The cards of `guidesHub`'s first section, each a title, a sentence and its button's label, by its topic. */
+export const guideTopics = [
+  [
+    "seasonal",
+    "Seasonal planning",
+    "Stay ahead of frost dates, dry spells, and early springs with month-by-month plans from the people who tend our beds."
+  ],
+  [
+    "wildlife",
+    "Wildlife Garden Lab",
+    "Learn what our wildlife garden team found about hedgehogs, bees and birds over three years, and which plants and habits helped them most."
+  ]
+] as const
+
+/** The cards of `guidesHub`'s second section, each a title and its button's label, by its guide. */
+export const guideBasics = [
+  ["raised-beds", "Building your first raised bed", "Learn about building raised beds"],
+  ["compost", "How a compost heap breaks down", "Learn about compost heaps"],
+  ["seed-packets", "Seed packets and what they tell you", "Learn about reading seed packets"],
+  ["cold-frames", "Cold frames for an early start", "Learn about using cold frames"],
+  ["hand-tools", "Choosing hand tools that last", "Learn about choosing hand tools"],
+  ["no-dig", "Gardening without digging", "Learn about no-dig gardening"]
+] as const
+
+/** A card of `guidesHub`: a heading, a sentence where `text` gives one, and a button, a paragraph that is one link. */
+const guideCard = (title: string, text: string | undefined, href: string, button: string, picture: boolean) =>
+  `<li><div class="card">${picture ? `<div class="card-image"><img src="${href}.jpg" alt=""></div>` : ""}` +
+  `<div class="card-body"><h3 class="card-heading">${title}</h3>${text === undefined ? "" : `<p>${text}</p>`}` +
+  `<p class="button-container"><a href="${href}" class="button">${button}<span class="arrow"></span></a></p>` +
+  `</div></div></li>`
+
+/** A section of `guidesHub`: its heading in a wrapper of its own, and its cards in a grid. */
+const guideSection = (heading: string, cards: ReadonlyArray<string>) =>
+  `<div class="band section"><div class="band-content"><h2>${heading}</h2></div>` +
+  `<div class="band-grid"><div class="grid block"><ul>${cards.join("")}</ul></div></div></div>`
+
+/**
+ * A garden site's page of guides in two sections of cards of one class, as
+ * a hub of topics lays them out: the first section's cards each a heading,
+ * a sentence and a button, a paragraph that is one link (`guideTopics`), the
+ * second section's a heading and a button only (`guideBasics`). Readability
+ * keeps the page's introduction, both headings and the first section's
+ * cards, and leaves out each card of the second, whose link is too much of
+ * its text.
+ */
+export const guidesHub = `<!DOCTYPE html><html><head><title>Garden guides | Harbor Garden</title></head><body>
+<header><nav><a href="/">Home</a></nav></header>
+<main><h1>Garden guides</h1>
+<p>Guides for every season, from the first trays of spring to the last leaves of autumn, written by the people who tend our own beds and answer your letters each week.</p>
+${
+  guideSection(
+    "Explore our garden research",
+    guideTopics.map(([topic, title, text]) => guideCard(title, text, `/topics/${topic}`, `Explore ${topic} notes`, true))
+  )
+}
+${
+  guideSection(
+    "Start with the gardening basics",
+    guideBasics.map(([guide, title, button]) => guideCard(title, undefined, `/guides/${guide}`, button, false))
+  )
+}
+</main>
+<footer><p>Copyright Harbor Garden.</p></footer>
+</body></html>`

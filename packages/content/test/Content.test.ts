@@ -1993,6 +1993,33 @@ describe("Content.render, a listing's page", () => {
         }
       }
     }))
+
+  it.effect("gives back cards of a heading and a button that Readability leaves out, under their section's heading", () =>
+    Effect.gen(function*() {
+      // Each card of the second section is a heading and a paragraph that is one link, a button's: the link is too much
+      // of the card's text for Readability, which keeps the section's heading alone. The first section's cards, which
+      // each add a sentence, it keeps.
+      for (const mode of ["http", "headless"] as const) {
+        const rendered = yield* render(Pages.guidesHub, ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          const value = rendered[format] ?? ""
+          const label = `${mode}, ${format}`
+          assert.include(value, "Guides for every season", label)
+          for (const [, title, text] of Pages.guideTopics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.strictEqual(occurrences(value, text), 1, `${label}: ${text}`)
+          }
+          const heading = value.indexOf("Start with the gardening basics")
+          assert.isAbove(heading, value.indexOf("Wildlife Garden Lab"), `${label}: ${value}`)
+          for (const [guide, title, button] of Pages.guideBasics) {
+            assert.strictEqual(occurrences(value, title), 1, `${label}: ${title}: ${value}`)
+            assert.strictEqual(occurrences(value, button), 1, `${label}: ${button}`)
+            assert.isAbove(value.indexOf(title), heading, `${label}: ${title}`)
+            if (format === "markdown") assert.include(value, `[${button}](https://example.com/guides/${guide})`, label)
+          }
+        }
+      }
+    }))
 })
 
 describe("Content.render, a main content that is not what the page shows", () => {
