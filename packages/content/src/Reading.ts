@@ -514,7 +514,8 @@ const coverOf = (
  * script ran: such a page's `<noscript>`s are unwrapped in it, and its tree
  * is no longer its copy's. `renderPage` searches no page larger than
  * `largestPageForMainContent` characters, or with an element deeper than
- * `deepestPageForMainContent`.
+ * `deepestPageForMainContent`. `pageUrl` is the page's own address, which
+ * the names of its listed items read (`mainContentOf`).
  *
  * The region leaves out what `drawn` says the browser did not draw. Where a
  * browser drew the page but what it drew is `unknown`, a pick the region
@@ -525,6 +526,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
   page: Document,
   base: URL,
+  pageUrl: URL,
   scriptsRan: boolean,
   copyAgain: ((node: Node) => Node) | undefined,
   mostElements: number,
@@ -536,6 +538,7 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
         takeCopy(),
         page,
         base,
+        pageUrl,
         scriptsRan,
         copyAgain !== undefined,
         mostElements,
@@ -547,7 +550,8 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
       const parts = drawn === "unknown" ? undefined : drawn
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
       const places = markPlaces(copy, page)
-      return coverOf(mainContentOf(copy, base, { scriptsRan, listings: true }), page, places, base, parts, copyAgain)
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
+      return coverOf(main, page, places, base, parts, copyAgain)
     },
     catch: unreadable
   })
@@ -567,17 +571,19 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * no more than `mostElements` elements; for such a pick on a page whose
  * drawing is `unknown`, the pick with `wantsDrawn`. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
+ * `pageUrl` is the page's own address.
  */
 const searchedWithoutPlaces = (
   copy: Document | undefined,
   page: Document,
   base: URL,
+  pageUrl: URL,
   scriptsRan: boolean,
   withPlaces: boolean,
   mostElements: number,
   drawn: DrawnParts | "unknown" | undefined
 ) => {
-  const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true })
+  const main = copy === undefined ? undefined : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
   const mayTakeRegion = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
     mayTakeHeadingRegion(main, page) && !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
   if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
@@ -782,6 +788,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     {
       document,
       base,
+      pageUrl,
       scriptsRan,
       lost,
       mostElements: tooLargeToAsk ? 0 : mostElements,
@@ -810,7 +817,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     ? yield* Effect.timed(warningsOf(
       { format: warnedOf, made: given },
       document,
-      { base, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
+      { base, pageUrl, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
     ))
     : undefined
   const result = page(parsedHere, outcome, checked?.[1] ?? [])
@@ -827,6 +834,8 @@ interface Covering {
   readonly document: Document
   /** The URL the page's relative URLs resolve against. */
   readonly base: URL
+  /** The page's own URL (`findMainContent`). */
+  readonly pageUrl: URL
   /** Whether the page's scripts ran, as its Mode says. */
   readonly scriptsRan: boolean
   /** What the page lost as it was cleaned, so that a copy of it can be made as it was (`copyWith`). */
@@ -857,13 +866,14 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   budget: ReturnType<typeof allowance>,
   rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] }
 ) {
-  const { document, base, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
+  const { document, base, pageUrl, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
   const found = typeof search === "string"
     ? wholePage(search)
     : yield* findMainContent(
       search,
       document,
       base,
+      pageUrl,
       scriptsRan,
       scriptsRan ? (node) => copyWith(node, lost) : undefined,
       mostElements,
@@ -938,6 +948,8 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
 interface LeftOutReading {
   /** The URL the page's relative URLs resolve against. */
   readonly base: URL
+  /** The page's own URL, which the names of its listed items read (`mainContentOf`). */
+  readonly pageUrl: URL
   /** Whether the page's scripts ran, as its Mode says, for how it is searched for its main content. */
   readonly scriptsRan: boolean
   /** Whether its scripts ran where its HTML was taken, for what its reader was shown (`RenderOptions.scriptsRan`). */
@@ -1026,7 +1038,7 @@ const warningsOf = Effect.fn("Content.warningsOf")(function*(
 const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
   given: ReadonlyArray<string>,
   page: Document,
-  { base, scriptsRan, lost, title }: LeftOutReading,
+  { base, pageUrl, scriptsRan, lost, title }: LeftOutReading,
   unseenByReader: (node: Node) => boolean
 ) {
   return yield* Effect.try({
@@ -1035,7 +1047,7 @@ const searchUnderHeading = Effect.fn("Content.searchUnderHeading")(function*(
       if (!isDocument(copy)) return false
       const places = markPlaces(copy, page)
       if (places.length === 0) return false
-      const main = mainContentOf(copy, base, { scriptsRan, listings: true })
+      const main = mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl })
       if (main === undefined || notContentBecause(main) !== undefined) return false
       const region = ownHeadingRegionOf(main, page, places, unseenByReader)
       return region !== undefined && leavesOut(given, regionTextOf(region, unseenByReader, title))
@@ -1084,7 +1096,7 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     removeFolded(page)
     removeTitles(page)
     // Readability's pick, before a listing takes its place: the Verdict asks of it whether it is a short notice.
-    const main = mainContentOf(copy, base, { scriptsRan, listings: false })
+    const main = mainContentOf(copy, base, { scriptsRan, listings: false, pageUrl })
     if (main === undefined) return undefined
     const notContent = notContentBecause(main)
     if (notContent !== undefined && notContent !== "frame") return undefined

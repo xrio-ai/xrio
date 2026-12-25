@@ -984,13 +984,15 @@ describe("Content.render, a listing's page", () => {
       // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
       // one that holds part of it or another name, as the name without its size, or the name beside a label of
       // `Go to` and the name, with a slash in it; after an icon to save the item, named by half the words of a badge
-      // the item shows; after a gallery's picture link every item
-      // holds, though the item shows that label as a caption, or one whose label names each photo and that leads to
-      // the picture's file or to the page itself; and where Readability keeps every item. As before: the item shows
-      // its name beside its picture, in capitals, with a word emphasized and a badge, broken in two lines, written
-      // straight after the link, or within the label, as `View` and the name; the picture's alternative text gives
-      // the whole label; the label is the item's address; or a link of the item shows text, here a brand's, which is
-      // taken for its title link as listings are found (`Pages.labelFormOf`).
+      // the item shows; after a gallery's picture link every item holds, though the item shows that label as a
+      // caption; after one whose label names each photo and that leads to the picture's file, with a caption that
+      // shows that label or without, or to the page itself, by a fragment or by the page's path where the page's
+      // links resolve against its site's root; where the item's link is a hash route to its view; and where
+      // Readability keeps every item. As before: the item shows its name beside its picture, in capitals, with a
+      // word emphasized and a badge, broken in two lines, written straight after the link, or within the label, as
+      // `View` and the name; the picture's alternative text gives the whole label; the label is the item's address;
+      // or a link of the item shows text, here a brand's, which is taken for its title link as listings are found
+      // (`Pages.labelFormOf`).
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
@@ -1006,6 +1008,9 @@ describe("Content.render, a listing's page", () => {
         { options: { titleIn: "labelOnly", enlargeLink: "named" }, named: true },
         { options: { titleIn: "labelVariant" }, named: true },
         { options: { titleIn: "labelBesideAlt" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "numberedCaptioned" }, named: true },
+        { options: { titleIn: "labelOnly", enlargeLink: "pagePath", rootBase: true }, named: true },
+        { options: { titleIn: "labelOnly", routed: true }, named: true },
         { options: { titleIn: "label" }, named: false },
         { options: { titleIn: "label", enlargeLink: "shared" }, named: false },
         { options: { titleIn: "labelShouted" }, named: false },
@@ -1033,9 +1038,8 @@ describe("Content.render, a listing's page", () => {
             Pages.listedTitles.forEach((title, index) => {
               const form = Pages.labelFormOf(titleIn, title, index)
               const picture = `![${form.alt}](https://example.com/images/thumb-${index}.jpg)`
-              const link = named
-                ? `[${picture} ${form.label}](https://example.com/items/${index})`
-                : `[${picture}](https://example.com/items/${index})`
+              const to = options.routed === true ? `${pageUrl}#/items/${index}` : `https://example.com/items/${index}`
+              const link = named ? `[${picture} ${form.label}](${to})` : `[${picture}](${to})`
               assert.include(markdown, link, `${label}: ${markdown}`)
               if (named) {
                 assert.strictEqual(markdown.split(form.label).length - 1, 1, `${label}: ${title}`)
@@ -1050,7 +1054,9 @@ describe("Content.render, a listing's page", () => {
             // No other label is written, and a caption once an item.
             const count = Pages.listedTitles.length
             const shown = {
-              "Enlarge photo": options.enlargeLink === "captioned" ? count : 0,
+              "Enlarge photo": options.enlargeLink === "captioned" || options.enlargeLink === "numberedCaptioned"
+                ? count
+                : 0,
               "Go to": named && titleIn === "labelBesideAlt" ? count : 0
             }
             for (const [unnamed, times] of Object.entries(shown)) {
@@ -1082,18 +1088,26 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
-  it.effect("leaves a picture link as it is whose label wraps the name its item shows, by half its words", () =>
+  it.effect("gives each chair's name once where its card shows it, or an empty link of its card or its label wraps it", () =>
     Effect.gen(function*() {
-      // `Card image: Willow Chair` beside a heading `Willow Chair`: the label holds the name the card shows, which is
-      // half its words, so the card has its name, once.
-      for (const mode of ["http", "headless"] as const) {
-        const rendered = yield* render(Pages.chairsWithCardImages, ["markdown", "text"], { mode })
-        for (const format of ["markdown", "text"] as const) {
-          const value = rendered[format] ?? ""
-          const label = `${mode}, ${format}`
-          assert.notInclude(value, "Card image", `${label}: ${value}`)
-          for (const chair of Pages.chairGrids.inStock) {
-            assert.strictEqual(occurrences(value, chair), 1, `${label}: ${chair}: ${value}`)
+      // With `cardImage`, `Card image: Willow Chair` beside a heading `Willow Chair`: the label holds the name the card
+      // shows, half its words, so the card has its name. With `overlay`, an empty link over the card named `Willow
+      // Chair`, which Markdown writes by its label, so the picture link is left as it is; text writes no empty link,
+      // so it gives the name nowhere, as before. With `emphasizedWood`, the description's `willow`, emphasized, is the
+      // prose's own and no name the card shows, so the picture link is named.
+      for (const card of ["cardImage", "overlay", "emphasizedWood"] as const) {
+        for (const mode of ["http", "headless"] as const) {
+          const rendered = yield* render(Pages.chairsPage(card), ["markdown", "text"], { mode })
+          for (const format of ["markdown", "text"] as const) {
+            const value = rendered[format] ?? ""
+            const label = `${card} in ${mode}, ${format}`
+            assert.notInclude(value, "Card image", `${label}: ${value}`)
+            Pages.chairGrids.inStock.forEach((chair, index) => {
+              const times = card === "overlay" && format === "text" ? 0 : 1
+              assert.strictEqual(occurrences(value, chair), times, `${label}: ${chair}: ${value}`)
+              const link = `[![](https://example.com/images/${index}.jpg) ${chair}](https://example.com/items/${index})`
+              if (card === "emphasizedWood" && format === "markdown") assert.include(value, link, label)
+            })
           }
         }
       }
@@ -1510,7 +1524,7 @@ describe("Content.render, a listing's page", () => {
   it("gives Readability's pick, not the listing, to a search without listings, as the Verdict's is", () => {
     for (const listings of [false, true]) {
       const { document } = parseHTML(Pages.listingWithLongItem(Pages.listingShapes[0]!))
-      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings })
+      const main = mainContentOf(document, new URL(pageUrl), { scriptsRan: true, listings, pageUrl: new URL(pageUrl) })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
       if (listings) assert.include(text, "Selling a used sounding line", "listings: true")

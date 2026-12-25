@@ -960,19 +960,31 @@ const givesName = (shown: string, label: string): boolean => {
 }
 
 /**
+ * Whether `text`, of `element` or of a text right inside it, is a part of a
+ * paragraph's prose: inside a `<p>` that shows more words than it, as a word
+ * emphasized in a description is. A link inside a paragraph is the prose's
+ * own (`isLinkOutsideProse`), and so are its words.
+ */
+const inProse = (element: Element, text: string): boolean => {
+  const paragraph = element.closest("p")
+  return paragraph !== null && wordsOf(paragraph.textContent ?? "").length > wordsOf(text).length
+}
+
+/**
  * Whether `item` shows the name `label` gives (`givesName`): the text a
  * reader sees of one of its elements, outside code, or one of its texts,
  * as a heading, a link, a styled line or a title written straight after a
- * picture.
+ * picture, but for a part of a paragraph's prose (`inProse`).
  */
 const showsName = (item: Element, label: string): boolean => {
   // Text with more than twice the label's words cannot give its name, and a reader's text has at least the words its
   // nodes run together, so a long post's elements are not each written out.
   const most = wordsOf(label).length * 2
+  const gives = (element: Element, text: string): boolean => !inProse(element, text) && givesName(text, label)
   return [item, ...item.querySelectorAll("*")].some((element) =>
     element.closest("code, pre") === null &&
-    (wordsOf(element.textContent ?? "").length <= most && givesName(textOf(element), label) ||
-      childrenOf(element).some((node) => isText(node) && givesName(node.data, label)))
+    (wordsOf(element.textContent ?? "").length <= most && gives(element, textOf(element)) ||
+      childrenOf(element).some((node) => isText(node) && gives(element, node.data)))
   )
 }
 
@@ -983,17 +995,24 @@ const holdsAddress = (label: string): boolean =>
 // The path of a picture's file, by its extension.
 const pictureFile = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)$/i
 
+// A fragment that names another view of the page, as hash routing writes one, `#/items/7` or `#!/items/7`, rather
+// than a place on it.
+const routeFragment = /^#!?\//
+
 /**
  * Whether a link leads to a picture's file, as a gallery's link to a photo
- * at full size does, or to the page itself, `base` the address its links
- * resolve against, as one that opens a photo over the page can: such a link
- * is the picture's own, not its item's.
+ * at full size does, or to the page itself, `page` its own address, and to
+ * no other view of it (`routeFragment`), as one that opens a photo over the
+ * page can: such a link is the picture's own, not its item's. A link of the
+ * page is absolute by then, resolved against its base as cleaning resolves
+ * it, so a page whose base is elsewhere is still told apart.
  */
-const isPicturesOwn = (link: Element, base: URL): boolean => {
-  const to = URL.parse(link.getAttribute("href") ?? "", base)
+const isPicturesOwn = (link: Element, page: URL): boolean => {
+  const to = URL.parse(link.getAttribute("href") ?? "", page)
   return to !== null &&
     (pictureFile.test(to.pathname) ||
-      to.origin === base.origin && to.pathname === base.pathname && to.search === base.search)
+      to.origin === page.origin && to.pathname === page.pathname && to.search === page.search &&
+        !routeFragment.test(to.hash))
 }
 
 /** The labels (`labelOf`) of an item's links outside its prose that hold a picture, in lower case. */
@@ -1013,8 +1032,11 @@ export type ItemNames = ReadonlyMap<Element, string>
  * label is the only place the item's name appears: no link of the item
  * outside its prose shows text, which would be its title link, as listings
  * are found by (`titleLinksOf`), no label of a link of the item that no
- * other item of its listing shares gives a name the item shows
- * (`showsName`), and the first link named by an `aria-label` that holds a
+ * other item of its listing shares and that is not a picture's own
+ * (`isPicturesOwn`) gives a name the item shows (`showsName`), no link of it
+ * that shows nothing and holds no picture (`isEmptyLabeled`), which Markdown
+ * writes by its label, as a link drawn over the card, has a label that gives
+ * the same name (`givesName`), and the first link named by an `aria-label` that holds a
  * picture, as a store's product card can link its picture alone, and does
  * not lead to a picture's file or the page itself (`isPicturesOwn`), as a
  * gallery's link to a photo can, has a label that no other item of its
@@ -1024,19 +1046,19 @@ export type ItemNames = ReadonlyMap<Element, string>
  * "Oak desk" of "Oak desk XL", leaves out what tells the item from others,
  * and the label is written beside it. Markdown writes such a link as its pictures
  * alone, and text writes nothing of it, so the item was listed with no
- * name. `base` is the address the page's links resolve against.
+ * name. `page` is the page's own address.
  */
 const labelNameOf = (
   item: Element,
   shared: ReadonlySet<string>,
-  base: URL
+  page: URL
 ): readonly [Element, string] | undefined => {
   const outsideProse = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
   if (outsideProse.some((link) => textLengthOf(link) > 0)) return undefined
   const links = outsideProse.filter(isLabeled)
   const isShared = (link: Element): boolean => shared.has(labelOf(link).toLowerCase())
   const link = links.find((each) =>
-    each.querySelector("img") !== null && !isPicturesOwn(each, base) && !isShared(each) &&
+    each.querySelector("img") !== null && !isPicturesOwn(each, page) && !isShared(each) &&
     !holdsAddress(labelOf(each))
   )
   if (link === undefined) return undefined
@@ -1044,17 +1066,20 @@ const labelNameOf = (
   if ([...link.querySelectorAll("img")].some((picture) => holdsAll(picture.getAttribute("alt") ?? "", label))) {
     return undefined
   }
-  if (links.some((each) => !isShared(each) && showsName(item, labelOf(each)))) return undefined
+  if (links.some((each) => isEmptyLabeled(each) && givesName(labelOf(each), label))) return undefined
+  if (links.some((each) => !isShared(each) && !isPicturesOwn(each, page) && showsName(item, labelOf(each)))) {
+    return undefined
+  }
   return [link, label]
 }
 
 /**
  * The names of `items`, the listed items given of one listing, as
  * `labelNameOf` finds them, a label that more than one of them hold on a
- * picture's link left out as no item's name; `base` is the address the
- * page's links resolve against.
+ * picture's link left out as no item's name; `page` is the page's own
+ * address.
  */
-export const itemNamesOf = (items: ReadonlyArray<Element>, base: URL): ItemNames => {
+export const itemNamesOf = (items: ReadonlyArray<Element>, page: URL): ItemNames => {
   const holding = new Map<string, number>()
   for (const item of items) {
     for (const label of new Set(pictureLabelsOf(item))) holding.set(label, (holding.get(label) ?? 0) + 1)
@@ -1062,7 +1087,7 @@ export const itemNamesOf = (items: ReadonlyArray<Element>, base: URL): ItemNames
   const shared = new Set([...holding].filter(([, count]) => count > 1).map(([label]) => label))
   const names = new Map<Element, string>()
   for (const item of items) {
-    const found = labelNameOf(item, shared, base)
+    const found = labelNameOf(item, shared, page)
     if (found !== undefined) names.set(...found)
   }
   return names
@@ -1072,10 +1097,10 @@ export const itemNamesOf = (items: ReadonlyArray<Element>, base: URL): ItemNames
  * The names, as `itemNamesOf` finds them for each listing, of the listed
  * items that a main content Readability picked holds, marked by
  * `markItems`: the outermost element of each item's key there, as when
- * Readability keeps a store's whole grid, or two; `base` is the address the
- * page's links resolve against.
+ * Readability keeps a store's whole grid, or two; `page` is the page's own
+ * address.
  */
-export const itemNamesIn = (content: Element, base: URL): ItemNames => {
+export const itemNamesIn = (content: Element, page: URL): ItemNames => {
   const byListing = new Map<string, Array<Element>>()
   for (const element of [content, ...content.querySelectorAll(`[${itemsMark}]`)]) {
     const above = element === content ? [] : element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
@@ -1088,7 +1113,7 @@ export const itemNamesIn = (content: Element, base: URL): ItemNames => {
   }
   const names = new Map<Element, string>()
   for (const items of byListing.values()) {
-    for (const [link, name] of itemNamesOf(items, base)) names.set(link, name)
+    for (const [link, name] of itemNamesOf(items, page)) names.set(link, name)
   }
   return names
 }

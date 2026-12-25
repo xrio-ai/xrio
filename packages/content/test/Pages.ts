@@ -1137,31 +1137,40 @@ export const chairGrids = {
   madeToOrder: ["Willow Chair", "Rowan Stool", "Spruce Bench", "Linden Rocker", "Sycamore Armchair", "Hawthorn Lounger"]
 }
 
+/** How each card of a grid of chairs shows its chair (`chairGrid`). */
+export type ChairCard = "labelOnly" | "cardImage" | "emphasizedWood" | "overlay"
+
 /**
- * A grid of `chairs`, its cards numbered from `from` (`chairsInTwoGrids`),
- * each picture link named by its chair's name, or, where `cardImages`, by
- * `Card image:` and the name, beside the name in a heading.
+ * A grid of `chairs`, its cards numbered from `from`, each its picture's
+ * link, named by the chair's name, the only place the name appears, a
+ * sentence on its frame and its price; by `card`: with `cardImage`, the link
+ * named `Card image:` and the name, beside the name in a heading; with
+ * `emphasizedWood`, the frame's wood, the name's first word, emphasized in
+ * the sentence; with `overlay`, an empty link to the chair after its
+ * picture's, drawn over the card and named by the name.
  */
-const chairGrid = (chairs: ReadonlyArray<string>, from: number, cardImages = false) =>
+const chairGrid = (chairs: ReadonlyArray<string>, from: number, card: ChairCard = "labelOnly") =>
   `<ul class="grid">${
     chairs.map((chair, at) => {
       const index = from + at
       const wood = chair.split(" ")[0]?.toLowerCase() ?? ""
-      return `<li class="card"><a href="/items/${index}" aria-label="${cardImages ? "Card image: " : ""}${chair}">` +
-        `<img src="/images/${index}.jpg" alt=""></a>${cardImages ? `<h3>${chair}</h3>` : ""}` +
-        `<p>A solid ${wood} frame, oiled by hand, delivered in ${at + 2} weeks to any harbor town.</p>` +
+      const shownWood = card === "emphasizedWood" ? `<strong>${wood}</strong>` : wood
+      return `<li class="card"><a href="/items/${index}" aria-label="${
+        card === "cardImage" ? "Card image: " : ""
+      }${chair}">` +
+        `<img src="/images/${index}.jpg" alt=""></a>` +
+        (card === "cardImage" ? `<h3>${chair}</h3>` : "") +
+        (card === "overlay" ? `<a class="overlay" href="/items/${index}" aria-label="${chair}"></a>` : "") +
+        `<p>A solid ${shownWood} frame, oiled by hand, delivered in ${at + 2} weeks to any harbor town.</p>` +
         `<span class="price">$${120 + index * 10}</span></li>`
     }).join("")
   }</ul>`
 
-/**
- * A store's page of the chairs in stock (`chairGrids`), each card's picture
- * link named `Card image:` and the chair's name, which the card shows in a
- * heading beside it.
- */
-export const chairsWithCardImages = `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
+/** A store's page of the chairs in stock (`chairGrids`), each card as `card` says (`chairGrid`). */
+export const chairsPage = (card: ChairCard) =>
+  `<!DOCTYPE html><html><head><title>Chairs | Harbor Furniture</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/chairs">Chairs</a></nav></header>
-<main><h1>Chairs</h1>${chairGrid(chairGrids.inStock, 0, true)}</main>
+<main><h1>Chairs</h1>${chairGrid(chairGrids.inStock, 0, card)}</main>
 <footer>Copyright Harbor Furniture.</footer>
 </body></html>`
 
@@ -1329,11 +1338,17 @@ export interface ListingOptions {
    * gallery's picture link, named by its `aria-label`: with `shared`,
    * `Enlarge photo`, to the picture's file; with `captioned`, so, to the
    * item's photos, beside a caption that shows the label; with `numbered`,
-   * `Enlarge photo` and the item's number, to the picture's file; with
-   * `named`, `Enlarge photo of` and the item's title, to a part of the page
-   * itself.
+   * `Enlarge photo` and the item's number, to the picture's file, beside a
+   * caption that shows the label where `numberedCaptioned`; with `named`,
+   * `Enlarge photo of` and the item's title, to a part of the page itself;
+   * with `pagePath`, `Enlarge photo` and the item's number, to a part of the
+   * page by the page's own path at the tests' address, `/blog/tides`.
    */
-  readonly enlargeLink?: "shared" | "captioned" | "numbered" | "named"
+  readonly enlargeLink?: "shared" | "captioned" | "numbered" | "numberedCaptioned" | "named" | "pagePath"
+  /** The page's links resolved against its site's root, by a `<base href="/">`. */
+  readonly rootBase?: boolean
+  /** Each item's picture link to the item's view by a hash route, `#/items/` and its number. */
+  readonly routed?: boolean
   /** Every item's text the same length, two paragraphs, so that Readability keeps the whole listing. */
   readonly evenItems?: boolean
   /** Each item's byline followed by a link that shows its brand's name, `Harbor Goods`. */
@@ -1422,7 +1437,13 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       shared: { to: `/images/full/${index}.jpg`, label: "Enlarge photo", caption: "" },
       captioned: { to: `/items/${index}/photos`, label: "Enlarge photo", caption: "<span>Enlarge photo</span>" },
       numbered: { to: `/images/full/${index}.jpg`, label: `Enlarge photo ${index + 1}`, caption: "" },
-      named: { to: `#photo-${index}`, label: `Enlarge photo of ${title}`, caption: "" }
+      numberedCaptioned: {
+        to: `/images/full/${index}.jpg`,
+        label: `Enlarge photo ${index + 1}`,
+        caption: `<span>Enlarge photo ${index + 1}</span>`
+      },
+      named: { to: `#photo-${index}`, label: `Enlarge photo of ${title}`, caption: "" },
+      pagePath: { to: `/blog/tides#photo-${index}`, label: `Enlarge photo ${index + 1}`, caption: "" }
     }
     const enlargeWith = options.enlargeLink === undefined ? undefined : gallery[options.enlargeLink]
     const enlarge = enlargeWith === undefined
@@ -1436,7 +1457,7 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       : undefined
     const form = labelForm === undefined ? undefined : labelFormOf(labelForm, title, index)
     const titled = form !== undefined
-      ? `${enlarge}<a href="/items/${index}" aria-label="${form.label}">` +
+      ? `${enlarge}<a href="${options.routed === true ? "#" : ""}/items/${index}" aria-label="${form.label}">` +
         `<img src="/images/thumb-${index}.jpg" alt="${form.alt}"></a>${form.after}`
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
@@ -1590,7 +1611,8 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
   const directory = options.shortPickBesideDirectory === true ? departmentDirectory : ""
   const level = options.pageHeading ?? "h1"
   const pageHeading = level === "none" ? "" : `<${level}>r/tidepools</${level}>`
-  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title></head><body>
+  const base = options.rootBase === true ? `<base href="/">` : ""
+  return `<!DOCTYPE html><html><head><title>${options.title ?? "r/tidepools"}</title>${base}</head><body>
 <header><nav><a href="/">Home</a> <a href="/popular">Popular</a></nav>${pageHeading}</header>
 ${options.bare === true ? listing : `<main>${listing}${recommended}${directory}</main>`}
 <footer>Copyright Tidepools. <a href="/about">About</a></footer>
