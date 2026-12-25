@@ -1157,7 +1157,9 @@ const isNavigation = (element: Element): boolean => element.localName === "nav" 
 
 /** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
 const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
-  [...item.querySelectorAll("*")].filter((element) => isNavigation(element) && !hasAncestorWithin(element, item))
+  [...item.querySelectorAll("nav, [role]")].filter((element) =>
+    isNavigation(element) && !hasAncestorWithin(element, item)
+  )
     .reduce((sum, element) => sum + lengthOf(element), 0)
 
 /** Whether an element between `element` and `root`, `root` left out, is navigation (`isNavigation`). */
@@ -1206,19 +1208,38 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
 
 /**
  * Of `listings`, the one whose items show the most text, by `lengthOf`, of
- * those that are not mostly the site's navigation (`isNavigationListing`),
- * so that a larger menu inside a section is passed over for the listing
- * beside it (`LargestListing`); the first of equals.
+ * those that are not the site's navigation: not mostly navigation
+ * themselves (`isNavigationListing`), and with no item that holds an item
+ * of a listing of `found`, every listing the page holds, short ones among
+ * them, that is navigation, or stands inside one, as a table of contents'
+ * sections, each holding its short list of pages, are part of it. So a
+ * larger menu beside a listing is passed over for that listing, and nothing
+ * of a menu is given (`LargestListing`); the first of equals.
  */
 const largestOf = (
   listings: ReadonlyArray<Listing>,
+  found: ReadonlyArray<Listing>,
   lengthOf: (element: Element) => number
-): LargestListing | undefined =>
-  listings
+): LargestListing | undefined => {
+  const navigation = found.filter((listing) => isNavigationListing(listing, lengthOf))
+  const navigationItems = new Set(navigation.flatMap((listing) => listing.items))
+  // Every element around an item of the site's navigation, so that an item that holds one is found in one look.
+  const aroundNavigation = new Set<Element>()
+  for (const item of navigationItems) {
+    for (let node = item.parentElement; node !== null && !aroundNavigation.has(node); node = node.parentElement) {
+      aroundNavigation.add(node)
+    }
+  }
+  const isPartOfNavigation = (item: Element): boolean =>
+    navigationItems.has(item) || aroundNavigation.has(item) ||
+    hasAncestor(item, (around) => navigationItems.has(around))
+  return listings
+    .filter((listing) => !listing.items.some(isPartOfNavigation))
     .map((listing) => ({ listing, length: listing.items.reduce((sum, item) => sum + lengthOf(item), 0) }))
     .filter(({ length }) => length > 0)
     .toSorted((one, other) => other.length - one.length)
-    .find(({ listing }) => !isNavigationListing(listing, lengthOf))
+    .at(0)
+}
 
 /**
  * The listings of the page (`listingsOf`), as it shows them, but those in
@@ -1247,12 +1268,17 @@ const listingsIn = (document: Document, pageLength: number): PageListings => {
     !hasAncestor(element, isDialog)
   )
   const shown = { lengthOf, isShown: (element: Element) => lengths.has(element) }
-  const listings = listingsOf(elements, shown).flatMap((listing) => {
+  const found = listingsOf(elements, shown).map((listing) => {
     const places = new Map(listing.items.map((item) => [item, titlePlaceOf(item, shown)]))
-    const items = listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
-    return items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength ? [{ ...listing, items }] : []
+    return {
+      ...listing,
+      items: listing.items.filter((item) => !holdsPageHeading(item, listing.items, places, lengthOf))
+    }
   })
-  const largest = largestOf(listings, lengthOf)
+  const listings = found.filter((listing) =>
+    listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
+  )
+  const largest = largestOf(listings, found, lengthOf)
   return largest === undefined ? { listings, shown, pageLength } : { listings, shown, pageLength, largest }
 }
 

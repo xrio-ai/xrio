@@ -2390,6 +2390,25 @@ const townEnds = ["ford", "by", "wick", "ton", "mere", "stead"]
 export const townName = (index: number): string =>
   `${townStarts[index % townStarts.length]}${townEnds[index % townEnds.length]} ${Math.floor(index / 30) + 1}`
 
+// The sections of `storeBesideMenu`'s table of contents.
+const contentsSections = [
+  "Sowing",
+  "Potting on",
+  "Pruning",
+  "Feeding",
+  "Watering",
+  "Pests",
+  "Harvest",
+  "Storage",
+  "Tools",
+  "Compost",
+  "Glasshouse",
+  "Winter"
+]
+
+/** The name of page `page` of section `section` of `storeBesideMenu`'s table of contents. */
+export const contentsPage = (section: number, page: number): string => `${contentsSections[section]}, page ${page + 1}`
+
 /** The name of part `index` of `storeBesideMenu`'s growers' guide. */
 export const guidePartName = (index: number): string => `Growers' guide, part ${index + 1}`
 
@@ -2399,13 +2418,26 @@ export const guidePartName = (index: number): string => `Growers' guide, part ${
  * with `towns`, 300 towns it delivers to, each a short link; with `guide`,
  * 30 parts of a growers' guide, each a link and a sentence, in a `<nav>`
  * inside the `<main>`; with `guideInEntries`, the same parts in a list,
- * each wrapped in a `<nav>` of its own.
+ * each wrapped in a `<nav>` of its own; with `contents`, a table of contents
+ * of 12 sections, each a link above its list of 25 pages (`contentsPage`).
  */
-export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries") => {
+export const storeBesideMenu = (menu: "towns" | "guide" | "guideInEntries" | "contents") => {
   const list = menu === "towns"
     ? `<div class="towns"><h2>Towns we deliver to</h2><ul>
 ${Array.from({ length: 300 }, (_, index) => `<li><a href="/towns/${index + 1}">${townName(index)}</a></li>`).join("\n")}
 </ul></div>`
+    : menu === "contents"
+    ? `<div class="contents"><ul>\n${
+      contentsSections.map((section, index) =>
+        `<li><a href="/guide/${index + 1}">${section}</a><ul>${
+          Array.from(
+            { length: 25 },
+            (_, page) => `<li><a href="/guide/${index + 1}/${page + 1}">${contentsPage(index, page)}</a></li>`
+          )
+            .join("")
+        }</ul></li>`
+      ).join("\n")
+    }\n</ul></div>`
     : menu === "guide"
     ? `<nav class="guide-pages"><ul>\n${
       Array.from({ length: 30 }, (_, index) => `<li>${guideEntry(index)}</li>`).join("\n")

@@ -4057,7 +4057,8 @@ describe("Content.render, a block picked beside a listing", () => {
       const pages = [
         ["towns", Pages.storeBesideMenu("towns"), Pages.townName(0)],
         ["guide", Pages.storeBesideMenu("guide"), Pages.guidePartName(0)],
-        ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)]
+        ["guide, each entry in a nav of its own", Pages.storeBesideMenu("guideInEntries"), Pages.guidePartName(0)],
+        ["a table of contents, its sections each holding its pages", Pages.storeBesideMenu("contents"), "Sowing"]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [label, page, entry] of pages) {
