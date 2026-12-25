@@ -1130,9 +1130,11 @@ export interface ListingOptions {
    * named by its `aria-label`, and its title plain text in a `<div>` beside it;
    * or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
-   * a link of the class `cover`, or of none with `plainCover`.
+   * a link of the class `cover`, or of none with `plainCover`, or, with
+   * `spannedCover`, a link of the class `cover` that holds only an empty
+   * `<span>` it is styled by.
    */
-  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover"
+  readonly titleIn?: "heading" | "div" | "label" | "cover" | "plainCover" | "spannedCover"
   /**
    * The first item's title link after a link that shows only an icon, named
    * by its `aria-label`, as the button a post's own author sees to edit it.
@@ -1147,6 +1149,18 @@ export interface ListingOptions {
    * `aria-label`, and the second a heading of its own, `Details`, plain text.
    */
   readonly strayLabel?: boolean
+  /**
+   * The first item holds a toolbar of two links that hold nothing, named
+   * `Details` and `Save item` by their `aria-label`, and a paragraph that
+   * writes `Details` as inline code.
+   */
+  readonly labelInCode?: boolean
+  /**
+   * The last item's title link a picture that shows no text, named by its
+   * `aria-label`, in an `<h3>`, with its title plain text beside it, as
+   * `ofKindBefore`'s tiles give theirs.
+   */
+  readonly lastLabeled?: boolean
   /**
    * Twelve elements of the items' tag and class before the listing, in its
    * section: a menu of the site's sections, each a link that shows its name,
@@ -1200,9 +1214,13 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const titled = options.titleIn === "label"
       ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
         `<div class="title">${title}</div>`
-      : options.titleIn === "cover" || options.titleIn === "plainCover"
-      ? `<a${options.titleIn === "cover" ? ` class="cover"` : ""} href="/items/${index}" aria-label="${title}"></a>` +
-        `<h3>${title}</h3>`
+      : options.lastLabeled === true && index === listedTitles.length - 1
+      ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
+        `<span>${title}</span>`
+      : options.titleIn === "cover" || options.titleIn === "plainCover" || options.titleIn === "spannedCover"
+      ? `<a${options.titleIn === "plainCover" ? "" : ` class="cover"`} href="/items/${index}" aria-label="${title}">${
+        options.titleIn === "spannedCover" ? `<span class="cover-shade"></span>` : ""
+      }</a><h3>${title}</h3>`
       : options.titleIn === "div"
       ? `<div class="title">${link}</div>`
       : `<h3>${link}</h3>`
@@ -1220,7 +1238,12 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
       : index === 1
       ? "<h4>Details</h4>"
       : ""
-    return `${edit}${hidden}${save}${titled}${stray}${byline}${picture}${text}${details}`
+    const toolbar = options.labelInCode === true && index === 0
+      ? `<div class="toolbar"><a href="/items/0/details" aria-label="Details"></a>` +
+        `<a href="/items/0/save" aria-label="Save item"></a></div>` +
+        "<p>Open the <code>Details</code> panel to view availability.</p>"
+      : ""
+    return `${edit}${hidden}${save}${titled}${stray}${toolbar}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`

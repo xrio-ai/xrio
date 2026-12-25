@@ -71,6 +71,28 @@ const isLinkOutsideProse = (link: Element): boolean =>
 /** Whether a link is named by a non-empty `aria-label`. */
 const isLabeled = (link: Element): boolean => (link.getAttribute("aria-label") ?? "").trim() !== ""
 
+/** A link's `aria-label`, white space collapsed. */
+const labelOf = (link: Element): string => collapseWhiteSpace(link.getAttribute("aria-label") ?? "").trim()
+
+/**
+ * The element of `item` whose whole text is `label`, as a title written
+ * beside its link is, among those `counts` keeps: outside any link,
+ * paragraph or code and holding no link, since a word in a paragraph's text
+ * or in code is the prose's own; the innermost when several nested are so.
+ * Undefined when none is so.
+ */
+const labelShownIn = (
+  item: Element,
+  label: string,
+  counts: (element: Element) => boolean = () => true
+): Element | undefined => {
+  const shown = [...item.querySelectorAll("*")].filter((element) =>
+    collapseWhiteSpace(element.textContent ?? "").trim() === label &&
+    element.closest("a, p, code, pre") === null && element.querySelector("a") === null && counts(element)
+  )
+  return shown.find((element) => !shown.some((other) => other !== element && element.contains(other)))
+}
+
 /**
  * How a page shows its elements: how much text each shows, 0 for what a
  * reader does not see, and whether a reader sees it at all, which a link
@@ -82,26 +104,40 @@ export interface Shown {
 }
 
 /**
- * An item's title link: its first link outside any paragraph
- * (`isLinkOutsideProse`) that shows text, or, when none does, its first such
- * link a reader sees that is named by its `aria-label`, as a card's picture
- * is when the card writes its title beside it as plain text, or a link drawn
- * over the whole card. A link that shows no text beside one that does is a
- * button's, as an icon to edit a post, not the title's; a hidden one is no
- * reader's. Undefined when the item holds neither.
+ * The links of an item that may be its title, outside any paragraph
+ * (`isLinkOutsideProse`): its first link that shows text, alone; or, when
+ * none does, every link a reader sees that is named by its `aria-label`, as
+ * a card's picture is when the card writes its title beside it as plain
+ * text, or a link drawn over the whole card. A link that shows no text
+ * beside one that does is a button's, as an icon to edit a post, not the
+ * title's; a hidden one is no reader's.
  */
-const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
+const titleLinksOf = (item: Element, shown: Shown): ReadonlyArray<Element> => {
   const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
-  return links.find((link) => shown.lengthOf(link) > 0) ??
-    links.find((link) => isLabeled(link) && shown.isShown(link))
+  const showsText = links.find((link) => shown.lengthOf(link) > 0)
+  return showsText === undefined ? links.filter((link) => isLabeled(link) && shown.isShown(link)) : [showsText]
 }
 
-/** Whether an element is, or holds, a title's link (`titleLinkOf`). */
-const holdsTitleLink = (element: Element, shown: Shown): boolean => titleLinkOf(element, shown) !== undefined
+/**
+ * An item's title link, one of `titleLinksOf`: among links named only by
+ * their `aria-label`, the one whose label the item shows as text
+ * (`labelShownIn`), as a card's heading, else the first, so that an icon
+ * before it, as one to save the item, is not the title. Undefined when the
+ * item holds none.
+ */
+const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
+  const links = titleLinksOf(item, shown)
+  if (links.length < 2) return links[0]
+  const showsText = (element: Element) => shown.lengthOf(element) > 0
+  return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
+}
 
-/** Whether an element's title link (`titleLinkOf`) shows no text, named only by its `aria-label`. */
+/** Whether an element is, or holds, a title's link (`titleLinksOf`). */
+const holdsTitleLink = (element: Element, shown: Shown): boolean => titleLinksOf(element, shown).length > 0
+
+/** Whether an element's title link (`titleLinksOf`) shows no text, named only by its `aria-label`. */
 const isLabelTitled = (element: Element, shown: Shown): boolean => {
-  const link = titleLinkOf(element, shown)
+  const [link] = titleLinksOf(element, shown)
   return link !== undefined && shown.lengthOf(link) === 0
 }
 
@@ -217,7 +253,8 @@ const sectionOfGroup = (container: Element): Element => isSection(container) ? c
  * a template than one that shows text, so where it is one side's, an
  * element joins the items only when its title is given as the found group's
  * items give theirs, by a label or by text, in the same place
- * (`titlePlaceOf`): one of `titles`, read by `titleOf`. With `labeled`, the
+ * (`titlePlaceOf`): one of `titles`, those at least half of the found
+ * group's items give, read by `titleOf`. With `labeled`, the
  * found group's items titled so, an element whose title is given otherwise
  * is left out, as a menu's entries are beside cards that each link through
  * a picture or a link drawn over them. An element titled so whose title is
@@ -295,7 +332,15 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
       ofKind = outermostOfKind(elements, found.kind)
       byKind.set(key, ofKind)
     }
-    const foundTitles: ReadonlySet<string> = new Set(found.items.flatMap((item) => titleOf(item)?.key ?? []))
+    // A way of giving a title that one story of a feed has is not the listing's, so its neighbors given so are not.
+    const counted = new Map<string, number>()
+    for (const item of found.items) {
+      const title = titleOf(item)?.key
+      if (title !== undefined) counted.set(title, (counted.get(title) ?? 0) + 1)
+    }
+    const foundTitles: ReadonlySet<string> = new Set(
+      [...counted].flatMap(([title, count]) => count * 2 >= found.items.length ? [title] : [])
+    )
     const labeled = found.items.filter((item) => titleOf(item)?.labeled === true).length * 2 > found.items.length
     const widenedKey = `${key}\n${labeled}\n${[...foundTitles].toSorted().join("\n")}`
     let bySection = widened.get(widenedKey)
@@ -801,28 +846,20 @@ export const unwrapCardLinks = (root: Element): void => {
   }
 }
 
-/** Whether a link holds nothing, no element and no text, and is named by its `aria-label` (`isLabeled`). */
-const isEmptyLabeled = (link: Element): boolean =>
-  link.firstElementChild === null && textLengthOf(link) === 0 && isLabeled(link)
-
 /**
- * The element of `item` whose whole text is `label`, inside no link and
- * holding none, the innermost when several nested are so; undefined when
- * none is so.
+ * Whether a link shows no text and holds no picture, and is named by its
+ * `aria-label` (`isLabeled`): one that holds nothing, or only an element it
+ * is styled by, as a shade drawn over a card.
  */
-const labelShownIn = (item: Element, label: string): Element | undefined => {
-  const shown = [...item.querySelectorAll("*")].filter((element) =>
-    collapseWhiteSpace(element.textContent ?? "").trim() === label &&
-    element.closest("a") === null && element.querySelector("a") === null
-  )
-  return shown.find((element) => !shown.some((other) => other !== element && element.contains(other)))
-}
+const isEmptyLabeled = (link: Element): boolean =>
+  textLengthOf(link) === 0 && link.querySelector("img, picture, svg") === null && isLabeled(link)
 
 /**
- * Makes each link of `item`, a listed item's copy, that holds nothing and is
- * named by its `aria-label` (`isEmptyLabeled`), as a link drawn over a whole
- * card is, the link of the item's text that shows that label
- * (`labelShownIn`), as the card's heading: Markdown writes an empty link's
+ * Makes each link of `item`, a listed item's copy, that shows no text, holds
+ * no picture and is named by its `aria-label` (`isEmptyLabeled`), as a link
+ * drawn over a whole card is, the link of the item's text outside its
+ * paragraphs and code that shows that label (`labelShownIn`), as the card's
+ * heading: Markdown writes such a link's
  * label as its text, so the card's title was written twice, once as the link
  * and once as the heading beside it, and the heading's text did not link to
  * the item. A link whose label the item shows nowhere stays, written with
@@ -831,7 +868,7 @@ const labelShownIn = (item: Element, label: string): Element | undefined => {
 export const linkLabelsShown = (item: Element): void => {
   for (const link of item.querySelectorAll("a[href][aria-label]")) {
     if (!isEmptyLabeled(link)) continue
-    const shown = labelShownIn(item, collapseWhiteSpace(link.getAttribute("aria-label") ?? "").trim())
+    const shown = labelShownIn(item, labelOf(link))
     if (shown === undefined) continue
     const titleLink = link.ownerDocument.createElement("a")
     for (const attribute of link.attributes) {
