@@ -983,10 +983,11 @@ describe("Content.render, a listing's page", () => {
     Effect.gen(function*() {
       // Named: the label is the only place an item's name appears, beside a picture with no alternative text or with
       // one that gives another or a shorter name, with a slash in it, after an icon to save the item or a gallery's
-      // picture link every item holds, beside a brand's link, and where Readability keeps every item. As before: the
-      // item shows its name beside its picture, in capitals, with a word emphasized and a badge, broken in two
-      // lines, written straight after the link, or within the label, as `View` and the name; the picture's
-      // alternative text gives the name; or the label is the item's address (`Pages.labelFormOf`).
+      // picture link every item holds, and where Readability keeps every item. As before: the item shows its name
+      // beside its picture, in capitals, with a word emphasized and a badge, broken in two lines, written straight
+      // after the link, or within the label, as `View` and the name; the picture's alternative text gives the name;
+      // the label is the item's address; or a link of the item shows text, here a brand's, which is taken for its
+      // title link as listings are found (`Pages.labelFormOf`).
       const cases: ReadonlyArray<{ readonly options: Pages.ListingOptions; readonly named: boolean }> = [
         { options: { titleIn: "labelOnly" }, named: true },
         { options: { titleIn: "labelOnlyDescribed" }, named: true },
@@ -994,7 +995,6 @@ describe("Content.render, a listing's page", () => {
         { options: { titleIn: "labelSlashed" }, named: true },
         { options: { titleIn: "labelOnly", saveIcon: true }, named: true },
         { options: { titleIn: "labelOnly", enlargeLink: true }, named: true },
-        { options: { titleIn: "labelOnly", brandLink: true }, named: true },
         { options: { titleIn: "labelOnly", evenItems: true }, named: true },
         { options: { titleIn: "label" }, named: false },
         { options: { titleIn: "label", enlargeLink: true }, named: false },
@@ -1004,7 +1004,8 @@ describe("Content.render, a listing's page", () => {
         { options: { titleIn: "labelBare" }, named: false },
         { options: { titleIn: "labelAction" }, named: false },
         { options: { titleIn: "labelBesideAlt" }, named: false },
-        { options: { titleIn: "labelAddress" }, named: false }
+        { options: { titleIn: "labelAddress" }, named: false },
+        { options: { titleIn: "labelOnly", brandLink: true }, named: false }
       ]
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
@@ -1031,7 +1032,7 @@ describe("Content.render, a listing's page", () => {
               } else if (options.titleIn !== "labelBroken") {
                 // The name once, where the item shows it, and nowhere else; a name broken in two lines is in none.
                 const shown = options.titleIn === "labelShouted" ? title.toUpperCase() : title
-                const times = options.titleIn === "labelBesideAlt" || options.titleIn === "labelAddress" ? 0 : 1
+                const times = form.after === "" ? 0 : 1
                 assert.strictEqual(text.split(shown).length - 1, times, `${label}: ${title}`)
               }
             })
