@@ -1128,7 +1128,9 @@ export interface ListingOptions {
    * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
    * as a title; or, with `label`, its link a picture that shows no text,
    * named by its `aria-label`, and its title plain text in a `<div>` beside it,
-   * or, with `labelOnly`, shown nowhere but in that label; or, with `cover`, its title plain text in an `<h3>` and its link one that
+   * or, with `labelOnly`, shown nowhere but in that label, and with
+   * `labelOnlyDescribed` so beside the picture's alternative text,
+   * `Thumbnail`; or, with `cover`, its title plain text in an `<h3>` and its link one that
    * holds nothing, drawn over the whole card and named by its `aria-label`,
    * a link of the class `cover`, or of none with `plainCover`, or, with
    * `spannedCover`, a link of the class `cover` that holds only an empty
@@ -1141,6 +1143,7 @@ export interface ListingOptions {
     | "div"
     | "label"
     | "labelOnly"
+    | "labelOnlyDescribed"
     | "cover"
     | "plainCover"
     | "spannedCover"
@@ -1229,10 +1232,11 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     }</div></div></div></div>${pixel}`
   if (cardLink === undefined) {
     const link = `<a href="/items/${index}">${title}</a>`
-    const titled = options.titleIn === "label" || options.titleIn === "labelOnly" ||
-        options.firstLabeled === true && index === 0
-      ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
-        (options.titleIn === "labelOnly" ? "" : `<div class="title">${title}</div>`)
+    const labelOnly = options.titleIn === "labelOnly" || options.titleIn === "labelOnlyDescribed"
+    const titled = options.titleIn === "label" || labelOnly || options.firstLabeled === true && index === 0
+      ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt="${
+        options.titleIn === "labelOnlyDescribed" ? "Thumbnail" : ""
+      }"></a>` + (labelOnly ? "" : `<div class="title">${title}</div>`)
       : options.lastLabeled === true && index === listedTitles.length - 1
       ? `<h3><a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a></h3>` +
         `<span>${title}</span>`

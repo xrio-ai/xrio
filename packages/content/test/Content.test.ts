@@ -982,10 +982,11 @@ describe("Content.render, a listing's page", () => {
   it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
     Effect.gen(function*() {
       // With `labelOnly`, the label is the only place an item's title appears; with `label`, the item also shows it
-      // as text beside its picture, and is written as before.
+      // as text beside its picture, and with `labelOnlyDescribed`, the picture has alternative text that Markdown
+      // writes as the link's: both are written as before.
       for (const shape of Pages.listingShapes) {
         for (const mode of ["http", "headless"] as const) {
-          for (const titleIn of ["labelOnly", "label"] as const) {
+          for (const titleIn of ["labelOnly", "label", "labelOnlyDescribed"] as const) {
             const label = `${shape.name} in ${mode}, ${titleIn}`
             const { markdown = "", text = "" } = yield* render(
               Pages.listingWithLongItem(shape, { titleIn }),
@@ -993,13 +994,15 @@ describe("Content.render, a listing's page", () => {
               { mode }
             )
             Pages.listedTitles.forEach((title, index) => {
-              const picture = `![](https://example.com/images/thumb-${index}.jpg)`
+              const described = titleIn === "labelOnlyDescribed" ? "Thumbnail" : ""
+              const picture = `![${described}](https://example.com/images/thumb-${index}.jpg)`
               const link = titleIn === "labelOnly"
                 ? `[${picture} ${title}](https://example.com/items/${index})`
                 : `[${picture}](https://example.com/items/${index})`
               assert.include(markdown, link, `${label}: ${markdown}`)
-              assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
-              assert.include(text, title, label)
+              const times = titleIn === "labelOnlyDescribed" ? 0 : 1
+              assert.strictEqual(markdown.split(title).length - 1, times, `${label}: ${title}`)
+              assert.strictEqual(text.split(title).length - 1, times, `${label}: ${title}`)
             })
           }
         }
