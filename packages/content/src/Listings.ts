@@ -926,3 +926,26 @@ export const linkLabelsShown = (item: Element): void => {
     link.remove()
   }
 }
+
+/**
+ * Names the title link of `item`, a listed item's copy, by its `aria-label`
+ * where that label is the only place the item's title appears: no link of
+ * the item outside its prose shows text, the first named by an `aria-label`
+ * shows a picture, as a store's product card can link its picture alone,
+ * and the item neither shows the label as a title (`labelShownIn`) nor
+ * gives it as a picture's alternative text. Markdown writes a picture's link as the picture alone, and text
+ * writes nothing of it, so such an item was listed with no name; the label
+ * is written in the link, after the picture.
+ */
+export const nameLabeledPicture = (item: Element): void => {
+  const links = [item, ...item.querySelectorAll("a[href]")].filter(isLinkOutsideProse)
+  if (links.some((link) => textLengthOf(link) > 0)) return
+  const link = links.find(isLabeled)
+  if (link === undefined || link.querySelector("img, picture") === null) return
+  const label = labelOf(link)
+  const named = label.toLowerCase()
+  const alternatives = [...item.querySelectorAll("img[alt]")]
+    .map((image) => collapseWhiteSpace(image.getAttribute("alt") ?? "").trim().toLowerCase())
+  if (labelShownIn(item, label) !== undefined || alternatives.includes(named)) return
+  link.append(` ${label}`)
+}

@@ -979,6 +979,33 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("names each listed item whose title only its picture link's aria-label gives by that label, once", () =>
+    Effect.gen(function*() {
+      // With `labelOnly`, the label is the only place an item's title appears; with `label`, the item also shows it
+      // as text beside its picture, and is written as before.
+      for (const shape of Pages.listingShapes) {
+        for (const mode of ["http", "headless"] as const) {
+          for (const titleIn of ["labelOnly", "label"] as const) {
+            const label = `${shape.name} in ${mode}, ${titleIn}`
+            const { markdown = "", text = "" } = yield* render(
+              Pages.listingWithLongItem(shape, { titleIn }),
+              ["markdown", "text"],
+              { mode }
+            )
+            Pages.listedTitles.forEach((title, index) => {
+              const picture = `![](https://example.com/images/thumb-${index}.jpg)`
+              const link = titleIn === "labelOnly"
+                ? `[${picture} ${title}](https://example.com/items/${index})`
+                : `[${picture}](https://example.com/items/${index})`
+              assert.include(markdown, link, `${label}: ${markdown}`)
+              assert.strictEqual(markdown.split(title).length - 1, 1, `${label}: ${title}`)
+              assert.include(text, title, label)
+            })
+          }
+        }
+      }
+    }))
+
   it.effect("gives every post of a feed whose longest post shows an icon link, or holds a hidden link, named by its aria-label before its title link", () =>
     Effect.gen(function*() {
       // The icon's link is the post's own button, and the hidden link no reader's, not its title: the post's title
