@@ -143,8 +143,10 @@ const piecesApart = (): TransformPlugin => {
       }
       if (opened !== undefined) {
         if (showAnything(buffer.slice(opened.at))) {
-          afterText = opened.whole
           if (opened.whole) pay()
+          // What is written after the boundary has begun, so a picture beside it is not apart from it.
+          apart = false
+          afterText = opened.whole
         }
         opened = undefined
       }

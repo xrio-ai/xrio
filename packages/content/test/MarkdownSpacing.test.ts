@@ -52,6 +52,11 @@ describe("markdownFromHtml", () => {
       // What follows a word with no space before it, as a comma or a colon, as the writer gives it after a block.
       ["<ul><li><div>Seed tray</div><div><span>, in stock</span></div></li></ul>", "- Seed tray, in stock"],
       ["<ul><li><div>Seed tray</div><span>:</span><span> in stock</span></li></ul>", "- Seed tray: in stock"],
+      // Two pictures side by side in a block of their own.
+      [
+        "<ul><li><div>Seed tray</div><div><img src=\"a.png\" alt=\"\"><img src=\"b.png\" alt=\"\"></div></li></ul>",
+        "- Seed tray ![](a.png)![](b.png)"
+      ],
       // What opens an inline element, as a link's text, gets no space after it.
       [
         "<ul><li><div>Lindwick</div><div><a href=\"/seller\">Trusted seller</a></div></li></ul>",
