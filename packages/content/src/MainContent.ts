@@ -6,6 +6,7 @@ import {
   type BesideTexts,
   copiesOf,
   isBesideContent,
+  linkLabelsShown,
   type Listing,
   type ListingCopy,
   listingPickedFrom,
@@ -1288,9 +1289,11 @@ const isBoxOfLinks = (element: Element): boolean =>
  * as related links inside a listed item (`isBesideContent`, `isBoxOfLinks`),
  * while one that tells of the item, as how to reach its venue beside a link
  * to book, is the item's own; with the images a page loads
- * lazily given their real address (`loadLazyImages`); and with each link
+ * lazily given their real address (`loadLazyImages`); with each link
  * that wraps a whole card made a title link above the card's text
- * (`unwrapCardLinks`).
+ * (`unwrapCardLinks`); and with each link drawn over a card, which holds
+ * nothing and is named by its `aria-label`, made the link of the card's text
+ * that shows the label (`linkLabelsShown`).
  */
 const readyForReading = (root: Element): void => {
   recoverNoscriptImages(root)
@@ -1303,6 +1306,7 @@ const readyForReading = (root: Element): void => {
   }
   loadLazyImages(root)
   unwrapCardLinks(root)
+  linkLabelsShown(root)
 }
 
 /**

@@ -1127,9 +1127,23 @@ export interface ListingOptions {
   /**
    * Each item's title link in an `<h3>`, by default, or in a `<div>` styled
    * as a title; or, with `label`, its link a picture that shows no text,
-   * named by its `aria-label`, and its title plain text in a `<div>` beside it.
+   * named by its `aria-label`, and its title plain text in a `<div>` beside it;
+   * or, with `cover`, its title plain text in an `<h3>` and its link one that
+   * holds nothing, drawn over the whole card and named by its `aria-label`.
    */
-  readonly titleIn?: "heading" | "div" | "label"
+  readonly titleIn?: "heading" | "div" | "label" | "cover"
+  /**
+   * The first item's title link after a link that shows only an icon, named
+   * by its `aria-label`, as the button a post's own author sees to edit it.
+   */
+  readonly editIcon?: boolean
+  /**
+   * Twelve elements of the items' tag and class before the listing, in its
+   * section: a menu of the site's sections, each a link that shows its name,
+   * or tiles of its categories, each a picture link named by its
+   * `aria-label` above a caption. Not for a listing of table rows.
+   */
+  readonly ofKindBefore?: "menu" | "tiles"
 }
 
 /**
@@ -1175,10 +1189,15 @@ const listedCard = (title: string, index: number, options: ListingOptions) => {
     const titled = options.titleIn === "label"
       ? `<a href="/items/${index}" aria-label="${title}"><img src="/images/thumb-${index}.jpg" alt=""></a>` +
         `<div class="title">${title}</div>`
+      : options.titleIn === "cover"
+      ? `<a class="cover" href="/items/${index}" aria-label="${title}"></a><h3>${title}</h3>`
       : options.titleIn === "div"
       ? `<div class="title">${link}</div>`
       : `<h3>${link}</h3>`
-    return `${titled}${byline}${picture}${text}${details}`
+    const edit = options.editIcon === true && index === 0
+      ? `<a href="/items/0/edit" aria-label="Edit post"><svg width="16" height="16"></svg></a>`
+      : ""
+    return `${edit}${titled}${byline}${picture}${text}${details}`
   }
   const heading = cardLink === "heading"
     ? `<h3>${title}</h3>`
@@ -1206,6 +1225,21 @@ const listedItem = (shape: ListingShape, title: string, index: number, options: 
 /** An advertisement among a listing's items, a card that is one link, as a promoted post is. */
 const advertCard =
   `<a href="https://ads.example/boats"><h4>Buy a boat today</h4><p>Sponsored. Hulls, sails and moorings, delivered.</p></a>`
+
+/** The elements of a listing's items' kind before it (`ListingOptions.ofKindBefore`). */
+const ofKindBefore = (shape: ListingShape, options: ListingOptions) => {
+  if (options.ofKindBefore === undefined) return ""
+  const elements = Array.from({ length: 12 }, (_, index) => {
+    const shown = options.ofKindBefore === "menu"
+      ? `<a href="/sections/${index}">Section ${index + 1}</a>`
+      : `<a href="/categories/${index}" aria-label="Category ${
+        index + 1
+      }"><img src="/images/category-${index}.jpg" alt="">` +
+        `</a><span>Category ${index + 1} of the shore</span>`
+    return `<${shape.item} class="${shape.itemClass}">${shown}</${shape.item}>`
+  }).join("")
+  return shape.item === "li" ? `<ul class="sections">${elements}</ul>` : `<div class="sections">${elements}</div>`
+}
 
 /** The description a listing shows above its items, as a community's or a board's. */
 export const listingDescription = "Tide pools: photos, counts and questions from the shore."
@@ -1262,7 +1296,7 @@ export const listingWithLongItem = (shape: ListingShape, options: ListingOptions
     : drawn.join(shape.between)
   const listing = options.bare === true
     ? items
-    : `<div class="page">${shape.open}${extras.above}\n${items}\n${shape.close}</div>`
+    : `<div class="page">${ofKindBefore(shape, options)}${shape.open}${extras.above}\n${items}\n${shape.close}</div>`
   const box = options.recommended === "complementary"
     ? { open: `<div role="complementary" aria-label="Recommended">`, close: "</div>" }
     : { open: `<${options.recommended}>`, close: `</${options.recommended}>` }
