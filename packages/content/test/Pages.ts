@@ -2362,6 +2362,12 @@ export interface DescribedStoreOptions {
    * first under a heading of its own, its products numbered after the first's.
    */
   readonly secondGrid?: boolean
+  /**
+   * How many shelves the products stand on, in turn, each a `<section>` of
+   * its own with a heading, a sentence and a grid of its share; none unless
+   * said.
+   */
+  readonly shelves?: number
   /** What goes in the page's `<head>`, as a page's markup that says what the page is. */
   readonly head?: string
 }
@@ -2457,6 +2463,26 @@ const describedCard = (index: number, options: DescribedStoreOptions, card = "pr
 ${extra}<button type="button">Add to cart</button></li>`
 }
 
+/** The sentence that opens shelf `index` of `describedStoreListing`, with `shelves`. */
+export const storeShelfSentence = (index: number): string =>
+  `Shelf ${index + 1} holds the tools our customers reach for most often in this part of the season.`
+
+/** `describedStoreListing`'s products on `count` shelves, each a `<section>` with a heading, a sentence and a grid. */
+const storeShelves = (count: number, options: DescribedStoreOptions): string => {
+  const each = Math.ceil((options.count ?? 60) / count)
+  return Array.from({ length: count }, (_shelf, shelf) =>
+    `<section class="shelf"><h2>Shelf ${shelf + 1}</h2>
+<p class="shelf-note">${storeShelfSentence(shelf)}</p>
+<ul class="product-grid">
+${
+      Array.from(
+        { length: Math.min(each, (options.count ?? 60) - shelf * each) },
+        (_, index) => describedCard(shelf * each + index, options)
+      ).join("\n")
+    }
+</ul></section>`).join("\n")
+}
+
 /**
  * A store's listing of products under a heading, each card as `options`
  * says, by default a picture's link, its name's link in a `<div>`, a price,
@@ -2475,9 +2501,13 @@ export const describedStoreListing = (options: DescribedStoreOptions = {}) =>
 <h1>Garden Tools</h1>
 ${options.guide === true ? `<section class="catalog-guide">\n${buyingGuide}\n</section>` : ""}
 <div class="sort-bar"><span>${options.count ?? 60} products</span> <a href="?sort=price">Sort by price</a></div>
-${options.secondGrid === true ? "<h2>Hand tools</h2>\n" : ""}<ul class="product-grid">
-${Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")}
-</ul>
+${options.secondGrid === true ? "<h2>Hand tools</h2>\n" : ""}${
+    options.shelves === undefined
+      ? `<ul class="product-grid">\n${
+        Array.from({ length: options.count ?? 60 }, (_, index) => describedCard(index, options)).join("\n")
+      }\n</ul>`
+      : storeShelves(options.shelves, options)
+  }
 ${
     options.secondGrid === true
       ? `<h2>Planters</h2>\n<ul class="planter-grid">\n${

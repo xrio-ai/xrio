@@ -1306,10 +1306,13 @@ const readyItemsOf = (copy: ListingCopy) => {
 /**
  * Gives `picked` back whole, in its place, each item of each listing whose
  * items it holds parts of without most of their titles (`titlesLeftOut`),
- * each listing once, and none inside another given back, but for a listing
- * whose copy is mostly what stands beside a page's content (`isMostlyAside`)
- * or whose items' copies made ready would lose part of what the pick holds
- * of them (`losesParts`): the pick stays the page's content around them.
+ * each listing once, but for a listing whose copy is mostly what stands
+ * beside a page's content (`isMostlyAside`) or whose items' copies made
+ * ready would lose part of what the pick holds of them (`losesParts`): the
+ * pick stays the page's content around them. Of listings inside one
+ * another, only the first is given back: they share one copy of the page
+ * (`copiesOf`), which making one ready changes, so they are told apart by
+ * their copies before any is.
  */
 const titlesGivenBack = (
   picked: Element,
@@ -1317,18 +1320,20 @@ const titlesGivenBack = (
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks
 ): void => {
-  const givenBack: Array<Listing> = []
-  for (const untitled of titlesLeftOut(picked, listings, marks)) {
-    const { listing } = untitled
-    const copy = copies.get(listing)
-    const nested = givenBack.some((other) =>
-      other.container.contains(listing.container) || listing.container.contains(other.container)
+  const untitled = titlesLeftOut(picked, listings, marks).flatMap((each) => {
+    const copy = copies.get(each.listing)
+    return copy === undefined ? [] : [{ ...each, copy }]
+  })
+  const apart = untitled.filter(({ copy }, index) =>
+    !untitled.slice(0, index).some((other) =>
+      other.copy.container.contains(copy.container) || copy.container.contains(other.copy.container)
     )
-    if (copy === undefined || nested) continue
+  )
+  for (const { listing, picked: parts, copy } of apart) {
     const { items, listed } = readyItemsOf(copy)
     // Items given back for their titles alone lose nothing the pick gave of them, as what a closed `<details>` folds.
-    if (isMostlyAside(sharesOf(listed)) || losesParts(untitled.picked, items)) continue
-    if (restoreItems(picked, listings, listing, items, marks.besideTexts)) givenBack.push(listing)
+    if (isMostlyAside(sharesOf(listed)) || losesParts(parts, items)) continue
+    restoreItems(picked, listings, listing, items, marks.besideTexts)
   }
 }
 

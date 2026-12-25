@@ -1704,6 +1704,30 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("gives back once a listing whose items hold listings of their own, and nothing from beside it", () =>
+    Effect.gen(function*() {
+      // Shelves, each a section with a heading, a sentence and a grid: the shelves are a listing, and so is each
+      // grid inside them, every one of them without its titles in the pick.
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "", text = "" } = yield* render(
+          Pages.describedStoreListing({ shelves: 4, count: 48 }),
+          ["markdown", "text"],
+          { mode }
+        )
+        for (const [format, given] of [["markdown", markdown], ["text", text]] as const) {
+          const label = `${mode}, ${format}`
+          for (let index = 0; index < 48; index++) {
+            assert.strictEqual(wholeNames(given, Pages.storeProductName(index)), 1, `${label}, product ${index}`)
+            assert.strictEqual(given.split(Pages.storeProductPrice(index)).length - 1, 1, `${label}, product ${index}`)
+          }
+          for (let shelf = 0; shelf < 4; shelf++) {
+            assert.strictEqual(given.split(Pages.storeShelfSentence(shelf)).length - 1, 1, `${label}, shelf ${shelf}`)
+          }
+          assert.notInclude(given, "a made-up store", label)
+        }
+      }
+    }))
+
   it.effect("keeps the pick where giving its items back for their titles would lose what it holds of them", () =>
     Effect.gen(function*() {
       for (const mode of ["http", "headless"] as const) {
