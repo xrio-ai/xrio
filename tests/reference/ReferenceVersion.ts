@@ -1,67 +1,84 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Which version of Chrome for Testing the harness compares Xrio Browser
- * with: the same version, or, for a Chromium version Chrome for Testing
- * publishes no build of, the version the repository's record gives in its
- * place, whose source differs from it by chrome/VERSION alone
- * (`packages/engine/tools/chrome-for-testing-references.txt`, which
- * `chrome-for-testing-version.sh` beside it reads by the same rules).
+ * Which versions the harness compares: Xrio Browser of the version
+ * `browser/chromium_version.txt` pins, and Chrome for Testing of that
+ * version or, for a Chromium version Chrome for Testing publishes no build
+ * of, of the version the repository's record gives in its place, whose
+ * source differs from it by chrome/VERSION alone
+ * (`packages/engine/tools/chrome-for-testing-references.txt`).
+ * `chrome-for-testing-version.sh` beside the record reads it by the same
+ * rules, and prints the same reference's version, for the fetch script and
+ * CI's runner image.
  */
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { fileURLToPath } from "node:url"
+import { BrowserVersion } from "xrio-contract"
 import { ReferenceSetupError } from "./Setup.ts"
 
 /** For each Chromium version the record has a line for, the version of Chrome for Testing that stands in for it. */
 export type References = ReadonlyMap<string, string>
 
-const record = fileURLToPath(
+/** The versions the harness compares. */
+export interface Versions {
+  /** Xrio Browser's: the one `browser/chromium_version.txt` pins. */
+  readonly xrio: string
+  /** Chrome for Testing's: the one the record gives for Xrio Browser's, or that version itself. */
+  readonly reference: string
+}
+
+const pinFile = fileURLToPath(new URL("../../browser/chromium_version.txt", import.meta.url))
+const recordFile = fileURLToPath(
   new URL("../../packages/engine/tools/chrome-for-testing-references.txt", import.meta.url)
 )
 
-const version = /^\d+\.\d+\.\d+\.\d+$/
+/** A line of the record: a Chromium version and a Chrome for Testing version, as the contract writes a version. */
+const Line = Schema.Tuple([BrowserVersion, BrowserVersion])
 
 /**
- * The record's lines, `<Chromium version> <Chrome for Testing version>`,
- * with comments and blank lines left out. A malformed line, or a second line
- * for one Chromium version, fails it, so that a mistake there does not pass
- * as a version without a line.
+ * The record's lines, `<Chromium version> <Chrome for Testing version>`: a
+ * line's carriage return at its end is left out, a line of blanks or one
+ * whose first character after blanks is `#` is passed over, and every other
+ * line is two versions apart from blanks. A malformed line, a line for a
+ * version itself or a second line for one Chromium version fails it, so that
+ * a mistake there does not pass as a version without a line.
  */
 export const parseReferences = (text: string): Effect.Effect<References, ReferenceSetupError> => {
   const references = new Map<string, string>()
-  for (const [index, line] of text.split("\n").entries()) {
+  for (const [index, line] of text.split("\n").map((each) => each.replace(/\r$/, "")).entries()) {
     if (/^[ \t]*(#|$)/.test(line)) continue
-    const fields = line.trim().split(/[ \t]+/)
-    const [chromium = "", chromeForTesting = ""] = fields
-    const why = fields.length !== 2 || !version.test(chromium) || !version.test(chromeForTesting)
-      ? "write a Chromium version and a Chrome for Testing version, and nothing else"
-      : chromium === chromeForTesting
-      ? "a version needs no line for itself"
-      : references.has(chromium)
-      ? `a second line for ${chromium}`
-      : undefined
-    if (why !== undefined) {
-      return Effect.fail(new ReferenceSetupError({ message: `${record}, line ${index + 1}: ${why}` }))
+    const refuse = (why: string) =>
+      Effect.fail(new ReferenceSetupError({ message: `${recordFile}, line ${index + 1}: ${why}` }))
+    const decoded = Schema.decodeUnknownOption(Line)(line.replace(/^[ \t]+|[ \t]+$/g, "").split(/[ \t]+/))
+    if (Option.isNone(decoded)) {
+      return refuse("write a Chromium version and a Chrome for Testing version, and nothing else")
     }
+    const [chromium, chromeForTesting] = decoded.value
+    if (chromium === chromeForTesting) return refuse("a version needs no line for itself")
+    if (references.has(chromium)) return refuse(`a second line for ${chromium}`)
     references.set(chromium, chromeForTesting)
   }
   return Effect.succeed(references)
 }
 
-/** The repository's record. */
-export const references = Effect.fn("ReferenceVersion.references")(function*() {
-  const text = yield* (yield* FileSystem.FileSystem).readFileString(record).pipe(
-    Effect.mapError((error) => new ReferenceSetupError({ message: `${record} cannot be read: ${error.message}` }))
-  )
-  return yield* parseReferences(text)
+/** The versions the harness compares for the pinned version `pinned`, by the record `known`. */
+export const versionsFor = (known: References, pinned: string): Versions => ({
+  xrio: pinned,
+  reference: known.get(pinned) ?? pinned
 })
 
-/**
- * Whether Chrome for Testing of version `reference` compares with Xrio
- * Browser of version `xrio`: it is the same version, or the one `known`
- * gives for it.
- */
-export const comparable = (known: References, xrio: string, reference: string) =>
-  reference === xrio || known.get(xrio) === reference
+/** The versions the harness compares, by the repository's pin and record. */
+export const versions = Effect.fn("ReferenceVersion.versions")(function*() {
+  const fileSystem = yield* FileSystem.FileSystem
+  const read = (path: string) =>
+    fileSystem.readFileString(path).pipe(
+      Effect.mapError((error) => new ReferenceSetupError({ message: `${path} cannot be read: ${error.message}` }))
+    )
+  const pinned = (yield* read(pinFile)).trim()
+  if (Option.isNone(Schema.decodeOption(BrowserVersion)(pinned))) {
+    return yield* new ReferenceSetupError({ message: `${pinFile} holds '${pinned}', not a version` })
+  }
+  return versionsFor(yield* parseReferences(yield* read(recordFile)), pinned)
+})
 
 /**
  * The value `value`, as a reading of Chrome for Testing of version `from`

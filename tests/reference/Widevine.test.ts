@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
 import { referenceSwitches, screen, start } from "./Browsers.ts"
 import { type Answers, comparableVersions, queryNames, serve, widevine } from "./KeySystems.ts"
-import { references } from "./ReferenceVersion.ts"
+import { versions } from "./ReferenceVersion.ts"
 import { checkIsolated, executable, ReferenceSetupError } from "./Setup.ts"
 
 /** How the key systems page is loaded and its answers read. */
@@ -65,7 +65,10 @@ const readReference = Effect.fn("Widevine.readReference")(function*(answersOf: A
   const inherited = Browser.environmentFrom(process.env)
   const display = yield* Browser.virtualDisplay(screen, directory, inherited)
   const { connection, version } = yield* start(
-    yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version"),
+    yield* executable(
+      "XRIO_REFERENCE_PATH",
+      "Chrome for Testing of the reference's version (packages/engine/tools/chrome-for-testing-version.sh)"
+    ),
     [...display.switches, ...referenceSwitches(userDataDir)],
     { ...inherited, ...display.environment }
   )
@@ -141,7 +144,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Widevine", (it) => {
             windows: readXrio(answersOf, url, module, "windows")
           }, { concurrency: 1 })
         )
-        yield* comparableVersions([xrio.machine.version, xrio.windows.version], reference.version, yield* references())
+        yield* comparableVersions([xrio.machine.version, xrio.windows.version], reference.version, yield* versions())
         assert.deepStrictEqual(xrio.machine.answers, reference.answers)
         assert.deepStrictEqual(xrio.windows.answers, reference.answers)
       })

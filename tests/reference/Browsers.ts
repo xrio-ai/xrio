@@ -6,7 +6,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { detectorNames, summarize } from "./Detectors.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
 import type { Fixture, From, Network, ProxiedRequest, RecordedRequest } from "./Fixture.ts"
-import { comparable, type References } from "./ReferenceVersion.ts"
+import type { Versions } from "./ReferenceVersion.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
 
 /**
@@ -398,7 +398,10 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
   run: string,
   mode: ReferenceMode
 ) {
-  const executablePath = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
+  const executablePath = yield* executable(
+    "XRIO_REFERENCE_PATH",
+    "Chrome for Testing of the reference's version (packages/engine/tools/chrome-for-testing-version.sh)"
+  )
   const fileSystem = yield* FileSystem.FileSystem
   // Its user data directory and, beside it, the X server's cookie, as the driver keeps them for Xrio Browser.
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "xrio-reference-" })
@@ -440,26 +443,27 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
 })
 
 /**
- * Fails unless every browser read is the same version as Xrio Browser, the
- * first, or the version of Chrome for Testing that the record `known` gives
- * for it (`ReferenceVersion.ts`): a reference of another version differs
- * everywhere, which compares nothing.
+ * Fails unless every reading of Xrio Browser, `xrio`, is the version
+ * `versions` pins, and every reading of Chrome for Testing, `references`, the
+ * reference's version for it (`ReferenceVersion.ts`): a browser of another
+ * version differs everywhere, which compares nothing, and a build of Xrio
+ * Browser left from an earlier version must not pass as one of the pinned.
  */
 export const comparableVersions = (
-  readings: ReadonlyArray<readonly [run: string, reading: Reading]>,
-  known: References
+  xrio: ReadonlyArray<readonly [run: string, reading: Reading]>,
+  references: ReadonlyArray<readonly [run: string, reading: Reading]>,
+  versions: Versions
 ) => {
-  const [first, ...others] = readings
-  const other = first === undefined
-    ? undefined
-    : others.find(([, reading]) => !comparable(known, first[1].version, reading.version))
-  return first === undefined || other === undefined
-    ? Effect.void
-    : Effect.fail(
-      new ReferenceSetupError({
-        message: `${first[0]} is version ${first[1].version} and ${other[0]} ${other[1].version}: ` +
-          "the harness compares only browsers of the same version, or Chrome for Testing of the version that " +
-          "packages/engine/tools/chrome-for-testing-references.txt gives for Xrio Browser's"
-      })
+  const wrong = [
+    ...xrio.filter(([, reading]) => reading.version !== versions.xrio).map(([run, reading]) =>
+      `${run} is version ${reading.version}, not ${versions.xrio}, the version browser/chromium_version.txt pins`
+    ),
+    ...references.filter(([, reading]) => reading.version !== versions.reference).map(([run, reading]) =>
+      `${run} is version ${reading.version}, not ${versions.reference}, the reference's version for ` +
+      `${versions.xrio} (packages/engine/tools/chrome-for-testing-version.sh)`
     )
+  ]
+  return wrong.length === 0
+    ? Effect.void
+    : Effect.fail(new ReferenceSetupError({ message: `${wrong.join("; ")}: the harness compares nothing else` }))
 }

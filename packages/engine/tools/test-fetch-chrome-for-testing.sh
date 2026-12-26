@@ -199,8 +199,15 @@ XDG_CACHE_HOME=$work/cache-recorded fetch Linux x86_64 || fail "the reference th
   fail "for the reference the record gives, the script printed $(<"$work/stdout")"
 [[ $(tail -n 1 "$XRIO_TEST_DOWNLOADS") == https://storage.googleapis.com/chrome-for-testing-public/1.2.3.4/linux64/chrome-linux64.zip ]] ||
   fail "the script did not download the reference the record gives"
+# A line read as the parity harness reads it (tests/reference/ReferenceVersion.ts):
+# blanks around and between its versions, and a carriage return at its end,
+# are left out, and so is a comment after blanks.
+printf '  # Evidence\r\n\r\n\t1.2.3.5 \t 1.2.3.4  \r\n' >"$tools/chrome-for-testing-references.txt"
+[[ $(bash "$tools/chrome-for-testing-version.sh" 2>"$work/stderr") == 1.2.3.4 ]] ||
+  fail "a record line with blanks and a carriage return did not give its reference"
 # A malformed record installs nothing, whatever its other lines give.
-for malformed in "1.2.3.5" "1.2.3.5 1.2.3.4 1.2.3.3" "1.2.3.5 latest" "1.2.3.5 1.2.3.4 # a comment"; do
+for malformed in "1.2.3.5" "1.2.3.5 1.2.3.4 1.2.3.3" "1.2.3.5 latest" "1.2.3.5 1.2.3.4 # a comment" \
+  "1.2.3.5 1.2.03.4" "1.2.3.5,1.2.3.4"; do
   record "1.2.3.6 1.2.3.3" "$malformed"
   refused Linux x86_64 "the record line '$malformed'" "line 2: write a Chromium version and a Chrome for Testing version"
 done
