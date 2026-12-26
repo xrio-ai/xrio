@@ -564,8 +564,8 @@ double WindowsPow(double base, double exponent) {
     if (IsZeroInfinityOrNan(x)) {
       bool negate = x >> 63 && IntegerKind(y) == 1;
       if (IsNan(x)) {
-        // A NaN base comes back quiet, its sign turned as a negative base's
-        // result is for an odd exponent.
+        // A NaN base comes back quiet; a negative one loses its sign when the
+        // exponent is an odd integer, as a negative base's result would.
         return Double((x | kQuietBit) ^ (negate ? uint64_t{1} << 63 : 0));
       }
       double x2 = base * base;

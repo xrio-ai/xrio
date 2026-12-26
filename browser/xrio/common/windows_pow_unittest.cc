@@ -29,21 +29,20 @@ TEST(WindowsMathPowTest, RoundsAsChromeOnWindowsNearATie) {
   EXPECT_EQ(Bits(WindowsPow(2.05, -1.4)), Bits(0x1.76d6bc4ac7c2ap-2));
 }
 
-// Results Chrome on Windows gives where pows of other libraries round the
-// other way: glibc's, and a correctly rounded one for the first two. The
-// inputs come from a fixed sample whose results Chrome on Windows gave: a
-// 32-bit xorshift generator (shifts 13, 17, 5) seeded with 2, each draw
-// divided by 2^32, the base ten times one draw and the exponent twenty times
-// the next less ten.
+// Results Chrome on Windows' runtime gives for random inputs whose exact
+// power lies within a thousandth of a unit in the last place of a rounding
+// tie, where glibc's pow rounds the other way: the first two where glibc's
+// result is the correctly rounded one, the last two where Chrome on Windows'
+// is.
 TEST(WindowsMathPowTest, GivesChromeOnWindowsResults) {
-  EXPECT_EQ(Bits(WindowsPow(0x1.223ca4c9p+3, 0x1.1a8dc48a8p+3)),
-            Bits(0x1.102c508110259p+28));
-  EXPECT_EQ(Bits(WindowsPow(0x1.0f5051dp+2, -0x1.8ede180bp+2)),
-            Bits(0x1.02518be994a08p-13));
-  EXPECT_EQ(Bits(WindowsPow(0x1.75d83a71p+1, 0x1.05a688fcp+3)),
-            Bits(0x1.8fdfe1296f102p+12));
-  EXPECT_EQ(Bits(WindowsPow(0x1.dad75538p-1, 0x1.03b793bp-2)),
-            Bits(0x1.f64f0cd558380p-1));
+  EXPECT_EQ(Bits(WindowsPow(0x1.27c8f498fb3f1p+3, -0x1.ad241bcc9675ap+2)),
+            Bits(0x1.66b05baf18f96p-22));
+  EXPECT_EQ(Bits(WindowsPow(0x1.50137db4c87fap+2, 0x1.315403770a070p+0)),
+            Bits(0x1.ce9e4a9f95822p+2));
+  EXPECT_EQ(Bits(WindowsPow(0x1.1c02b325cf85cp+2, 0x1.2dfe5e5adc9aep+2)),
+            Bits(0x1.1ae6e18acb08bp+10));
+  EXPECT_EQ(Bits(WindowsPow(0x1.0b496845d3806p+2, -0x1.fb03a1ef8154cp+1)),
+            Bits(0x1.c783710c32074p-9));
 }
 
 // Results Chrome on Windows gives where whether one step is fused decides
@@ -97,13 +96,15 @@ TEST(WindowsMathPowTest, GivesChromeOnWindowsNaNs) {
   // A negative base with a non-integer exponent: the negative default NaN.
   EXPECT_EQ(Bits(WindowsPow(-2.0, 0.5)), 0xfff8000000000000u);
   // A NaN base comes back quiet and wins over a NaN exponent; an odd integer
-  // exponent turns its sign, as it turns a negative base's result.
+  // exponent clears a negative NaN base's sign, and leaves a positive one's.
   EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 2.5)),
             0xfffa987654321000u);
   EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 3.0)),
             0x7ffa987654321000u);
   EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 2.0)),
             0xfffa987654321000u);
+  EXPECT_EQ(Bits(WindowsPow(Double(0x7ff8000000012345u), 3.0)),
+            0x7ff8000000012345u);
   EXPECT_EQ(Bits(WindowsPow(Double(0x7ff0000000000001u),
                             Double(0x7ff8000000012345u))),
             0x7ff8000000000001u);
@@ -118,9 +119,7 @@ TEST(WindowsMathPowTest, GivesChromeOnWindowsNaNs) {
 
 // Over a sweep of bases from subnormal to huge, near one among them, and
 // exponents from -700 to 700, every normal finite result stays within one
-// unit in the last place of the system's own pow, which is within a little
-// more than half a unit of the exact power on every system Xrio Browser
-// builds for.
+// unit in the last place of the system's own pow.
 TEST(WindowsMathPowTest, StaysWithinOneUnitOfTheSystemsPow) {
   const double bases[] = {0x1p-1060, 1e-300, 1e-5,  0.3,   0.999999,
                           1.0000001, 1.7,    3.14159, 1e5, 1e300};
