@@ -3094,7 +3094,8 @@ export const mainContentOf = (
   }
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(asPicked ?? pick))
-  for (const root of new Set([content, pick])) {
+  // A copy of the pick takes what the content's parts take, as the pick it stands for does inside the content.
+  for (const root of pick === taken.pick ? [content] : [content, pick]) {
     for (const heading of root.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")
     turnStrayTablePartsIntoDivs(root)
     absolutizeUrls(root, base)
