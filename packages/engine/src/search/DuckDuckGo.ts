@@ -3,7 +3,7 @@ import { Content } from "@xrio-ai/content"
 import { Schema } from "effect"
 import type { Action, CountryCode, SearchLanguage } from "xrio-contract"
 import { answerKindOf } from "./Answers.ts"
-import { linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
+import { correctedQueryOf, linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageExtras, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery, usesSyntax } from "./Topic.ts"
 
@@ -508,6 +508,9 @@ const readForm = (document: Document, { query }: PageQuery): PageReading => {
 const readDocument = (document: Document, page: FetchedPage, query: PageQuery): PageReading =>
   page.url.hostname === formHost ? readForm(document, query) : readBuiltPage(document, page)
 
+/** The first link of a built page's notice that it shows results for a corrected spelling of the query. */
+const correctionLink = "[data-testid=\"spelling-message\"] a[href]"
+
 /**
  * A results page a browser built: its organic results are the blocks of
  * its main column laid out as such, `li[data-layout=organic]`, which an
@@ -516,7 +519,10 @@ const readDocument = (document: Document, page: FetchedPage, query: PageQuery): 
  * a block of their own. It shows no questions people also ask. A page whose actions
  * stopped pressing for more, for any reason, is one the reader cannot read,
  * saying why, and a page without organic results is one that found nothing
- * only as `saysNothingFound` says.
+ * only as `saysNothingFound` says. A page that says it shows results for a
+ * corrected spelling of the query gives the query it names
+ * (`correctedQuery`), from the first link of its notice; the notice's other
+ * link offers the query asked alone, which the page keeps in its search box.
  */
 const readBuiltPage = (document: Document, { scripts, url }: FetchedPage): PageReading => {
   const stopped = scripts.find(isStopped)?.stopped
@@ -537,8 +543,15 @@ const readBuiltPage = (document: Document, { scripts, url }: FetchedPage): PageR
       _tag: "Unrecognized"
     }
   }
+  const correctedQuery = correctedQueryOf(document, correctionLink, url)
   // Every result the page shows is read, as many as its actions asked for: no other page follows.
-  return { _tag: "Results", results: [first, ...rest], extras, hasNextPage: false }
+  return {
+    _tag: "Results",
+    results: [first, ...rest],
+    extras,
+    hasNextPage: false,
+    ...(correctedQuery === undefined ? {} : { correctedQuery })
+  }
 }
 
 /** The backend of the search engine at `duckduckgo.com`. */

@@ -86,7 +86,9 @@ export type PageDegradation = "redirected" | "otherQuery"
  * one, with the page's extras and whether another page follows, and, when
  * the search engine reached the page by redirecting its first load, that it
  * did (`redirected`), so that its results answer only once the Searcher
- * finds that they hold the query plainly (`Topic.holdsQueryWords`); that the
+ * finds that they hold the query plainly (`Topic.holdsQueryWords`), and,
+ * when the page says it shows results for a corrected spelling of the
+ * query, the query it names (`correctedQuery`); that the
  * page says the search found nothing, with what it shows beside that, as
  * related searches; that the page cannot be trusted to answer the query
  * asked, for the reason given, as one the search engine answered for
@@ -103,6 +105,13 @@ export type PageReading =
     readonly extras: PageExtras
     readonly hasNextPage: boolean
     readonly redirected?: true
+    /**
+     * The query the page's own correction notice says its results are for,
+     * as the notice's link to it names it, when the search engine corrected
+     * the query's spelling. The Searcher judges the results against it only
+     * when it is a spelling of the query asked (`Topic.queryAnswered`).
+     */
+    readonly correctedQuery?: string
   }
   | { readonly _tag: "NoResults"; readonly extras: PageExtras }
   | { readonly _tag: "Degraded"; readonly reason: PageDegradation }

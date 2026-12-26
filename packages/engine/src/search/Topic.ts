@@ -349,6 +349,76 @@ export const sameQuery = (query: string, echoed: string) => plainQuery(query) ==
 
 const plainQuery = (text: string) => normalized(text).replace(/\s+/gu, " ").trim()
 
+/** The most edits, of one letter each or a swap of two side by side, a word of a corrected spelling may be apart. */
+const mostSpellingEdits = 2
+
+/**
+ * How many edits `from` is from `to`: a letter added, left out or changed,
+ * or two side by side swapped, counted by their code points (the optimal
+ * string alignment distance).
+ */
+const editsApart = (from: string, to: string) => {
+  const a = Array.from(from)
+  const b = Array.from(to)
+  let beforeLast: Array<number> = []
+  let last = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]
+    for (let j = 1; j <= b.length; j++) {
+      let edits = Math.min(last[j]! + 1, row[j - 1]! + 1, last[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) edits = Math.min(edits, beforeLast[j - 2]! + 1)
+      row.push(edits)
+    }
+    beforeLast = last
+    last = row
+  }
+  return last[b.length]!
+}
+
+/**
+ * Whether `corrected`, a query a results page says it shows results for, is
+ * a spelling of `asked`, the query asked: neither uses search syntax
+ * (`usesSyntax`); both have as many words, by Unicode word segmentation,
+ * normalized; each word of one is the same as the other's in its place, or
+ * at most two edits from it and at most a third of the longer's letters, as
+ * `nueral` is from `neural`; and at least one differs. So a correction of a
+ * typing slip is one, while a query shortened, lengthened or rewritten into
+ * another, as a search engine answers for a degraded page, is not, nor is a
+ * word rewritten into another, as `train` into `plane`.
+ *
+ * As measured on the daily search check's results pages, every correction a
+ * notice named was the query a misspelled one meant, each word at most one
+ * edit apart, and no page of a query spelled right named one.
+ */
+export const isSpellingOf = (asked: string, corrected: string) => {
+  if (usesSyntax(asked) || usesSyntax(corrected)) return false
+  const askedWords = wordsOf(normalized(asked))
+  const correctedWords = wordsOf(normalized(corrected))
+  if (askedWords.length === 0 || askedWords.length !== correctedWords.length) return false
+  let differs = false
+  for (const [index, word] of askedWords.entries()) {
+    const other = correctedWords[index]!
+    if (word === other) continue
+    const edits = editsApart(word, other)
+    if (edits > mostSpellingEdits || edits * 3 > Math.max(Array.from(word).length, Array.from(other).length)) {
+      return false
+    }
+    differs = true
+  }
+  return differs
+}
+
+/**
+ * The query a results page's results are judged against: the one it says
+ * they are for (`corrected`), when that is a spelling of `asked`
+ * (`isSpellingOf`), as a search engine shows a misspelled query's results for
+ * its corrected spelling, the way a person typing it sees them; `asked`
+ * otherwise, so that a page that names another query is judged as if it
+ * named none.
+ */
+export const queryAnswered = (asked: string, corrected: string | undefined) =>
+  corrected !== undefined && isSpellingOf(asked, corrected) ? corrected : asked
+
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
  * would return, at most the `wanted` it wants, are degraded, if they are.

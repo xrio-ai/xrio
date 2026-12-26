@@ -281,6 +281,35 @@ describe("The Bing backend", () => {
     })
   })
 
+  describe("a page that shows results for a corrected spelling of the query", () => {
+    const correction = { to: "night trains", asked: "nigth trains" }
+
+    it("gives the query its notice's link names, as the server sent it and as a browser built it", () => {
+      for (const served of [true, false]) {
+        const read = readingOf({ ...onTopic(10), echo: "nigth trains", correction }, { query: "nigth trains", served })
+        assert.strictEqual(read._tag, "Results")
+        assert.strictEqual(read._tag === "Results" ? read.correctedQuery : undefined, "night trains")
+      }
+    })
+
+    it("gives none for a page without the notice", () => {
+      const read = readingOf({ ...onTopic(10), echo: "nigth trains" }, { query: "nigth trains", served: true })
+      assert.isTrue(read._tag === "Results" && read.correctedQuery === undefined)
+    })
+
+    it("reads a page that says it found nothing, beside a notice, as one that found nothing", () => {
+      const read = readingOf({ nothingFound: true, correction }, { query: "nigth trains", served: false })
+      assert.strictEqual(read._tag, "NoResults")
+    })
+
+    it("still reads a page as the server sent it whose search box shows another query as degraded", () => {
+      assert.deepStrictEqual(
+        readingOf({ ...onTopic(10), echo: "night trains", correction }, { query: "nigth trains", served: true }),
+        { _tag: "Degraded", reason: "otherQuery" }
+      )
+    })
+  })
+
   it("reads a page a browser built as results whatever query its search box shows", () => {
     assert.strictEqual(readingOf({ ...onTopic(3), echo: "night" }, { served: false })._tag, "Results")
   })

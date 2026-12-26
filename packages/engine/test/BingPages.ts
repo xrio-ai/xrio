@@ -92,6 +92,13 @@ export interface Page {
   readonly videos?: ReadonlyArray<ShownResult>
   /** The query the page's search box shows it answered. */
   readonly echo?: string
+  /**
+   * The query a notice says the page also shows results for, as the engine
+   * names a corrected spelling, with an offer to search the query asked
+   * alone; written in made-up words, since the reader reads the notice's
+   * link alone.
+   */
+  readonly correction?: { readonly to: string; readonly asked: string }
 }
 
 const escaped = (text: string) =>
@@ -179,6 +186,14 @@ export const bingPage = (page: Page): string => {
   const nothingFound = page.nothingFound === true
     ? "<li class=\"b_no\"><h1>There are no results for <strong>the query</strong></h1></li>"
     : ""
+  const correction = page.correction === undefined
+    ? ""
+    : `<li class="b_ans"><div class="b_promtxt sp_requery">Shown with <a target="_self" href="/search?q=${
+      encodeURIComponent(page.correction.to)
+    }&amp;FORM=AWRE"><strong>${escaped(page.correction.to)}</strong></a>.</div>`
+      + `<div class="b_promtxt sp_recourse">Only <a target="_self" href="/search?q=${
+        encodeURIComponent(`+${page.correction.asked}`)
+      }&amp;FORM=RCRE">${escaped(page.correction.asked)}</a>?</div></li>`
   const pager = page.next === true
     ? "<li class=\"b_pag\"><nav><ul class=\"sb_pagF\"><li><a class=\"sb_pagN sb_pagN_bp\" href=\"/search?q=the+query&amp;first=11\">Next</a></li></ul></nav></li>"
     : ""
@@ -188,7 +203,7 @@ export const bingPage = (page: Page): string => {
       escaped(page.echo)
     }"></form></header>`
   return "<!doctype html><html lang=\"en\"><head><title>the query - Search</title></head><body>"
-    + `${echo}<div id="b_content"><main><ol id="b_topw">${answer.above}</ol><ol id="b_results">${answer.first}${
+    + `${echo}<div id="b_content"><main><ol id="b_topw">${answer.above}</ol><ol id="b_results">${correction}${answer.first}${
       ads.join("")
     }${nothingFound}${results.slice(0, 2).join("")}${questions}${videos}${
       results.slice(2).join("")

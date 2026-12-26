@@ -1632,6 +1632,57 @@ describe("Searcher's page read as the server sent it", () => {
       }))
   }
 
+  describe("a page that shows results for a corrected spelling of the query", () => {
+    const misspelled = "nigth trains"
+    const corrected = (to: string) => ({ results: aboutTrains(10), echo: misspelled, correction: { to, asked: misspelled } })
+
+    it.effect("takes the page when the spelling its notice names is the query's, its results judged against it", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding(corrected("night trains"), builtPage)
+        const { data, meta } = yield* searcher.search(search({ query: misspelled }))
+        assert.deepStrictEqual(modesOf(requests), ["http"])
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 1")
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+      }))
+
+    it.effect("asks a browser in place of one whose notice names no spelling of the query, or that has none", () =>
+      Effect.gen(function*() {
+        const pages = [
+          corrected("night"),
+          corrected("night trains to vienna"),
+          corrected("garden furniture"),
+          { results: aboutTrains(10), echo: misspelled }
+        ]
+        for (const sent of pages) {
+          const { requests, searcher } = searcherSendingAndBuilding(sent, builtPage)
+          const { data } = yield* searcher.search(search({ query: misspelled }))
+          assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+          assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        }
+      }))
+
+    it.effect("still judges the corrected results by every other rule, as too thin", () =>
+      Effect.gen(function*() {
+        const thin = { ...corrected("night trains"), results: aboutTrains(3) }
+        const { requests, searcher } = searcherSendingAndBuilding(thin, builtPage)
+        yield* searcher.search(search({ query: misspelled }))
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+      }))
+
+    it.effect("takes a page reached by a redirect when its results hold the spelling its notice names plainly", () =>
+      Effect.gen(function*() {
+        const sent = { results: aboutGardens(10), echo: misspelled }
+        const redirected = { ...corrected("night trains"), results: aboutTrains(10, 101), redirected: true }
+        const { data } = yield* searcherSendingAndBuilding(sent, redirected).searcher.search(search({ query: misspelled }))
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        // Without the notice, the same page is degraded for its redirect, and the Search ends blocked.
+        const unnamed = { results: aboutTrains(10, 101), echo: misspelled, redirected: true }
+        const error = yield* searcherSendingAndBuilding(sent, unnamed).searcher.search(search({ query: misspelled }))
+          .pipe(Effect.flip)
+        assert.strictEqual(error._tag, "Blocked")
+      }))
+  })
+
   it.effect("asks for a page a browser builds in place of one the site refused, of any kind, and reads that one", () =>
     Effect.gen(function*() {
       for (const verdict of ["challenge", "blocked", "captcha"] as const) {
@@ -4733,6 +4784,39 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       yield* TestClock.adjust("1 second")
       const { meta } = yield* Fiber.join(searching)
       assert.strictEqual(meta.backend, first)
+    }))
+
+  it.effect("takes the other backend's page of a corrected spelling, asked in full while the first's still loads", () =>
+    Effect.gen(function*() {
+      // As above, but the Search's query is misspelled, and the other's page shows results for the spelling it
+      // names: about the query, judged against that spelling, so it answers.
+      const misspelled = "nigth trains"
+      const fetched: Array<FetchRequest> = []
+      const searcher = searcherOver((request) =>
+        Effect.suspend(() => {
+          fetched.push(request)
+          return backendOf(request) === first
+            ? Effect.andThen(
+              Effect.sleep("6 seconds"),
+              Effect.succeed(answered(request, pageWriters[first](resultsOn(first, 10))))
+            )
+            : Effect.succeed(answered(
+              request,
+              duckDuckGoPage({ results: aboutTrains(10, 201), correction: { to: "night trains", asked: misspelled } })
+            ))
+        })
+      )
+      const searching = yield* Effect.forkChild(
+        searcher.search(
+          searchNamingNone({ query: misspelled, language: Schema.decodeSync(SearchLanguage)("fr"), timeoutMs: 10_000 })
+        )
+      )
+      yield* firstPageAsked(fetched)
+      yield* TestClock.adjust(10_000 * Searcher.nextBackendInFullShare)
+      yield* TestClock.adjust("1 second")
+      const { meta } = yield* Fiber.join(searching)
+      assert.strictEqual(next, "duckduckgo")
+      assert.strictEqual(meta.backend, next)
     }))
 
   it.effect("ends with the Engine's own error from the other backend asked in full at once, while the first's page still loads", () =>

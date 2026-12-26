@@ -198,6 +198,19 @@ describe("The DuckDuckGo backend", () => {
     assert.isTrue(assisted._tag === "Results" && assisted.extras.answerBox === undefined)
   })
 
+  it("gives the query a built page's spelling notice names in its first link, and none without the notice", () => {
+    const results = [{ title: "Night trains", url: "https://example.org/" }]
+    const corrected = reading({ results, correction: { to: "night trains", asked: "nigth trains" } })
+    assert.strictEqual(corrected._tag === "Results" ? corrected.correctedQuery : "not results", "night trains")
+    const plain = reading({ results })
+    assert.isTrue(plain._tag === "Results" && plain.correctedQuery === undefined)
+    // A page that says it found nothing stays one, notice or not.
+    assert.strictEqual(
+      reading({ nothingFound: true, correction: { to: "night trains", asked: "nigth trains" } })._tag,
+      "NoResults"
+    )
+  })
+
   it("tells a page that says it found nothing from a page it cannot read", () => {
     assert.deepStrictEqual(reading({ nothingFound: true }), {
       _tag: "NoResults",

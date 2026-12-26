@@ -327,10 +327,15 @@ interface SearchRun {
   readonly clientSent: () => void
 }
 
-/** A Search's answer on one backend: its data, and how each results page it read was read. */
+/**
+ * A Search's answer on one backend: its data, how each results page it read
+ * was read, and the query its first page said its results are for, when that
+ * page named a corrected spelling of the query (`PageReading`).
+ */
 interface BackendAnswer {
   readonly data: SearchData
   readonly pages: SearchResponse["meta"]["pages"]
+  readonly correctedQuery?: string
 }
 
 /** The errors a Search's try on one backend can end with. */
@@ -345,11 +350,17 @@ const answeredWithResults = (tried: Tried) => Exit.isSuccess(tried) && tried.val
 /**
  * Whether `answer`, to the Search of `request`, is about its query, judged
  * as a page read without a browser is (`Topic.degradationOf`), on every
- * result it returns.
+ * result it returns, against the query its first page said they are for when
+ * that is a spelling of the query asked (`Topic.queryAnswered`).
  */
 const aboutQuery = (request: SearchRequest, answer: BackendAnswer) =>
   Topic.degradationOf(
-    { query: request.query, page: 0, country: request.country, language: request.language },
+    {
+      query: Topic.queryAnswered(request.query, answer.correctedQuery),
+      page: 0,
+      country: request.country,
+      language: request.language
+    },
     answer.data.results,
     request.limit ?? searchLimitByDefault
   ) === undefined
@@ -1266,12 +1277,15 @@ export const make = Effect.fn("Searcher.make")(function*(
     // plainly (`Topic.holdsQueryWords`), which none do when the Search would
     // return none of them, as when they lead nowhere a result may; otherwise
     // it is degraded for its redirect, as the backend reads one it cannot
-    // judge, and asked for once more.
+    // judge, and asked for once more. Both judge the results against the
+    // query the page says they are for, when it is a spelling of the query
+    // asked (`Topic.queryAnswered`), as a person typing the query sees them.
     const redirected = reading.redirected === true
+    const answered = { ...query, query: Topic.queryAnswered(query.query, reading.correctedQuery) }
     const degradation = (mode === "http" || redirected) && added.returned.length > 0
-      ? Topic.degradationOf(query, added.returned, soFar.wanted)
+      ? Topic.degradationOf(answered, added.returned, soFar.wanted)
       : undefined
-    if (redirected && (degradation !== undefined || !Topic.holdsQueryWords(query.query, added.returned))) {
+    if (redirected && (degradation !== undefined || !Topic.holdsQueryWords(answered.query, added.returned))) {
       return yield* escalated("redirected")
     }
     // A page whose every result leads nowhere a result may is no search
@@ -1682,6 +1696,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // The Fetch that read each page.
     const pages: Array<SearchPageMeta> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
+    let correctedQuery: string | undefined
     const limit = request.limit ?? searchLimitByDefault
     for (let page = 0; results.length < limit; page++) {
       const { added, page: pageRead, reading } = yield* readPage(
@@ -1691,7 +1706,10 @@ export const make = Effect.fn("Searcher.make")(function*(
         run
       )
       pages.push(pageRead)
-      if (page === 0) data = dataWith(results, reading.extras)
+      if (page === 0) {
+        data = dataWith(results, reading.extras)
+        if (reading._tag === "Results") correctedQuery = reading.correctedQuery
+      }
       if (reading._tag === "NoResults" || added === undefined) break
       results.push(...added.returned)
       seen = added.seen
@@ -1709,7 +1727,11 @@ export const make = Effect.fn("Searcher.make")(function*(
     // limit gives it, and every way out of the loop but an error comes
     // after a page was read. The types cannot see it.
     if (first === undefined) return yield* new Internal({ message: "The Search read no results page" })
-    const answer: BackendAnswer = { data, pages: [first, ...rest] }
+    const answer: BackendAnswer = {
+      data,
+      pages: [first, ...rest],
+      ...(correctedQuery === undefined ? {} : { correctedQuery })
+    }
     return answer
   })
 

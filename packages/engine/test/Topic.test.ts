@@ -6,8 +6,10 @@ import {
   degradationOf,
   holdsQueryWords,
   inOtherScripts,
+  isSpellingOf,
   type JudgedResult,
   normalized,
+  queryAnswered,
   queryWords,
   sameQuery,
   scriptsOf,
@@ -267,6 +269,63 @@ describe("A query's topic", () => {
     assert.isTrue(sameQuery("night trains", "  Night   TRAINS "))
     assert.isTrue(sameQuery("ｎｉｇｈｔ", "night"))
     assert.isFalse(sameQuery("night trains", "night"))
+  })
+})
+
+describe("A corrected spelling of a query", () => {
+  it("takes a query whose words are each the asked one's or a slip away from it", () => {
+    // Two letters swapped, one added, one left out, one changed, in any word.
+    assert.isTrue(isSpellingOf("nigth trains", "night trains"))
+    assert.isTrue(isSpellingOf("night trians to vienna", "night trains to vienna"))
+    assert.isTrue(isSpellingOf("sleeper carriges", "sleeper carriages"))
+    assert.isTrue(isSpellingOf("sleeperr cars", "sleeper cars"))
+    assert.isTrue(isSpellingOf("sleaper cars", "sleeper cars"))
+    // Two edits in a word of ten letters, and another case and spacing.
+    assert.isTrue(isSpellingOf("Tinetebles", "timetables"))
+    assert.isTrue(isSpellingOf("nigth  Trains", "night trains"))
+  })
+
+  it("refuses a query shortened, lengthened, rewritten or the same", () => {
+    assert.isFalse(isSpellingOf("nigth trains", "night"))
+    assert.isFalse(isSpellingOf("nigth trains", "night trains to vienna"))
+    assert.isFalse(isSpellingOf("nigth trains", "garden furniture"))
+    // Two edits in a word of five letters are more than a third of it.
+    assert.isFalse(isSpellingOf("plain tickets", "plane tickets"))
+    assert.isFalse(isSpellingOf("night trains", "Night  trains"))
+    assert.isFalse(isSpellingOf("", ""))
+  })
+
+  it("refuses a query that uses search syntax, on either side", () => {
+    assert.isFalse(isSpellingOf("\"nigth trains\"", "\"night trains\""))
+    assert.isFalse(isSpellingOf("nigth trains", "night trains site:example.com"))
+    assert.isFalse(isSpellingOf("site:exmaple.com", "site:example.com"))
+  })
+
+  it.prop(
+    "takes a query with two different letters side by side swapped in one of its words of three letters or more",
+    [PlainWords, Place],
+    ([letters, place]) => {
+      const words = spelled(letters)
+      const at = place % words.length
+      const word = words[at]!
+      const swap = [...word].findIndex((letter, index) => index > 0 && letter !== word[index - 1])
+      if (word.length < 3 || swap === -1) return
+      const slipped = [...word]
+      ;[slipped[swap - 1], slipped[swap]] = [slipped[swap]!, slipped[swap - 1]!]
+      const asked = words.map((each, index) => index === at ? slipped.join("") : each).join(" ")
+      assert.isTrue(isSpellingOf(asked, words.join(" ")))
+      assert.isFalse(isSpellingOf(words.join(" "), words.join(" ")))
+    }
+  )
+
+  it("judges a page's results against the spelling it names, and against the query asked otherwise", () => {
+    assert.strictEqual(queryAnswered("nigth trains", "night trains"), "night trains")
+    assert.strictEqual(queryAnswered("nigth trains", "night"), "nigth trains")
+    assert.strictEqual(queryAnswered("nigth trains", undefined), "nigth trains")
+    // So results about night trains answer the misspelled query only with the page's correction.
+    assert.strictEqual(judged(onTopic(10), "nigth trians"), "offTopic")
+    assert.isUndefined(judged(onTopic(10), queryAnswered("nigth trians", "night trains")))
+    assert.strictEqual(judged(elsewhere(10), queryAnswered("nigth trians", "night trains")), "offTopic")
   })
 })
 

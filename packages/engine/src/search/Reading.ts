@@ -58,3 +58,18 @@ export const linkOf = (element: Element | null | undefined): string | undefined 
   const href = element?.getAttribute("href")
   return href === null || href === undefined || href.trim() === "" ? undefined : href.trim()
 }
+
+/**
+ * The query a results page's correction notice names, from the first link
+ * `selector` selects, to the corrected query's own results page: that
+ * link's `q`, its runs of white space made one and its ends trimmed, read
+ * from the link, not the notice's words, so that a page in any language is
+ * read alike. `undefined` when the page has no such link, or it carries no
+ * query.
+ */
+export const correctedQueryOf = (document: Document, selector: string, pageUrl: URL): string | undefined => {
+  const link = linkOf(document.querySelector(selector))
+  const target = link === undefined ? null : URL.parse(link, pageUrl)
+  const query = target?.searchParams.get("q")?.replace(/\s+/g, " ").trim()
+  return query === undefined || query === "" ? undefined : query
+}
