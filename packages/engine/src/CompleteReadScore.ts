@@ -27,6 +27,7 @@
  * inputs.
  */
 import { Effect, FileSystem, Schema } from "effect"
+import type { EarlyReadRecord } from "./Playbook.ts"
 
 /**
  * One tree, as arrays indexed by internal node: node `j` splits on input
@@ -100,17 +101,72 @@ export const SecondLookModel = Schema.Struct({
 export type SecondLookModel = typeof SecondLookModel.Type
 
 /**
+ * The inputs a Site's Playbook gives the memory models (`MemoryModels`), from
+ * how its earlier pages' early reads held (`Playbook.EarlyReadRecord`): how
+ * many pages were scored there and how many have a known coverage; of
+ * those, the share that held half; and their mean and lowest coverage.
+ */
+export const memoryInputNames = [
+  "m_scored",
+  "m_known",
+  "m_held_share",
+  "m_coverage_mean",
+  "m_coverage_lowest"
+] as const
+
+/**
+ * The memory inputs of a Site's early reads (`memoryInputNames`), or none
+ * when none of its pages has a known coverage: the memory models decide
+ * only a page whose Site has taught them something.
+ */
+export const memoryInputsOf = (record: EarlyReadRecord | undefined): Record<string, number> | undefined =>
+  record?.coverage === undefined ? undefined : {
+    m_scored: record.scored,
+    m_known: record.known,
+    m_held_share: record.held / record.known,
+    m_coverage_mean: record.coverage.mean,
+    m_coverage_lowest: record.coverage.lowest
+  }
+
+/**
+ * A memory model: its trees, over the memory models' inputs, and the score
+ * at or over which the served document's read is returned at each level it
+ * has.
+ */
+const MemoryModel = Schema.Struct({
+  trees: Schema.Array(ScoreTree),
+  levels: Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite))
+})
+
+/**
+ * The models that decide a page whose Site's earlier pages taught how their
+ * early reads held (`memoryInputsOf`), in place of the body-end model's
+ * levels and the second look's: the names of the inputs their trees read,
+ * in order, the score's own and `memoryInputNames` among them; the body-end
+ * model with memory; and the second look with memory, if there is one,
+ * which reads the body-end model's own score, as the second look does.
+ */
+export const MemoryModels = Schema.Struct({
+  inputs: Schema.Array(Schema.String),
+  bodyEnd: MemoryModel,
+  secondLook: Schema.optionalKey(MemoryModel)
+})
+export type MemoryModels = typeof MemoryModels.Type
+
+/**
  * The whole score: the names of the inputs its trees read, in order, a
  * model for each moment, in order, the body-end model's threshold at each
  * level it has (`BodyEndLevel`), for a score that decides at the body's end
- * alone, and the model of a second look after it, if it has one
- * (`SecondLookModel`).
+ * alone, the model of a second look after it, if it has one
+ * (`SecondLookModel`), and the models that decide with a Site's memory, if
+ * it has them (`MemoryModels`).
  */
 export const CompleteReadScore = Schema.Struct({
   inputs: Schema.Array(Schema.String),
   models: Schema.Array(ScoreModel),
   levels: Schema.optionalKey(Schema.Record(BodyEndLevel, Schema.optionalKey(Schema.Finite))),
-  secondLook: Schema.optionalKey(SecondLookModel)
+  secondLook: Schema.optionalKey(SecondLookModel),
+  memory: Schema.optionalKey(MemoryModels)
 })
 export type CompleteReadScore = typeof CompleteReadScore.Type
 
@@ -209,6 +265,42 @@ export const returnsAtSecondLookAt = (
 }
 
 /**
+ * Whether the served document's read of a page may be returned with its
+ * Site's memory (`MemoryModels`) at `level`, at the body's end or at a
+ * second look: that memory model's score on `inputs`, which hold the
+ * memory's (`memoryInputsOf`), reaches the level's threshold. A score with
+ * no such model, or no threshold at that level, returns nothing.
+ */
+export const returnsWithMemoryAt = (
+  score: CompleteReadScore,
+  at: "bodyEnd" | "secondLook",
+  level: BodyEndLevel,
+  inputs: Readonly<Record<string, number>>
+): boolean => {
+  const threshold = score.memory?.[at]?.levels[level]
+  const value = memoryScoreOf(score, at, inputs)
+  return threshold !== undefined && value !== undefined && value >= threshold
+}
+
+/**
+ * A memory model's score on `inputs`, which hold the memory's
+ * (`memoryInputsOf`), or none when the score has no such model. The body-end
+ * model's is what the second look with memory reads as the document's score
+ * (`doc_score`), as the second look reads the body-end model's.
+ */
+export const memoryScoreOf = (
+  score: CompleteReadScore,
+  at: "bodyEnd" | "secondLook",
+  inputs: Readonly<Record<string, number>>
+): number | undefined => {
+  const memory = score.memory
+  const model = memory?.[at]
+  return memory === undefined || model === undefined
+    ? undefined
+    : scoreOf(model, Float64Array.from(memory.inputs, (name) => inputs[name] ?? Number.NaN))
+}
+
+/**
  * Whether the score of `moment`'s model on `inputs` reaches the threshold
  * `thresholdOf` gives it; never with no model there, or no threshold.
  */
@@ -231,9 +323,18 @@ const scoreReaches = (
  * ends.
  */
 const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
+  const inputs = score.inputs.length
   const models = [
-    ...score.models.map((model) => ({ name: `the ${model.moment} model`, trees: model.trees })),
-    ...(score.secondLook === undefined ? [] : [{ name: "the second look", trees: score.secondLook.trees }])
+    ...score.models.map((model) => ({ name: `the ${model.moment} model`, trees: model.trees, inputs })),
+    ...(score.secondLook === undefined ? [] : [{ name: "the second look", trees: score.secondLook.trees, inputs }]),
+    ...(score.memory === undefined ? [] : [
+      { name: "the body-end model with memory", trees: score.memory.bodyEnd.trees, inputs: score.memory.inputs.length },
+      ...(score.memory.secondLook === undefined ? [] : [{
+        name: "the second look with memory",
+        trees: score.memory.secondLook.trees,
+        inputs: score.memory.inputs.length
+      }])
+    ])
   ]
   for (const model of models) {
     for (const [index, tree] of model.trees.entries()) {
@@ -245,7 +346,7 @@ const brokenTreeOf = (score: CompleteReadScore): string | undefined => {
       const reaches = (next: number) => next >= 0 ? next < nodes : ~next < leaves
       if (
         !sameLength || leaves !== (nodes === 0 ? 1 : nodes + 1) ||
-        tree.feature.some((input) => input < 0 || input >= score.inputs.length) ||
+        tree.feature.some((input) => input < 0 || input >= model.inputs) ||
         !tree.left.every(reaches) || !tree.right.every(reaches) || !isOneTree(tree)
       ) return `${model.name}'s tree ${index} cannot be walked`
     }

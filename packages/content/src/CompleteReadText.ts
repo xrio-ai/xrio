@@ -558,6 +558,33 @@ export const lookInputsRead = (asked: LookInputsAsked): LookInputsRead => ({
 })
 
 /**
+ * The Markdown of a browser's read of a page and of an early read of the same
+ * page, its served document read as `http` Mode reads a body, to set against
+ * each other (`coverageRead`).
+ */
+export const CoverageAsked = Schema.Struct({ browser: Schema.String, early: Schema.String })
+export type CoverageAsked = typeof CoverageAsked.Type
+
+/**
+ * How much of a browser's read an early read holds: the share of the
+ * browser's read's runs that are runs of the early read too, from 0 to 1,
+ * none when the browser's read has no runs.
+ */
+export const CoverageRead = Schema.Struct({ coverage: Schema.optionalKey(Schema.Number) })
+export type CoverageRead = typeof CoverageRead.Type
+
+/**
+ * How much of the browser's read `asked` gives its early read holds, each
+ * read's runs counted as a document's read's are (`documentInputsRead`), so
+ * that it is the share the early answers' score was measured against.
+ */
+export const coverageRead = (asked: CoverageAsked): CoverageRead => {
+  const browser = runsOf(textAsRead(asked.browser))
+  if (browser.size === 0) return {}
+  return { coverage: countIn(browser, runsOf(textAsRead(asked.early))) / browser.size }
+}
+
+/**
  * `markTextInputs` of the DOM read `asked`, as numbers alone, as a worker
  * gives them: its document's context made again of the document's Markdown
  * and markup's length, as `documentTextInputs` made it, and the runs of the

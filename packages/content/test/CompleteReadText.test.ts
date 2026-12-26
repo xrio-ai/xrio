@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Fiber } from "effect"
-import { type DocumentBody, documentInputsRead, lookInputsRead, markInputsRead } from "../src/CompleteReadText.ts"
+import {
+  coverageRead,
+  type DocumentBody,
+  documentInputsRead,
+  lookInputsRead,
+  markInputsRead
+} from "../src/CompleteReadText.ts"
 import * as Content from "../src/Content.ts"
 import { spansOf } from "./Spans.ts"
 
@@ -151,4 +157,38 @@ describe("a second look's read of a page's text", () => {
       ] satisfies ReadonlyArray<DocumentBody>
     ) assert.strictEqual(documentInputsRead(body, "").characters, counted)
   })
+})
+
+describe("how much of a browser's read an early read holds", () => {
+  const browser = "The tide tables for the old stone quay are posted each morning by the harbor master."
+  const early = "The tide tables for the old stone quay are posted each morning."
+
+  it("is the share of the browser's read's 5-word runs that the early read has too", () => {
+    // The browser's read has 16 words, so 12 runs; the early read has the first 8 of them.
+    assert.deepStrictEqual(coverageRead({ browser, early }), { coverage: 8 / 12 })
+    assert.deepStrictEqual(coverageRead({ browser, early: browser }), { coverage: 1 })
+    assert.deepStrictEqual(coverageRead({ browser, early: "Nothing of it here at all, none." }), { coverage: 0 })
+    // Runs the early read has beyond the browser's count for nothing.
+    assert.deepStrictEqual(coverageRead({ browser: early, early: browser }), { coverage: 1 })
+  })
+
+  it("reads each read's words as a document's read's runs are counted, a link as its text", () => {
+    const linked = "The tide tables for the [old stone quay](https://example.com/quay) are posted each morning."
+    assert.deepStrictEqual(coverageRead({ browser: linked, early }), { coverage: 1 })
+    assert.strictEqual(
+      lookInputsRead({ html: "", markdown: browser }).runs,
+      12
+    )
+  })
+
+  it("is none when the browser's read has no runs", () => {
+    assert.deepStrictEqual(coverageRead({ browser: "Tides rise", early }), {})
+    assert.deepStrictEqual(coverageRead({ browser: "", early: "" }), {})
+  })
+
+  it.effect("is a worker's what the calling process reads", () =>
+    Effect.gen(function*() {
+      const content = yield* Content.Content
+      assert.deepStrictEqual(yield* content.readCoverage({ browser, early }), coverageRead({ browser, early }))
+    }).pipe(Effect.provide(Content.layerWorkers({ size: 1, smallPage: 0 }))))
 })

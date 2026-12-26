@@ -58,6 +58,67 @@ const Milliseconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 const Characters = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+/**
+ * How many of a Site's latest pages scored for an early answer its Playbook
+ * keeps (`EarlyRead`), as many as `attemptsKept` keeps of its attempts in a
+ * Mode: a Site that changes what it serves is learned again within this many
+ * pages.
+ */
+export const earlyReadsKept = 20
+
+/**
+ * The share of the browser's read an early read must hold for it to have
+ * held the page: half, the bar the early answers' score was measured
+ * against.
+ */
+export const heldCoverage = 0.5
+
+const Coverage = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))
+
+/**
+ * One page of a Site whose early answer was scored (`completeReadsInAuto`),
+ * as its Playbook learns from it: how much of the browser's read of the page
+ * its early read held, or nothing when the Engine never had both reads, as
+ * for a page answered early, whose browser read never came, or one whose
+ * browser read did not end `ok`.
+ */
+export const EarlyRead = Schema.Struct({
+  site: Site.Site,
+  /**
+   * The share of the 5-word runs of the browser's read of the page that the
+   * early read of its served document holds, from 0 to 1.
+   */
+  coverage: Schema.optionalKey(Coverage)
+})
+export type EarlyRead = typeof EarlyRead.Type
+
+/**
+ * Taken when a page's early read is scored (`Playbooks.markScored`), and
+ * carried to its recording (`Playbooks.recordEarlyRead`), however long the
+ * Engine then takes to set the two reads against each other: how many resets
+ * this Engine had made by then, so that a reset of the Site after it keeps
+ * the page from teaching the Site; and its number among the pages this
+ * Engine has scored, which orders the Site's pages, so that the latest
+ * `earlyReadsKept` scored are the ones kept, whichever is recorded first,
+ * with no time of the page's kept.
+ */
+export interface EarlyReadMark {
+  readonly resets: number
+  readonly scored: number
+}
+
+/** How a Site's early reads held, over the latest `earlyReadsKept` pages scored there. */
+export interface EarlyReadRecord {
+  /** How many pages were scored, up to `earlyReadsKept`. */
+  readonly scored: number
+  /** How many of them have a known coverage (`EarlyRead.coverage`). */
+  readonly known: number
+  /** How many of those held at least `heldCoverage` of the browser's read. */
+  readonly held: number
+  /** The mean and the lowest of the known coverages, when there is one. */
+  readonly coverage: { readonly mean: number; readonly lowest: number } | undefined
+}
+
 /** One attempt at a page, as its Site's Playbook learns from it. */
 export const Attempt = Schema.Struct({
   site: Site.Site,
@@ -124,6 +185,8 @@ export interface Playbook {
   readonly modes: Partial<Record<ResolvedMode, ModeRecord>>
   /** How long its checks took to clear, when one did. */
   readonly checks: CheckClearance | undefined
+  /** How its early reads held, when a page of it was scored for an early answer. */
+  readonly earlyReads: EarlyReadRecord | undefined
 }
 
 /**
@@ -255,8 +318,21 @@ export class Playbooks extends Context.Service<Playbooks, {
    * `forgetAfterMs` from now.
    */
   readonly record: (attempt: Attempt) => Effect.Effect<void, PlaybookFailed>
+  /**
+   * Learns how one page's early read held, forgetting its Site's pages
+   * beyond the latest `earlyReadsKept` in the order they were scored, and keeps
+   * the Site for another `forgetAfterMs` from now; unless this Engine has
+   * reset the Site since the page was scored (`mark`), as while the reads
+   * were rendered or set against each other, so that a page fetched before a
+   * reset never teaches the Site after it.
+   */
+  readonly recordEarlyRead: (read: EarlyRead, mark: EarlyReadMark) => Effect.Effect<void, PlaybookFailed>
+  /** The mark of a page whose early read is scored now, for its recording (`recordEarlyRead`). */
+  readonly markScored: () => EarlyReadMark
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
+  /** How a Site's early reads held (`Playbook.earlyReads`), read alone. */
+  readonly earlyReads: (site: Site.Site) => Effect.Effect<EarlyReadRecord | undefined, PlaybookFailed>
   /**
    * The Mode a request in `auto` for a page of the Site starts in when it
    * lets `auto` read the page in `http` (see {@link startingMode}): a random
@@ -273,11 +349,14 @@ export class Playbooks extends Context.Service<Playbooks, {
    */
   readonly pinnedMode: (site: Site.Site) => ResolvedMode | undefined
   /**
-   * Forgets every attempt at a Site, and when its latest one was, so that
-   * its Playbook is learned again from scratch. A pinned Mode stays, since
-   * the settings give it. Gives how many attempts were forgotten. A
+   * Forgets every attempt at a Site, how its early reads held, and when its
+   * latest attempt was, so that its Playbook is learned again from scratch.
+   * A pinned Mode stays, since the settings give it. Gives how many attempts
+   * were forgotten, as the REST API's reset answers. A
    * recording of an attempt made before it, still waiting for another
-   * Engine's lock, can land after it (`Storage.lockWait`).
+   * Engine's lock, can land after it (`Storage.lockWait`); so can one page's
+   * early read scored before it in another Engine on the same state
+   * directory, which knows nothing of this Engine's resets.
    */
   readonly reset: (site: Site.Site) => Effect.Effect<number, PlaybookFailed>
 }>()("xrio/engine/Playbooks") {}
@@ -294,6 +373,24 @@ const countsAsSuccess = (row: typeof Rows.Type[number]): boolean =>
   row.verdict === "ok"
   && (row.mode !== "http" || row.shown_characters === null || row.shown_characters >= fewestCharactersInHttp)
 
+const EarlyReadRows = Schema.Array(Schema.Struct({ coverage: Schema.NullOr(Coverage) }))
+
+const LatestScored = Schema.Array(Schema.Struct({ latest: Schema.Int }))
+
+/** How a Site's early reads held, from the rows kept for it; none when it has none. */
+const earlyReadsOf = (rows: typeof EarlyReadRows.Type): EarlyReadRecord | undefined => {
+  if (rows.length === 0) return undefined
+  const known = rows.flatMap((row) => row.coverage === null ? [] : [row.coverage])
+  return {
+    scored: rows.length,
+    known: known.length,
+    held: known.filter((coverage) => coverage >= heldCoverage).length,
+    coverage: known.length === 0
+      ? undefined
+      : { mean: known.reduce((sum, each) => sum + each, 0) / known.length, lowest: Math.min(...known) }
+  }
+}
+
 const Sites = Schema.Array(Schema.Struct({ site: Schema.String }))
 
 const failed = (error: { readonly message: string }) =>
@@ -302,9 +399,16 @@ const failed = (error: { readonly message: string }) =>
 // How often the Playbooks look for Sites to forget, from their start.
 const forgetEvery = Duration.minutes(1)
 
+// How long a Site's latest reset is kept for its early reads' recordings (`Playbooks.recordEarlyRead`): an hour, far
+// past the longest a recording begun before it can wait, a Fetch's time (at most 290 s), the late recording's few
+// seconds after it, and Content's reading of two pages, so that the resets of a long-running Engine are not all kept.
+const resetsKeptMs = Duration.toMillis(Duration.hours(1))
+
 // How many Sites one transaction forgets: 5, so that it removes at most 300
-// attempts, `attemptsKept` in each of the three Modes for each Site, each a
-// row of one Site name and a few small fields. SQLite runs a statement
+// attempts, `attemptsKept` in each of the three Modes for each Site, and 100
+// early reads, `earlyReadsKept` for each, each a row of one Site name and a
+// few small fields. The measurements below were made before Sites kept early
+// reads, which add at most a third to a transaction's rows. SQLite runs a statement
 // without yielding, so a look that finds many Sites, as one does 30 days
 // after an upgrade gave every Site the same time, forgets them in short
 // transactions, between which a Fetch's own reads and writes take their turn.
@@ -338,7 +442,12 @@ const median = (sorted: ReadonlyArray<number>): number => {
 }
 
 /** A Site's Playbook from the attempts kept for it. */
-const playbookOf = (site: Site.Site, pinnedMode: ResolvedMode | undefined, rows: typeof Rows.Type): Playbook => {
+const playbookOf = (
+  site: Site.Site,
+  pinnedMode: ResolvedMode | undefined,
+  rows: typeof Rows.Type,
+  earlyReadRows: typeof EarlyReadRows.Type
+): Playbook => {
   const modes: Partial<Record<ResolvedMode, ModeRecord>> = {}
   for (const mode of ResolvedMode.literals) {
     const inMode = rows.filter((row) => row.mode === mode)
@@ -354,7 +463,8 @@ const playbookOf = (site: Site.Site, pinnedMode: ResolvedMode | undefined, rows:
     modes,
     checks: cleared.length === 0
       ? undefined
-      : { cleared: cleared.length, medianMs: median(cleared), longestMs: cleared[cleared.length - 1]! }
+      : { cleared: cleared.length, medianMs: median(cleared), longestMs: cleared[cleared.length - 1]! },
+    earlyReads: earlyReadsOf(earlyReadRows)
   }
 }
 
@@ -415,27 +525,75 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     }))
   }, Effect.mapError(failed))
 
+  // The resets this Engine has made, numbered from 1, each counted before its transaction begins, so that a recording
+  // whose transaction reads them runs wholly before the reset's deletion or sees it; and each Site's latest reset, with
+  // when it was, kept only for `resetsKeptMs`, past which no recording begun before it can still land.
+  let resetsMade = 0
+  const latestResets = new Map<Site.Site, { readonly number: number; readonly at: number }>()
+  // The pages scored, numbered on from the highest number the database keeps, so that a page scored after a restart
+  // orders after those scored before it. A database that cannot be read numbers from 0, ordering the pages kept
+  // before it as later, until they leave the window.
+  let scoredMade = yield* sql`SELECT COALESCE(MAX(scored), 0) AS latest FROM playbook_early_reads`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(LatestScored)),
+    Effect.map(([row]) => row?.latest ?? 0),
+    Effect.orElseSucceed(() => 0)
+  )
+  const markScored = (): EarlyReadMark => ({ resets: resetsMade, scored: ++scoredMade })
+
+  const recordEarlyRead = Effect.fn("Playbooks.recordEarlyRead")(function*(read: EarlyRead, mark: EarlyReadMark) {
+    const { coverage, site } = yield* Schema.decodeEffect(EarlyRead)(read)
+    // As for an attempt: a Site no host can have is not kept.
+    if (Buffer.byteLength(site) > Site.maxSiteBytes) return
+    const now = yield* Clock.currentTimeMillis
+    yield* sql.withTransaction(Effect.gen(function*() {
+      if ((latestResets.get(site)?.number ?? 0) > mark.resets) return
+      yield* sql`INSERT INTO playbook_early_reads (site, scored, coverage)
+        VALUES (${site}, ${mark.scored}, ${coverage ?? null})`
+      yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
+        ON CONFLICT (site) DO UPDATE SET last_attempt_at = max(last_attempt_at, excluded.last_attempt_at)`
+      yield* sql`DELETE FROM playbook_early_reads WHERE site = ${site} AND sequence NOT IN (
+        SELECT sequence FROM playbook_early_reads WHERE site = ${site}
+          ORDER BY scored DESC, sequence DESC LIMIT ${earlyReadsKept}
+      )`
+    }))
+  }, Effect.mapError(failed))
+
   const pinnedMode = (site: Site.Site): ResolvedMode | undefined =>
     Object.hasOwn(pinned, site) ? pinned[site] : undefined
 
+  const attemptRowsOf = (site: Site.Site) =>
+    sql`SELECT mode, verdict, cleared_after_ms, shown_characters FROM playbook_attempts
+      WHERE site = ${site} ORDER BY sequence`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)))
+
+  const earlyReadRowsOf = (site: Site.Site) =>
+    sql`SELECT coverage FROM playbook_early_reads WHERE site = ${site} ORDER BY sequence`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(EarlyReadRows))
+    )
+
   const show = Effect.fn("Playbooks.show")(function*(site: Site.Site) {
-    const rows = yield* sql`SELECT mode, verdict, cleared_after_ms, shown_characters FROM playbook_attempts
-      WHERE site = ${site} ORDER BY sequence`.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Rows)),
+    const [rows, earlyReadRows] = yield* Effect.all([attemptRowsOf(site), earlyReadRowsOf(site)]).pipe(
       Effect.mapError(failed)
     )
-    return playbookOf(site, pinnedMode(site), rows)
+    return playbookOf(site, pinnedMode(site), rows, earlyReadRows)
+  })
+
+  const earlyReads = Effect.fn("Playbooks.earlyReads")(function*(site: Site.Site) {
+    return earlyReadsOf(yield* earlyReadRowsOf(site).pipe(Effect.mapError(failed)))
   })
 
   const chooseStartingMode = Effect.fn("Playbooks.startingMode")(function*(site: Site.Site) {
-    const playbook = yield* show(site)
+    // From its attempts alone: which Mode to start in learns nothing from how early reads held.
+    const playbook = playbookOf(site, pinnedMode(site), yield* attemptRowsOf(site).pipe(Effect.mapError(failed)), [])
     // `Random.next` is below 1, so a share of 1 probes every time and 0 never.
     return startingMode(playbook, (yield* Random.next) < probeShare)
   })
 
   const reset = Effect.fn("Playbooks.reset")(function*(site: Site.Site) {
+    resetsMade += 1
+    latestResets.set(site, { number: resetsMade, at: yield* Clock.currentTimeMillis })
     const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
       yield* sql`DELETE FROM playbook_sites WHERE site = ${site}`
+      yield* sql`DELETE FROM playbook_early_reads WHERE site = ${site}`
       return yield* sql`DELETE FROM playbook_attempts WHERE site = ${site} RETURNING sequence`
     })).pipe(Effect.mapError(failed))
     return forgotten.length
@@ -465,9 +623,12 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
         const [rows] = yield* sql`SELECT
             (SELECT COALESCE(SUM(octet_length(site) + ${attemptRowBytes}), 0) FROM playbook_attempts
               WHERE site IN (${due}))
+            + (SELECT COALESCE(SUM(octet_length(site) + ${attemptRowBytes}), 0) FROM playbook_early_reads
+              WHERE site IN (${due}))
             + (SELECT COALESCE(SUM(octet_length(site) + ${attemptRowBytes}), 0) FROM playbook_sites
               WHERE site IN (${due})) AS bytes,
             (SELECT COUNT(*) FROM playbook_attempts WHERE site IN (${due}))
+            + (SELECT COUNT(*) FROM playbook_early_reads WHERE site IN (${due}))
             + (SELECT COUNT(*) FROM playbook_sites WHERE site IN (${due})) AS rows`.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(RowBytes))
         )
@@ -486,6 +647,7 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
         }
       }
       yield* sql`DELETE FROM playbook_attempts WHERE site IN (${due})`
+      yield* sql`DELETE FROM playbook_early_reads WHERE site IN (${due})`
       return yield* sql`DELETE FROM playbook_sites WHERE site IN (${due}) RETURNING site`
     }))
     return forgotten === undefined
@@ -502,7 +664,9 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   // forgetting never fails one. Only how many Sites were forgotten is
   // logged, never which.
   const forget = Effect.gen(function*() {
-    const cutoff = (yield* Clock.currentTimeMillis) - forgetAfterMs
+    const now = yield* Clock.currentTimeMillis
+    for (const [site, { at }] of latestResets) if (at <= now - resetsKeptMs) latestResets.delete(site)
+    const cutoff = now - forgetAfterMs
     let forgotten = 0
     let heldNow = false
     while (true) {
@@ -536,7 +700,16 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   // Until the Engine stops writing, when every forgetting would be refused.
   yield* Effect.forkScoped(untilNewer(newer, forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever)))
 
-  return Playbooks.of({ record, show, startingMode: chooseStartingMode, pinnedMode, reset })
+  return Playbooks.of({
+    record,
+    recordEarlyRead,
+    markScored,
+    show,
+    earlyReads,
+    startingMode: chooseStartingMode,
+    pinnedMode,
+    reset
+  })
 })
 
 /** The Playbooks as a Layer, with their settings, for the Engine to provide. */

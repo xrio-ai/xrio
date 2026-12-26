@@ -7,10 +7,14 @@ import {
   bodyEndScoreOf,
   checkScore,
   CompleteReadScore,
+  memoryInputNames,
+  memoryInputsOf,
+  type MemoryModels,
   readScore,
   returnsAt,
   returnsAtBodyEndAt,
   returnsAtSecondLookAt,
+  returnsWithMemoryAt,
   ScoreMoment,
   scoreOf,
   SecondLookLevel,
@@ -318,4 +322,83 @@ describe("CompleteReadScore", () => {
         assert.include(error.reason, "cannot be walked")
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+/** A tree of one node that splits on the input `feature` at `at`, its leaves 0 to the left and 1 to the right. */
+const splitOn = (feature: number, at: number) => ({
+  feature: [feature],
+  threshold: [at],
+  defaultLeft: [1 as const],
+  missing: [2 as const],
+  left: [-1],
+  right: [-2],
+  leaf: [0, 1]
+})
+
+describe("CompleteReadScore with a Site's memory", () => {
+  // Memory models over one of the score's inputs and the memory's: the body end returns a page whose Site's early
+  // reads held half or more of the time at `strict`, and any page at `eager`; the second look a page whose lowest
+  // coverage passes 0.3, at `high`.
+  const inputs = [score.inputs[0]!, ...memoryInputNames]
+  const memory: MemoryModels = {
+    inputs,
+    bodyEnd: { trees: [splitOn(inputs.indexOf("m_held_share"), 0.49)], levels: { strict: 1, eager: 0 } },
+    secondLook: { trees: [splitOn(inputs.indexOf("m_coverage_lowest"), 0.3)], levels: { high: 1 } }
+  }
+  const remembering: CompleteReadScore = { ...score, memory }
+
+  it("gives a Site's memory inputs from its early reads, none until one of its pages has a known coverage", () => {
+    assert.isUndefined(memoryInputsOf(undefined))
+    assert.isUndefined(memoryInputsOf({ scored: 3, known: 0, held: 0, coverage: undefined }))
+    assert.deepStrictEqual(memoryInputsOf({ scored: 5, known: 4, held: 3, coverage: { mean: 0.65, lowest: 0.2 } }), {
+      m_scored: 5,
+      m_known: 4,
+      m_held_share: 0.75,
+      m_coverage_mean: 0.65,
+      m_coverage_lowest: 0.2
+    })
+    assert.deepStrictEqual(
+      Object.keys(memoryInputsOf({ scored: 1, known: 1, held: 1, coverage: { mean: 1, lowest: 1 } })!),
+      [
+        ...memoryInputNames
+      ]
+    )
+  })
+
+  it("returns a read with memory at a level only when that memory model's score reaches the level's threshold", () => {
+    const heldOften = memoryInputsOf({ scored: 4, known: 4, held: 3, coverage: { mean: 0.7, lowest: 0.4 } })!
+    const heldRarely = memoryInputsOf({ scored: 4, known: 4, held: 1, coverage: { mean: 0.3, lowest: 0.1 } })!
+    assert.isTrue(returnsWithMemoryAt(remembering, "bodyEnd", "strict", heldOften))
+    assert.isFalse(returnsWithMemoryAt(remembering, "bodyEnd", "strict", heldRarely))
+    assert.isTrue(returnsWithMemoryAt(remembering, "bodyEnd", "eager", heldRarely))
+    assert.isTrue(returnsWithMemoryAt(remembering, "secondLook", "high", heldOften))
+    assert.isFalse(returnsWithMemoryAt(remembering, "secondLook", "high", heldRarely))
+  })
+
+  it("returns nothing with memory at a level its model has no threshold for, nor without the model", () => {
+    const heldOften = memoryInputsOf({ scored: 4, known: 4, held: 4, coverage: { mean: 1, lowest: 1 } })!
+    assert.isFalse(returnsWithMemoryAt(remembering, "bodyEnd", "high", heldOften))
+    assert.isFalse(returnsWithMemoryAt(remembering, "secondLook", "strict", heldOften))
+    assert.isFalse(returnsWithMemoryAt(score, "bodyEnd", "strict", heldOften))
+    const { secondLook: _secondLook, ...bodyEndAlone } = memory
+    assert.isFalse(returnsWithMemoryAt({ ...score, memory: bodyEndAlone }, "secondLook", "high", heldOften))
+  })
+
+  it.effect("checks a memory model's trees against the memory models' own inputs", () =>
+    Effect.gen(function*() {
+      // An input past the score's own, which the memory models have.
+      const past = score.inputs.length + 2
+      const wide = { ...memory, inputs: [...score.inputs, ...memoryInputNames] }
+      const reaching = { ...wide, bodyEnd: { trees: [splitOn(past, 0)], levels: {} } }
+      assert.isDefined(yield* checkScore({ ...score, memory: reaching }, "score"))
+      for (
+        const broken of [
+          { ...memory, bodyEnd: { trees: [splitOn(inputs.length, 0)], levels: {} } },
+          { ...memory, secondLook: { trees: [looping], levels: {} } }
+        ]
+      ) {
+        const error = yield* Effect.flip(checkScore({ ...score, memory: broken }, "score"))
+        assert.include(error.reason, "with memory's tree 0 cannot be walked")
+      }
+    }))
 })

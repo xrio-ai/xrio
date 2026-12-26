@@ -27,7 +27,8 @@ const startWith = (
   rates: Engine.EngineOptions["rates"] = {},
   maxBodyMiB?: number,
   minFreeBytes?: number,
-  others: Pick<Engine.EngineOptions, "completeReadsInAuto" | "completeReadScore" | "proxySource"> = {}
+  others: Pick<Engine.EngineOptions, "completeReadsInAuto" | "completeReadScore" | "earlyReadMemory" | "proxySource"> =
+    {}
 ) =>
   Effect.gen(function*() {
     const fileSystem = yield* FileSystem.FileSystem
@@ -209,6 +210,122 @@ describe("Engine.layer", () => {
           { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "eager" } }
         ] as const
       ) assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses memory with a score whose memory models have no model or threshold at a moment the setting decides at", () =>
+    Effect.gen(function*() {
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      const levels = { strict: 1, high: 1, balanced: 1, eager: 1 }
+      const secondLook = { trees: [], levels: { high: 1, balanced: 1, eager: 1 } }
+      const scoreWith = (memory: CompleteReadScore.MemoryModels) => ({
+        inputs: [],
+        models: [bodyEnd],
+        levels,
+        secondLook,
+        memory
+      })
+      const atHigh = { at: "bodyEnd", level: "high" } as const
+      const lookingAtHigh = { at: "bodyEndAndHalfSecond", level: "high" } as const
+      for (
+        const [completeReadsInAuto, memory, why] of [
+          [atHigh, { inputs: [], bodyEnd: { trees: [], levels: { strict: 1 } } }, "body-end model with memory"],
+          [lookingAtHigh, { inputs: [], bodyEnd: { trees: [], levels: { high: 1 } } }, "second look with memory"],
+          [
+            lookingAtHigh,
+            {
+              inputs: [],
+              bodyEnd: { trees: [], levels: { high: 1 } },
+              secondLook: { trees: [], levels: { eager: 1 } }
+            },
+            "second look with memory"
+          ]
+        ] as const
+      ) {
+        const others = { completeReadsInAuto, completeReadScore: scoreWith(memory), earlyReadMemory: true }
+        const error = yield* startWith({}, {}, undefined, undefined, others)
+        assert.strictEqual(error._tag, "UnreadableScore")
+        assert.include(error._tag === "UnreadableScore" ? error.reason : "", why)
+        // Without memory, the same score's memory models are never read: the state directory, a file, stops it.
+        const forgetting = { completeReadsInAuto, completeReadScore: scoreWith(memory) }
+        assert.strictEqual((yield* startWith({}, {}, undefined, undefined, forgetting))._tag, "StorageUnavailable")
+      }
+      // With memory and every model at the level, or a score with no memory models, which only learns, the state
+      // directory stops it.
+      for (
+        const completeReadScore of [
+          scoreWith({
+            inputs: [],
+            bodyEnd: { trees: [], levels: { high: 1 } },
+            secondLook: { trees: [], levels: { high: 1 } }
+          }),
+          { inputs: [], models: [bodyEnd], levels, secondLook }
+        ]
+      ) {
+        const others = { completeReadsInAuto: lookingAtHigh, completeReadScore, earlyReadMemory: true }
+        assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+      }
+    }))
+
+  it.effect("takes a second look at strict only with memory, by a score whose memory models decide at strict at both moments", () =>
+    Effect.gen(function*() {
+      const bodyEnd = { moment: "bodyEnd", threshold: 0, trees: [] } as const
+      const levels = { strict: 1, high: 1, balanced: 1, eager: 1 }
+      // The second look without memory has no `strict`, which the setting never reads.
+      const secondLook = { trees: [], levels: { high: 1, balanced: 1, eager: 1 } }
+      const atStrict = { trees: [], levels: { strict: 1 } }
+      const lookingAtStrict = { at: "bodyEndAndHalfSecond", level: "strict" } as const
+      const scoreWith = (memory?: CompleteReadScore.MemoryModels) => ({
+        inputs: [],
+        models: [bodyEnd],
+        levels,
+        secondLook,
+        ...(memory === undefined ? {} : { memory })
+      })
+      const whole = scoreWith({ inputs: [], bodyEnd: atStrict, secondLook: atStrict })
+      // Without memory, refused as no setting, before the score is read: the state directory, a file, is never reached.
+      for (const earlyReadMemory of [undefined, false]) {
+        const others = {
+          completeReadsInAuto: lookingAtStrict,
+          completeReadScore: whole,
+          ...(earlyReadMemory === undefined ? {} : { earlyReadMemory })
+        }
+        assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "InvalidCompleteReadsInAuto")
+      }
+      for (
+        const memory of [
+          undefined,
+          { inputs: [], bodyEnd: atStrict },
+          { inputs: [], bodyEnd: atStrict, secondLook: { trees: [], levels: { high: 1 } } }
+        ]
+      ) {
+        const others = {
+          completeReadsInAuto: lookingAtStrict,
+          completeReadScore: scoreWith(memory),
+          earlyReadMemory: true
+        }
+        const error = yield* startWith({}, {}, undefined, undefined, others)
+        assert.strictEqual(error._tag, "UnreadableScore", JSON.stringify(memory))
+        assert.include(
+          error._tag === "UnreadableScore" ? error.reason : "",
+          "second look with memory at the level strict"
+        )
+      }
+      const others = { completeReadsInAuto: lookingAtStrict, completeReadScore: whole, earlyReadMemory: true }
+      assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
+  it.effect("refuses a switch of memory that is no boolean, before it reads a score", () =>
+    Effect.gen(function*() {
+      for (const earlyReadMemory of ["false", 1, null]) {
+        const error = yield* startWith({}, {}, undefined, undefined, {
+          completeReadsInAuto: { at: "bodyEnd", level: "strict" },
+          // As a program that reads its settings from JSON can give it, which the option's type rules out.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          earlyReadMemory: earlyReadMemory as unknown as boolean,
+          completeReadScore: looping
+        })
+        assert.strictEqual(error._tag, "InvalidCompleteReadsInAuto", JSON.stringify(earlyReadMemory))
+      }
     }))
 
   it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
@@ -615,6 +732,22 @@ describe("cachePartition", () => {
     )
     // A score given with the switch off reads nothing, and parts nothing.
     assert.strictEqual(keyOf({ completeReadScore: scoreAt(0) }), Engine.cachePartition(options()))
+  })
+
+  it("parts the results of complete reads at a level by whether they learn from a Site's earlier pages", () => {
+    const keyOf = (others: Partial<Engine.EngineOptions>) => Engine.cachePartition(options(others))
+    for (const level of [{ at: "bodyEnd", level: "strict" }, { at: "bodyEndAndHalfSecond", level: "high" }] as const) {
+      const without = keyOf({ completeReadsInAuto: level })
+      assert.notStrictEqual(keyOf({ completeReadsInAuto: level, earlyReadMemory: true }), without)
+      // Off, given or not, keeps the key results were kept under before there was memory.
+      assert.strictEqual(keyOf({ completeReadsInAuto: level, earlyReadMemory: false }), without)
+    }
+    // Memory changes nothing at every moment, nor with the switch off.
+    assert.strictEqual(
+      keyOf({ completeReadsInAuto: true, earlyReadMemory: true }),
+      keyOf({ completeReadsInAuto: true })
+    )
+    assert.strictEqual(keyOf({ earlyReadMemory: true }), Engine.cachePartition(options()))
   })
 
   it("keeps the key of complete reads at every moment, with a score given or not", () => {

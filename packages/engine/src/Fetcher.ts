@@ -80,10 +80,11 @@ import {
   bodyEndScoreOf,
   type CheckedScore,
   type CompleteReadScore,
+  memoryInputsOf,
+  memoryScoreOf,
   returnsAt,
-  returnsAtBodyEndAt,
   returnsAtSecondLookAt,
-  SecondLookLevel
+  returnsWithMemoryAt
 } from "./CompleteReadScore.ts"
 import * as CompleteReadSecondLook from "./CompleteReadSecondLook.ts"
 import * as Cost from "./Cost.ts"
@@ -95,7 +96,7 @@ import * as HeldRead from "./HeldRead.ts"
 import * as Monotonic from "./Monotonic.ts"
 import * as NextAction from "./NextAction.ts"
 import type { PersonaUnavailable } from "./PersonaSelection.ts"
-import { autoModes, type PlaybookFailed, Playbooks } from "./Playbook.ts"
+import { autoModes, type EarlyReadMark, type PlaybookFailed, Playbooks } from "./Playbook.ts"
 import {
   answeredOnce,
   type DocumentAnswers,
@@ -2828,6 +2829,15 @@ interface Fetched {
    * not rendered again.
    */
   readonly rendered?: Content.Formatted
+  /**
+   * The page's main document as its early read was scored
+   * (`FetcherOptions.earlyReadMemory`), when the browser's read returned in
+   * its place is of that same document and was judged `ok`: how to teach
+   * its Site how much of the browser's read the early read held, and the
+   * HTML the browser's read was made of, which that Markdown is rendered
+   * from.
+   */
+  readonly scored?: { readonly learn: ScoredDocument["learn"]; readonly source: Content.Source }
 }
 
 /**
@@ -3042,6 +3052,55 @@ export const learnedOnce = <A, E>(
 
 /** A read that is not returned early, and why (`scoredReadFrom`). */
 const incompleteRead = (why: string) => ({ _tag: "Incomplete" as const, why })
+
+/**
+ * A page's main document whose read the early answers' score was given
+ * (`FetcherOptions.earlyReadMemory`): the document, by the request id its
+ * loader shares, so that only the browser's read of that same document is
+ * set against its read; and `learn`, which teaches its Site, once, how the
+ * read held: with the Markdown of the browser's read, made only once the
+ * Fetch's result has settled, how much of it the read held; with none, or
+ * none made, only that a page was scored. Unless a browser's read is set
+ * against it, its Site learns as its Fetch ends that it was scored
+ * (`FetchEnd`).
+ */
+interface ScoredDocument {
+  readonly requestId: string
+  readonly learn: (browser: Effect.Effect<string | undefined> | undefined) => Effect.Effect<void>
+}
+
+/**
+ * The end of the Fetch a scored page is of (`ScoredDocument`): `settled`,
+ * done once the Fetch has ended, its result kept by the cache and its
+ * scopes closed, and its caller's resumption with the result already
+ * scheduled, which what its Sites learn waits for, and then for the work
+ * scheduled before it, before Content makes or compares a read, so that
+ * none of that work, which runs on the Engine's own thread when Content has
+ * no workers, takes the Fetch's time or comes before its caller has the
+ * result; and
+ * `atEnd`, which gives what to learn as the Fetch ends, before `settled`, of
+ * a scored page no browser's read was set against.
+ */
+interface FetchEnd {
+  readonly settled: Effect.Effect<void>
+  readonly atEnd: (lesson: Effect.Effect<void>) => void
+}
+
+/** The end of the Fetch under way (`FetchEnd`), which `Fetcher.fetch` gives each Fetch. */
+const CurrentFetchEnd = Context.Reference<FetchEnd>("xrio/engine/Fetcher/CurrentFetchEnd", {
+  defaultValue: () => ({ settled: Effect.void, atEnd: () => {} })
+})
+
+/** A Fetch's end (`FetchEnd`), and `ended`, which the Fetch runs once it has ended, however it ends. */
+const makeFetchEnd = () => {
+  const settled = Deferred.makeUnsafe<void>()
+  const lessons: Array<Effect.Effect<void>> = []
+  const end: FetchEnd = { settled: Deferred.await(settled), atEnd: (lesson) => lessons.push(lesson) }
+  const ended = Effect.suspend(() => Effect.forEach(lessons.splice(0), (lesson) => lesson, { discard: true })).pipe(
+    Effect.ensuring(Deferred.succeed(settled, undefined))
+  )
+  return { end, ended }
+}
 
 /** A read Content could not make, as a read apart that gives why and holds no parse (`scoredReadFrom`). */
 const unreadApart = (error: { readonly _tag: string }) =>
@@ -4918,10 +4977,17 @@ export type CompleteReadsAtBodyEnd = typeof CompleteReadsAtBodyEnd.Type
  * page is read after the second look, nor sent to the browser after the body
  * end once the page has been returned there, but the enabling of the page's
  * metrics as the body ends, which count from it.
+ *
+ * At `strict`, which no second look keeps its share at without a Site's
+ * memory, the setting is valid only with `FetcherOptions.earlyReadMemory`
+ * (`secondLookRefusal`): a page whose Site's earlier pages taught how their
+ * early reads held is decided by the memory models at both moments, and any
+ * other page as `{ at: "bodyEnd", level: "strict" }` decides it, with no
+ * second look.
  */
 export const CompleteReadsWithSecondLook = Schema.Struct({
   at: Schema.Literal("bodyEndAndHalfSecond"),
-  level: SecondLookLevel
+  level: BodyEndLevel
 })
 export type CompleteReadsWithSecondLook = typeof CompleteReadsWithSecondLook.Type
 
@@ -4934,7 +5000,23 @@ export type CompleteReadsWithSecondLook = typeof CompleteReadsWithSecondLook.Typ
 export const CompleteReadsInAuto = Schema.Union([Schema.Boolean, CompleteReadsAtBodyEnd, CompleteReadsWithSecondLook])
 export type CompleteReadsInAuto = typeof CompleteReadsInAuto.Type
 
-/** `completeReadsInAuto` cannot be used: it is neither a boolean nor a setting of a known moment at a known level. */
+/**
+ * Why `setting` cannot be used with memory on or off (`earlyReadMemory`), or
+ * none when it can: a second look at `strict` decides only with a Site's
+ * memory (`CompleteReadsWithSecondLook`).
+ */
+export const secondLookRefusal = (setting: CompleteReadsInAuto, earlyReadMemory: boolean): string | undefined =>
+  typeof setting === "object" && setting.at === "bodyEndAndHalfSecond" && setting.level === "strict" &&
+    !earlyReadMemory
+    ? "a second look at the level strict decides only with earlyReadMemory"
+    : undefined
+
+/**
+ * `completeReadsInAuto` cannot be used: it is neither a boolean nor a
+ * setting of a known moment at a known level, or one that needs memory
+ * without it (`secondLookRefusal`); or its switch of memory,
+ * `earlyReadMemory`, is not a boolean.
+ */
 export class InvalidCompleteReadsInAuto
   extends Schema.TaggedError<InvalidCompleteReadsInAuto>()("InvalidCompleteReadsInAuto", {
     reason: Schema.String
@@ -4986,6 +5068,26 @@ export interface FetcherOptions {
    * gives its own.
    */
   readonly completeReadScore?: CheckedScore
+  /**
+   * Whether the early answers of `completeReadsInAuto`, set at the body's end
+   * (`CompleteReadsAtBodyEnd`) or with a second look
+   * (`CompleteReadsWithSecondLook`), learn from each Site's earlier pages:
+   * for each attempt whose main document's read was scored, its Site's
+   * Playbook learns how much of the browser's read of that same document,
+   * judged `ok`, the scored read held (`Playbooks.recordEarlyRead`), set
+   * against the Markdown of the browser's read, rendered apart from the
+   * result, whatever the request's Formats, once the Fetch has returned, so
+   * that a Fetch takes no longer with it than without, and with no region
+   * around the page's heading, as the early read has none; or only that a
+   * page was scored, for one
+   * returned early, one whose browser read was not judged `ok`, failed or
+   * was cut off, or whose result failed to render, one a retry follows, or
+   * one whose page went on to another document. A page is decided by the
+   * Site's memory as its Playbook holds
+   * it when the page's document has been read. Off unless given, and with
+   * `completeReadsInAuto` `true` or off, nothing is learned.
+   */
+  readonly earlyReadMemory?: boolean
   /**
    * The longest answer of a layout snapshot on the complete reads' schedule
    * it reads, in bytes: `maxSnapshotAnswerBytes`, 256 MiB, unless given,
@@ -5046,13 +5148,14 @@ const seenByNone = (): Effect.Effect<void> => Effect.void
 /**
  * Builds the Fetcher. Fails with `InvalidMaxBodyBytes` for a longest body it
  * cannot keep, and with `InvalidCompleteReadsInAuto` for a setting of
- * complete reads that is none, before it asks for any service, once, rather
- * than on each Fetch.
+ * complete reads that is none, or a switch of their memory that is no
+ * boolean, before it asks for any service, once, rather than on each Fetch.
  */
 export const make = Effect.fn("Fetcher.make")(function*(
   {
     completeReadsInAuto: givenCompleteReads = false,
     completeReadScore,
+    earlyReadMemory: givenMemory = false,
     maxBodyBytes: given = defaultMaxBodyMiB * mebibyte,
     maxSnapshotAnswerBytes: maxSnapshotBytes = maxSnapshotAnswerBytes,
     rates = {}
@@ -5063,11 +5166,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const maxBodyBytes = yield* Schema.decodeUnknownEffect(MaxBodyBytes)(given).pipe(
     Effect.mapError((error) => new InvalidMaxBodyBytes({ reason: `maxBodyBytes: ${error.message}` }))
   )
-  // Checked as the Engine checks it, for a Fetcher built with options read from elsewhere.
+  // Checked as the Engine checks them, for a Fetcher built with options read from elsewhere.
+  const earlyReadMemory = yield* Schema.decodeUnknownEffect(Schema.Boolean)(givenMemory).pipe(
+    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `earlyReadMemory: ${error.message}` }))
+  )
   const completeReadsInAuto = yield* Schema.decodeUnknownEffect(CompleteReadsInAuto, { onExcessProperty: "error" })(
     givenCompleteReads
   ).pipe(
-    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` }))
+    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` })),
+    Effect.flatMap((setting) => {
+      const refusal = secondLookRefusal(setting, earlyReadMemory)
+      return refusal === undefined
+        ? Effect.succeed(setting)
+        : Effect.fail(new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${refusal}` }))
+    })
   )
   // The level a read is returned at when the body's end is the first moment decided at, none for every moment, and
   // the level of the second look after it, none without one.
@@ -5075,6 +5187,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const secondLookLevel = typeof completeReadsInAuto === "object" && completeReadsInAuto.at === "bodyEndAndHalfSecond"
     ? completeReadsInAuto.level
     : undefined
+  // Only the settings at a level learn from a Site's earlier pages: `true`'s moments were measured with no memory.
+  const remembers = earlyReadMemory && typeof completeReadsInAuto === "object"
   const pool = yield* SessionPool
   const content = yield* Content.Content
   const guard = yield* Guard
@@ -5241,8 +5355,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
                 drawnSizes,
                 { actionsToRun }
               ))
-              // The response of the document judged, which a frame that fills the page replaces with its own below.
-              const ofThePage = { ...read, shownResponse: response }
+              // The response of the document judged, and the HTML it was judged from, which a frame that fills the
+              // page replaces with its own below.
+              const ofThePage = { ...read, shownResponse: response, source }
               if (pdf || !read.inspected.signals.onlyAFrame) return ofThePage
               const frameRead = Page.readFillingFrame(page, snapshot, navigation, frameTarget, {
                 maxHtmlBytes: maxHtmlAnswerBytes,
@@ -5278,6 +5393,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
               const ofTheFrame = {
                 ...framed,
                 shownResponse: framesOwn,
+                source: shown,
                 frame: { frameId: frame.frameId, loaderId: frame.loaderId }
               }
               return refused && !isBlock(framed.verdict) ? { ...ofTheFrame, verdict: read.verdict } : ofTheFrame
@@ -6548,7 +6664,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     request: FetchRequest,
     keep: KeepRead,
     score: CompleteReadScore,
-    loadStartedAt: Monotonic.Moment
+    loadStartedAt: Monotonic.Moment,
+    deadline: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
     const requests = new CompleteReadInputs.RequestLog()
@@ -6569,6 +6686,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const turn = yield* makeContentTurn()
     const decided = yield* Deferred.make<CompleteRead | undefined>()
     const abandoned = yield* Deferred.make<void>()
+    // The main document as its read was scored, for its Site's Playbook to set against the browser's read.
+    let scored: ScoredDocument | undefined
+    const fetchEnd = yield* CurrentFetchEnd
     // The DOM's reads, closed once nothing can be returned early any more.
     const reads = yield* Scope.make()
     const stopReads = Scope.close(reads, Exit.void)
@@ -6611,10 +6731,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
     const decide = decidedUnlessAbandoned(streamed, Deferred.await(abandoned), (document) =>
       Effect.gen(function*() {
         const bodyEndedAt = yield* Monotonic.nowExact
-        looking = lifecycle !== undefined
-        // A second look's reads, from now, as its inputs were measured, beside the body-end decision; stopped with the
-        // DOM's reads once the page is returned or left to the browser.
-        const look = lifecycle === undefined ? undefined : yield* CompleteReadSecondLook.startLook(
+        // With memory models, the Site's early reads as its Playbook holds them as the page's document has been read,
+        // what its earlier pages taught by then included. A Playbook that cannot be read leaves the page to be decided
+        // without memory.
+        const memory = remembers && score.memory !== undefined
+          ? memoryInputsOf(
+            yield* playbooks.earlyReads(Site.of(request.url)).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          )
+          : undefined
+        // A second look at `strict` is the memory models' alone: a page of a Site with no memory is decided at the
+        // body's end, as at `strict` there alone, and nothing of it is read for a second look.
+        looking = lifecycle !== undefined && (secondLookLevel !== "strict" || memory !== undefined)
+        // A second look's reads, from the body's end, as its inputs were measured, beside the body-end decision;
+        // stopped with the DOM's reads once the page is returned or left to the browser.
+        const look = !looking ? undefined : yield* CompleteReadSecondLook.startLook(
           {
             enable: page.send("Performance.enable", { timeDomain: "timeTicks" }),
             metrics: page.send("Performance.getMetrics"),
@@ -6708,7 +6838,23 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // hundreds of milliseconds later, and the schedule's from when the Engine had the body, later still by the
           // time it took to read a body the stream did not carry. Read with the records the gate reads, so that it
           // sets the two clocks by every event they hold.
-          requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt)
+          requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt),
+          ...(memory === undefined ? {} : { memory }),
+          ...(remembers
+            ? {
+              scoredDocument: (markdown: string) =>
+                Effect.sync(() => {
+                  scored = scoredDocumentOf(
+                    request,
+                    deadline,
+                    fetchEnd,
+                    document.requestId,
+                    markdown,
+                    playbooks.markScored()
+                  )
+                })
+            }
+            : {})
         }).pipe(Effect.ensuring(Effect.andThen(stopReads, stopWatching)))
         // A page the decision leaves to the browser no longer has its metrics counted for a second look that is over;
         // one the browser's read came first for has them disabled as the decision is abandoned.
@@ -6746,6 +6892,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     return {
       decided: Deferred.await(decided),
       abandon,
+      /** The main document as its read was scored, once it was, when the Playbooks learn from it. */
+      scored: (): ScoredDocument | undefined => scored,
       turn,
       domReads: <A, E, R>(read: Effect.Effect<A, E, R>) =>
         Effect.andThen(Deferred.succeed(browserReadsDom, undefined), domReads.withPermits(1)(read))
@@ -6851,7 +6999,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     request: FetchRequest,
     keep: KeepRead,
     score: CompleteReadScore,
-    { bodyAfterFetchMs, inTurn, requests, requestsAheadMs, scheduled, secondLook, serving }: {
+    { bodyAfterFetchMs, inTurn, memory, requests, requestsAheadMs, scheduled, scoredDocument, secondLook, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
@@ -6866,6 +7014,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       readonly bodyAfterFetchMs: number
       readonly requestsAheadMs: () => number
+      /** Told the Markdown of the main document's read once it is judged `ok`, before it is scored. */
+      readonly scoredDocument?: (markdown: string) => Effect.Effect<void>
+      /**
+       * The memory inputs of the page's Site (`memoryInputsOf`), when the
+       * score's memory models decide it in place of the levels' thresholds.
+       */
+      readonly memory?: Readonly<Record<string, number>>
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -6951,14 +7106,24 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const documentText = yield* textInputs(content.readDocumentInputs(body, documentMarkdown))
       if (typeof documentText === "string") return documentText
       const documentInputs = { ...documentText.inputs, ...documentRequests }
-      // With a second look, the body-end score is computed once, for the level and as the second look's input.
-      const documentScore = secondLook === undefined ? undefined : bodyEndScoreOf(score, documentInputs)
-      const bodyEndThreshold = bodyEndLevel === undefined ? undefined : score.levels?.[bodyEndLevel]
+      // Scored from here on, with every input in hand: what the page's Site learns of, once its browser's read is in.
+      if (scoredDocument !== undefined) yield* scoredDocument(documentMarkdown)
+      // At a level, the body-end score is computed once, for the level and as a second look's input: the body-end model
+      // with memory's, against its own threshold, where memory decides the page, as the second look with memory was
+      // fitted on.
+      const documentScore = bodyEndLevel === undefined
+        ? undefined
+        : memory === undefined
+        ? bodyEndScoreOf(score, documentInputs)
+        : memoryScoreOf(score, "bodyEnd", { ...documentInputs, ...memory })
+      const bodyEndThreshold = bodyEndLevel === undefined
+        ? undefined
+        : memory === undefined
+        ? score.levels?.[bodyEndLevel]
+        : score.memory?.bodyEnd.levels[bodyEndLevel]
       if (
         !tooLong && (bodyEndLevel === undefined
           ? returnsAt(score, "bodyEnd", documentInputs)
-          : secondLook === undefined
-          ? returnsAtBodyEndAt(score, bodyEndLevel, documentInputs)
           : documentScore !== undefined && bodyEndThreshold !== undefined && documentScore >= bodyEndThreshold)
       ) {
         return yield* complete("bodyEnd", { inspected, measured, warnings }, read, "document")
@@ -6997,7 +7162,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           runs: { read: lookText.runs, document: documentText.runs },
           characters: { read: lookText.characters, document: documentText.characters }
         })
-        if (!returnsAtSecondLookAt(score, secondLookLevel, lookInputs)) return "notConfident" as const
+        const returns = memory !== undefined
+          ? returnsWithMemoryAt(score, "secondLook", secondLookLevel, { ...lookInputs, ...memory })
+          : secondLookLevel !== "strict" && returnsAtSecondLookAt(score, secondLookLevel, lookInputs)
+        if (!returns) return "notConfident" as const
         return yield* complete("secondLook", { inspected, measured, warnings }, read, "document")
       }
       const inputs = { ...documentInputs }
@@ -7107,7 +7275,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
       const score = readsCompleteAtBodyEnd(request, mode)
       const completeRead = score === undefined
         ? undefined
-        : yield* completeReadOf(page, snapshot, request, keep, score, loadStartedAt)
+        : yield* completeReadOf(page, snapshot, request, keep, score, loadStartedAt, deadline)
       // All that follows, raced with the browser's failure of the page.
       return yield* Effect.raceFirst(
         Effect.gen(function*() {
@@ -7695,6 +7863,76 @@ export const make = Effect.fn("Fetcher.make")(function*(
   })
 
   /**
+   * Teaches the Site of `request` how a page's early read held
+   * (`FetcherOptions.earlyReadMemory`), the page's `early` Markdown scored
+   * when `mark` was taken: with `browser`, the Markdown of the browser's read
+   * returned in its place, how much of it `early` holds; with none, or a
+   * browser's read with no Markdown, only that a page was scored. Recorded
+   * as an attempt is, the Fetch waiting for neither the browser's Markdown,
+   * Content's reading of the two nor the recording, which all begin only once
+   * `settled`, the Fetch's result settled, and whose time counts from when
+   * Content has read the two (`recordOnceAsked`), so that a slow reading
+   * takes none of it; a read Content could not make or set against the other
+   * teaches as none does. A reset of the Site since `mark` keeps it from
+   * landing (`Playbooks.recordEarlyRead`).
+   */
+  const rememberEarlyRead = Effect.fn("Fetcher.rememberEarlyRead")(function*(
+    request: FetchRequest,
+    deadline: Monotonic.Moment,
+    settled: Effect.Effect<void>,
+    mark: EarlyReadMark,
+    early: string,
+    browser: Effect.Effect<string | undefined> | undefined
+  ) {
+    const site = Site.of(request.url)
+    let held: Content.CoverageRead = {}
+    const compared = (markdown: string | undefined) =>
+      markdown === undefined
+        ? Effect.void
+        : Effect.map(content.readCoverage({ early, browser: markdown }), (coverage) => {
+          held = coverage
+        })
+    // Made and read once the Fetch's result has settled, never before, and after one turn of the scheduler, which runs
+    // the caller's resumption with the result, scheduled by then, first: Content without workers works on the
+    // Engine's own thread.
+    const reading = settled.pipe(
+      Effect.andThen(Effect.yieldNow),
+      Effect.andThen(browser === undefined ? Effect.void : Effect.ignore(Effect.flatMap(browser, compared))),
+      Effect.as(true)
+    )
+    yield* recordOnceAsked(
+      reading,
+      Effect.suspend(() => playbooks.recordEarlyRead({ site, ...held }, mark)),
+      deadline,
+      recordings
+    )
+  })
+
+  /**
+   * The main document of `request`'s page whose `early` read was scored when
+   * `mark` was taken (`ScoredDocument`), which teaches its Site once, as
+   * `end`, its Fetch's, comes, unless it has by then.
+   */
+  const scoredDocumentOf = (
+    request: FetchRequest,
+    deadline: Monotonic.Moment,
+    end: FetchEnd,
+    requestId: string,
+    early: string,
+    mark: EarlyReadMark
+  ): ScoredDocument => {
+    let learned = false
+    const learnOnce = (browser: Effect.Effect<string | undefined> | undefined) =>
+      Effect.suspend(() => {
+        if (learned) return Effect.void
+        learned = true
+        return rememberEarlyRead(request, deadline, end.settled, mark, early, browser)
+      })
+    end.atEnd(learnOnce(undefined))
+    return { requestId, learn: learnOnce }
+  }
+
+  /**
    * Tells the Session's browser, when it is Xrio Browser, whether the
    * navigations of the Session's pages ignore Early Hints, within the time
    * left until `deadline`, and returns whether it answered in that time. Any
@@ -8185,12 +8423,22 @@ export const make = Effect.fn("Fetcher.make")(function*(
       }
       const ended = raced
       if (ended._tag === "NotGot") return ended.value
-      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts, frame } = ended.value
+      const { navigation, pdf, response, shownResponse, verdict, inspected, screenshot, scripts, frame, source } =
+        ended.value
+      // Only the browser's read of the scored document itself, judged `ok`, is set against its read, once the Fetch
+      // has rendered it: the same document, whatever address it has given itself since, and not a frame's. Any other
+      // end of a scored attempt is left to the Fetch's end to teach (`FetchEnd`).
+      const scoredNow = loaded.completeRead?.scored()
+      const scored = scoredNow !== undefined && verdict === "ok" && frame === undefined &&
+          navigation.loaderId === scoredNow.requestId
+        ? { learn: scoredNow.learn, source }
+        : undefined
       const fetched: Fetched = {
         url: navigation.url,
         status: response.status,
         verdict,
         inspected,
+        ...(scored === undefined ? {} : { scored }),
         // Asked of the page as it was read, at the render, while the attempt's page is open: of the frame that fills it
         // where that frame's document was read. A PDF, whose page is the viewer's, gives nothing.
         drawing: {
@@ -8483,6 +8731,20 @@ export const make = Effect.fn("Fetcher.make")(function*(
           page,
           drawnRegionDeadline(request, loadStartedAt, endsBy)
         )
+        // The browser's read's Markdown, rendered apart from the result once the Fetch's result has settled, whatever
+        // the Formats, and with no region around the page's heading, which only the open page's drawing gives: so that
+        // it is read as the early read is, which no browser drew, and alike for every request. A render that fails, as
+        // for a read too long for one result, leaves the coverage unknown. A result that fails to render teaches its
+        // Site as the Fetch ends that the page was scored.
+        if (page.scored !== undefined) {
+          yield* page.scored.learn(
+            content.render(page.scored.source, {
+              formats: ["markdown"],
+              fullPage: request.fullPage || page.pdf,
+              mode: "headless"
+            }).pipe(Effect.map((formats) => formats.markdown), Effect.orElseSucceed(() => undefined))
+          )
+        }
         const warnings = warningsOf(page, rendered)
         // Read before the total, so that Sessions one after another never count more time than the Fetch took.
         const used = yield* usedIn(progress)
@@ -8508,6 +8770,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
     // no page, so it takes no turn of its Site. It ends by `endsBy` too, when
     // that comes first.
     const live = withinTimeLimit(timeoutMs, stoppedLoads, fetched, endsBy)
+    // What the Fetch's scored pages teach their Sites waits for its result to settle, however it ends (`FetchEnd`).
+    const { end, ended } = makeFetchEnd()
     return yield* cache.through(request, { requestId, elapsed }, live).pipe(
       // Priced as returned, whether loaded or cached, and never as kept.
       Effect.map((response): FetchResponse => ({
@@ -8626,7 +8890,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
             )
           }
         }
-      })
+      }),
+      Effect.provideService(CurrentFetchEnd, end),
+      Effect.ensuring(ended)
     )
   })
 

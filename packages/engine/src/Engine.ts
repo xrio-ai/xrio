@@ -460,6 +460,11 @@ export interface EngineOptions {
    * - `balanced`: 96.27% (6,399 of 6,647; 95.79% to 96.70%), 65.1% of pages;
    * - `eager`: 94.27% (7,515 of 7,972; 93.74% to 94.76%), 78.1% of pages.
    *
+   * At `strict`, a second look is valid only with `earlyReadMemory`, and
+   * only a score with memory models takes it: a page of a Site with memory
+   * is decided by those models at both moments, and any other page as at
+   * `{ at: "bodyEnd", level: "strict" }`.
+   *
    * Off unless given.
    */
   readonly completeReadsInAuto?: Fetcher.CompleteReadsInAuto
@@ -468,6 +473,13 @@ export interface EngineOptions {
    * (`completeReadScoreFile`) unless given.
    */
   readonly completeReadScore?: CompleteReadScore
+  /**
+   * Whether the early answers of `completeReadsInAuto` at a level learn from
+   * each Site's earlier pages, its Playbook keeping how much of the
+   * browser's read each page's early read held
+   * (`FetcherOptions.earlyReadMemory`). Off unless given.
+   */
+  readonly earlyReadMemory?: boolean
   /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
@@ -728,11 +740,17 @@ interface CheckedReads extends CompleteReads {
  * the score has no body-end model or no threshold at its level, or when it
  * takes a second look after it and the score has no second look or none at
  * its level, so that the Engine never starts with a setting under which a
- * moment it decides at could return no page.
+ * moment it decides at could return no page; and, when `remembers`
+ * (`earlyReadMemory`) and the score has memory models, when those have no
+ * model or no threshold at the level for a moment the setting decides at,
+ * so that no page of a Site with memory is left undecided there. A second
+ * look at `strict`, which only the memory models take, needs them whatever
+ * the score holds beside them.
  */
 const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   score: CheckedScore,
-  setting: Exclude<Fetcher.CompleteReadsInAuto, false>
+  setting: Exclude<Fetcher.CompleteReadsInAuto, false>,
+  remembers: boolean
 ) {
   if (setting === true) return score
   if (!score.models.some((model) => model.moment === "bodyEnd")) {
@@ -741,8 +759,28 @@ const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   if (score.levels?.[setting.level] === undefined) {
     return yield* new UnreadableScore({ reason: `the score has no threshold at the level ${setting.level}` })
   }
-  if (setting.at === "bodyEndAndHalfSecond" && score.secondLook?.levels[setting.level] === undefined) {
+  if (
+    setting.at === "bodyEndAndHalfSecond" && setting.level !== "strict" &&
+    score.secondLook?.levels[setting.level] === undefined
+  ) {
     return yield* new UnreadableScore({ reason: `the score has no second look at the level ${setting.level}` })
+  }
+  const memory = remembers ? score.memory : undefined
+  if (setting.at === "bodyEndAndHalfSecond" && setting.level === "strict" && memory === undefined) {
+    return yield* new UnreadableScore({ reason: "the score has no second look with memory at the level strict" })
+  }
+  if (memory !== undefined && memory.bodyEnd.levels[setting.level] === undefined) {
+    return yield* new UnreadableScore({
+      reason: `the score has no body-end model with memory at the level ${setting.level}`
+    })
+  }
+  if (
+    memory !== undefined && setting.at === "bodyEndAndHalfSecond" &&
+    memory.secondLook?.levels[setting.level] === undefined
+  ) {
+    return yield* new UnreadableScore({
+      reason: `the score has no second look with memory at the level ${setting.level}`
+    })
   }
   return score
 })
@@ -839,7 +877,8 @@ export const layer = (
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
       ...(completeReads === undefined ? {} : {
         completeReadsInAuto: completeReads.setting,
-        completeReadScore: completeReads.score
+        completeReadScore: completeReads.score,
+        ...(options.earlyReadMemory === true ? { earlyReadMemory: true } : {})
       })
     }).pipe(
       // Keyed by the setting and the score the Fetcher is given, as the Engine decoded and checked them.
@@ -873,12 +912,25 @@ export const layer = (
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
       ),
-      // The switch, then its score, read only with it on, so that an Engine without it reads nothing more as it
-      // starts; a score given is checked as the file is.
-      Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
-        options.completeReadsInAuto
-      ).pipe(
-        Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })),
+      // The switch and its memory's, then its score, read only with it on, so that an Engine without it reads nothing
+      // more as it starts; a score given is checked as the file is.
+      Schema.decodeUnknownEffect(Schema.UndefinedOr(Schema.Boolean))(options.earlyReadMemory).pipe(
+        Effect.mapError((error) =>
+          new Fetcher.InvalidCompleteReadsInAuto({ reason: `earlyReadMemory: ${error.message}` })
+        ),
+        Effect.andThen(
+          Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
+            options.completeReadsInAuto
+          ).pipe(Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })))
+        ),
+        Effect.flatMap((setting) => {
+          const refusal = setting === undefined
+            ? undefined
+            : Fetcher.secondLookRefusal(setting, options.earlyReadMemory === true)
+          return refusal === undefined
+            ? Effect.succeed(setting)
+            : Effect.fail(new Fetcher.InvalidCompleteReadsInAuto({ reason: refusal }))
+        }),
         // Kept, not refused, so that a user who keeps the setting and names a Proxy Source for one run is not stopped,
         // but told once that it does nothing there.
         Effect.tap((setting) =>
@@ -893,7 +945,7 @@ export const layer = (
               const given = options.completeReadScore
               return (given === undefined ? readScore(completeReadScoreFile) : checkScore(given, "completeReadScore"))
                 .pipe(
-                  Effect.flatMap((score) => scoreAtLevel(score, setting)),
+                  Effect.flatMap((score) => scoreAtLevel(score, setting, options.earlyReadMemory === true)),
                   Effect.map((score): CheckedReads => ({ setting, score, given: given !== undefined }))
                 )
             })

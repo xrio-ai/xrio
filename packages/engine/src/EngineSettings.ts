@@ -189,9 +189,11 @@ const scoreDigest = (score: CompleteReadScore): string =>
  * without `httpInAuto` once the pin is gone; and whether a request in `auto`
  * takes a complete read of a page's main document at its body's end
  * (`completeReadsInAuto`), and at which moments and level, and at a level by
- * a score given in place of the Engine's own, so that such a
- * page is never returned once it is off, nor under another setting of it or
- * another score at a level. A change to any of them keeps
+ * a score given in place of the Engine's own, and whether its early answers
+ * at a level learn from each Site's earlier pages (`earlyReadMemory`), so
+ * that such a page is never returned once it is off, nor under another
+ * setting of it, another score at a level, or with memory other than it was
+ * returned with. A change to any of them keeps
  * apart the results of every Site.
  *
  * `xrio` gives the browser as a path, a browser named alone as the file its
@@ -253,6 +255,11 @@ export const cachePartition = (options: EngineOptions): string => {
     // for `true`, whose key stays as it was before there were levels.
     ...(typeof options.completeReadsInAuto === "object" && options.completeReadScore !== undefined
       ? { completeReadScore: scoreDigest(options.completeReadScore) }
+      : {}),
+    // At a level, whether the early answers learn from each Site's earlier pages, which returns other pages early.
+    // Left out while it is off, so that the key results were kept under before there was one is the same.
+    ...(typeof options.completeReadsInAuto === "object" && options.earlyReadMemory === true
+      ? { earlyReadMemory: true }
       : {})
   })
 }
