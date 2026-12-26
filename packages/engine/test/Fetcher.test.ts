@@ -2643,14 +2643,19 @@ const madeWith = (maxBodyBytes: number) =>
 
 // The same, with a setting of complete reads given as a program reading its options from JSON can give it, which the
 // option's type rules out.
-const madeReadingCompletely = (completeReadsInAuto: unknown) =>
-  Effect.exit(
+const madeReadingCompletely = (completeReadsInAuto: unknown, earlyReadMemory = false) => {
+  const options = Object.fromEntries([
+    ["completeReadsInAuto", completeReadsInAuto],
+    ["earlyReadMemory", earlyReadMemory]
+  ])
+  return Effect.exit(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    make(Object.fromEntries([["completeReadsInAuto", completeReadsInAuto]])) as unknown as Effect.Effect<
+    make(options) as unknown as Effect.Effect<
       unknown,
       InvalidCompleteReadsInAuto
     >
   )
+}
 
 /**
  * A page's bodies as `endAttempt` reads them, a response being failed from
@@ -3122,7 +3127,7 @@ describe("Fetcher.make", () => {
         const setting of [
           { at: "bodyStart", level: "strict" },
           { at: "bodyEnd", level: "strictest" },
-          // A second look has no `strict` level.
+          // A second look has no `strict` level without memory.
           { at: "bodyEndAndHalfSecond", level: "strict" },
           null,
           "true"
@@ -3141,6 +3146,9 @@ describe("Fetcher.make", () => {
         const exit = yield* madeReadingCompletely(setting)
         assert.isTrue(Exit.isFailure(exit) && Exit.hasDies(exit), JSON.stringify(setting))
       }
+      // With memory, a second look at `strict` is a setting: the Fetcher goes on to its services, which are missing.
+      const remembering = yield* madeReadingCompletely({ at: "bodyEndAndHalfSecond", level: "strict" }, true)
+      assert.isTrue(Exit.isFailure(remembering) && Exit.hasDies(remembering))
     }))
 
   it.effect("refuses with InvalidMaxBodyBytes a longest body that is no whole number of bytes from 1 to 100 MiB", () =>

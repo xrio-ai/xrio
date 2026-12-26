@@ -841,6 +841,59 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "with memory, takes a second look at strict only on a page of a Site with a known early read, by the memory models",
+      () =>
+        Effect.gen(function*() {
+          const fileSystem = yield* FileSystem.FileSystem
+          const directory = yield* fileSystem.makeTempDirectoryScoped()
+          const marker = `${directory}/marker`
+          // Counts the page's metrics enabled, which a second look's reads begin with as the body ends.
+          const browser = yield* browserReadingThrough(directory, [
+            "my $enabled = 0;",
+            "while (my $message = <STDIN>) {",
+            String.raw`  mark("$ARGV[0].enable" . ++$enabled) if $message =~ /"method":"Performance\.enable"/;`,
+            "  print $message;",
+            "}"
+          ], marker)
+          const leaf = { feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }
+          // Nothing is returned at the body's end, with memory or without; the second look with memory returns every
+          // page it decides.
+          const score = {
+            ...scoreReturningAt(),
+            levels: { strict: 1 },
+            memory: {
+              inputs: [],
+              bodyEnd: { trees: [leaf], levels: { strict: 1 } },
+              secondLook: { trees: [leaf], levels: { strict: 0 } }
+            }
+          }
+          const { engine, origin } = yield* engineBeside(
+            { at: "bodyEndAndHalfSecond", level: "strict" },
+            { browser, score, earlyReadMemory: true }
+          )
+          // The Site's first page, with no memory, is decided at the body's end alone, as at strict there: left to the
+          // browser at once, with no second look.
+          const first = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([first.result.meta.mode, first.read?.["why"]], ["headless", "notConfident"])
+          assert.isBelow(Number(first.read?.["decidedAfterMs"]) - Number(first.read?.["bodyEndedAfterMs"]), 500)
+          assert.isFalse(yield* fileSystem.exists(`${marker}.enable1`))
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          let held = (yield* playbooks.show(siteOf(origin))).earlyReads
+          for (let tries = 0; held === undefined && tries < 100; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = (yield* playbooks.show(siteOf(origin))).earlyReads
+          }
+          assert.strictEqual(held?.known, 1)
+          // Its next page, with memory, is returned at the second look.
+          const second = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([second.result.meta.mode, second.read?.["returnedAt"]], ["http", "secondLook"])
+          assert.include(second.result.data.markdown ?? "", "old stone bridges")
+          assert.isTrue(yield* fileSystem.exists(`${marker}.enable1`))
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "at the body's end alone, reads nothing of the page after it, and leaves the page to the browser at once",
       () =>
         Effect.gen(function*() {
