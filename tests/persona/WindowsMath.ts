@@ -348,18 +348,18 @@ const samples = (context) => {
   node.start(0)
   return node
 }
-const equalPower = (context, source, cone) => {
+const equalPower = (context, source, cone, position = [1.3, 0.4, -2.1], orientation = [-1, 0, 0]) => {
   const panner = context.createPanner()
   panner.panningModel = "equalpower"
-  panner.positionX.value = 1.3
-  panner.positionY.value = 0.4
-  panner.positionZ.value = -2.1
+  panner.positionX.value = position[0]
+  panner.positionY.value = position[1]
+  panner.positionZ.value = position[2]
   if (cone) {
-    // Pointing about 59 degrees away from the listener, between the inner
-    // cone's half angle and the outer's, so the cone's gain is computed.
-    panner.orientationX.value = -1
-    panner.orientationY.value = 0
-    panner.orientationZ.value = 0
+    // Pointing between the inner cone's half angle and the outer's away from
+    // the listener, so the cone's gain is computed.
+    panner.orientationX.value = orientation[0]
+    panner.orientationY.value = orientation[1]
+    panner.orientationZ.value = orientation[2]
     panner.coneInnerAngle = 60
     panner.coneOuterAngle = 180
     panner.coneOuterGain = 0.3
@@ -430,6 +430,12 @@ const scenes = {
   equalPower: [2, (c) => equalPower(c, oscillator(c, "sine", 440), false)],
   equalPowerSamples: [2, (c) => equalPower(c, samples(c), false)],
   cone: [2, (c) => equalPower(c, samples(c), true)],
+  // Within a unit of the listener, so the distance gain is 1, at an azimuth
+  // whose arccosine Windows and glibc round apart.
+  equalPowerNear: [2, (c) => equalPower(c, samples(c), false, [0.3, 0, -0.35])],
+  // About 57 degrees away from the listener, where the cone's arccosine
+  // rounds apart.
+  coneTilted: [2, (c) => equalPower(c, samples(c), true, [1.3, 0.4, -2.1], [-0.6, -0.2, 0])],
   frequencyRamp: [1, (c) => {
     const node = c.createOscillator()
     node.frequency.setValueAtTime(200, 0)
@@ -484,7 +490,13 @@ function wave(sampleRate) {
   }
   return view.buffer
 }
-const decodings = { "22050to44100": [22050, 44100], "44100to48000": [44100, 48000] }
+// The third downsamples at a ratio whose kernel holds a sine that Windows and
+// glibc round apart; an upsampling kernel reads alike on both.
+const decodings = {
+  "22050to44100": [22050, 44100],
+  "44100to48000": [44100, 48000],
+  "651000to550100": [651000, 550100]
+}
 async function decoded(name) {
   const [fileRate, contextRate] = decodings[name]
   const buffer = await new OfflineAudioContext(1, 128, contextRate).decodeAudioData(wave(fileRate))

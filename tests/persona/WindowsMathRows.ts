@@ -1597,6 +1597,30 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
       "8801daf2f1f9d06ccd1f5d78982ad3e9d2e54b3cd69a0440111c1b12cae7df4d"
     ],
     [
+      ["acosf"],
+      ["equalPowerNear", "0"],
+      "491aee5bd631ee3788c23b68d24931b29cb0c912bfe5e629534e09aeddb99fcf",
+      "ee258c13725556a30a2c2e23c5c6350fb2c8cda03e8302941e1cacba8d04ea3e"
+    ],
+    [
+      ["acosf"],
+      ["equalPowerNear", "1"],
+      "e5d3c72d6fb624722c9b1bf4254da8fc8e3d0bb064c5d49f553e9455527270c2",
+      "db39da17b5dc47096f72e6e06ece37ce8eab528bab33fb27b72c097878eb5daf"
+    ],
+    [
+      ["acosf"],
+      ["coneTilted", "0"],
+      "0e0d5276e43024c0a7470f1bfe105899db4a7741cadd4d386da19c7fb95f0e70",
+      "7fdd57a7de4db7046c5aa5e9b5b10ca667caa059cf64bd3966fe0c26da206afa"
+    ],
+    [
+      ["acosf"],
+      ["coneTilted", "1"],
+      "374287ec30e526a0b23c95ad291ee95542de6b36c8d8514a978e85d8e889f7bd",
+      "6da81eb2c526b69d0a792badc1c0f1714718ee7d8ded9f7b5d3a26bc67b0138c"
+    ],
+    [
       ["log2f"],
       ["frequencyRamp", "0"],
       "8843a7efb087f2caef23578195237f5a1dcbbd2ec5f88f5a92c9f23f839f0aeb",
@@ -1644,6 +1668,12 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
       ["44100to48000"],
       "00327f422c3a6817b4ec51dcec71634a78eb428b6dcf04e8cadc33a6f417bc56",
       "00327f422c3a6817b4ec51dcec71634a78eb428b6dcf04e8cadc33a6f417bc56"
+    ],
+    [
+      ["sin", "cos"],
+      ["651000to550100"],
+      "c8172de919b25e687442550feb62d64867ea6580d43836cd690eda36cf43b385",
+      "7dad20a84beb7f187560297d52c496e17af554fca7681d0c4556c50e6d54a3fb"
     ]
   ]),
   ...rowsOf("biquadResponse", [
