@@ -11,8 +11,12 @@ import { type MathRow, notRecorded, rowsOf } from "./WindowsMath.ts"
  * differently part, and then special values: exact cases, the ends of a
  * function's range and the edges of the browser's own paths. A tie input is
  * kept only where a result one or two steps away would read differently.
- * The paths' and the renders' Linux values were read in Chromium 159 on
- * Linux; the others are glibc's, the same in glibc 2.35, 2.39 and 2.43.
+ * A rotated square's rectangle is read at angles where its corner lies near
+ * a float rounding boundary and the library's result near a tie, and a
+ * filter's detune and a compressor's threshold where the one exp2f or powf
+ * call they set lies nearest a tie. The paths', the rectangles' and the
+ * renders' Linux values were read in Chromium 159 on Linux; the others are
+ * glibc's, the same in glibc 2.35, 2.39 and 2.43.
  */
 export const windowsMathRows: ReadonlyArray<MathRow> = [
   ...rowsOf("cssLog", [
@@ -634,6 +638,34 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     [["sin"], ["4480f0cf064dd592"], notRecorded, "bfeb453ab76bf397"],
     [["sin"], ["43e0000000000000"], notRecorded, "3fefff6dfd42dc54"],
     [["sin"], ["fe37e43c8800759c"], notRecorded, "3fea2c16b010e385"]
+  ]),
+  ...rowsOf("rotatedRectX", [
+    [["cos"], ["405562be49355741"], notRecorded, "c04fe739c0000000"],
+    [["cos"], ["40547fa87b91bc2f"], notRecorded, "c04fb02b80000000"],
+    [["cos"], ["4047ef77cbc0f88e"], notRecorded, "c047bb7880000000"],
+    [["cos"], ["404a72536c27b5ee"], notRecorded, "c049853800000000"],
+    [["sin"], ["4022c498917bd5ed"], notRecorded, "c024ded300000000"],
+    [["cos"], ["405586744ad25af6"], notRecorded, "c04fed09c0000000"],
+    [["cos"], ["4055821edc6be18e"], notRecorded, "c04fec5fc0000000"],
+    [["cos"], ["4054cc781caf0c56"], notRecorded, "c04fc64940000000"],
+    [["cos"], ["404e31b269fa4755"], notRecorded, "c04bd212c0000000"],
+    [["cos"], ["40555e9760b60aa0"], notRecorded, "c04fe67fe0000000"],
+    [["cos"], ["404e17b813d39dda"], notRecorded, "c04bc3b0c0000000"],
+    [["sin"], ["40455fc4fe36f144"], notRecorded, "c045b88c00000000"]
+  ]),
+  ...rowsOf("rotatedRectY", [
+    [["cos"], ["4061a3bfbee5799b"], notRecorded, "c048e8e880000000"],
+    [["cos"], ["4066017ccd9d4b90"], notRecorded, "c04fec8180000000"],
+    [["cos"], ["4066182fd26a9a04"], notRecorded, "c04ff2df40000000"],
+    [["cos"], ["40661f0c71ee1b99"], notRecorded, "c04ff48cc0000000"],
+    [["cos"], ["40663cef5aae64a0"], notRecorded, "c04ffa8540000000"],
+    [["cos"], ["4064f29f45aff7b9"], notRecorded, "c04f405840000000"],
+    [["sin"], ["405a173c272298f4"], notRecorded, "c02fc09920000000"],
+    [["cos"], ["40650b57cf3b0d68"], notRecorded, "c04f575e80000000"],
+    [["cos"], ["4065b5a80525cec1"], notRecorded, "c04fce29c0000000"],
+    [["cos"], ["406627b934818b41"], notRecorded, "c04ff681c0000000"],
+    [["cos"], ["406434724f30d4bf"], notRecorded, "c04e5ef2e0000000"],
+    [["sin"], ["405aeeeb82f92d61"], notRecorded, "c0337e4ce0000000"]
   ]),
   ...rowsOf("mathPow", [
     [["pow"], ["3f675121f62b97ca", "c0134a89269205ac"], notRecorded, "427b910ed4bb56b5"],
@@ -1390,31 +1422,153 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     ]
   ]),
   ...rowsOf("audioChannel", [
-    [["log2f"], ["sine440", "0"], notRecorded, "b030dadb"],
-    [["log2f"], ["sine1234", "0"], notRecorded, "4902543d"],
-    [["log2f"], ["square", "0"], notRecorded, "5c1a1513"],
-    [["log2f"], ["sawtooth", "0"], notRecorded, "70e48202"],
-    [["log2f"], ["triangle", "0"], notRecorded, "7679e469"],
-    [["log2f"], ["periodic", "0"], notRecorded, "421c1c28"],
-    [["log2f", "exp2f"], ["detune", "0"], notRecorded, "e03b3ca5"],
-    [["log2f"], ["lowpass", "0"], notRecorded, "97c5a7e4"],
-    [["log2f"], ["peaking", "0"], notRecorded, "ff44813d"],
-    [["log2f"], ["highshelf", "0"], notRecorded, "1c4c74eb"],
-    [["exp", "sin", "log2f", "powf"], ["compressor", "0"], notRecorded, "592f9850"],
-    [["log2f"], ["stereoPanner", "0"], notRecorded, "bd2b3ee2"],
-    [["log2f"], ["stereoPanner", "1"], notRecorded, "af9c42a2"],
-    [["log2f", "acosf"], ["equalPower", "0"], notRecorded, "06c9a4bc"],
-    [["log2f", "acosf"], ["equalPower", "1"], notRecorded, "ef2368c2"]
+    [["log2f"], ["sine440", "0"], notRecorded, "a4f763ae1a37c8aca735bc18535928e8c0d89f6ac1fdeeb9f4d05155421f70c4"],
+    [["log2f"], ["sine1234", "0"], notRecorded, "3b3deccc6b2f41f9d94ac91a934f52f5607ce213a6dcd1ee6869236ceee2d8fc"],
+    [["log2f"], ["square", "0"], notRecorded, "b556d46a41869797519b4ff42a2f98d9c3b13c8fd360853506c38ee400ba43a5"],
+    [["log2f"], ["sawtooth", "0"], notRecorded, "7d386f3e1d07202af0738b15dc399dca6a3f373eef01c91f5054ff0f76776186"],
+    [["log2f"], ["triangle", "0"], notRecorded, "e8bf4765140151ce6c5ffa32be04572c668a2d776a50a51c425ee33c6024fa3d"],
+    [["log2f"], ["periodic", "0"], notRecorded, "79817dad3ee372456a6720bbc52c0e13e18af03630d91f91a10c96b604b3e247"],
+    [
+      ["log2f", "exp2f"],
+      ["detune", "0"],
+      notRecorded,
+      "c360c1c6e19602fe7b97fe7e8b48f7b4ab5042fe40c0a8a2b4e8e2bd1fcfec41"
+    ],
+    [["log2f"], ["lowpass", "0"], notRecorded, "514de9df87647a3acc511402dc361478bff40f6175cd4f3e8628f3373e8ff1b0"],
+    [["log2f"], ["peaking", "0"], notRecorded, "61259bf5c92e6225ac28a81f8944fd59cf850e621aff81bcfd8e7bc7c97cd5d9"],
+    [["log2f"], ["highshelf", "0"], notRecorded, "8129b9c6ac7f7564fc2d28ec99057b30bae50c0937d7a2e9d2545e799dbaa716"],
+    [
+      ["exp", "sin", "log2f", "powf"],
+      ["compressor", "0"],
+      notRecorded,
+      "28f0a8de196915f7d9127e2253ea4fb7452b0ca992d081918563bf8404ba2829"
+    ],
+    [["log2f"], ["stereoPanner", "0"], notRecorded, "4fe867b181bc0b3b8155c3e8333e1e82eaa0ae0b630b2c246ddf37d655b8db0c"],
+    [["log2f"], ["stereoPanner", "1"], notRecorded, "4564ffd838e3050302026821814032bce8e84976c028f69d9965cbbc23dbe4d7"],
+    [
+      ["log2f", "acosf"],
+      ["equalPower", "0"],
+      notRecorded,
+      "fa0474bb77e25b533bb5c2a113a76d50c15bbfe6f3f0f9dbaa072160e955dfc7"
+    ],
+    [
+      ["log2f", "acosf"],
+      ["equalPower", "1"],
+      notRecorded,
+      "49955cfa25508e688cae5490066e7ff30145a083c88500667d89c8106ecf5c78"
+    ],
+    [
+      ["acosf"],
+      ["equalPowerSamples", "0"],
+      notRecorded,
+      "dc70b63c34d947a4010e2e4063ee958a7ca93e31a876b2eb5cf1108860cda5c3"
+    ],
+    [
+      ["acosf"],
+      ["equalPowerSamples", "1"],
+      notRecorded,
+      "17466c6d430472f7bb0df517c7a907db72b6ad85a4a66302fd5ab7f584fe88b8"
+    ],
+    [["acosf"], ["cone", "0"], notRecorded, "a19342b9c51918f4c9c7c9b7896fe5c0db8d94499e32b16c1c209ab31d0950b5"],
+    [["acosf"], ["cone", "1"], notRecorded, "8801daf2f1f9d06ccd1f5d78982ad3e9d2e54b3cd69a0440111c1b12cae7df4d"],
+    [
+      ["log2f"],
+      ["frequencyRamp", "0"],
+      notRecorded,
+      "8843a7efb087f2caef23578195237f5a1dcbbd2ec5f88f5a92c9f23f839f0aeb"
+    ],
+    [
+      ["log2f", "exp2f"],
+      ["detuneRamp", "0"],
+      notRecorded,
+      "67b98c80c843785a07cd163549cac779e9e8b0e0cddf5f531b637ead449ede11"
+    ]
   ]),
   ...rowsOf("compressorReduction", [
     [["exp", "sin", "log2f", "powf"], ["compressor"], notRecorded, "c02a760560000000"]
   ]),
   ...rowsOf("analyserFrequencies", [
-    [["hypot", "cos", "log2f"], ["analyserSine"], notRecorded, "2f5fe8c3"],
-    [["hypot", "cos", "log2f"], ["analyserSawtooth"], notRecorded, "e36bd450"]
+    [
+      ["hypot", "cos", "log2f"],
+      ["analyserSine"],
+      notRecorded,
+      "99e962fb704663dd132ffe8ba67f54692fc95902b7f0a5597b3e7c3f7ed1a797"
+    ],
+    [
+      ["hypot", "cos", "log2f"],
+      ["analyserSawtooth"],
+      notRecorded,
+      "aa7afc5cd930bd3b833a4ce1c786a7ab2c1a77004945bf97ee6cd02bff16beb0"
+    ],
+    [
+      ["hypot", "cos"],
+      ["analyserSamples"],
+      notRecorded,
+      "0887d971496a10e784a16b109616486586ef6152084d8714593b092a1f6a54d2"
+    ]
   ]),
   ...rowsOf("decodedAudio", [
-    [["sin", "cos"], ["22050to44100"], notRecorded, "0828181e"],
-    [["sin", "cos"], ["44100to48000"], notRecorded, "805b9655"]
+    [["sin", "cos"], ["22050to44100"], notRecorded, "2084c13f55cb0e61af093127b250fdfb1e5e3c43a0be551acf8666029d845aae"],
+    [["sin", "cos"], ["44100to48000"], notRecorded, "00327f422c3a6817b4ec51dcec71634a78eb428b6dcf04e8cadc33a6f417bc56"]
+  ]),
+  ...rowsOf("biquadResponse", [
+    [["exp2f"], ["40963d3260000000"], notRecorded, "b80c5bfe02d57772a986ca3abee2302c5c9a1a4e2af1aea1b641a93754b72624"],
+    [["exp2f"], ["409755b620000000"], notRecorded, "7dbd0516f8ec152909a951cb8481edb37c150547c5532bef27c132f475422c5a"],
+    [["exp2f"], ["4094c702a0000000"], notRecorded, "75338ee2fc86c7c3776bffb20a855662b7e485e1887230e25e83cbc0e16d199e"],
+    [["exp2f"], ["c07c95d320000000"], notRecorded, "06655b13e21d28d18ae25c3ca33ba9ced3e5674d7a89bc356e8d1e98f2085746"],
+    [["exp2f"], ["4087351660000000"], notRecorded, "2d165f0337a1ee4dafb00da441a0db4f4ffa3eb87f9aa9380ab51ca5a0f8f54b"],
+    [["exp2f"], ["405e366be0000000"], notRecorded, "facdbb283fe9fc75e70dc70541717079838177c2b87dcc3984d81aa2beae7403"],
+    [["exp2f"], ["c0a1fb5040000000"], notRecorded, "e65bab21b166aca845a7f1e497ef921837b0bf9170e7e7c6947e4390bd376778"],
+    [["exp2f"], ["c08069f580000000"], notRecorded, "17b68ce407178d814db86a846ce9fcc683c2545ba7776b7f5524694f5bd2110b"]
+  ]),
+  ...rowsOf("compressorRender", [
+    [
+      ["exp", "sin", "powf"],
+      ["c02cb15ec0000000"],
+      notRecorded,
+      "9131a1a7b1b49f8ec83d10a090f0cad28378e84989eed4cd2008fb11487c9ade"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c05856ee60000000"],
+      notRecorded,
+      "2920c6def2bda958ff4f6fbc72e92ebfc5975f67728521e085ceb0cda96fe117"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c0522e7900000000"],
+      notRecorded,
+      "f671d95f82621da00f67ecfac4a48ad7ec97266493c735f9464501d0225fa117"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c055bc59c0000000"],
+      notRecorded,
+      "b3aa41d62b8ab2e53c7ac948ceac97797533073060c39257a5f143e40f9a441f"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c043eb21c0000000"],
+      notRecorded,
+      "afd0f4d3499d4a5de009e0ec5e6e71567054a8f4ef92e22fbe6de3d0ccafbb5f"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c0586598a0000000"],
+      notRecorded,
+      "d9d6733efaf8e7a1789bf75b83f675c0872191bdcd90bda682691d5561a8d463"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c02f9d6c40000000"],
+      notRecorded,
+      "3f8a02bfe05b96c3073b6151d699da9a712baad1146049030e17e843f896360c"
+    ],
+    [
+      ["exp", "sin", "powf"],
+      ["c047e7afe0000000"],
+      notRecorded,
+      "4f97c949800ee7444df2774fade9c452cda6db899e1e75f29b4c5de9308637ae"
+    ]
   ])
 ]

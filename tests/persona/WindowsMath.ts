@@ -83,14 +83,19 @@ export const areaSurfaces: { readonly [A in MathArea]: Surface } = {
  * its arguments, `log(x)`, `log(x, 2)`, `exp(x)`, `pow(x, y)`, `hypot(x, y)`,
  * `tan(x deg)`, `asin(x) / 1deg`, `acos(x) / 1deg`, `atan(x) / 1deg`,
  * `atan2(y, x) / 1deg`, `sin(x deg)` or `cos(x deg)`, read exactly through
- * an integer property: `z-index: calc(f * S - M)`, where S is a power of two
- * that makes the row's Linux value M / S, with M an even integer below 2^54,
- * so the integer read back is the result's distance from it in half steps of
- * its last bit, which also counts a step down from a power of two.
+ * an integer property: `z-index: calc(f * S - (M - 2^20))`, where S is a
+ * power of two that makes the row's Linux value M / S, with M an even integer
+ * below 2^54. The integer read back is 2^20 plus the result's distance from
+ * M / S in half steps of its last bit, which also counts a step down from a
+ * power of two; a calc that gives NaN reads 0, and one out of range reads
+ * the integers' limit, so neither reads as a result near M / S.
  *
  * Transforms: `new DOMMatrix().rotate(x)`'s `a` and `b`, `skewX(x)`'s `c`,
- * `rotateFromVector(x, y)`'s `a` and `b`, and a canvas's `getTransform()`
- * after `rotate(x)`, its `a` and `b`. Script: `Math.pow(x, y)` and `x ** y`.
+ * `rotateFromVector(x, y)`'s `a` and `b`, a canvas's `getTransform()` after
+ * `rotate(x)`, its `a` and `b`, and the x and y of the bounding client
+ * rectangle of a 64 px square rotated by `rotate(x deg)` about its top left
+ * corner, floats read as the doubles they equal. Script: `Math.pow(x, y)`
+ * and `x ** y`.
  *
  * SVG paths: the total length of `M 0 0 L x y` and the point at a fraction f
  * of it (`lineLength`, `linePointX`, `linePointY`, with x, y and f), and of a
@@ -101,8 +106,10 @@ export const areaSurfaces: { readonly [A in MathArea]: Surface } = {
  * Web Audio and resampling: a scene the page renders, named by the first
  * argument: an offline render's channel, named by the second, and a
  * compressor's reduction after it, an analyser's float frequency data, or a
- * small WAV file decoded at another sample rate. Samples are compared by
- * their FNV-1a hash, 8 hexadecimal digits.
+ * small WAV file decoded at another sample rate; and, with a number, a
+ * biquad filter's frequency response at that detune, or a compressor's
+ * render at that threshold. Samples are compared by the SHA-256 of their
+ * bytes, 64 hexadecimal digits.
  */
 export type MathRead =
   | "cssLog"
@@ -124,6 +131,8 @@ export type MathRead =
   | "matrixRotateFromVectorB"
   | "canvasRotateA"
   | "canvasRotateB"
+  | "rotatedRectX"
+  | "rotatedRectY"
   | "mathPow"
   | "exponentiation"
   | "lineLength"
@@ -136,6 +145,8 @@ export type MathRead =
   | "compressorReduction"
   | "analyserFrequencies"
   | "decodedAudio"
+  | "biquadResponse"
+  | "compressorRender"
 
 /** The area each read passes through. */
 const readAreas: { readonly [R in MathRead]: MathArea } = {
@@ -158,6 +169,8 @@ const readAreas: { readonly [R in MathRead]: MathArea } = {
   matrixRotateFromVectorB: "transforms",
   canvasRotateA: "transforms",
   canvasRotateB: "transforms",
+  rotatedRectX: "transforms",
+  rotatedRectY: "transforms",
   mathPow: "scriptPow",
   exponentiation: "scriptPow",
   lineLength: "svgPaths",
@@ -169,7 +182,9 @@ const readAreas: { readonly [R in MathRead]: MathArea } = {
   audioChannel: "webAudio",
   compressorReduction: "webAudio",
   analyserFrequencies: "webAudio",
-  decodedAudio: "resampling"
+  decodedAudio: "resampling",
+  biquadResponse: "webAudio",
+  compressorRender: "webAudio"
 }
 
 /**
@@ -240,12 +255,11 @@ export const runsWith = (surfaces: ReadonlySet<Surface>) => (row: MathRow): row 
 export const describeRow = (row: MathRow): string => `${row.read}(${row.arguments.join(", ")})`
 
 /**
- * Declares `readMath(rows)`, which reads each row, given as its read, its
- * arguments and the double near which a CSS read's value lies, and resolves
- * to each row's value as `MathRead` says, or the error that stopped its read.
- * It reads in the page's `#stage`, a positioned element out of sight.
+ * Declares `fromBits`, `bitsOf` and `cssDecode`, by which the math page turns
+ * a row's bits into a number and back, and a CSS read's integer into the
+ * value it read; the unit tests read them too.
  */
-export const readMath = `const mathView = new DataView(new ArrayBuffer(8))
+export const mathEncoding = `const mathView = new DataView(new ArrayBuffer(8))
 function fromBits(text) {
   mathView.setBigUint64(0, BigInt("0x" + text))
   return mathView.getFloat64(0)
@@ -254,35 +268,47 @@ function bitsOf(value) {
   mathView.setFloat64(0, value)
   return mathView.getBigUint64(0).toString(16).padStart(16, "0")
 }
-function fnv(array) {
-  const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength)
-  let hash = 0x811c9dc5
-  for (let index = 0; index < bytes.length; index++) {
-    hash ^= bytes[index]
-    hash = Math.imul(hash, 0x01000193) >>> 0
-  }
-  return hash.toString(16).padStart(8, "0")
-}
-const stage = document.getElementById("stage")
-// The integer z-index of calc(expression * S - M), where M / S is the double
-// near the result and S a power of two, gives back the result exactly: the
-// product is exact, the difference is exact between doubles within a factor
-// of two of each other, and the integer is the result's distance from M / S.
-// S makes M an even integer of 54 bits, so that a result a step below a power
-// of two, whose last bit is half as large, is a whole number from it too.
-function cssValue(expression, near) {
+// The integer z-index of calc(expression * S - (M - B)), where M / S is the
+// double near the result and S a power of two, gives back the result exactly:
+// the product is exact, the difference is exact between doubles within a
+// factor of two of each other, and the integer is B plus the result's
+// distance from M / S. S makes M an even integer of 54 bits, so that a result
+// a step below a power of two, whose last bit is half as large, is a whole
+// number from it too. B keeps every such integer away from 0, which a NaN
+// calc reads, and from the integers' limits, which one out of range reads.
+const cssBias = 2 ** 20
+function cssScale(near) {
   const anchor = fromBits(near)
   mathView.setFloat64(0, anchor)
-  const biasedExponent = (mathView.getUint16(0) >> 4) & 0x7ff
-  const scale = 2 ** (1076 - biasedExponent)
-  const offset = anchor * scale
+  const scale = 2 ** (1076 - ((mathView.getUint16(0) >> 4) & 0x7ff))
+  return { scale, subtrahend: anchor * scale - cssBias }
+}
+function cssDecode(near, z) {
+  const { scale, subtrahend } = cssScale(near)
+  return bitsOf((subtrahend + z) / scale)
+}`
+
+/**
+ * Declares `readMath(rows)`, which reads each row, given as its read, its
+ * arguments and the double near which a CSS read's value lies, and resolves
+ * to each row's value as `MathRead` says, or the error that stopped its read.
+ * It reads in the page's `#stage`, a positioned element out of sight.
+ */
+export const readMath = `${mathEncoding}
+async function sha256(array) {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(array.buffer, array.byteOffset, array.byteLength))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+const stage = document.getElementById("stage")
+function cssValue(expression, near) {
+  const { scale, subtrahend } = cssScale(near)
   const element = document.createElement("div")
-  element.style.zIndex = "calc(" + expression + " * " + String(scale) + " - " + String(offset) + ")"
+  element.style.zIndex = "calc(" + expression + " * " + String(scale) + " - " + String(subtrahend) + ")"
   if (element.style.zIndex === "") throw new Error("z-index refused " + expression)
   stage.append(element)
   const z = Number(getComputedStyle(element).zIndex)
   element.remove()
-  return bitsOf((offset + z) / scale)
+  return cssDecode(near, z)
 }
 const cssExpressions = {
   cssLog: ([x]) => "log(" + x + ")",
@@ -307,6 +333,13 @@ function path(data) {
   svg.replaceChildren(element)
   return element
 }
+const square = document.createElement("div")
+square.style.cssText = "position: absolute; left: 0; top: 0; width: 64px; height: 64px; transform-origin: 0 0"
+stage.append(square)
+function rotatedRect(degrees) {
+  square.style.transform = "rotate(" + degrees + "deg)"
+  return square.getBoundingClientRect()
+}
 const pointAt = (element, fraction) => element.getPointAtLength(element.getTotalLength() * fraction)
 const lineData = (x, y) => "M 0 0 L " + x + " " + y
 const numericReads = {
@@ -317,6 +350,8 @@ const numericReads = {
   matrixRotateFromVectorB: ([x, y]) => new DOMMatrix().rotateFromVector(x, y).b,
   canvasRotateA: ([x]) => { canvas.resetTransform(); canvas.rotate(x); return canvas.getTransform().a },
   canvasRotateB: ([x]) => { canvas.resetTransform(); canvas.rotate(x); return canvas.getTransform().b },
+  rotatedRectX: ([x]) => rotatedRect(x).x,
+  rotatedRectY: ([x]) => rotatedRect(x).y,
   mathPow: ([x, y]) => Math.pow(x, y),
   exponentiation: ([x, y]) => x ** y,
   lineLength: ([x, y]) => path(lineData(x, y)).getTotalLength(),
@@ -334,6 +369,35 @@ const oscillator = (context, type, frequency) => {
   node.frequency.value = frequency
   node.start(0)
   return node
+}
+// A source of 4,096 samples from integer arithmetic alone, so that a scene
+// fed by it reaches no oscillator's math.
+const samples = (context) => {
+  const buffer = context.createBuffer(1, 4096, 44100)
+  const data = buffer.getChannelData(0)
+  for (let index = 0; index < 4096; index++) data[index] = (((index * 1103) % 4096) - 2048) / 2048
+  const node = context.createBufferSource()
+  node.buffer = buffer
+  node.start(0)
+  return node
+}
+const equalPower = (context, source, cone) => {
+  const panner = context.createPanner()
+  panner.panningModel = "equalpower"
+  panner.positionX.value = 1.3
+  panner.positionY.value = 0.4
+  panner.positionZ.value = -2.1
+  if (cone) {
+    // Pointing about 59 degrees away from the listener, between the inner
+    // cone's half angle and the outer's, so the cone's gain is computed.
+    panner.orientationX.value = -1
+    panner.orientationY.value = 0
+    panner.orientationZ.value = 0
+    panner.coneInnerAngle = 60
+    panner.coneOuterAngle = 180
+    panner.coneOuterGain = 0.3
+  }
+  source.connect(panner).connect(context.destination)
 }
 const analysed = (context, source) => {
   const analyser = context.createAnalyser()
@@ -396,16 +460,25 @@ const scenes = {
     panner.pan.value = 0.37
     oscillator(c, "sine", 440).connect(panner).connect(c.destination)
   }],
-  equalPower: [2, (c) => {
-    const panner = c.createPanner()
-    panner.panningModel = "equalpower"
-    panner.positionX.value = 1.3
-    panner.positionY.value = 0.4
-    panner.positionZ.value = -2.1
-    oscillator(c, "sine", 440).connect(panner).connect(c.destination)
+  equalPower: [2, (c) => equalPower(c, oscillator(c, "sine", 440), false)],
+  equalPowerSamples: [2, (c) => equalPower(c, samples(c), false)],
+  cone: [2, (c) => equalPower(c, samples(c), true)],
+  frequencyRamp: [1, (c) => {
+    const node = c.createOscillator()
+    node.frequency.setValueAtTime(200, 0)
+    node.frequency.linearRampToValueAtTime(8000, 4096 / 44100)
+    node.start(0)
+    node.connect(c.destination)
+  }],
+  detuneRamp: [1, (c) => {
+    const node = oscillator(c, "sine", 440)
+    node.detune.setValueAtTime(-1200, 0)
+    node.detune.linearRampToValueAtTime(1200, 4096 / 44100)
+    node.connect(c.destination)
   }],
   analyserSine: [1, (c) => analysed(c, oscillator(c, "sine", 1000))],
-  analyserSawtooth: [1, (c) => analysed(c, oscillator(c, "sawtooth", 311.1))]
+  analyserSawtooth: [1, (c) => analysed(c, oscillator(c, "sawtooth", 311.1))],
+  analyserSamples: [1, (c) => analysed(c, samples(c))]
 }
 const renders = new Map()
 function rendered(name) {
@@ -448,16 +521,38 @@ const decodings = { "22050to44100": [22050, 44100], "44100to48000": [44100, 4800
 async function decoded(name) {
   const [fileRate, contextRate] = decodings[name]
   const buffer = await new OfflineAudioContext(1, 128, contextRate).decodeAudioData(wave(fileRate))
-  return fnv(buffer.getChannelData(0))
+  return sha256(buffer.getChannelData(0))
+}
+// A lowpass filter's magnitude and phase at 32 frequencies, at this detune.
+function biquadResponse(detune) {
+  const filter = new OfflineAudioContext(1, 128, 44100).createBiquadFilter()
+  filter.type = "lowpass"
+  filter.frequency.value = 1000
+  filter.Q.value = 5
+  filter.detune.value = detune
+  const frequencies = Float32Array.from({ length: 32 }, (_, index) => 20 + 700 * index)
+  const response = new Float32Array(64)
+  filter.getFrequencyResponse(frequencies, response.subarray(0, 32), response.subarray(32))
+  return sha256(response)
+}
+// The samples source through a compressor at this threshold.
+async function compressorRender(threshold) {
+  const context = new OfflineAudioContext(1, 4096, 44100)
+  const compressor = context.createDynamicsCompressor()
+  compressor.threshold.value = threshold
+  samples(context).connect(compressor).connect(context.destination)
+  return sha256((await context.startRendering()).getChannelData(0))
 }
 async function readRow({ read, arguments: args, near }) {
   if (read in cssExpressions) return cssValue(cssExpressions[read](args.map(fromBits).map(String)), near)
   if (read in numericReads) return bitsOf(numericReads[read](args.map(fromBits)))
   if (read in pathReads) return bitsOf(pathReads[read](args))
-  if (read === "audioChannel") return fnv((await rendered(args[0])).buffer.getChannelData(Number(args[1])))
+  if (read === "audioChannel") return sha256((await rendered(args[0])).buffer.getChannelData(Number(args[1])))
   if (read === "compressorReduction") return bitsOf((await rendered(args[0])).reduction)
-  if (read === "analyserFrequencies") return fnv((await rendered(args[0])).frequencies)
+  if (read === "analyserFrequencies") return sha256((await rendered(args[0])).frequencies)
   if (read === "decodedAudio") return decoded(args[0])
+  if (read === "biquadResponse") return biquadResponse(fromBits(args[0]))
+  if (read === "compressorRender") return compressorRender(fromBits(args[0]))
   throw new Error("no read " + read)
 }
 async function readMath(rows) {
