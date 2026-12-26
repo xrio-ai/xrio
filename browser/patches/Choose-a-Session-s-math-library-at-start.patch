@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:10 +0000
+Subject: Choose a Session's math library at start
+
+A renderer of a Session that presents Windows computes what a page can
+read exactly with Chrome on Windows' math library, chosen once before
+any page code runs. Blink and ui/gfx take the switchboard as a
+dependency here, so that each later patch routes its own call sites
+and no two touch the same build file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, CSS math functions read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ content/renderer/BUILD.gn                    | 1 +
+ content/renderer/renderer_main.cc            | 2 ++
+ third_party/blink/renderer/core/BUILD.gn     | 1 +
+ third_party/blink/renderer/platform/BUILD.gn | 1 +
+ ui/gfx/geometry/BUILD.gn                     | 1 +
+ 5 files changed, 6 insertions(+)
+
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index e100ef9dc36ba94094a6e52f3dca9f731d9bb98b..affb5a3fa67b4a8ac5edf170f43bf9bfb45ef4db 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -321,6 +321,7 @@ target(link_target_type, "renderer") {
+     "//ui/strings:auto_image_annotation_strings_grit",
+     "//url",
+     "//v8",
++    "//xrio/common:session_math_choice",
+     "//xrio/common:session_media",
+     "//xrio/renderer:session_audio",
+     "//xrio/renderer:session_locale",
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index 07691391643e2284e60a6a6e9215727ef692ad49..45169ded33d184738361c9ac1c3807575ec10d38 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -64,6 +64,7 @@
+ #include "third_party/skia/include/core/SkFontMgr.h"
+ #include "third_party/webrtc_overrides/init_webrtc.h"  // nogncheck
+ #include "ui/base/ui_base_switches.h"
++#include "xrio/common/session_math_choice.h"
+ #include "xrio/renderer/session_locale.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -183,6 +184,7 @@ int RendererMain(MainFunctionParams parameters) {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+   xrio::InitializeSessionLocale();
++  xrio::ChooseSessionMathLibrary();
+ 
+   InitializeSkia();
+ 
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index b1aaed2fe1db519ef55fe2277a8e20842077d0cf..7216d038b24eb832911d1175151fcac50b5d66ca 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -448,6 +448,7 @@ component("core") {
+     "//ui/strings",
+     "//xrio/common:session_fonts",
+     "//xrio/common:session_hardware",
++    "//xrio/common:session_math",
+     "//xrio/common:session_platform",
+     "//xrio/common:session_timezone",
+   ]
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 0ebbce711f789c8d2321919d49c4a49c307c83d2..12b8d459596ab0e942253510d266415730027b2c 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1921,6 +1921,7 @@ component("platform") {
+     "//v8/src/inspector:inspector_headers",
+     "//xrio/common:session_audio",
+     "//xrio/common:session_fonts",
++    "//xrio/common:session_math",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+diff --git a/ui/gfx/geometry/BUILD.gn b/ui/gfx/geometry/BUILD.gn
+index 74811b41e937d19b06a700e91d1216af5493e319..059708b1c10ebbf4e433d3c011151a952b050957 100644
+--- a/ui/gfx/geometry/BUILD.gn
++++ b/ui/gfx/geometry/BUILD.gn
+@@ -82,6 +82,7 @@ component("geometry") {
+     configs -= [ "//build/config/compiler:default_optimization" ]
+     configs += [ "//build/config/compiler:optimize_max" ]
+   }
++  public_deps = [ "//xrio/common:session_math" ]
+ }
+ 
+ component("geometry_skia") {

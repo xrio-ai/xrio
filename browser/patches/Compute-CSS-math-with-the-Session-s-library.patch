@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:11 +0000
+Subject: Compute CSS math with the Session's library
+
+CSS math functions' results reach a page exactly, through an integer
+property, so a Session computes them with the math library of the system
+it presents. A float calc, whose results reach a page only after layout
+rounds them, keeps the system's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, CSS math functions read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ .../core/css/css_math_expression_node.cc      |  4 ++--
+ third_party/blink/renderer/platform/BUILD.gn  |  1 +
+ .../platform/geometry/math_functions.h        | 20 ++++++++++---------
+ 3 files changed, 14 insertions(+), 11 deletions(-)
+
+diff --git a/third_party/blink/renderer/core/css/css_math_expression_node.cc b/third_party/blink/renderer/core/css/css_math_expression_node.cc
+index 6582ea9d5a63156de36ff360415f87ad0e03d787..bbddd062cf0745401c883b4aa7a186048763e5f7 100644
+--- a/third_party/blink/renderer/core/css/css_math_expression_node.cc
++++ b/third_party/blink/renderer/core/css/css_math_expression_node.cc
+@@ -2175,7 +2175,7 @@ CSSMathExpressionNode* CSSMathExpressionOperation::CreateExponentialFunction(
+             CSSMathType());
+       }
+       double a = ValueAsNumber(operands[0], error);
+-      value = std::exp(a);
++      value = xrio::SessionMath().exp(a);
+       break;
+     }
+     default:
+@@ -3770,7 +3770,7 @@ double CSSMathExpressionOperation::EvaluateOperator(
+     }
+     case CSSMathOperator::kExp: {
+       DCHECK_EQ(operands.size(), 1u);
+-      return std::exp(operands.front());
++      return xrio::SessionMath().exp(operands.front());
+     }
+     case CSSMathOperator::kLog: {
+       DCHECK_GE(operands.size(), 1u);
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 12b8d459596ab0e942253510d266415730027b2c..dd928ac81b025dcd6b9aef7b42e8bdff5d60e607 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1922,6 +1922,7 @@ component("platform") {
+     "//xrio/common:session_audio",
+     "//xrio/common:session_fonts",
+     "//xrio/common:session_math",
++    "//xrio/common:session_math_if_double",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+   ]
+diff --git a/third_party/blink/renderer/platform/geometry/math_functions.h b/third_party/blink/renderer/platform/geometry/math_functions.h
+index a8e08d85688fc2d8eabb4a14ba4a023afd84f67b..634fb2f6b1338856b8ae59aca1d74e83fdb409d1 100644
+--- a/third_party/blink/renderer/platform/geometry/math_functions.h
++++ b/third_party/blink/renderer/platform/geometry/math_functions.h
+@@ -20,6 +20,7 @@
+ #include "third_party/blink/renderer/platform/platform_export.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "ui/gfx/geometry/sin_cos_degrees.h"
++#include "xrio/common/session_math_if_double.h"
+ 
+ namespace blink {
+ 
+@@ -109,7 +110,7 @@ T TanDegrees(T degrees) {
+   }
+   // Slow path for non-table cases.
+   T x = base::DegToRad(degrees);
+-  return std::tan(x);
++  return xrio::SessionTanIfDouble(x);
+ }
+ 
+ }  // namespace
+@@ -158,23 +159,24 @@ ValueType EvaluateTrigonometricFunction(
+       return TanDegrees(a);
+     }
+     case OperatorType::kAsin: {
+-      ValueType value = base::RadToDeg(std::asin(a));
++      ValueType value = base::RadToDeg(xrio::SessionAsinIfDouble(a));
+       DCHECK(value >= -90 && value <= 90 || std::isnan(value));
+       return value;
+     }
+     case OperatorType::kAcos: {
+-      ValueType value = base::RadToDeg(std::acos(a));
++      ValueType value = base::RadToDeg(xrio::SessionAcosIfDouble(a));
+       DCHECK(value >= 0 && value <= 180 || std::isnan(value));
+       return value;
+     }
+     case OperatorType::kAtan: {
+-      ValueType value = base::RadToDeg(std::atan(a));
++      ValueType value = base::RadToDeg(xrio::SessionAtanIfDouble(a));
+       DCHECK(value >= -90 && value <= 90 || std::isnan(value));
+       return value;
+     }
+     case OperatorType::kAtan2: {
+       DCHECK(b.has_value());
+-      ValueType value = base::RadToDeg(std::atan2(a, b.value()));
++      ValueType value =
++          base::RadToDeg(xrio::SessionAtan2IfDouble(a, b.value()));
+       DCHECK(value >= -180 && value <= 180 || std::isnan(value));
+       return value;
+     }
+@@ -331,9 +333,9 @@ ValueType EvaluateLogFunction(ValueType a, std::optional<ValueType> b) {
+     return 0;
+   }
+   if (b) {
+-    return std::log2(a) / std::log2(*b);
++    return xrio::SessionLog2IfDouble(a) / xrio::SessionLog2IfDouble(*b);
+   }
+-  return std::log(a);
++  return xrio::SessionLogIfDouble(a);
+ }
+ 
+ template <typename ValueType>
+@@ -348,7 +350,7 @@ ValueType EvaluatePowFunction(ValueType a, ValueType b) {
+   if (std::abs(a) == 1 && std::isinf(b)) {
+     return std::numeric_limits<ValueType>::quiet_NaN();
+   }
+-  return std::pow(a, b);
++  return xrio::SessionPowIfDouble(a, b);
+ }
+ 
+ // An iteration of evaluation for the hypot() function. `a` is the result of
+@@ -362,7 +364,7 @@ ValueType EvaluateHypotIteration(ValueType a, ValueType b) {
+   if (std::isnan(a) || std::isnan(b)) {
+     return std::numeric_limits<ValueType>::quiet_NaN();
+   }
+-  return std::hypot(a, b);
++  return xrio::SessionHypotIfDouble(a, b);
+ }
+ 
+ // https://drafts.csswg.org/css-values-5/#random-evaluation
