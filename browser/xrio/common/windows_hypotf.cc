@@ -66,7 +66,8 @@ float WindowsHypotf(float x, float y) {
   const uint64_t uy = avy >> kExponentShift;
 
   if (ux == kInfOrNanExponent || uy == kInfOrNanExponent) {
-    // An infinity gives +infinity even beside a NaN, as C99 asks.
+    // An infinity gives +infinity even beside a NaN, a signalling one
+    // included, as Windows' own results show; C99 asks it for a quiet NaN.
     if ((ux == kInfOrNanExponent && (avx & kMantissaBits) == 0) ||
         (uy == kInfOrNanExponent && (avy & kMantissaBits) == 0)) {
       return Float(kFloatInfinity);
