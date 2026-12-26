@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
-# holds the commit, pnpm and the package registry; image needs Docker; and
-# save needs Docker, Python, gpgv, xz and a Git checkout that holds the image's
-# commit. For an image with a pinned browser, give it the same release list
-# as context so it can identify the browser's source release.
+# holds the commit, pnpm and the package registry; image needs Docker and
+# flock; and save needs Docker, flock, Python, gpgv, xz and a Git checkout
+# that holds the image's commit. For an image with a pinned browser, give it
+# the same release list as context so it can identify the browser's source
+# release.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
@@ -47,14 +48,30 @@
 # itself. With Docker's legacy builder, it then removes what that builder
 # would leave with no tag: the steps this build made that the image is not
 # built on, the other stages' among them, and the image the tag named before
-# with its steps, but never a step with a tag, one tagged since it read
-# Docker's images, one another image is built on, or one the image is built
-# on. It says each removal's command before it runs it, and each removal
-# Docker refuses, on standard error; a refusal does not fail the run. Docker's daemon runs the steps,
-# not this script, so running it under nice does not make a build yield to
-# other work.
+# with its steps. It never removes one the image is built on, nor one that
+# had a tag or another image built on it when it read Docker's images after
+# the build; and it reads each one's tags once more right before removing
+# it, and leaves one tagged by then. It says each removal's command before
+# it runs it, and each removal Docker refuses, on standard error; a refusal
+# does not fail the run. With BuildKit, whose log names no steps, it removes
+# none of its own build's steps, and the image the tag named before still
+# goes as above. Either way it reads the image's history from the local
+# daemon, so a build that does not load the image there, as one that only
+# exports it to an archive, fails after it is built.
+# Docker's daemon runs the steps, not this script, so running it under nice
+# does not make a build yield to other work.
 # Docker's legacy builder, the one the image has been built with, gives
 # --cpu-shares, as --cpu-shares 2, to the containers its steps run in.
+#
+# image and save each hold, for their whole run, a lock on the file
+# ${TMPDIR:-/tmp}/xrio-image-build.lock, taken with flock, so that two runs
+# of them cannot overlap: a run that finds the lock held refuses, before it
+# asks Docker anything, and says so. This keeps one run's removals from
+# taking a step another run's build stands on, or an image another run's
+# save has chosen. What the lock cannot see stays a limit: an image built at
+# the same moment by other means, as a plain docker build, or by a run with
+# another TMPDIR, can take a step this run removes, or be built on one, in
+# the moment between this run's reading of Docker's images and its removal.
 #
 # save reads the commit <image>'s label org.opencontainers.image.revision
 # names, exports it from this checkout as context does, into <dir>/.export,
@@ -142,6 +159,18 @@ make_folder() {
   }
   made+=("$1")
   making=""
+}
+
+# Takes the lock that image and save hold for their whole run, as the header
+# says, on descriptor 9, which stays open until the run ends, or refuses the
+# run while another holds it. The file is opened for reading, which flock
+# takes, so that a lock file another user made serves as well.
+lock_run() {
+  command -v flock > /dev/null || die "flock is not installed, and image and save hold its lock for their whole run"
+  local lock="${TMPDIR:-/tmp}/xrio-image-build.lock"
+  [[ -e $lock ]] || (umask 022 && : >> "$lock") || die "$lock cannot be made"
+  exec 9< "$lock" || die "$lock cannot be opened"
+  flock -n 9 || die "another run of build.sh image or save holds $lock, so this one did not start; run it again once that one has ended"
 }
 
 # Exports the commit $1 of the Git checkout at $root into the folder $2, as
@@ -271,6 +300,7 @@ image() {
   done
   local log before displaced id under candidate step listed what history each
   local format='{{.Id}}|{{index . "Parent"}}|{{len .RepoTags}}'
+  lock_run
   remove_made_on_exit
   log="$(mktemp -d)" || die "no folder for the build's log could be made"
   made+=("$log")
@@ -308,7 +338,7 @@ image() {
     # the meantime, leaves the displaced image out, not the run.
     if [[ -n $displaced && $displaced != "$id" ]] &&
       history="$(docker history --quiet --no-trunc "$displaced" 2> /dev/null)"; then
-      sed 's/^/displaced /' <<< "$history"
+      awk '{ print "displaced " $0 }' <<< "$history"
     fi
   } > "$log/candidates"
   # Each image's ID, parent and number of tags, read once, after the build,
@@ -374,6 +404,7 @@ save() {
   fi
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
+  lock_run
   # The image's ID and the commit its label names, read in one call, so that
   # a tag moved between two reads cannot pair one image's ID with another's
   # commit; the image is then checked and saved by that ID.
