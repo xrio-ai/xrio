@@ -2469,6 +2469,18 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("gives once a story that a card of several stories holds and a card of its own gives too", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ digestCard: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${Pages.digestStory}](https://example.com/stories/21)`, `${mode}: ${markdown}`)
+        Pages.moduleStories.forEach((story) =>
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+        )
+      }
+    }))
+
   it.effect("tells apart cards whose links are routes of one page", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/reader#/stories/`)

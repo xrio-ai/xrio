@@ -3859,7 +3859,16 @@ export interface StoriesInModulesOptions {
    * each in a wrapper of its own, the first with a summary.
    */
   readonly recommendedInWrappers?: boolean
+  /**
+   * After the feed, a card of the template that is a digest (`digestStory`): its own headline, then a list of the
+   * headlines of stories 3 and 9, which cards of their own give too, in a list whose class Readability takes for one
+   * of a part beside the content, so that it keeps nothing of it.
+   */
+  readonly digestCard?: boolean
 }
+
+/** The headline of the digest card `storiesInModules` can draw (`StoriesInModulesOptions.digestCard`). */
+export const digestStory = "The week on the waterfront in four minutes"
 
 /** The headlines of the recommended stories `storiesInModules` can draw (`StoriesInModulesOptions.recommendedInWrappers`). */
 export const recommendedStories = ["Island bus route returns for the summer", "Coast path reopens past the old fort"]
@@ -3966,6 +3975,14 @@ ${
   }</ul></section>
 ${partners}
 ${recommended}
+${
+    options.digestCard === true
+      ? `<section class="digest"><ul class="digest-list extra-stories"><li class="story-card story-card--digest">` +
+        `<div class="headline"><a href="/stories/21"><span>${digestStory}</span></a></div><ul class="digest-items">${
+          [2, 8].map((index) => `<li><a href="/stories/${index + 1}">${moduleStories[index] ?? ""}</a></li>`).join("")
+        }</ul><time>December 21</time></li></ul></section>`
+      : ""
+  }
 </main>
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`
