@@ -9,6 +9,9 @@ import {
   measuredReadOf
 } from "./Completeness.ts"
 import {
+  type CoverageAsked,
+  type CoverageRead,
+  coverageRead,
   type DocumentBody,
   type DocumentInputsRead,
   documentInputsRead,
@@ -38,6 +41,8 @@ import * as Workers from "./Workers.ts"
 export type { CheckedFormats, Completeness, Incompleteness, MeasuredRead, ReadLength } from "./Completeness.ts"
 export { leastCompleteCharacters } from "./Completeness.ts"
 export type {
+  CoverageAsked,
+  CoverageRead,
   DocumentBody,
   DocumentInputsRead,
   LookInputsAsked,
@@ -281,6 +286,13 @@ export class Content extends Context.Service<Content, {
    */
   readonly readLookInputs: (asked: LookInputsAsked) => Effect.Effect<LookInputsRead, ReadFailure>
   /**
+   * How much of a browser's read of a page an early read of it holds
+   * (`CompleteReadText.coverageRead`): the share of the browser's read's
+   * runs that are the early read's too, none when it has none. Read where a
+   * page's read is, as `readDocumentInputs` is.
+   */
+  readonly readCoverage: (asked: CoverageAsked) => Effect.Effect<CoverageRead, ReadFailure>
+  /**
    * The text of a PDF, given as its bytes, as an HTML document to render:
    * its headings, paragraphs and lists, in reading order, read from how its
    * text is laid out, with the title and the language it names. Text in
@@ -410,6 +422,7 @@ const inTheCallingProcess = {
   readLookInputs: Effect.fn("Content.readLookInputs")((asked: LookInputsAsked) =>
     Effect.sync(() => lookInputsRead(asked))
   ),
+  readCoverage: Effect.fn("Content.readCoverage")((asked: CoverageAsked) => Effect.sync(() => coverageRead(asked))),
   inspect: (source: Source, { mode, scriptsRan = mode !== "http" }: InspectOptions) =>
     Effect.andThen(refuseUnparsable(source), inspectPage(source, mode, scriptsRan)).pipe(
       Effect.map((inspected): Inspected => {
@@ -567,6 +580,13 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
           asked.html.length + asked.markdown.length,
           Effect.andThen(ranIn("thread"), Effect.sync(() => lookInputsRead(asked))),
           Effect.andThen(ranIn("worker"), workers.readLookInputs(asked))
+        )
+      ),
+      readCoverage: Effect.fn("Content.readCoverage")((asked: CoverageAsked) =>
+        hereOrInAWorker(
+          asked.browser.length + asked.early.length,
+          Effect.andThen(ranIn("thread"), Effect.sync(() => coverageRead(asked))),
+          Effect.andThen(ranIn("worker"), workers.readCoverage(asked))
         )
       ),
       inspect: (source, { mode, scriptsRan = mode !== "http" }) =>

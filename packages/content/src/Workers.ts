@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url"
 import type { ResolvedMode } from "xrio-contract"
 import type { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
 import type {
+  CoverageAsked,
+  CoverageRead,
   DocumentBody,
   DocumentInputsRead,
   LookInputsAsked,
@@ -108,6 +110,8 @@ interface Workers {
   readonly readMarkInputs: (mark: Mark, asked: MarkInputsAsked) => Effect.Effect<MarkInputsRead, ReadFailure>
   /** What a second look reads of its HTML read's text, as `CompleteReadText.lookInputsRead` reads it. */
   readonly readLookInputs: (asked: LookInputsAsked) => Effect.Effect<LookInputsRead, ReadFailure>
+  /** How much of a browser's read an early read holds, as `CompleteReadText.coverageRead` reads it. */
+  readonly readCoverage: (asked: CoverageAsked) => Effect.Effect<CoverageRead, ReadFailure>
   /**
    * A PDF's text as an HTML document, as `PdfReading.readPdfText` reads it.
    * A PDF that runs its worker out of memory, its heap or its budget, is
@@ -767,6 +771,9 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
   const readLookInputs = (asked: LookInputsAsked) =>
     callOn(leastBusy, (worker) => read(worker, worker.client.ReadLookInputs({ asked })))
 
+  const readCoverage = (asked: CoverageAsked) =>
+    callOn(leastBusy, (worker) => read(worker, worker.client.ReadCoverage({ asked })))
+
   const inspect = (source: Source, mode: ResolvedMode, scriptsRan: boolean) =>
     callOn(leastBusy, (worker, slot) =>
       Effect.gen(function*() {
@@ -858,6 +865,7 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
     readDocumentInputs,
     readMarkInputs,
     readLookInputs,
+    readCoverage,
     readPdf,
     wouldWait: () => {
       const slot = leastBusy()
