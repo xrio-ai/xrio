@@ -75,6 +75,11 @@ const gitIn = (repository: string, ...args: ReadonlyArray<string>) => {
 // Resolved before `PATH` changes, so that no stand-in is ever taken for them.
 const realBash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim()
 const realMkdir = spawnSync("bash", ["-c", "command -v mkdir"], { encoding: "utf8" }).stdout.trim()
+// macOS has no flock. There, a stand-in that takes no lock lets image and save
+// reach Docker's stand-in, and the cases of the lock itself run only where
+// flock is.
+const hasFlock = spawnSync("bash", ["-c", "command -v flock"], { encoding: "utf8" }).status === 0
+const standInFlock = "#!/bin/sh\nexit 0\n"
 
 /** Waits, 50 ms at a time and 10 s at most, until `done` holds. */
 const waitFor = async (done: () => boolean, what: string, tries = 200): Promise<void> => {
@@ -181,7 +186,7 @@ const standInDocker = (end: string) =>
     "if [[ $1 == build ]]; then",
     "  [[ $2 == --iidfile ]] || { echo 'stand-in docker: no --iidfile' >&2; exit 2; }",
     "  : > \"$STATE/built\"; cat \"$STATE/build.log\"",
-    "  if [[ -n ${BUILD_WAITS:-} ]]; then : > \"$BUILD_WAITS\"; while [[ ! -e $BUILD_GOES ]]; do sleep 0.05; done; fi",
+    "  if [[ -n ${BUILD_WAITS:-} ]]; then : > \"$BUILD_WAITS\"; for _ in {1..200}; do [[ -e $BUILD_GOES ]] && break; sleep 0.05; done; fi",
     "  [[ ${BUILD_STATUS:-0} == 0 ]] || exit 1",
     "  cp \"$STATE/id\" \"$3\"; exit 0",
     "fi",
@@ -231,6 +236,7 @@ describe("build.sh image, the steps it leaves", () => {
     writeFileSync(pathOf("context", "Dockerfile"), "FROM scratch\n")
     writeFileSync(pathOf("context", "build-args"), `XRIO_PACKAGE_SHA256=${sha256("x")}\n`)
     writeFileSync(pathOf("bin", "docker"), standInDocker(end), { mode: 0o755 })
+    if (!hasFlock) writeFileSync(pathOf("bin", "flock"), standInFlock, { mode: 0o755 })
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
@@ -282,9 +288,18 @@ describe("build.sh image, the steps it leaves", () => {
     }
   }
   /** Runs image in `world` with `options`: its status, output, and each Docker call's words. */
-  const image = (world: World, options: ReadonlyArray<string> = [], env: Record<string, string> = {}) => {
+  const image = (
+    world: World,
+    options: ReadonlyArray<string> = [],
+    env: Record<string, string> = {},
+    timeout?: number
+  ) => {
     const { args, calls, env: environment } = prepare(world, options, env)
-    const ran = spawnSync(realBash, args, { encoding: "utf8", env: environment })
+    const ran = spawnSync(realBash, args, {
+      encoding: "utf8",
+      env: environment,
+      ...(timeout === undefined ? {} : { timeout })
+    })
     return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, calls: calls() }
   }
 
@@ -351,36 +366,43 @@ describe("build.sh image, the steps it leaves", () => {
     }
   })
 
-  it("refuses a second run while the first holds the lock, before the second asks Docker anything, and the first removes its own steps all the same", async () => {
-    const waiting = pathOf("waiting")
-    const goes = pathOf("goes")
-    const first = prepare(fourStages, [], { BUILD_WAITS: waiting, BUILD_GOES: goes })
-    const running = spawn(realBash, first.args, { env: first.env, stdio: ["ignore", "pipe", "pipe"] })
-    let stdout = ""
-    let stderr = ""
-    running.stdout.on("data", (chunk) => (stdout += String(chunk)))
-    running.stderr.on("data", (chunk) => (stderr += String(chunk)))
-    const ended = new Promise<number | null>((resolve) => running.on("close", (code) => resolve(code)))
-    try {
-      await waitFor(() => existsSync(waiting), "the first run's build did not start")
-      const second = image(fourStages)
-      assert.strictEqual(second.status, 1)
-      assert.include(
-        second.stderr,
-        `build.sh: another run of build.sh image or save holds ${
-          pathOf("xrio-image-build.lock")
-        }, so this one did not start`
-      )
-      assert.deepStrictEqual(second.calls, [])
-    } finally {
-      writeFileSync(goes, "")
+  it.runIf(hasFlock)(
+    "refuses a second run while the first holds the lock, before the second asks Docker anything, and the first removes its own steps all the same",
+    async () => {
+      const waiting = pathOf("waiting")
+      const goes = pathOf("goes")
+      const first = prepare(fourStages, [], { BUILD_WAITS: waiting, BUILD_GOES: goes })
+      const running = spawn(realBash, first.args, { env: first.env, stdio: ["ignore", "pipe", "pipe"] })
+      let stdout = ""
+      let stderr = ""
+      running.stdout.on("data", (chunk) => (stdout += String(chunk)))
+      running.stderr.on("data", (chunk) => (stderr += String(chunk)))
+      const ended = new Promise<number | null>((resolve) => running.on("close", (code) => resolve(code)))
+      let status: number | null = null
+      try {
+        await waitFor(() => existsSync(waiting), "the first run's build did not start")
+        // Bounded, so that a lock that waited instead of refusing fails the case rather than hanging it.
+        const second = image(fourStages, [], {}, 20_000)
+        assert.strictEqual(second.status, 1)
+        assert.include(
+          second.stderr,
+          `build.sh: another run of build.sh image or save holds ${
+            pathOf("xrio-image-build.lock")
+          }, so this one did not start`
+        )
+        assert.deepStrictEqual(second.calls, [])
+      } finally {
+        // The first run goes on, and ends before the case's folder is removed; its stand-in waits 10 s at most.
+        writeFileSync(goes, "")
+        status = await ended
+      }
+      assert.strictEqual(status, 0, stderr)
+      assert.strictEqual(stdout, `${full(f)}\n`)
+      assert.deepStrictEqual(removals(first.calls()), [full(e), full(d)])
+      // Once the first has ended, the lock is free again.
+      assert.strictEqual(image(fourStages).status, 0)
     }
-    assert.strictEqual(await ended, 0, stderr)
-    assert.strictEqual(stdout, `${full(f)}\n`)
-    assert.deepStrictEqual(removals(first.calls()), [full(e), full(d)])
-    // Once the first has ended, the lock is free again.
-    assert.strictEqual(image(fourStages).status, 0)
-  })
+  )
 
   it("leaves a step another build tagged after every image was read", () => {
     const { calls, status, stderr } = image({ ...fourStages, late: [e] })
@@ -1041,6 +1063,7 @@ describe("build.sh save", () => {
       { mode: 0o755 }
     )
     writeFileSync(pathOf("xrio.tgz"), "the packed package")
+    if (!hasFlock) writeFileSync(pathOf("bin", "flock"), standInFlock, { mode: 0o755 })
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
@@ -1151,27 +1174,33 @@ describe("build.sh save", () => {
     assert.deepStrictEqual(orphan.calls, [])
   })
 
-  it("refuses to run while another run holds the lock, before it asks Docker anything or makes the folder", async () => {
-    const lock = pathOf("xrio-image-build.lock")
-    const held = pathOf("held")
-    // One process holds the lock, as another run of image or save does, until the test ends it.
-    writeFileSync(lock, "")
-    const holder = spawn(realBash, ["-c", "exec 9< \"$0\" && flock 9 && : > \"$1\" && exec sleep 30", lock, held], {
-      stdio: "ignore"
-    })
-    const ended = new Promise((resolve) => holder.on("close", resolve))
-    try {
-      await waitFor(() => existsSync(held), "flock did not take the lock")
-      const { calls, status, stderr } = save(pathOf("v0.1.0"))
-      assert.strictEqual(status, 1)
-      assert.include(stderr, `build.sh: another run of build.sh image or save holds ${lock}, so this one did not start`)
-      assert.deepStrictEqual(calls, [])
-      assert.isFalse(existsSync(pathOf("v0.1.0")))
-    } finally {
-      holder.kill("SIGTERM")
-      await ended
+  it.runIf(hasFlock)(
+    "refuses to run while another run holds the lock, before it asks Docker anything or makes the folder",
+    async () => {
+      const lock = pathOf("xrio-image-build.lock")
+      const held = pathOf("held")
+      // One process holds the lock, as another run of image or save does, until the test ends it.
+      writeFileSync(lock, "")
+      const holder = spawn(realBash, ["-c", "exec 9< \"$0\" && flock 9 && : > \"$1\" && exec sleep 30", lock, held], {
+        stdio: "ignore"
+      })
+      const ended = new Promise((resolve) => holder.on("close", resolve))
+      try {
+        await waitFor(() => existsSync(held), "flock did not take the lock")
+        const { calls, status, stderr } = save(pathOf("v0.1.0"))
+        assert.strictEqual(status, 1)
+        assert.include(
+          stderr,
+          `build.sh: another run of build.sh image or save holds ${lock}, so this one did not start`
+        )
+        assert.deepStrictEqual(calls, [])
+        assert.isFalse(existsSync(pathOf("v0.1.0")))
+      } finally {
+        holder.kill("SIGTERM")
+        await ended
+      }
     }
-  })
+  )
 
   it("refuses an image Docker does not have, before it runs the check", () => {
     const { calls, status, stderr } = save(pathOf("v0.1.0"), { DOCKER_NO_IMAGE: "1" })

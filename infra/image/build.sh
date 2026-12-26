@@ -49,9 +49,10 @@
 # would leave with no tag: the steps this build made that the image is not
 # built on, the other stages' among them, and the image the tag named before
 # with its steps. It never removes one the image is built on, nor one that
-# had a tag or another image built on it when it read Docker's images after
-# the build; and it reads each one's tags once more right before removing
-# it, and leaves one tagged by then. It says each removal's command before
+# had a tag when it read Docker's images after the build, nor one another
+# image was then built on, unless every such child is one this run removed
+# first; and it reads each one's tags once more right before removing it,
+# and leaves one tagged by then. It says each removal's command before
 # it runs it, and each removal Docker refuses, on standard error; a refusal
 # does not fail the run. With BuildKit, whose log names no steps, it removes
 # none of its own build's steps, and the image the tag named before still
