@@ -1169,8 +1169,8 @@ export const lampCardParagraph = (index: number) =>
 export interface LampsPageOptions {
   /** The first card holds eight paragraphs of description (`lampCardParagraph`), and the guide two, as Readability then picks the card. */
   readonly longFirstCard?: boolean
-  /** The `<main>` holds nine comparisons (`lampComparison`) in a panel below its guide, each a card with its link and two lines. */
-  readonly comparisonsInMain?: boolean
+  /** The `<main>` holds this many comparisons (`lampComparison`) in a panel below its guide, each a card with its link and two lines. */
+  readonly comparisonsInMain?: number
   /** The `<main>` holds an open dialog of filter help, four blocks, after its guide. */
   readonly dialogInMain?: boolean
   /** The page's heading also carries the class `wide-only`, which a stylesheet hides. */
@@ -1185,6 +1185,16 @@ export interface LampsPageOptions {
   readonly headingInContentInfo?: boolean
   /** The page has no `<title>`, and an icon in its header is a drawing titled `Lamps`. */
   readonly iconTitleOnly?: boolean
+  /** The page's heading, in place of `Lamps`. */
+  readonly heading?: string
+  /** The page's heading, of the class `branded`, writes its name as its own text beside the store's name in a `<span>`. */
+  readonly headingWithStore?: boolean
+  /** The page's heading stands in the department menu, a `<nav>`. */
+  readonly headingInNav?: boolean
+  /** A heading above the cards, as `Recommended products`. */
+  readonly cardsHeading?: string
+  /** An open dialog of filter help, holding an element with the `main` role, stands after the cards. */
+  readonly dialogMainAfter?: boolean
 }
 
 /**
@@ -1205,10 +1215,14 @@ export const lampsAboveGuide = (
   heading: "outside" | "inMain" | "other" | "cardsAfter",
   options: LampsPageOptions = {}
 ) => {
-  const named = heading === "other" ? "Free delivery on orders over $50" : "Lamps"
-  const headingElement = `<h1${options.headingHidden === true ? ` class="wide-only"` : ""}>${named}</h1>`
+  const named = heading === "other" ? "Free delivery on orders over $50" : options.heading ?? "Lamps"
+  const headingElement = options.headingWithStore === true
+    ? `<h1 class="branded">${named} <span class="store">Harbor Furniture</span></h1>`
+    : `<h1${options.headingHidden === true ? ` class="wide-only"` : ""}>${named}</h1>`
   const pageHeading = options.headingInContentInfo === true
     ? `<div role="contentinfo">${headingElement}</div>`
+    : options.headingInNav === true
+    ? `<nav class="departments">${headingElement}<a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav>`
     : headingElement
   const cards = guideLamps.map((lamp, index) =>
     `<li class="lamp-card"><h3><a href="/lamps/${index + 1}">${lamp}</a></h3>` +
@@ -1223,9 +1237,9 @@ export const lampsAboveGuide = (
     { length: options.longFirstCard === true ? 2 : 4 },
     (_, index) => `<p>${lampGuideParagraph(index)}</p>`
   ).join("")
-  const comparisons = options.comparisonsInMain === true
+  const comparisons = options.comparisonsInMain !== undefined
     ? `<div class="compare-panel"><div class="compare-stack"><ul class="comparisons">${
-      Array.from({ length: 9 }, (_, index) =>
+      Array.from({ length: options.comparisonsInMain }, (_, index) =>
         `<li class="comparison"><h3><a href="/compare/${index + 1}">${lampComparison(index)}</a></h3>` +
         `<div class="verdict">Side by side on light, reach, shade, bulb and price, both measured</div>` +
         `<div class="saving">Save $${5 + index} on the pair this week</div></li>`).join("")
@@ -1235,7 +1249,12 @@ export const lampsAboveGuide = (
     ? `<dialog open class="filter-help"><div>Filter by room</div><div>Filter by shade</div>` +
       `<div>Filter by bulb</div><div>Filter by price</div></dialog>`
     : ""
-  const results = `<div class="results"><div class="stack"><ul class="lamps">${cards}</ul></div></div>`
+  const results = `<div class="results">${
+    options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
+  }<div class="stack"><ul class="lamps">${cards}</ul></div></div>`
+  const dialogMain = options.dialogMainAfter === true
+    ? `<dialog open><div role="main"><p>Filter by room, shade, bulb and price.</p></div></dialog>`
+    : ""
   const narrowMain = options.narrowMainAfter === true
     ? `<main class="narrow"><p>${lampGuideParagraph(0)}</p></main>`
     : ""
@@ -1255,7 +1274,7 @@ export const lampsAboveGuide = (
   }<h2>How to choose a lamp</h2>` +
     `<div class="guide-body">${guideParagraphs}</div>${comparisons}${dialog}</main></div>${
       heading === "cardsAfter" ? results : ""
-    }${narrowMain}</div>
+    }${narrowMain}${dialogMain}</div>
 </div>
 <footer>Copyright Harbor Furniture.</footer>
 </body></html>`
