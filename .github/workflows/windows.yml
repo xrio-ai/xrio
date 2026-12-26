@@ -245,10 +245,11 @@ jobs:
           done
           exit "$status"
       # The runner has no build of Xrio Browser, so a Session starts from
-      # Chrome for Testing for Windows at its Chromium version, the same
-      # Chromium as a release's Windows build, as an install lays a build out
-      # in the browser directory. Named for this step alone, so that the steps
-      # before it run without a browser.
+      # Chrome for Testing for Windows at the reference version, whose
+      # Chromium source is a release's Windows build's but for at most its
+      # version number, as an install lays a build out in the browser
+      # directory. Named for this step alone, so that the steps before it run
+      # without a browser.
       - name: Test a Session from the browser directory's build
         if: ${{ !cancelled() }}
         run: |

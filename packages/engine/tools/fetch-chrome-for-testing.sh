@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Downloads Chrome for Testing of Xrio Browser's Chromium version, the browser
+# Downloads Chrome for Testing of the reference version, below, the browser
 # for integration tests on a machine without a build of Xrio Browser. Unlike
 # Google Chrome, it never updates itself. Xrio itself never downloads it.
 #

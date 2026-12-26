@@ -17,10 +17,13 @@ import { ownLocalAppData } from "./OwnLocalAppData.ts"
 import { xrio } from "./Xrio.ts"
 
 /**
- * Chrome for Testing for Windows at Xrio Browser's Chromium version, as
- * packages/engine/tools/fetch-chrome-for-testing.sh installs it, the same
- * Chromium as a release's Windows build. Its executable, `chrome.exe`, sits
- * at the top of its folder beside its files, as in a release's archive.
+ * Chrome for Testing for Windows at the reference version, as
+ * packages/engine/tools/fetch-chrome-for-testing.sh installs it: Xrio
+ * Browser's Chromium version, or the one
+ * packages/engine/tools/chrome-for-testing-references.txt gives in its place,
+ * whose source is a release's Windows build's but for its version number.
+ * Its executable, `chrome.exe`, sits at the top of its folder beside its
+ * files, as in a release's archive.
  */
 const executablePath = process.env["XRIO_BROWSER_PATH"]
 

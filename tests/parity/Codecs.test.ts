@@ -147,7 +147,8 @@ layer(NodeServices.layer, { excludeTestServices: true, concurrent: concurrentTes
     () =>
       Effect.gen(function*() {
         const reading = yield* readInSession()
-        // Chrome's answers, read in Chrome for Testing of the same version:
+        // Chrome's answers, read in Chrome for Testing of Xrio Browser's
+        // Chromium version when they were read:
         // every type, and an ADTS stream, reported supported.
         assert.deepStrictEqual(reading.canPlayType, {
           ...Object.fromEntries(proprietaryTypes.map((type) => [type, "probably"])),

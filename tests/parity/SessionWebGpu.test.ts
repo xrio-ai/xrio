@@ -522,11 +522,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session WebGPU", (it) 
       assert.deepStrictEqual(yield* evaluate(session, copyLater, Later), {
         error: null,
         // With no current texture, toDataURL() and toBlob() read the presented
-        // frame, and the other copies are blank, as Chrome for Testing of the
-        // same version gives them on a Mac with GPU compositing. A presented
-        // rgba16float frame reads blank, with no error, where that Chrome gives
-        // its texels: over software GL the GPU service reads only 8-bit
-        // textures back for WebGPU.
+        // frame, and the other copies are blank, as Chrome for Testing of Xrio
+        // Browser's Chromium version when they were read gives them on a Mac
+        // with GPU compositing. A presented rgba16float frame reads blank,
+        // with no error, where that Chrome gives its texels: over software GL
+        // the GPU service reads only 8-bit textures back for WebGPU.
         presented: Object.fromEntries(canvasFormats.map((format) => [format, {
           ...everyCopy(blank),
           ...(format === "rgba16float"

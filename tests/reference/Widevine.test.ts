@@ -50,8 +50,8 @@ const readXrio = Effect.fn("Widevine.readXrio")(function*(
 }, Effect.scoped)
 
 /**
- * What the key systems page was answered in Chrome for Testing of the same
- * version, which carries Google's module beside it as Google Chrome installs
+ * What the key systems page was answered in Chrome for Testing of the
+ * reference's version, which carries Google's module beside it as Google Chrome installs
  * it: headful on an X server of its own, as a person runs Chrome, with
  * Chromium's feature defaults and the field-trial state the harness gives the
  * reference (`FieldTrials.ts`), its page opened by its address alone; with
@@ -91,7 +91,10 @@ const withCopiedModule = Effect.fn("Widevine.withCopiedModule")(function*<A, E, 
   use: (module: string) => Effect.Effect<A, E, R>
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const reference = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
+  const reference = yield* executable(
+    "XRIO_REFERENCE_PATH",
+    "Chrome for Testing of the reference's version (packages/engine/tools/chrome-for-testing-version.sh)"
+  )
   const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-widevine-reference-" })
   const removed = fileSystem.remove(copies, { recursive: true }).pipe(
     Effect.andThen(fileSystem.exists(copies)),

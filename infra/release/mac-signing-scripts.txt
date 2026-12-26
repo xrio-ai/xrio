@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Chromium's macOS signing scripts, chrome/installer/mac/signing/ as the
 # build copies them into its packaging folder for a build that is not Google
-# Chrome's, each by its SHA-256 at Chromium 159.0.8154.112, the version
+# Chrome's, each by its SHA-256 at Chromium 159.0.8154.113, the version
 # Xrio Browser is built from, and its name. sign-mac-app.py imports these
 # alone, each only once its bytes match, so that no code an archive carries
 # runs while the signing keychain is unlocked. A Chromium update that changes

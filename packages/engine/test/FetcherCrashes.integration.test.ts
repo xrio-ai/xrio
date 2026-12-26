@@ -36,7 +36,7 @@ import { timeScale } from "./TimeScale.ts"
 // and a browser's crash. What they share with the other Fetcher files is in
 // Fetchers.ts.
 
-// Chrome for Testing of the same version, where CI names it: Xrio Browser
+// Chrome for Testing of the reference version, where CI names it: Xrio Browser
 // refuses a V8 heap limit for a Session with a Persona, which a test of a
 // renderer's crash needs. Without it, the browser under test, unless that is
 // Xrio Browser.

@@ -380,7 +380,7 @@ const modeSwitches = (mode: ReferenceMode, fixture: Fixture): ReadonlyArray<stri
 
 /**
  * Reads the probe site in the reference browser, Chrome for Testing of the
- * same version, named by `XRIO_REFERENCE_PATH`. Its pages open by their
+ * reference's version, named by `XRIO_REFERENCE_PATH`. Its pages open by their
  * address alone, each in a new window, with no DevTools domain attached.
  */
 export const readReference = Effect.fn("Browsers.readReference")(function*(
