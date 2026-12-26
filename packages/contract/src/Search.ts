@@ -377,6 +377,22 @@ export const SearchData = Schema.Struct({
     Schema.Array(SearchResult).check(Schema.isMaxLength(maxSearchLimit)),
     "The results, in the order the results pages list them; none when the search found none"
   ),
+  /**
+   * The query the results are for, when the search engine's first results
+   * page said it shows results for a corrected spelling of the query asked,
+   * as it does for a typing slip, and the Search returned that page's
+   * results. It is the spelling the page names, with each word the page did
+   * not correct written as the query wrote it. It never names a different
+   * query: a page that names one, not a spelling of the one asked, is judged
+   * against the query asked, and this is then absent. Absent too when the
+   * results are for the query as asked.
+   */
+  correctedQuery: Schema.optionalKey(
+    described(
+      Schema.NonEmptyString,
+      "The corrected spelling of the query that the results are for, as the search engine's results page named it; absent when the results are for the query as asked"
+    )
+  ),
   /** The answer the first results page shows above the results, when it shows one. */
   answerBox: Schema.optionalKey(
     described(Schema.String, "The answer the results page shows above the results, as text")

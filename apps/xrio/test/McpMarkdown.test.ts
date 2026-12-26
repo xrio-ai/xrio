@@ -582,6 +582,7 @@ const linkDestinations = (markdown: string) =>
 const everywhere = (each: string) =>
   searched(
     answered({
+      correctedQuery: each,
       answerBox: each,
       results: [{
         position: 1,

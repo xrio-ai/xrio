@@ -853,8 +853,9 @@ const listed = (heading: string, texts: ReadonlyArray<string>) =>
   texts.length === 0 ? [] : [`### ${heading}\n\n${texts.map((text) => `- ${literal(text)}`).join("\n")}`]
 
 /**
- * What a Search found, as Markdown: the answer the results page showed
- * above the results, when it showed one; each result (`resultLines`); then
+ * What a Search found, as Markdown: the corrected spelling of the query the
+ * results are for, when the results page named one; the answer the results
+ * page showed above the results, when it showed one; each result (`resultLines`); then
  * the questions people also ask and the related searches, each under a
  * heading of its own. Every text the page gave is written as `literal`
  * writes it, so that none starts a line of its own or a structure of
@@ -864,6 +865,9 @@ const listed = (heading: string, texts: ReadonlyArray<string>) =>
 const searchSections = (data: SearchData): Array<string> => {
   const results = data.results.map(resultLines)
   return [
+    ...(data.correctedQuery === undefined
+      ? []
+      : [`### Corrected spelling\n\nThe results are for ${literal(data.correctedQuery)}`]),
     ...(data.answerBox === undefined ? [] : [`### Answer\n\n${literal(data.answerBox)}`]),
     ...(results.length === 0 ? [] : [`### Results\n\n${results.join("\n\n")}`]),
     ...listed("People also ask", data.peopleAlsoAsk),

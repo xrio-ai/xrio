@@ -790,6 +790,17 @@ const dataWith = (
   { answerBox, peopleAlsoAsk, relatedSearches }: PageExtras
 ): SearchData => ({ results, peopleAlsoAsk, relatedSearches, ...(answerBox === undefined ? {} : { answerBox }) })
 
+/**
+ * A Search's data with the query its results are for (`correctedQuery`),
+ * when its first page named `named`, a corrected spelling of `asked`
+ * (`Topic.querySaid`): a page that named another query was judged against
+ * `asked`, so its results are for `asked`, and the data says nothing.
+ */
+const withCorrectedQuery = (data: SearchData, asked: string, named: string | undefined): SearchData => {
+  const said = Topic.querySaid(asked, named)
+  return said._tag === "Spelling" ? { ...data, correctedQuery: said.query } : data
+}
+
 /** The error of a Search whose page `backend` could not read, for `reason`, with its Fetch's `meta` if given. */
 const unreadable = (backend: SearchBackendName, page: number, reason: string, meta?: FailureMeta) =>
   new UnreadableResultsPage({
@@ -2160,8 +2171,8 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
     if (nextAsked) yield* Effect.annotateCurrentSpan({ "search.backend.next": next })
     const answered = yield* Monotonic.nowExact
-    const answer = Exit.map(ended, ({ data, pages }): SearchResponse => ({
-      data,
+    const answer = Exit.map(ended, ({ correctedQuery, data, pages }): SearchResponse => ({
+      data: withCorrectedQuery(data, request.query, correctedQuery),
       meta: {
         requestId,
         backend: answeredBy,

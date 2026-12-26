@@ -1217,6 +1217,20 @@ describe("RestApi's document, field by field", () => {
     }
   })
 
+  it("serves a Search's corrected spelling as an optional text of its data, absent unless set", () => {
+    const search = operation("post", "/v1/search")
+    const answer = asSchema(asSchema(asSchema(search.responses[200])?.["content"])?.["application/json"])?.["schema"]
+    const data = resolved(asSchema(asSchema(resolved(asSchema(answer) ?? {})["properties"])?.["data"]) ?? {})
+    const properties = asSchema(data["properties"])
+    assert.strictEqual(
+      describedAs(properties, "correctedQuery"),
+      "The corrected spelling of the query that the results are for, as the search engine's results page named it; absent when the results are for the query as asked"
+    )
+    assert.strictEqual(asSchema(properties?.["correctedQuery"])?.["type"], "string")
+    const required: unknown = data["required"]
+    assert.isTrue(Array.isArray(required) && required.includes("results") && !required.includes("correctedQuery"))
+  })
+
   it("describes each parameter of every operation", () => {
     const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
     const undescribed = Object.entries(spec.paths).flatMap(([path, item]) =>
