@@ -14,7 +14,9 @@
  * folder that exists, and a package that holds the Widevine download; it removes its export, and the context it did not
  * finish, when it fails or a signal ends it, and leaves the folder another
  * run made first. `image` refuses a context whose
- * build arguments it cannot read, before it runs Docker. `save`, against
+ * build arguments it cannot read, before it runs Docker, and, against a
+ * stand-in for Docker's legacy builder, removes the steps its build made that
+ * the image is not built on, and no other. `save`, against
  * stand-ins for Docker and check-image.sh, saves an image only once the check
  * passed it, and leaves no folder when a signal ends it.
  */
@@ -126,6 +128,149 @@ describe("build.sh image", () => {
         line
       )
     }
+  })
+})
+
+/** An image's full ID in the cases below: its short ID's first digit 64 times. */
+const full = (digit: string) => `sha256:${digit.repeat(64)}`
+/** An image's short ID, as the legacy builder's log gives it. */
+const short = (digit: string) => digit.repeat(12)
+/** The `docker image rm` calls among `calls`, each as its words after `docker`. */
+const removals = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
+  calls.filter((call) => call[1] === "image" && call[2] === "rm").map((call) => call.slice(1))
+
+/**
+ * `image` against a stand-in for `docker` first on `PATH`, which logs each
+ * call's words, one to a line, and answers as Docker's legacy builder would
+ * for a build of four stages: `base`, built on a base image Docker holds;
+ * `node`, whose one step comes from the cache; `browser`, whose two steps
+ * the build makes; and the final stage, built on `base`. An image's full ID
+ * is its short ID's first digit 64 times.
+ */
+describe("build.sh image, the steps it leaves", () => {
+  let folder = ""
+  const pathOf = (...names: ReadonlyArray<string>) => join(folder, ...names)
+  const end = "--end of call--"
+  // a: the base image; b: base's step; c: node's step, from the cache; d and
+  // e: browser's steps, e the stage's result; f: the final image.
+  const legacyLog = [
+    "Step 1/9 : FROM ubuntu AS base",
+    ` ---> ${short("a")}`,
+    "Step 2/9 : RUN true",
+    ` ---> Running in ${short("1")}`,
+    ` ---> ${short("b")}`,
+    "Step 3/9 : FROM base AS node",
+    ` ---> ${short("b")}`,
+    "Step 4/9 : RUN true",
+    " ---> Using cache",
+    ` ---> ${short("c")}`,
+    "Step 5/9 : FROM base AS browser",
+    ` ---> ${short("b")}`,
+    "Step 6/9 : RUN true",
+    ` ---> Running in ${short("2")}`,
+    ` ---> ${short("d")}`,
+    "Step 7/9 : RUN true",
+    ` ---> ${short("e")}`,
+    "Step 8/9 : FROM base",
+    ` ---> ${short("b")}`,
+    "Step 9/9 : COPY --from=browser / /",
+    ` ---> ${short("f")}`,
+    `Successfully built ${short("f")}`,
+    "Successfully tagged xrio:test",
+    ""
+  ].join("\n")
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "xrio-image-steps-"))
+    mkdirSync(pathOf("context"))
+    mkdirSync(pathOf("bin"))
+    writeFileSync(pathOf("context", "Dockerfile"), "FROM scratch\n")
+    writeFileSync(pathOf("context", "build-args"), `XRIO_PACKAGE_SHA256=${sha256("x")}\n`)
+    writeFileSync(pathOf("build.log"), legacyLog)
+    writeFileSync(
+      pathOf("bin", "docker"),
+      [
+        "#!/usr/bin/env bash",
+        `printf '%s\\n' docker "$@" '${end}' >> "$LOG"`,
+        "every() { printf \"sha256:%s\\n\" \"$(printf \"$1%.0s\" {1..64})\"; }",
+        "if [[ $* == 'images --all --quiet --no-trunc' ]]; then every a; every c; exit 0; fi",
+        "if [[ $1 == build ]]; then cat \"$BUILD_LOG\"; exit \"${BUILD_STATUS:-0}\"; fi",
+        "if [[ $1 == image && $2 == inspect && $3 == --format && $4 == '{{.Id}}' ]]; then",
+        "  if [[ $5 == xrio:test ]]; then every f; exit 0; fi",
+        "  if [[ $5 =~ ^[0-9a-f]{12}$ ]]; then every \"${5:0:1}\"; exit 0; fi",
+        "  echo \"Error: No such image: $5\" >&2; exit 1",
+        "fi",
+        "if [[ $* == \"history --quiet --no-trunc $(every f)\" ]]; then every f; every b; echo '<missing>'; every a; exit 0; fi",
+        "if [[ $1 == image && $2 == rm && $3 == --no-prune ]]; then",
+        "  [[ $4 != \"${RM_REFUSES:-none}\" ]] || { echo \"Error: conflict: unable to delete $4\" >&2; exit 1; }",
+        "  echo \"Deleted: $4\"; exit 0",
+        "fi",
+        "echo \"stand-in docker: a call it does not know: $*\" >&2; exit 2",
+        ""
+      ].join("\n"),
+      { mode: 0o755 }
+    )
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  /** Runs image: its status, standard output and error, and each Docker call, as its words. */
+  const image = (env: Record<string, string> = {}) => {
+    const ran = spawnSync(realBash, [script, "image", pathOf("context"), "xrio:test"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        BUILD_LOG: pathOf("build.log"),
+        ...env,
+        LOG: pathOf("log"),
+        PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
+      }
+    })
+    const logged = existsSync(pathOf("log")) ? readFileSync(pathOf("log"), "utf8") : ""
+    const calls = logged.split(`${end}\n`).filter((call) => call !== "").map((call) => call.trimEnd().split("\n"))
+    return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, calls }
+  }
+
+  it("removes, children first, the steps this build made that the image is not built on, and prints the image's ID alone", () => {
+    const { calls, status, stderr, stdout } = image()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(stdout, `${full("f")}\n`)
+    assert.deepStrictEqual(removals(calls), [
+      ["image", "rm", "--no-prune", full("e")],
+      ["image", "rm", "--no-prune", full("d")]
+    ])
+  })
+
+  it("lists Docker's images before it builds, so that a step Docker held already is not taken for this build's", () => {
+    const { calls } = image()
+    assert.deepStrictEqual(calls.slice(0, 2).map((call) => call.slice(1, 3)), [["images", "--all"], ["build", "--tag"]])
+  })
+
+  it("says a removal Docker refuses, goes on with the rest, and still succeeds", () => {
+    const { calls, status, stderr, stdout } = image({ RM_REFUSES: full("e") })
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(stdout, `${full("f")}\n`)
+    assert.include(
+      stderr,
+      `build.sh: Docker did not remove ${full("e")}, a step of this build that xrio:test is not built on`
+    )
+    assert.deepStrictEqual(removals(calls).map((call) => call[3]), [full("e"), full("d")])
+  })
+
+  it("removes nothing, and gives Docker's output, when the build fails", () => {
+    const { calls, status, stderr, stdout } = image({ BUILD_STATUS: "1" })
+    assert.strictEqual(status, 1)
+    assert.strictEqual(stdout, "")
+    assert.include(stderr, `Step 9/9 : COPY --from=browser / /`)
+    assert.include(stderr, "build.sh: docker build did not build")
+    assert.deepStrictEqual(removals(calls), [])
+  })
+
+  it("removes nothing when the log names no step, as BuildKit's does", () => {
+    writeFileSync(pathOf("build.log"), "#1 [internal] load build definition from Dockerfile\n#9 DONE 0.1s\n")
+    const { calls, status, stderr, stdout } = image()
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(stdout, `${full("f")}\n`)
+    assert.deepStrictEqual(removals(calls), [])
   })
 })
 
