@@ -1813,7 +1813,16 @@ export const make = Effect.fn("Searcher.make")(function*(
           (error) => Effect.succeed({ _tag: "Failed" as const, reason: escalationOf(error) })
         )
       )
-      if (inPlace._tag === "Read") return inPlace
+      if (inPlace._tag === "Read") {
+        // Its results were judged against the query the held page answered,
+        // a spelling the held page's notice named, which the browser's page
+        // need not repeat: that spelling is the one its results are for.
+        const named = held.reading.correctedQuery
+        return inPlace.reading._tag === "Results" && inPlace.reading.correctedQuery === undefined &&
+            named !== undefined
+          ? { ...inPlace, reading: { ...inPlace.reading, correctedQuery: named } }
+          : inPlace
+      }
       yield* Effect.logInfo("A results page read as the server sent it answers in place of the one a browser built")
         .pipe(
           Effect.annotateLogs({ backend: backend.name, page: query.page, reason: inPlace.reason })

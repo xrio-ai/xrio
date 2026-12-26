@@ -1939,6 +1939,19 @@ describe("Searcher's page read as the server sent it", () => {
         assert.deepStrictEqual(titlesOf(data), [...sparseTitles, ...titlesOf({ results: later.results })])
       }))
 
+    it.effect("names the held page's spelling when the browser's page in its place answers without the notice", () =>
+      Effect.gen(function*() {
+        const misspelled = "nigth trains"
+        const corrected = { ...sparse, echo: misspelled, correction: { to: "night trains", offered: misspelled } }
+        // The browser's page shows the query asked in its search box, results about the spelling, and no notice.
+        const inPlace = { results: aboutTrains(10, 101), echo: misspelled }
+        const { searcher } = searcherSendingAndBuilding(corrected, inPlace)
+        const { data } = yield* searcher.search(search({ query: misspelled }))
+        assert.deepStrictEqual(titlesOf(data), titlesOf({ results: inPlace.results }))
+        // Its results were judged against the held page's spelling, so the answer names it.
+        assert.strictEqual(data.correctedQuery, "night trains")
+      }))
+
     it.effect("adds no later page whose notice names another spelling than the held page's", () =>
       Effect.gen(function*() {
         const misspelled = "nigth trains boton"

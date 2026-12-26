@@ -382,10 +382,10 @@ export const SearchData = Schema.Struct({
    * page said it shows results for a corrected spelling of the query asked,
    * as it does for a typing slip, and the Search returned that page's
    * results. It is the spelling the page names, with each word the page did
-   * not correct written as the query wrote it. It never names a different
-   * query: a page that names one, not a spelling of the one asked, is judged
-   * against the query asked, and this is then absent. Absent too when the
-   * results are for the query as asked.
+   * not correct written as the query wrote it, or all in lowercase when the
+   * query was written with no lowercase letter. It never names a different
+   * query: where a page names one, not a spelling of the one asked, this is
+   * absent. Absent too when the results are for the query as asked.
    */
   correctedQuery: Schema.optionalKey(
     described(
