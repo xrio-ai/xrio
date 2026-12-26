@@ -421,6 +421,10 @@ bool IsNan(uint64_t bits) {
   return 2 * bits > 2 * Bits(INFINITY);
 }
 
+bool IsSignalingNan(uint64_t bits) {
+  return IsNan(bits) && !(bits & kQuietBit);
+}
+
 // A NaN comes back quiet, with its sign and payload, as the runtime returns
 // it whatever the processor would do.
 double Quiet(uint64_t bits) {
@@ -538,11 +542,12 @@ double WindowsPow(double base, double exponent) {
     // x is subnormal, zero, infinite or NaN, or |y| < 2^-65, |y| >= 2^63 or y
     // is NaN.
     if (IsZeroInfinityOrNan(y)) {
+      // x^0 and 1^y are 1, but for a signaling NaN, which comes back quiet.
       if (2 * y == 0) {
-        return 1.0;
+        return IsSignalingNan(x) ? Quiet(x) : 1.0;
       }
       if (x == Bits(1.0)) {
-        return 1.0;
+        return IsSignalingNan(y) ? Quiet(y) : 1.0;
       }
       if (2 * x > 2 * Bits(INFINITY) || 2 * y > 2 * Bits(INFINITY)) {
         // A NaN base wins over a NaN exponent.

@@ -88,6 +88,26 @@ TEST(WindowsMathPowTest, HandlesZerosInfinitiesAndOne) {
       std::isnan(WindowsPow(2.0, std::numeric_limits<double>::quiet_NaN())));
 }
 
+// NaNs come back as Chrome on Windows returns them, sign and payload
+// included.
+TEST(WindowsMathPowTest, GivesChromeOnWindowsNaNs) {
+  // A negative base with a non-integer exponent: the negative default NaN.
+  EXPECT_EQ(Bits(WindowsPow(-2.0, 0.5)), 0xfff8000000000000u);
+  // A NaN base comes back quiet and wins over a NaN exponent.
+  EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 2.5)),
+            0xfffa987654321000u);
+  EXPECT_EQ(Bits(WindowsPow(Double(0x7ff0000000000001u),
+                            Double(0x7ff8000000012345u))),
+            0x7ff8000000000001u);
+  // x^0 and 1^y are 1 for a quiet NaN, and give a signaling NaN back quiet.
+  EXPECT_EQ(WindowsPow(Double(0x7ff8000000012345u), 0.0), 1.0);
+  EXPECT_EQ(Bits(WindowsPow(Double(0xfff0000000012345u), -0.0)),
+            0xfff8000000012345u);
+  EXPECT_EQ(WindowsPow(1.0, Double(0xfff8000000000000u)), 1.0);
+  EXPECT_EQ(Bits(WindowsPow(1.0, Double(0x7ff0000000000001u))),
+            0x7ff8000000000001u);
+}
+
 // Subnormal bases, bases near one, large and tiny exponents and results near
 // overflow and underflow each take their own path, and each stays within one
 // unit in the last place of the system's own pow, which is within a little
