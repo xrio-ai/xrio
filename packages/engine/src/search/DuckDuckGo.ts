@@ -516,7 +516,8 @@ const readDocument = (document: Document, page: FetchedPage, query: PageQuery): 
  */
 const correctionNotice: CorrectionNotice = {
   corrected: "[data-testid=\"spelling-message\"] a[href]",
-  offers: "[data-testid=\"spelling-message\"] a[href]",
+  notice: "[data-testid=\"spelling-message\"]",
+  offers: "a[href]",
   box: "input[name=\"q\"]"
 }
 

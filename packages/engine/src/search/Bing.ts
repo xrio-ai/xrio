@@ -128,6 +128,8 @@ const answerBoxOf = (document: Document): string | undefined => {
  */
 const correctionNotice: CorrectionNotice = {
   corrected: ".sp_requery a[href]",
+  // The list item that holds the notice: on every stored page that showed one, its offer stood in the same item.
+  notice: "li",
   offers: ".sp_recourse a[href]",
   box: "#sb_form_q"
 }

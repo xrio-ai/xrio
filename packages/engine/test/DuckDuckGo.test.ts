@@ -211,7 +211,7 @@ describe("The DuckDuckGo backend", () => {
         query: "nigth trains",
         page: 0
       })
-      if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
+      if (Result.isFailure(read)) return assert.fail("A hand-written page always parses")
       return read.success._tag === "Results" ? read.success.correctedQuery : read.success._tag
     }
     assert.strictEqual(correctedOf({ correction: { to: "night trains", offered: "nigth trains" } }), "night trains")
@@ -219,6 +219,8 @@ describe("The DuckDuckGo backend", () => {
     // No offer of the query asked, or an offer of another query: no correction of this one.
     assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
     assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+    // An offer outside the notice is none of its own.
+    assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "nigth trains", offeredApart: true } }))
     // A search box that shows another query ties the notice to that one; one that shows the query asked, to this one.
     assert.isUndefined(
       correctedOf({ box: "nigth trians", correction: { to: "night trains", offered: "nigth trains" } })

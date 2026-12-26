@@ -328,6 +328,11 @@ describe("A corrected spelling of a query", () => {
   it("takes a correction that adds or leaves out an apostrophe, which names nothing else", () => {
     assert.strictEqual(queryAnswered("mcdoanlds menu", "mcdonald\u2019s menu"), "mcdonald\u2019s menu")
     assert.strictEqual(queryAnswered("dont stop beleiving", "don't stop believing"), "don't stop believing")
+    // An apostrophe alone is a correction: the judgment tells the two apart.
+    assert.strictEqual(queryAnswered("dont panic", "don't panic"), "don't panic")
+    assert.strictEqual(queryAnswered("darcys menu", "darcy\u2019s menu"), "darcy\u2019s menu")
+    // A typed apostrophe and a curly one are the same.
+    assert.isFalse(isSpellingOf("don't panic", "don\u2019t panic"))
     assert.isTrue(isSpellingOf("bakers dozne", "baker's dozen"))
     assert.isFalse(isSpellingOf("C++ tutorilas", "C tutorials"))
     assert.isFalse(isSpellingOf("9/11 documetnary", "911 documentary"))
@@ -589,7 +594,7 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
   })
 
-  it("lets no word go missing for a corrected spelling that split a word of a query of fewer than three", () => {
+  it("lets no word go missing for a corrected spelling that split or joined a word", () => {
     const aboutJava = holding(10, { title: "Java tutorials for beginners" })
     assert.isTrue(holdsQueryWords("java script tutorials", aboutJava))
     assert.isFalse(holdsQueryWords("java script tutorials", aboutJava, "javascript tutroials"))
@@ -600,9 +605,30 @@ describe("Judging the results of a page the search engine reached by redirecting
         "javascript tutroials"
       )
     )
-    // A query asked of three words or more still lets one go missing.
+    // Nor for a query asked of three words or more: results about butter cookies answer no peanut butter.
+    const butter = holding(10, { title: "Butter recipes for cookies" })
+    assert.isFalse(holdsQueryWords("peanut butter recipes cookies", butter, "peanutbutter recipies cookies"))
+    // A join lets the joined word go missing no more than the two it stands for.
+    assert.isFalse(holdsQueryWords("peanutbutter recipes cookies", butter, "peanut butter recipies cookies"))
+    // A correction that keeps as many words still lets one go missing.
     assert.isTrue(holdsQueryWords("night trains vienna", onTopic(10), "nigth trains vienna"))
   })
+
+  it.prop(
+    "lets neither part of a word a correction split go missing, however many words the query has",
+    [PlainWords, Schema.Array(PlainLetter).check(Schema.isMinLength(3), Schema.isMaxLength(8))],
+    ([letters, first]) => {
+      const [head = "", ...rest] = spelled(letters)
+      const part = first.join("")
+      // The split word's first part, which no other word holds, as itself or with a short ending.
+      if (head.length < 3 || [head, ...rest].some((word) => word.startsWith(part) || part.startsWith(word))) return
+      const asked = [part + head, ...rest].join(" ")
+      const corrected = [part, head, ...rest].join(" ")
+      // Results that hold every word of the correction but the split word's first part.
+      const lacking = holding(10, { title: [head, ...rest].join(" ") })
+      assert.isFalse(holdsQueryWords(corrected, lacking, asked))
+    }
+  )
 
   it("counts a short word of the query as a whole word, but not the short words that say nothing", () => {
     // Results about visas for any country, for a query that names one.

@@ -48,7 +48,7 @@ export interface Page {
    * instead, as the engine writes it with quotes around its words, if it offers one; written
    * in made-up words, since the reader reads the notice's links alone.
    */
-  readonly correction?: { readonly to: string; readonly offered?: string }
+  readonly correction?: { readonly to: string; readonly offered?: string; readonly offeredApart?: boolean }
   /** The query a page that says it found nothing names, `the query` unless given. */
   readonly nothingFoundFor?: string
   /** The value of the page's search box, if it holds one. */
@@ -153,7 +153,8 @@ export const duckDuckGoPage = (page: Page): string => {
     }&amp;kl=us-en">${escaped(page.correction.to)}</a></p>${
       page.correction.offered === undefined
         ? ""
-        : `<p>Instead <a href="/?q=${
+        // An offer apart stands outside the notice.
+        : `${page.correction.offeredApart === true ? "</div><div>" : ""}<p>Instead <a href="/?q=${
           encodeURIComponent(page.correction.offered.split(" ").map((word) => `"${word}"`).join(" "))
         }&amp;norw=1&amp;kl=us-en">${escaped(page.correction.offered)}</a></p>`
     }</div>`

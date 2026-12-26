@@ -301,6 +301,9 @@ describe("The Bing backend", () => {
       assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
       // A notice beside another query's results offers that query.
       assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+      // An offer outside the notice's list item is none of its own.
+      assert.isUndefined(correctedOf({ correction: { ...correction, offeredApart: true } }))
+      assert.isUndefined(correctedOf({ correction: { ...correction, offeredApart: true } }, true))
       // Nor does a page whose search box shows another query, built by a browser or not.
       assert.isUndefined(correctedOf({ echo: "light trains", correction }))
     })

@@ -64,7 +64,9 @@ export const linkOf = (element: Element | null | undefined): string | undefined 
 export interface CorrectionNotice {
   /** The notice's link to the corrected query's results: the first the selector selects. */
   readonly corrected: string
-  /** The notice's links that offer the query asked alone, as the engine writes it, among them. */
+  /** The notice: the closest element around that link that the selector selects. */
+  readonly notice: string
+  /** The links within the notice that offer the query asked alone, as the engine writes it, among them. */
   readonly offers: string
   /** The page's search box, whose `value` is the query it answered, where it has one. */
   readonly box?: string
@@ -101,7 +103,7 @@ const offers = (offered: string, query: string) => {
  * The query a results page's correction notice (`notice`) says its results
  * are for, read from the notice's link to it, not the notice's words, so
  * that a page in any language is read alike: only when the notice also
- * offers the query asked alone, `query`, by a link of its own that names it,
+ * offers the query asked alone, `query`, by a link of its own within it that names it,
  * as the engine writes it with its marks for a word kept as it is
  * (`offers`), and the page's search box, where it has one, shows the query
  * asked. That offer is what tells a notice of results shown for another
@@ -118,10 +120,13 @@ export const correctedQueryOf = (
   query: string
 ): string | undefined => {
   const link = document.querySelector(notice.corrected)
-  if (link === null) return undefined
+  // The offer is read in the correction's own notice alone, so that a link of
+  // another part of the page never stands for it.
+  const own = link?.closest(notice.notice)
+  if (link === null || own === null || own === undefined) return undefined
   const box = notice.box === undefined ? undefined : document.querySelector(notice.box)?.getAttribute("value")
   if (box !== undefined && box !== null && !sameQuery(query, box)) return undefined
-  const offered = [...document.querySelectorAll(notice.offers)].some((offer) => {
+  const offered = [...own.querySelectorAll(notice.offers)].some((offer) => {
     const named = offer === link ? undefined : linkedQuery(offer, pageUrl)
     return named !== undefined && offers(named, query)
   })

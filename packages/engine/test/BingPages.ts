@@ -98,7 +98,7 @@ export interface Page {
    * the engine writes it with a `+`, if it offers one; written in made-up
    * words, since the reader reads the notice's links alone.
    */
-  readonly correction?: { readonly to: string; readonly offered?: string }
+  readonly correction?: { readonly to: string; readonly offered?: string; readonly offeredApart?: boolean }
 }
 
 const escaped = (text: string) =>
@@ -186,17 +186,18 @@ export const bingPage = (page: Page): string => {
   const nothingFound = page.nothingFound === true
     ? "<li class=\"b_no\"><h1>There are no results for <strong>the query</strong></h1></li>"
     : ""
+  const offer = page.correction?.offered === undefined
+    ? ""
+    : `<div class="b_promtxt sp_recourse">Only <a target="_self" href="/search?q=${
+      encodeURIComponent(`+${page.correction.offered}`)
+    }&amp;FORM=RCRE">${escaped(page.correction.offered)}</a>?</div>`
+  // An offer apart stands in a list item of its own, outside the notice.
   const correction = page.correction === undefined
     ? ""
     : `<li class="b_ans"><div class="b_promtxt sp_requery">Shown with <a target="_self" href="/search?q=${
       encodeURIComponent(page.correction.to)
     }&amp;FORM=AWRE"><strong>${escaped(page.correction.to)}</strong></a>.</div>`
-      + (page.correction.offered === undefined
-        ? ""
-        : `<div class="b_promtxt sp_recourse">Only <a target="_self" href="/search?q=${
-          encodeURIComponent(`+${page.correction.offered}`)
-        }&amp;FORM=RCRE">${escaped(page.correction.offered)}</a>?</div>`)
-      + "</li>"
+      + (page.correction.offeredApart === true ? `</li><li class="b_ans">${offer}</li>` : `${offer}</li>`)
   const pager = page.next === true
     ? "<li class=\"b_pag\"><nav><ul class=\"sb_pagF\"><li><a class=\"sb_pagN sb_pagN_bp\" href=\"/search?q=the+query&amp;first=11\">Next</a></li></ul></nav></li>"
     : ""

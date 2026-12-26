@@ -408,6 +408,9 @@ const apostrophes = /['\u2019]/gu
  */
 const besidesLetters = (text: string) => normalized(text).replace(/[\p{L}\p{M}\s'\u2019]/gu, "")
 
+/** `word`, normalized, with any apostrophe written as `'`, so that a typed one and a curly one are the same. */
+const apostropheOf = (word: string) => normalized(word).replace(apostrophes, "'")
+
 /** A word of a query: as compared, normalized, with no apostrophe; where it starts in the query; and as the query writes it. */
 interface PlacedWord {
   readonly word: string
@@ -446,7 +449,8 @@ interface Matched {
  *   one written as two of the other with nothing else changed, as
  *   `nighttrains` is `night trains`, when that word holds no digit, so that
  *   `iPhone15` is never `iPhone 15`;
- * - at least one pair is not the same.
+ * - at least one pair is not the same, a word that only gains or loses an
+ *   apostrophe among them, as `dont` and `don't`.
  *
  * So a correction of a typing slip is one, while a query shortened,
  * lengthened or rewritten into another, as a search engine answers for a
@@ -491,7 +495,9 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
     }
     const nextWord = from[i + 1]?.word
     const nextOther = to[j + 1]?.word
-    if (word === other) then(i + 1, j + 1, [[j, i]], false)
+    // A word the same but for an apostrophe added or left out is a change, as
+    // `don't` is of `dont`: the judgment tells the two apart.
+    if (word === other) then(i + 1, j + 1, [[j, i]], apostropheOf(from[i]!.written) !== apostropheOf(to[j]!.written))
     else if (isSlipOf(word, other)) then(i + 1, j + 1, [], true)
     // A word holding a digit stays one word, as typed: split, `iPhone15` would leave `15` a word of its own,
     // which the judgment of a page reached by a redirect may find missing, and so take `iPhone 14`'s results.
@@ -678,9 +684,10 @@ const plainWords = (query: string): PlainWords => {
  * (`plainWords`) in their title or snippet, or all but one of them for a
  * query of three or more. False for a query with no such word, and for no
  * results. When `query` is the corrected spelling of `asked`, the query the
- * user asked (`queryAnswered`), one word may be missing only when each of
- * the two has three or more, so that a correction that splits a word, as
- * `javascript` into `java script`, never lets one of its parts go missing.
+ * user asked (`queryAnswered`), one word may be missing only when the two
+ * have as many, so that a correction that splits a word, as `javascript`
+ * into `java script`, never lets one of its parts go missing, nor one that
+ * joins two lets the word that stands for both.
  *
  * Such a page needs more than `degradationOf`, which takes results that
  * hold a word of the query anywhere, their destination included. As
@@ -697,7 +704,7 @@ export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedRes
   const wanted = words.size + abbreviations.size
   if (wanted === 0 || returned.length === 0) return false
   const askedWords = plainWords(asked)
-  const allowedMissing = wanted >= 3 && askedWords.words.size + askedWords.abbreviations.size >= 3 ? 1 : 0
+  const allowedMissing = wanted >= 3 && askedWords.words.size + askedWords.abbreviations.size === wanted ? 1 : 0
   const holding = returned.map((result) => {
     const texts = [result.title, result.snippet]
     const written = wordsOf(texts.filter((part) => part !== undefined).join(" ").normalize("NFKC"))
