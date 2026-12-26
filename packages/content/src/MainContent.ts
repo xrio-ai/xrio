@@ -12,6 +12,7 @@ import {
   holdsPartOf,
   isBesideContent,
   isInListedItem,
+  itemElementsIn,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
@@ -1824,7 +1825,8 @@ const listingAfterPick = (
   // and the titles' restore gave back whole, or the items of a listing inside an item, given back so, the item's own
   // heading staying; nor the site's navigation or a side panel that stands beside the items, as a menu in an entry of
   // its own among them; a card that is an `<aside>`, or holds one, stays.
-  const held = itemsHeldOf(picked, page.listings.indexOf(largest.listing), marks)
+  const listingIndex = page.listings.indexOf(largest.listing)
+  const held = itemsHeldOf(picked, listingIndex, marks)
   removeItems(listed, held.inner)
   const items = drawnItemsOf(ready, copy, page.drawing).map((item, index) => {
     if (item === undefined || !held.items.has(index)) return item
@@ -1854,7 +1856,10 @@ const listingAfterPick = (
   const outside = title !== undefined && largest.headingsOutside.some((text) => namesThePage(title, text))
   if (outside) named?.remove()
   const heading = title === undefined || outside || holdsHeadingOf(picked, title) ? undefined : named
-  const itemNames = itemNamesOf(given, pageUrl)
+  // The items the pick gives in the listing's place, as cards given back whole, are named with the listing's, as its
+  // copy's would be (`itemNamesOf`).
+  const heldKeys = new Set([...held.items].map((item) => `${listingIndex}.${item}`))
+  const itemNames = itemNamesOf([...given, ...itemElementsIn(picked, heldKeys)], pageUrl)
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(listed)
   const document = picked.ownerDocument

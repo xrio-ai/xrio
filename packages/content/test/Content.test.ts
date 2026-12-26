@@ -4155,9 +4155,18 @@ describe("Content.render, a board's listing beside one item opened", () => {
             (yield* render(Pages.jobBoard({ emptiedCards: "offices" }), [format], { mode, url: searchUrl }))[
               format
             ] ?? ""
+          const teams = (yield* render(Pages.jobBoard({ emptiedCards: "teams" }), [format], { mode, url: searchUrl }))[
+            format
+          ] ?? ""
+          const picture = (yield* render(Pages.jobBoard({ emptiedCards: "pictureTitle" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
           const pages: ReadonlyArray<readonly [string, string]> = [
             ["a notice before the cards", notice],
-            ["a directory of offices", offices]
+            ["a directory of offices", offices],
+            ["teams inside an office", teams],
+            ["a card named by its picture", picture]
           ]
           for (const [label, given] of pages) {
             for (let index = 0; index < 15; index++) {
@@ -4172,7 +4181,20 @@ describe("Content.render, a board's listing beside one item opened", () => {
               1,
               `office ${index}, ${mode}, ${format}`
             )
+            assert.strictEqual(
+              teams.split(Pages.officeTitle(index)).length - 1,
+              1,
+              `teams' office ${index}, ${mode}, ${format}`
+            )
           }
+          for (let index = 0; index < 4; index++) {
+            assert.strictEqual(teams.split(Pages.teamTitle(index)).length - 1, 1, `team ${index}, ${mode}, ${format}`)
+          }
+          assert.strictEqual(
+            picture.match(/Deckhand No\. 1(?![0-9])/g)?.length,
+            1,
+            `the picture's name, ${mode}, ${format}`
+          )
         }
       }
     }))

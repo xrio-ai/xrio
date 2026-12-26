@@ -566,7 +566,9 @@ const itemsHeldBy = (root: Element, index: number): ReadonlySet<number> => {
  * other listing inside them; and `inner`, by their keys (`itemsMark`), the
  * items of listings inside the others it holds parts of, as a section's
  * stories given back whole without the section's own heading, which stands
- * outside them.
+ * outside them. Each part counts for the innermost item it stands in, so
+ * that an item between the two, as a team inside an office around a board's
+ * cards, is neither.
  */
 export const itemsHeldOf = (
   root: Element,
@@ -577,15 +579,24 @@ export const itemsHeldOf = (
   const own = new Set<number>()
   const inner = new Map<string, number>()
   for (const keys of partKeysIn(root)) {
+    // A part is the innermost item's it stands in: the one no other of its items stands inside.
+    const innermost = keys.find((key) => !keys.some((other) => marks.inside.get(other)?.has(key) === true))
     for (const key of keys.filter((each) => each.startsWith(prefix))) {
       const item = Number(key.slice(prefix.length))
-      const inside = keys.filter((other) => marks.inside.get(other)?.has(key) === true)
-      if (inside.length === 0) own.add(item)
-      for (const other of inside) inner.set(other, item)
+      if (innermost === key) own.add(item)
+      else if (innermost !== undefined && marks.inside.get(innermost)?.has(key) === true) inner.set(innermost, item)
     }
   }
   return { items: own, inner: new Set([...inner].filter(([, item]) => !own.has(item)).map(([key]) => key)) }
 }
+
+/** The outermost element in `root` of each item one of `keys` names (`itemsMark`), in the page's order. */
+export const itemElementsIn = (root: Element, keys: ReadonlySet<string>): ReadonlyArray<Element> =>
+  [...root.querySelectorAll(`[${itemsMark}]`)].filter((element) => {
+    const own = (element.getAttribute(itemsMark) ?? "").split(" ")
+    const above = element.parentElement?.getAttribute(itemsMark)?.split(" ") ?? []
+    return own.some((key) => keys.has(key) && !above.includes(key))
+  })
 
 /** Takes out of `root`, a copy of a part of the page, each element of an item one of `keys` names (`itemsMark`). */
 export const removeItems = (root: Element, keys: ReadonlySet<string>): void => {

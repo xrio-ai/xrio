@@ -3112,15 +3112,22 @@ export interface JobBoardOptions {
    * `"notice"`, a notice of the board's own before the cards, an entry of
    * the list that is no card, a paragraph with a link in an entry whose
    * class Readability takes for a side panel's, which leaves it out; with
-   * `"offices"`,
-   * the list inside the first of seven offices of a directory, each office
-   * an entry whose link stands in a block of its own.
+   * `"offices"`, the list inside the first of seven offices of a directory,
+   * each office an entry whose link stands in a block of its own; with
+   * `"teams"`, the list inside the first of four teams of the first office,
+   * each team an entry so; with `"pictureTitle"`, the first card named only
+   * by its picture link's `aria-label`, in a block of a class Readability
+   * takes for share buttons.
    */
-  readonly emptiedCards?: boolean | "notice" | "offices"
+  readonly emptiedCards?: boolean | "notice" | "offices" | "teams" | "pictureTitle"
 }
 
 /** The notice of `jobBoard`'s list after its emptied cards (`JobBoardOptions.emptiedCards`). */
 export const boardNotice = "Applications close on Friday at noon"
+
+/** The title of team `index` of `jobBoard`'s first office around its emptied cards (`JobBoardOptions.emptiedCards`). */
+export const teamTitle = (index: number): string =>
+  `Apply with the waterfront operations team No. ${index + 1}, our coastal division`
 
 /** The title of office `index` of `jobBoard`'s directory around its emptied cards (`JobBoardOptions.emptiedCards`). */
 export const officeTitle = (index: number): string =>
@@ -3180,6 +3187,15 @@ const harborStories = Array.from(
     } winters.</p></div>`
 ).join("\n")
 
+/** `jobBoard`'s four teams of its first office, the first holding `inFirst` (`JobBoardOptions.emptiedCards`). */
+const teamsAround = (inFirst: string): string =>
+  `<ul class="teams">${
+    Array.from({ length: 4 }, (_, index) =>
+      `<li class="team"><div class="team-info"><a href="/teams/team-${index + 1}">${teamTitle(index)}</a></div>${
+        index === 0 ? inFirst : ""
+      }</li>`).join("\n")
+  }</ul>`
+
 /**
  * A job board's page: 15 short cards, each a job's title linking to the
  * job's own page, its employer, its town and its age, with one job's long
@@ -3208,6 +3224,17 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     const narrow = options.narrowTitleCopies === true
       ? `<a class="narrow" href="${path}">${jobTitle(index, options.repeatedTitles)}</a> `
       : ""
+    if (options.emptiedCards === "pictureTitle" && index === 0) {
+      return `<li class="job-card">
+  <div class="card-body share"><a class="card-link" href="${path}" aria-label="${jobTitle(index)}"><img src="/logos/${
+        index + 1
+      }.png" alt=""></a><div class="info"><span>${
+        jobEmployers[index % jobEmployers.length]
+      }</span> <div class="meta"><span class="town">${townName(index)}</span> <span class="age">${
+        index + 1
+      } days ago</span></div></div></div>
+</li>`
+    }
     if (options.emptiedCards !== undefined) {
       return `<li class="job-card">
   <div class="card-body"><a class="card-link" href="${path}"><span class="label">${
@@ -3228,6 +3255,7 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     }</span> <span class="age">${index + 1} days ago</span>${note}</${tag}>`
   })
   const inGrid = options.count === "inGrid" ? `<p class="summary">15 jobs on the water</p>` : ""
+
   const notice = options.emptiedCards === "notice"
     ? `<li class="sidebar"><p>${boardNotice}, and a ferry pass is needed for the early crossings. <a href="/rules">Read the rules for applying</a>.</p></li>\n`
     : ""
@@ -3265,12 +3293,12 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
 ${descriptionParagraphs}${
     options.openedFirst === true ? `<h3>Recommended qualifications</h3><p>A first aid certificate.</p>` : ""
   }${
-    options.emptiedCards === "offices"
+    options.emptiedCards === "offices" || options.emptiedCards === "teams"
       ? `<ul class="offices">${
         Array.from({ length: 7 }, (_, index) =>
           `<li class="office"><div class="office-info"><a href="/locations/office-${index + 1}">${
             officeTitle(index)
-          }</a></div>${index === 0 ? list : ""}</li>`).join("\n")
+          }</a></div>${index === 0 ? options.emptiedCards === "teams" ? teamsAround(list) : list : ""}</li>`).join("\n")
       }</ul>`
       : options.emptiedCards !== undefined
       ? list
