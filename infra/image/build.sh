@@ -41,12 +41,17 @@
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
-# prints the image's ID. Docker's output goes to standard error only when the
-# build fails. With Docker's legacy builder, it then removes the steps this
-# build made that the image is not built on, the other stages' among them,
-# which that builder would leave with no tag; a removal Docker refuses is
-# said and does not fail the run. Docker's daemon runs the steps, not this
-# script, so running it under nice does not make a build yield to other work.
+# prints the image's ID, as the build wrote it with --iidfile. Docker's output
+# goes to standard error only when the build fails; --quiet and --iidfile are
+# refused among the options, since image reads both itself. With Docker's
+# legacy builder, it then removes what that builder would leave with no tag:
+# the steps this build made that the image is not built on, the other
+# stages' among them, and the image the tag named before with its steps, but
+# never a step with a tag, one another image is built on, or one the image
+# is built on. It says each removal, and each Docker refuses, on standard
+# error; a refusal does not fail the run. Docker's daemon runs the steps,
+# not this script, so running it under nice does not make a build yield to
+# other work.
 # Docker's legacy builder, the one the image has been built with, gives
 # --cpu-shares, as --cpu-shares 2, to the containers its steps run in.
 #
@@ -255,37 +260,89 @@ image() {
       die "$dir/build-args holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
-  local before log id under step full
+  local option
+  for option in "$@"; do
+    case $option in
+      -q | --quiet | --quiet=* | --iidfile | --iidfile=*)
+        die "$option is build.sh's own: image reads Docker's output and the image's ID itself"
+        ;;
+    esac
+  done
+  local log before displaced id under candidate step listed what
   remove_made_on_exit
   log="$(mktemp -d)" || die "no folder for the build's log could be made"
   made+=("$log")
+  displaced="$(docker image inspect --format '{{.Id}}' "$tag" 2> /dev/null)" || displaced=""
   before="$(docker images --all --quiet --no-trunc)" || die "Docker did not list its images"
-  if ! docker build --tag "$tag" "${arguments[@]}" "$@" "$dir" > "$log/build.log" 2>&1; then
+  if ! docker build --iidfile "$log/id" --tag "$tag" "${arguments[@]}" "$@" "$dir" > "$log/build.log" 2>&1; then
     cat -- "$log/build.log" >&2
     die "docker build did not build $dir"
   fi
-  id="$(docker image inspect --format '{{.Id}}' "$tag")" || die "Docker has no image $tag after building it"
+  # The ID this build gave, not the tag's, which another build may move.
+  id="$(< "$log/id")"
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "docker build wrote the ID '$id', not sha256:<64 hexadecimal digits>"
   under="$(docker history --quiet --no-trunc "$id")" || die "Docker gave no history of $tag ($id)"
   # Docker's legacy builder keeps the image each step made. The final stage
-  # is built on the steps of its own history; every other stage's steps,
-  # the node and browser stages' results among them, are left with no tag,
-  # about 4 GB a build. Each step it ran is in its log as " ---> <ID>". Those
-  # this build made, which Docker did not hold before it, and which the image
-  # is not built on, are removed by ID, children first, so the log is read
-  # from its end. Steps Docker held before the build, as the base image or a
-  # step taken from the cache, are left as they are. BuildKit keeps no such
-  # steps, and leaves none in its log.
-  while IFS= read -r step; do
-    full="$(docker image inspect --format '{{.Id}}' "$step" 2> /dev/null)" || continue
-    if [[ $full == "$id" ]] || grep -qxF -- "$full" <<< "$before" || grep -qxF -- "$full" <<< "$under"; then
+  # is built on the steps of its own history; every other stage's steps, the
+  # node and browser stages' results among them, are left with no tag, about
+  # 4 GB a build; and a build onto a tag in use leaves the image the tag
+  # named, with its steps, with no tag. So the candidates, children first:
+  # each step this build ran and made, named in its log as " ---> <ID>"
+  # without "Using cache" before it and not held by Docker before the build,
+  # the log read from its end; then the image the tag named before, and its
+  # steps down its history. Of those, an image goes by ID, with --no-prune,
+  # only when it is not the image or a step of it, has no tag, and has no
+  # child but those already removed, so that a step another image is built
+  # on, as a concurrent build's cache hit, stays. Docker refuses an image a
+  # container uses. BuildKit keeps no such steps and names none in its log.
+  {
+    awk '
+      $0 == " ---> Using cache" { cached = 1; next }
+      /^ ---> [0-9a-f]+$/ && length($0) == 18 { if (!cached) made[++n] = substr($0, 7) }
+      { cached = 0 }
+      END { for (i = n; i > 0; i--) print "made " made[i] }
+    ' "$log/build.log"
+    if [[ -n $displaced && $displaced != "$id" ]]; then
+      docker history --quiet --no-trunc "$displaced" | sed 's/^/displaced /'
+    fi
+  } > "$log/candidates"
+  # Each image's ID, parent and number of tags, read once, after the build.
+  listed="$(docker images --all --quiet --no-trunc | sort -u)" || die "Docker did not list its images"
+  if [[ -n $listed ]]; then
+    # shellcheck disable=SC2086 # one word per image ID
+    docker image inspect --format '{{.Id}} {{index . "Parent"}} {{len .RepoTags}}' $listed > "$log/images" ||
+      die "Docker did not describe its images"
+  else
+    : > "$log/images"
+  fi
+  : > "$log/removed"
+  while read -r candidate step; do
+    [[ $step != "<missing>" ]] || break
+    if [[ $candidate == made ]]; then
+      step="$(docker image inspect --format '{{.Id}}' "$step" 2> /dev/null)" || continue
+      ! grep -qxF -- "$step" <<< "$before" || continue
+    fi
+    if [[ $step == "$id" ]] || grep -qxF -- "$step" <<< "$under" ||
+      ! awk -v step="$step" -v removed="$log/removed" '
+        BEGIN { while ((getline line < removed) > 0) gone[line] = 1 }
+        $1 == step && $3 != 0 { kept = 1 }
+        $2 == step && !($1 in gone) { kept = 1 }
+        END { exit kept }
+      ' "$log/images"; then
+      # Down the displaced image's history, nothing below a step that stays goes either.
+      if [[ $candidate == displaced ]]; then break; fi
       continue
     fi
-    docker image rm --no-prune "$full" > /dev/null ||
-      echo "build.sh: Docker did not remove $full, a step of this build that $tag is not built on" >&2
-  done < <(
-    sed -n 's/^ ---> \([0-9a-f]\{12\}\)$/\1/p' "$log/build.log" |
-      awk '{ step[NR] = $0 } END { for (i = NR; i > 0; i--) print step[i] }'
-  )
+    what="the image $tag named before this build, or a step of it"
+    [[ $candidate == displaced ]] || what="a step of this build that $tag is not built on"
+    if docker image rm --no-prune "$step" > /dev/null; then
+      echo "$step" >> "$log/removed"
+      echo "build.sh: removed $step, $what" >&2
+    else
+      echo "build.sh: Docker did not remove $step, $what" >&2
+      if [[ $candidate == displaced ]]; then break; fi
+    fi
+  done < "$log/candidates"
   echo "$id"
 }
 
