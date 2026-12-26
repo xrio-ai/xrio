@@ -1178,14 +1178,14 @@ export const lampsAboveGuide = (heading: "outside" | "inMain" | "other" | "cards
     `<ul class="features"><li>Linen shade</li><li>Brass stem</li><li>Two-meter cord</li><li>Warm bulb</li><li>Dimmer switch</li><li>Felt base</li></ul>` +
     `<span class="price">$${40 + index * 5}</span></li>`
   ).join("")
-  const guide = Array.from({ length: 4 }, (_, index) => `<p>${lampGuideParagraph(index)}</p>`).join("")
+  const guideParagraphs = Array.from({ length: 4 }, (_, index) => `<p>${lampGuideParagraph(index)}</p>`).join("")
   const results = `<div class="results"><div class="stack"><ul class="lamps">${cards}</ul></div></div>`
   return `<!DOCTYPE html><html><head><title>Lamps | Harbor Furniture</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav></header>
 <div class="page">${heading === "inMain" ? "" : pageHeading}
 <div class="panel">${heading === "cardsAfter" ? "" : results}
 <div class="guide"><main>${heading === "inMain" ? pageHeading : ""}<h2>How to choose a lamp</h2>` +
-    `<div class="guide-body">${guide}</div></main></div>${heading === "cardsAfter" ? results : ""}</div>
+    `<div class="guide-body">${guideParagraphs}</div></main></div>${heading === "cardsAfter" ? results : ""}</div>
 </div>
 <footer>Copyright Harbor Furniture.</footer>
 </body></html>`
