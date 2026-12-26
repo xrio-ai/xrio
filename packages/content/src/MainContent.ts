@@ -1307,20 +1307,33 @@ interface PageListings {
 interface TemplateCard {
   readonly card: Element
   readonly slot: Element
-  readonly at: number
-  readonly heading?: { readonly element: Element; readonly at: number }
+  readonly at: PagePlace
+  readonly heading?: { readonly element: Element; readonly at: PagePlace }
+}
+
+/**
+ * Where a part of the page stands in its order, among the elements a reader
+ * sees: where it starts, and where the last element inside it stands.
+ */
+interface PagePlace {
+  readonly start: number
+  readonly end: number
 }
 
 /**
  * The cards of the page's listings' templates (`cardsOf`): each card once,
- * in the page's order; and, by each listing that has some, the indexes of
- * its cards among them and the places of its items in the page's order.
+ * in the page's order; by each listing that has some, the indexes of its
+ * cards among them and the places of its items in the page's order; and the
+ * place in the page's order of each element a reader sees (`PagePlace`),
+ * so that a card is given after what the main content holds that the page
+ * shows before it.
  */
 interface TemplateCards {
   readonly cards: ReadonlyArray<TemplateCard>
+  readonly places: ReadonlyMap<Element, PagePlace>
   readonly ofListing: ReadonlyMap<
     Listing,
-    { readonly cards: ReadonlyArray<number>; readonly items: ReadonlyArray<number> }
+    { readonly cards: ReadonlyArray<number>; readonly items: ReadonlyArray<PagePlace> }
   >
 }
 
@@ -1764,6 +1777,15 @@ const cardsOf = (
     kept.set(card, keeps)
     return keeps
   }
+  // Whether each card holds a field a reader types into, read once however many listings it is a card of.
+  const fields = new Map<Element, boolean>()
+  const holdsField = (element: Element): boolean => {
+    const known = fields.get(element)
+    if (known !== undefined) return known
+    const holds = holdsEntryField(element)
+    fields.set(element, holds)
+    return holds
+  }
   const found = new Map<Listing, ReadonlyArray<Element>>()
   for (const listing of listings) {
     if (isNavigationListing(listing, lengthOf)) continue
@@ -1776,9 +1798,9 @@ const cardsOf = (
       (most, each) => most === undefined || each[1] > most[1] ? each : most,
       undefined
     )?.[0]
-    const fields = listing.items.some(holdsEntryField)
+    const itemsHoldFields = listing.items.some(holdsEntryField)
     const cards = templateCardsOf(listing).filter((card) =>
-      isKept(card) && siteOfTitle(card) === site && (fields || !holdsEntryField(card))
+      isKept(card) && siteOfTitle(card) === site && (itemsHoldFields || !holdsField(card))
     )
     if (cards.length > 0) found.set(listing, cards)
   }
@@ -1854,24 +1876,48 @@ const cardsOf = (
     }
   }
   const index = new Map(cards.map((card, at) => [card, at]))
+  const places = placesOf(elements)
+  const placeOf = (element: Element): PagePlace => places.get(element) ?? { start: -1, end: -1 }
   return {
+    places,
     cards: cards.map((card): TemplateCard => {
       const heading = headingBefore({ container: card.parentElement ?? card, items: [card] }, reader.lengthOf, passes)
-      const headingAt = heading === undefined ? undefined : order.get(heading)
       return {
         card,
         slot: slotOf(card, (element) => held.get(element) ?? 0),
-        at: order.get(card) ?? -1,
-        ...(heading === undefined ? {} : { heading: { element: heading, at: headingAt ?? -1 } })
+        at: placeOf(card),
+        ...(heading === undefined ? {} : { heading: { element: heading, at: placeOf(heading) } })
       }
     }),
     ofListing: new Map(
       [...ofListing].map(([listing, ofCards]) => [listing, {
         cards: ofCards.map((card) => index.get(card) ?? -1),
-        items: listing.items.map((item) => order.get(item) ?? -1)
+        items: listing.items.map(placeOf)
       }])
     )
   }
+}
+
+/**
+ * Where each of `elements`, in the page's order, stands in it (`PagePlace`):
+ * its index, and the index of the last of them inside it, which follow it
+ * together, as the page's order holds an element's parts right after it.
+ */
+const placesOf = (elements: ReadonlyArray<Element>): ReadonlyMap<Element, PagePlace> => {
+  const places = new Map<Element, PagePlace>()
+  const open: Array<{ readonly element: Element; readonly start: number }> = []
+  const close = (until: (element: Element) => boolean, end: number) => {
+    for (let top = open.at(-1); top !== undefined && !until(top.element); top = open.at(-1)) {
+      places.set(top.element, { start: top.start, end })
+      open.pop()
+    }
+  }
+  elements.forEach((element, index) => {
+    close((above) => above.contains(element), index - 1)
+    open.push({ element, start: index })
+  })
+  close(() => false, elements.length - 1)
+  return places
 }
 
 // A field a reader types into, as a sign-up box's email or a search box's words.
@@ -2768,6 +2814,32 @@ const holdsAllOf = (copy: Element, parts: ReadonlyArray<Element>, base: URL): bo
     holdsAsOften(given.words, held.words)
 }
 
+/** The index of the first of `sorted`, numbers in order, that `key` gives at least `at`. */
+const firstAtLeast = <A>(sorted: ReadonlyArray<A>, key: (each: A) => number, at: number): number => {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    const each = sorted[middle]
+    if (each !== undefined && key(each) < at) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/** Of `anchors`, sorted by where they end, the last that ends before `at`, where one does. */
+const lastEndingBefore = <A extends { readonly at: PagePlace }>(
+  anchors: ReadonlyArray<A>,
+  at: number
+): ReadonlyArray<A> => [anchors[firstAtLeast(anchors, (each) => each.at.end, at) - 1]].flatMap((anchor) => anchor ?? [])
+
+/** Of `anchors`, sorted by where they start, the first that starts after `at`, where one does. */
+const firstStartingAfter = <A extends { readonly at: PagePlace }>(
+  anchors: ReadonlyArray<A>,
+  at: number
+): ReadonlyArray<A> =>
+  [anchors[firstAtLeast(anchors, (each) => each.at.start, at + 1)]].flatMap((anchor) => anchor ?? [])
+
 // Block elements a link's line of text ends at (`lineTextOf`).
 const lineBlocks: ReadonlySet<string> = new Set([
   "address",
@@ -2800,6 +2872,8 @@ const lineBlocks: ReadonlySet<string> = new Set([
   "th",
   "ul"
 ])
+
+const lineBlockSelector = [...lineBlocks].join(", ")
 
 /**
  * The text of the line `link` stands in: the text of the innermost block
@@ -2904,9 +2978,10 @@ const leaveOutGiven = (copy: CardCopy, given: ReadonlySet<string>): void => {
  * of that (`holdsAllOf`); else, where the copy would leave some of it out,
  * as a menu of the story's formats or a note a closed `<details>` folds,
  * the card's title before it, the rest kept as it is; else after the last
- * of what `content` holds that the page shows before the card among the
- * heading it stands under, the listing's items and its other cards, or
- * before the first it holds that the page shows after it. A card whose title
+ * of what `content` holds that the page shows before the card, among the
+ * heading it stands under, the listing's items, its other cards and the
+ * blocks that keep their place from the page, as a box of the page's own
+ * words, or before the first it holds that the page shows after it. A card whose title
  * link `content` holds, read against `base`, or whose name a heading of it
  * gives (`givenIn`), as a story both in a lead box and in the feed, is given
  * already, and is not added. A listing given in part is a pick's, not the
@@ -2940,6 +3015,17 @@ const cardsToAdd = (
     const last = parts.at(-1)
     if (first !== undefined && last !== undefined) placed.set(Number(key), { first, last })
   }
+  // The blocks of `content` that keep their place in the page's order, outside the items and cards marked, each a place
+  // a card can follow or go before, as a box of the page's own words between the items and the cards.
+  const blocks = [...content.querySelectorAll(lineBlockSelector)].flatMap((block) => {
+    const at = cards.places.get(block)
+    return at === undefined || block.closest(`[${cardItemsMark}], [${cardMark}]`) !== null
+      ? []
+      : [{ at, first: block, last: block }]
+  })
+  // Those a card can follow, by where they end, and those it can go before, by where they start.
+  const blocksBefore = blocks.toSorted((one, other) => one.at.end - other.at.end)
+  const blocksAfter = blocks.toSorted((one, other) => one.at.start - other.at.start)
   const steps: Array<() => void> = []
   page.listings.forEach((listing, listingIndex) => {
     const ofListing = cards.ofListing.get(listing)
@@ -2979,8 +3065,10 @@ const cardsToAdd = (
         continue
       }
       const heading = headingsHeld.get(String(index))?.[0]
-      const anchors: ReadonlyArray<{ readonly at: number; readonly first: Node; readonly last: Node }> = [
+      const anchors: ReadonlyArray<{ readonly at: PagePlace; readonly first: Node; readonly last: Node }> = [
         ...items,
+        ...lastEndingBefore(blocksBefore, card.at.start),
+        ...firstStartingAfter(blocksAfter, card.at.start),
         ...ofListing.cards.flatMap((other) => {
           const at = cards.cards[other]?.at
           const where = placed.get(other)
@@ -2990,8 +3078,11 @@ const cardsToAdd = (
           ? []
           : [{ at: card.heading.at, first: heading, last: heading }])
       ]
-      const before = anchors.filter((anchor) => anchor.at < card.at).toSorted((one, other) => other.at - one.at)[0]
-      const after = anchors.filter((anchor) => anchor.at > card.at).toSorted((one, other) => one.at - other.at)[0]
+      // The last that ends before the card, and else the first that starts after it.
+      const before = anchors.filter((anchor) => anchor.at.end < card.at.start)
+        .toSorted((one, other) => other.at.end - one.at.end)[0]
+      const after = anchors.filter((anchor) => anchor.at.start > card.at.start)
+        .toSorted((one, other) => one.at.start - other.at.start)[0]
       const element = copy.copy
       if (before !== undefined) steps.push(() => before.last.parentNode?.insertBefore(element, before.last.nextSibling))
       else if (after !== undefined) steps.push(() => after.first.parentNode?.insertBefore(element, after.first))

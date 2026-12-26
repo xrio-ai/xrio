@@ -2555,6 +2555,20 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("gives a card after what the main content holds that the page shows before it, of any kind", () =>
+    Effect.gen(function*() {
+      // A box of the desk's words stands between the feed and two more cards: the cards go after it, not after the feed.
+      const html = Pages.storiesInModules({ noteBeforeMore: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        const note = markdown.indexOf(Pages.newsroomNote)
+        assert.isAbove(note, -1, `${mode}: ${markdown}`)
+        for (const story of Pages.moreStories) {
+          assert.isAbove(markdown.indexOf(`[${story}]`), note, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
   it.effect("adds none of the cards under a heading that names them recommended, each in a wrapper of its own", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules({ recommendedInWrappers: true })

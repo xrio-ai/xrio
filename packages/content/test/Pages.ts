@@ -3869,7 +3869,20 @@ export interface StoriesInModulesOptions {
   readonly sectionCard?: boolean
   /** After the feed, a card of the template that is a newsletter's sign-up box (`signUpCard`), with an email field. */
   readonly signUpCard?: boolean
+  /**
+   * After the feed, a box of the newsroom's own words (`newsroomNote`) Readability keeps, then the partner-free
+   * "More" cards (`moreStories`), each a card of the template in a list whose class Readability takes for one of a
+   * part beside the content, so that it keeps the box and none of the cards.
+   */
+  readonly noteBeforeMore?: boolean
 }
+
+/** The paragraph of the newsroom's box `storiesInModules` can draw (`StoriesInModulesOptions.noteBeforeMore`). */
+export const newsroomNote = "The business desk reads every letter from the quay traders and answers the most asked " +
+  "questions each Friday, from the price of berths to the hours of the fish market and the new ferry timetable."
+
+/** The headlines of the "More" cards `storiesInModules` can draw (`StoriesInModulesOptions.noteBeforeMore`). */
+export const moreStories = ["Dock workers vote on the new shift plan", "Harbor café wins the town's coffee prize"]
 
 /** The headline of the card `storiesInModules` can draw of the section's own page (`StoriesInModulesOptions.sectionCard`). */
 export const sectionCard = "Business news from the harbor and the town"
@@ -3990,6 +4003,16 @@ ${
   }</ul></section>
 ${partners}
 ${recommended}
+${
+    options.noteBeforeMore === true
+      ? `<section class="desk"><h2>From the desk</h2><p>${newsroomNote}</p></section>` +
+        `<section class="more-stories"><ul class="extra-stories">${
+          moreStories.map((headline, index) =>
+            storyCard(headline, `/stories/${23 + index}`, "simple", undefined, 23 + index)
+          ).join("")
+        }</ul></section>`
+      : ""
+  }
 ${
     options.signUpCard === true
       ? `<section class="signup"><div class="story-card story-card--signup"><div class="headline"><a href="/newsletter">` +
