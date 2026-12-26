@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it, layer } from "@effect/vitest"
+import { afterAll, assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
-import { readFileSync } from "node:fs"
-import { asVersion, parseReferences, versions, versionsFor } from "./ReferenceVersion.ts"
+import { spawnSync } from "node:child_process"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { asVersion, parsePin, parseReferences, versions, versionsFor } from "./ReferenceVersion.ts"
 
 /** The blanks a line may have around and between its versions, and how it ends. */
 const Blanks = Schema.Literals(["", " ", "\t", "  \t "])
@@ -87,6 +91,93 @@ describe("parseReferences", () => {
         assert.include(error.message, why, text)
       }
     }))
+})
+
+/**
+ * A raw line of a record, which may be anything a person could write: a
+ * comment, a blank line or a pair of versions, laid out with blanks a shell
+ * or a locale might take for spaces, such as U+2002 and U+00A0, and ending in
+ * a carriage return or not. Its versions may be the same, and a version may
+ * have a line before it, which both readers refuse.
+ */
+const AnyBlanks = Schema.Literals(["", " ", "\t", "\u2002", "\u00a0", " \u3000"])
+const RawLine = Schema.Struct({
+  kind: Schema.Literals(["pair", "comment", "blank", "malformed"]),
+  chromium: Patch,
+  chromeForTesting: Patch,
+  before: AnyBlanks,
+  between: AnyBlanks,
+  after: AnyBlanks,
+  malformed: Malformed,
+  crlf: Schema.Boolean
+})
+const rawRecord = (lines: ReadonlyArray<typeof RawLine.Type>) =>
+  lines.map((line) => {
+    const text = line.kind === "pair"
+      ? `${at(line.chromium)}${line.between}${at(line.chromeForTesting)}`
+      : line.kind === "comment"
+      ? "# Evidence"
+      : line.kind === "malformed"
+      ? line.malformed
+      : ""
+    return `${line.before}${text}${line.after}${line.crlf ? "\r" : ""}`
+  }).join("\n")
+
+/**
+ * What the harness reads for the pinned version `pinned` and the record
+ * `text`: the reference's version, or undefined where it fails.
+ */
+const harnessReads = (pinned: string, text: string) => {
+  const exit = Effect.runSyncExit(parseReferences(text))
+  return Exit.isSuccess(exit) ? versionsFor(exit.value, pinned).reference : undefined
+}
+
+/**
+ * The shell reader, `chrome-for-testing-version.sh`, in a folder of its own
+ * laid out as the repository, run in a UTF-8 locale, where a shell's classes
+ * of blanks take in more than spaces and tabs.
+ */
+describe.runIf(process.platform !== "win32")("chrome-for-testing-version.sh beside the harness's reader", () => {
+  const folder = mkdtempSync(join(tmpdir(), "xrio-reference-version-"))
+  afterAll(() => rmSync(folder, { recursive: true, force: true }))
+  const tools = join(folder, "packages", "engine", "tools")
+  mkdirSync(tools, { recursive: true })
+  mkdirSync(join(folder, "browser"))
+  copyFileSync(
+    fileURLToPath(new URL("../../packages/engine/tools/chrome-for-testing-version.sh", import.meta.url)),
+    join(tools, "chrome-for-testing-version.sh")
+  )
+  /** What the shell reader prints for the pin file `pin` and the record `text`, or undefined where it fails. */
+  const shellReads = (pin: string, text: string) => {
+    writeFileSync(join(folder, "browser", "chromium_version.txt"), pin)
+    writeFileSync(join(tools, "chrome-for-testing-references.txt"), text)
+    const run = spawnSync("bash", [join(tools, "chrome-for-testing-version.sh")], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C.UTF-8" }
+    })
+    return run.status === 0 ? run.stdout.replace(/\n$/, "") : undefined
+  }
+  it.prop(
+    "gives the same reference as the harness for any record, or fails where it fails",
+    [Schema.Array(RawLine).check(Schema.isMaxLength(8)), Patch],
+    ([lines, pinned]) => {
+      const text = rawRecord(lines)
+      assert.strictEqual(shellReads(`${at(pinned)}\n`, text), harnessReads(at(pinned), text), JSON.stringify(text))
+    }
+  )
+
+  it.prop(
+    "reads the pin file as the harness does, whatever follows the version",
+    [Schema.Literals(["", "\n", "\n\n", "\r\n", " \n", "\t", "\n "])],
+    ([after]) => {
+      const exit = Effect.runSyncExit(parsePin(`159.0.8154.113${after}`))
+      assert.strictEqual(
+        shellReads(`159.0.8154.113${after}`, "159.0.8154.113 159.0.8154.112\n"),
+        Exit.isSuccess(exit) ? "159.0.8154.112" : undefined,
+        JSON.stringify(after)
+      )
+    }
+  )
 })
 
 describe("versionsFor", () => {

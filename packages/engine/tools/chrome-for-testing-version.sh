@@ -11,7 +11,9 @@
 # a line's carriage return at its end is left out, a line of blanks or one
 # whose first character after blanks is # is passed over, and every other
 # line is two versions apart from blanks, each a version as Xrio's contract
-# writes one.
+# writes one. Blanks are spaces and tabs alone, whatever the locale calls a
+# blank, and browser/chromium_version.txt is its version with nothing but
+# line feeds after it.
 #
 # Usage: chrome-for-testing-version.sh
 set -euo pipefail
@@ -30,7 +32,7 @@ record=$here/chrome-for-testing-references.txt
 # The contract's BrowserVersion: four numbers without leading zeros, the first
 # of up to four digits and the others of up to five.
 pattern='^[1-9][0-9]{0,3}\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$'
-skipped='^[[:blank:]]*(#|$)'
+skipped=$'^[ \t]*(#|$)'
 version=$(<"$here/../../../browser/chromium_version.txt")
 [[ $version =~ $pattern ]] || die "browser/chromium_version.txt holds '$version', not a version"
 [[ -f $record ]] || die "$record is missing"

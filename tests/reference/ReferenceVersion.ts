@@ -38,32 +38,45 @@ const Line = Schema.Tuple([BrowserVersion, BrowserVersion])
  * The record's lines, `<Chromium version> <Chrome for Testing version>`: a
  * line's carriage return at its end is left out, a line of blanks or one
  * whose first character after blanks is `#` is passed over, and every other
- * line is two versions apart from blanks. A malformed line, a line for a
- * version itself or a second line for one Chromium version fails it, so that
- * a mistake there does not pass as a version without a line.
+ * line is two versions apart from blanks, which are spaces and tabs alone. A
+ * malformed line, a line for a version itself or a second line for one
+ * Chromium version fails it, so that a mistake there does not pass as a
+ * version without a line.
  */
-export const parseReferences = (text: string): Effect.Effect<References, ReferenceSetupError> => {
+export const parseReferences = Effect.fn("ReferenceVersion.parseReferences")(function*(text: string) {
   const references = new Map<string, string>()
   for (const [index, line] of text.split("\n").map((each) => each.replace(/\r$/, "")).entries()) {
     if (/^[ \t]*(#|$)/.test(line)) continue
-    const refuse = (why: string) =>
-      Effect.fail(new ReferenceSetupError({ message: `${recordFile}, line ${index + 1}: ${why}` }))
+    const refuse = (why: string) => new ReferenceSetupError({ message: `${recordFile}, line ${index + 1}: ${why}` })
     const decoded = Schema.decodeUnknownOption(Line)(line.replace(/^[ \t]+|[ \t]+$/g, "").split(/[ \t]+/))
     if (Option.isNone(decoded)) {
-      return refuse("write a Chromium version and a Chrome for Testing version, and nothing else")
+      return yield* refuse("write a Chromium version and a Chrome for Testing version, and nothing else")
     }
     const [chromium, chromeForTesting] = decoded.value
-    if (chromium === chromeForTesting) return refuse("a version needs no line for itself")
-    if (references.has(chromium)) return refuse(`a second line for ${chromium}`)
+    if (chromium === chromeForTesting) return yield* refuse("a version needs no line for itself")
+    if (references.has(chromium)) return yield* refuse(`a second line for ${chromium}`)
     references.set(chromium, chromeForTesting)
   }
-  return Effect.succeed(references)
-}
+  return references
+})
 
 /** The versions the harness compares for the pinned version `pinned`, by the record `known`. */
 export const versionsFor = (known: References, pinned: string): Versions => ({
   xrio: pinned,
   reference: known.get(pinned) ?? pinned
+})
+
+/**
+ * The version the pin file's text `text` pins, read as a shell reads the file
+ * whole: its text without the line feeds after it, and nothing else left out,
+ * which must be a version.
+ */
+export const parsePin = Effect.fn("ReferenceVersion.parsePin")(function*(text: string) {
+  const pinned = text.replace(/\n+$/, "")
+  if (Option.isNone(Schema.decodeOption(BrowserVersion)(pinned))) {
+    return yield* new ReferenceSetupError({ message: `${pinFile} holds '${pinned}', not a version` })
+  }
+  return pinned
 })
 
 /** The versions the harness compares, by the repository's pin and record. */
@@ -73,10 +86,7 @@ export const versions = Effect.fn("ReferenceVersion.versions")(function*() {
     fileSystem.readFileString(path).pipe(
       Effect.mapError((error) => new ReferenceSetupError({ message: `${path} cannot be read: ${error.message}` }))
     )
-  const pinned = (yield* read(pinFile)).trim()
-  if (Option.isNone(Schema.decodeOption(BrowserVersion)(pinned))) {
-    return yield* new ReferenceSetupError({ message: `${pinFile} holds '${pinned}', not a version` })
-  }
+  const pinned = yield* parsePin(yield* read(pinFile))
   return versionsFor(yield* parseReferences(yield* read(recordFile)), pinned)
 })
 
