@@ -15,7 +15,7 @@ export const trustDirectory = Effect.fn("Trust.trustDirectory")(function*(truste
   const inheritedHome = process.env["HOME"]
   // Keep the Engine's HOME while selecting only the test's NSS store via XDG.
   // Chromium prefers an existing legacy database over XDG. Never modify it.
-  // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/crypto/nss_util.cc#41
+  // https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/crypto/nss_util.cc#41
   if (
     process.platform !== "linux" || inheritedHome === undefined
     || (yield* fileSystem.exists(`${inheritedHome}/.pki/nssdb`))

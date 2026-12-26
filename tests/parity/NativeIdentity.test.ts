@@ -109,7 +109,7 @@ const fixture = Effect.fn("NativeIdentity.fixture")(function*() {
 // Lit inserts a random nine-digit decimal marker in these exact comments.
 // https://github.com/lit/lit/blob/lit-html%403.3.0/packages/lit-html/src/lit-html.ts#L349
 // Chromium resolves that dependency here:
-// https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/third_party/lit/v3_0/rollup.config.mjs
+// https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.113/third_party/lit/v3_0/rollup.config.mjs
 // Classify new matches before widening this exception: resource data can also
 // contain hexadecimal words. Keep every other token checked.
 const withoutTemplateMarkers = (html: string): string => html.replace(/<!--\?lit\$\d{9}\$-->/gu, "")
