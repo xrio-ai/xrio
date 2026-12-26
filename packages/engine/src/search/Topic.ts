@@ -35,22 +35,25 @@ export interface JudgedResult {
 /**
  * What a results page shows beside its results that tells the search
  * engine's full page from a smaller one: whether it links to a next page,
- * and the searches it shows as related to the query; and whether the engine
- * reached it by redirecting its first load, which the signs do not tell.
+ * and the searches it shows as related to the query; and what the signs do
+ * not tell: whether the engine reached it by redirecting its first load, and
+ * whether its notice says it shows results for a query other than the one
+ * asked or a spelling of it (`rewritten`, a `QuerySaid` of `Another`).
  */
 export interface PageSigns {
   readonly hasNextPage: boolean
   readonly relatedSearches: ReadonlyArray<string>
   readonly redirected: boolean
+  readonly rewritten: boolean
 }
 
 /**
  * Whether a page that shows `signs` is the search engine's full page: it
- * links to a next page and shows related searches, and no redirect reached
- * it.
+ * links to a next page and shows related searches, no redirect reached it,
+ * and it says it answers the query asked or a spelling of it.
  */
-const isFullPage = ({ hasNextPage, redirected, relatedSearches }: PageSigns) =>
-  hasNextPage && relatedSearches.length > 0 && !redirected
+const isFullPage = ({ hasNextPage, redirected, relatedSearches, rewritten }: PageSigns) =>
+  hasNextPage && relatedSearches.length > 0 && !redirected && !rewritten
 
 /** Words that say nothing of what a query is about, left out of its words. */
 const stopWords: ReadonlySet<string> = new Set([
@@ -597,15 +600,38 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
 export const isSpellingOf = (asked: string, corrected: string) => spellingOf(asked, corrected) !== undefined
 
 /**
+ * Which query a results page says its results are for, of a Search of
+ * `asked`, from the query its notice names (`named`), if any: the query
+ * asked, where it names none or that one; a spelling of it, with the words
+ * it did not change as `asked` wrote them (`spellingOf`); or another query,
+ * as a shortened one, as it names it. The one reading of it every place a
+ * page can answer a Search takes (the Searcher's `readAnswered`), so that a
+ * page that says it answers another query is told so wherever it comes.
+ */
+export type QuerySaid =
+  | { readonly _tag: "Asked"; readonly query: string }
+  | { readonly _tag: "Spelling"; readonly query: string }
+  | { readonly _tag: "Another"; readonly query: string }
+
+/** Which query a results page whose notice names `named` says it answers, of a Search of `asked` (`QuerySaid`). */
+export const querySaid = (asked: string, named: string | undefined): QuerySaid => {
+  if (named === undefined || sameQuery(asked, named)) return { _tag: "Asked", query: asked }
+  const spelling = spellingOf(asked, named)
+  return spelling === undefined ? { _tag: "Another", query: named } : { _tag: "Spelling", query: spelling }
+}
+
+/**
  * The query a results page's results are judged against: the one it says
  * they are for (`corrected`), when that is a spelling of `asked`, as a
  * search engine shows a misspelled query's results for its corrected
- * spelling, the way a person typing it sees them, with the words it did not
- * change as `asked` wrote them (`spellingOf`); `asked` otherwise, so that a
- * page that names another query is judged as if it named none.
+ * spelling, the way a person typing it sees them (`querySaid`); `asked`
+ * otherwise, so that a page that names another query is judged as if it
+ * named none, but for what `PageSigns.rewritten` says.
  */
-export const queryAnswered = (asked: string, corrected: string | undefined) =>
-  (corrected === undefined ? undefined : spellingOf(asked, corrected)) ?? asked
+export const queryAnswered = (asked: string, corrected: string | undefined) => {
+  const said = querySaid(asked, corrected)
+  return said._tag === "Spelling" ? said.query : asked
+}
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
@@ -662,7 +688,10 @@ export const queryAnswered = (asked: string, corrected: string | undefined) =>
  * engine reached by a redirect is thin all the same: every page measured so
  * came by no redirect, and the results of one that does may be about
  * another query, as about another place, which the words rule, letting one
- * word of the query go missing from such a page, would not refuse.
+ * word of the query go missing from such a page, would not refuse. So is a
+ * page whose notice says it shows results for another query, as a shortened
+ * one: its few results are that query's, which hold most of the asked
+ * query's words.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,

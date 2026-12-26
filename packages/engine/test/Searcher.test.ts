@@ -268,6 +268,13 @@ const searcherServing = (shown: (asked: number) => Page) => {
 const aboutTrains = (count: number, from = 1) =>
   results(count, from).map((result) => ({ ...result, title: `Night trains, ${result.title}` }))
 
+/** `count` results about night trains to Vienna, numbered from `from`. */
+const toVienna = (count: number, from = 1) =>
+  aboutTrains(count, from).map((result) => ({
+    ...result,
+    title: result.title.replace("Night trains", "Night trains to Vienna")
+  }))
+
 /** `count` results about garden furniture, numbered from `from`. */
 const aboutGardens = (count: number, from = 1) =>
   results(count, from).map((result) => ({
@@ -1950,6 +1957,87 @@ describe("Searcher's page read as the server sent it", () => {
         assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
         assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
       }))
+
+    describe("which query a page says it answers, at each place a page can answer", () => {
+      // What a page's notice and search box say of the query its results are for, for a Search of `asked`: the query
+      // asked itself (no notice), a spelling of it, a shortened query and another query. Each page's results are
+      // about night trains to Vienna, so the words judge never refuses them on their own.
+      const asked = "night trains vienna"
+      const says = {
+        same: { echo: asked },
+        spelling: { echo: "nigth trains vienna", correction: { to: asked, offered: "nigth trains vienna" } },
+        shortened: { echo: asked, correction: { to: "night trains", offered: asked } },
+        another: { echo: asked, correction: { to: "night trains berlin", offered: asked } }
+      } as const
+      type Says = keyof typeof says
+      const kinds: ReadonlyArray<Says> = ["same", "spelling", "shortened", "another"]
+      // The query each case's Search asks: the misspelled one for a spelling, so that its notice names a spelling.
+      const queryOf = (kind: Says) => kind === "spelling" ? "nigth trains vienna" : asked
+      const short = (kind: Says) => ({ ...sparse, results: toVienna(3), ...says[kind] })
+      const heldTitles = toVienna(3).map((result) => result.title)
+      // A clean short full page as sent whose search box shows the query its Search asks, and no notice.
+      const heldOf = (kind: Says) => ({ ...sparse, results: toVienna(3), echo: queryOf(kind) })
+
+      // Where the page answers, how the stand-in engine answers each page, and what the Search returns for each kind.
+      const places: ReadonlyArray<{
+        readonly place: string
+        readonly limit?: number
+        readonly sent: (kind: Says) => ModeAnswer
+        readonly built: (kind: Says) => ModeAnswer | ((page: number) => ModeAnswer)
+        readonly outcome: Record<Says, "held" | "built" | "held and later" | "Blocked">
+      }> = [
+        {
+          // A short full page as sent, whose browser's page in its place fails: it answers only for what it says
+          // answers the query asked, or a spelling of it.
+          place: "the first page as sent, held, when the browser's page fails",
+          sent: short,
+          built: () => redirectedElsewhere,
+          outcome: { same: "held", spelling: "held", shortened: "Blocked", another: "Blocked" }
+        },
+        {
+          // A clean short full page as sent of the query its Search asks, then the browser's page in its place, which says
+          // `kind`: that page answers only when it says what the held page answered.
+          place: "the browser's page in place of a held page",
+          sent: (kind) => heldOf(kind),
+          built: (kind) => ({ results: toVienna(10, 101), ...says[kind] }),
+          outcome: { same: "built", spelling: "held", shortened: "held", another: "held" }
+        },
+        {
+          // A clean short full page as sent of the query its Search asks, the browser's page in its place redirected off topic,
+          // then a later page that says `kind`, for a Search that wants ten.
+          place: "a later page after a held page",
+          limit: 10,
+          sent: (kind) => heldOf(kind),
+          built: (kind) => (page) => page === 0 ? redirectedElsewhere : { results: toVienna(5, 201), ...says[kind] },
+          outcome: { same: "held and later", spelling: "held", shortened: "held", another: "held" }
+        }
+      ]
+
+      for (const { built, limit, outcome, place, sent } of places) {
+        for (const kind of kinds) {
+          it.effect(`${place}: a page that says ${{ same: "the query asked", spelling: "a spelling of it", shortened: "a shortened query", another: "another query" }[kind]} gives ${outcome[kind]}`, () =>
+            Effect.gen(function*() {
+              const { searcher } = searcherSendingAndBuilding(sent(kind), built(kind))
+              const searched = yield* searcher.search(
+                search({ query: queryOf(kind), ...(limit === undefined ? {} : { limit }) })
+              ).pipe(Effect.result)
+              if (outcome[kind] === "Blocked") {
+                assert.isTrue(Result.isFailure(searched) && searched.failure._tag === "Blocked", kind)
+                return
+              }
+              assert.isTrue(Result.isSuccess(searched), kind)
+              if (!Result.isSuccess(searched)) return
+              const titles = titlesOf(searched.success.data)
+              const expected = {
+                held: heldTitles,
+                "held and later": [...heldTitles, ...toVienna(5, 201).map((result) => result.title)],
+                built: toVienna(10, 101).map((result) => result.title)
+              }[outcome[kind]]
+              assert.deepStrictEqual(titles, expected, kind)
+            }))
+        }
+      }
+    })
 
     it.effect("still ends blocked when the page read first was degraded for another reason", () =>
       Effect.gen(function*() {
