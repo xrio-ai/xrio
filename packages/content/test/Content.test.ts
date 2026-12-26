@@ -4081,6 +4081,11 @@ describe("Content.render, a board's listing beside one item opened", () => {
           { pageLinks: "hashRoute" },
           "https://example.com/portal#/harbor-work?page=1"
         ],
+        [
+          "numbered page links that leave out the page's own query",
+          { pageLinks: "numbered" },
+          `${plainUrl}?context=main`
+        ],
         ["the job opened first, headed only by its qualifications", { openedFirst: "recommendedOnly" }, searchUrl],
         ["the job opened is titled as a card is", { openedTitle: "h2" }, plainUrl],
         ["the job opened is the page's h1, titled as a card is", { openedTitle: "h1" }, plainUrl],
