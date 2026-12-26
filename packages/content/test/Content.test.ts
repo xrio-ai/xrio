@@ -4081,7 +4081,23 @@ describe("Content.render, a board's listing beside one item opened", () => {
         ["a card holds a paragraph Readability keeps", { paragraphInCard: true }, searchUrl],
         ["a link to save each job before its title", { saveLinks: true }, searchUrl],
         ["each job's link a hash route", { hashRoutes: true }, searchUrl],
-        ["a longer section of related stories after the job", { relatedStories: true }, searchUrl]
+        ["a longer section of related stories after the job", { relatedStories: true }, searchUrl],
+        [
+          "a card's long paragraph, the cards beside the job",
+          { paragraphInCard: true, cardsBesideOpened: true },
+          searchUrl
+        ],
+        ["a result count, its number and its noun apart", { count: "spans" }, plainUrl],
+        ["a result count inside the element that holds the cards", { count: "inGrid" }, plainUrl],
+        ["the job opened first, a heading above its requirements", { openedFirst: true }, searchUrl],
+        ["a section of recommended reading before the board", { readingBefore: true }, searchUrl],
+        [
+          "a larger employer row, and a sidebar naming one employer",
+          { employerRow: true, openedTitle: "h2" },
+          plainUrl
+        ],
+        ["the page's title names the job opened", { titleIsOpened: true, openedTitle: "h1" }, plainUrl],
+        ["its address names a search in a hash route", {}, "https://example.com/portal#/jobs?q=harbor"]
       ]
       for (const mode of ["http", "headless"] as const) {
         for (const [label, options, url] of pages) {
@@ -4094,8 +4110,11 @@ describe("Content.render, a board's listing beside one item opened", () => {
               assert.strictEqual(given.match(age)?.length, 1, `${at}, job ${index}`)
               assert.include(given, Pages.jobTitle(index, options.repeatedTitles), `${at}, job ${index}`)
             }
-            // The job opened first, as the pick, and the cards after it.
-            assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(" 2 days ago"), at)
+            // The job opened first, as the pick, and the cards after it, but where they stand in one element with the
+            // job, where the page shows them.
+            if (options.cardsBesideOpened !== true) {
+              assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(" 2 days ago"), at)
+            }
             assert.notInclude(given, "Employers", at)
           }
         }
@@ -4158,6 +4177,18 @@ describe("Content.render, a board's listing beside one item opened", () => {
           plain,
           Pages.cardRowText("nextArticle")
         ],
+        [
+          "a link to the next article, numbered one on",
+          Pages.proseBesideCardRow("nextNumberedArticle"),
+          "https://example.com/lanterns/28",
+          Pages.cardRowText("nextNumberedArticle")
+        ],
+        [
+          "an article that also declares a collection",
+          Pages.proseBesideCardRow("articleDeclaringCollection"),
+          plain,
+          Pages.cardRowText("articleDeclaringCollection")
+        ],
         ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
       ]
       for (const mode of ["http", "headless"] as const) {
@@ -4169,13 +4200,20 @@ describe("Content.render, a board's listing beside one item opened", () => {
       }
     }))
 
-  it.effect("reads no count of results the browser drew nothing of", () =>
+  it.effect("reads no count, page link or heading the browser drew nothing of", () =>
     Effect.gen(function*() {
-      const html = Pages.proseBesideCardRow("hiddenCount")
       const url = "https://example.com/harbor-lantern"
-      const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, { undrawn: ".count" }) })
-      assert.include(markdown, Pages.jobDescriptionLine)
-      assert.notInclude(markdown, Pages.cardRowText("hiddenCount"))
+      const rows: ReadonlyArray<readonly [Pages.CardRow, string]> = [
+        ["hiddenCount", ".count"],
+        ["hiddenCountInLabel", ".count"],
+        ["hiddenPageLink", ".later"]
+      ]
+      for (const [row, undrawn] of rows) {
+        const html = Pages.proseBesideCardRow(row)
+        const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, { undrawn }) })
+        assert.include(markdown, Pages.jobDescriptionLine, row)
+        assert.notInclude(markdown, Pages.cardRowText(row), row)
+      }
     }))
 })
 

@@ -3040,8 +3040,12 @@ const descriptionParagraphs = jobDescription.map((sentence) => `<p>${sentence}</
  * address can leave out, and the forms its cards and its parts can take.
  */
 export interface JobBoardOptions {
-  /** A count of the results above the cards, as `"plain"` writes it, or with its number in bold. */
-  readonly count?: "plain" | "bold"
+  /**
+   * A count of the results above the cards, as `"plain"` writes it, with its
+   * number in bold, with its number and its noun each in an element of its
+   * own, or as the first child of the element that holds the cards.
+   */
+  readonly count?: "plain" | "bold" | "spans" | "inGrid"
   /** Page links after the cards: numbered links to the board's next pages. */
   readonly pageLinks?: boolean
   /** The job opened is headed by its card's title, in an `<h2>` or the page's `<h1>`. */
@@ -3060,7 +3064,28 @@ export interface JobBoardOptions {
   readonly hashRoutes?: boolean
   /** A longer section of related stories after the job, each a card linking to a story. */
   readonly relatedStories?: boolean
+  /** The cards and the job opened side by side in one element, the job after them. */
+  readonly cardsBesideOpened?: boolean
+  /** The job opened before the cards, holding a heading of its own above its requirements. */
+  readonly openedFirst?: boolean
+  /** A section of its own before the board, of recommended reading. */
+  readonly readingBefore?: boolean
+  /** A larger row of employers' cards beside the board, and a sidebar whose heading names one employer. */
+  readonly employerRow?: boolean
+  /** The page's `<title>` names the job opened. */
+  readonly titleIsOpened?: boolean
 }
+
+// The employers of `jobBoard`'s employer row, with `employerRow`.
+const employerCards = Array.from(
+  { length: 8 },
+  (_, index) =>
+    `<div class="employer-card"><a href="/employer/${index + 1}">${jobEmployers[index % jobEmployers.length]} ${
+      index + 1
+    }</a><p>A cooperative of the north quay that has run boats, nets and moorings on the estuary for ${
+      index + 20
+    } years.</p></div>`
+).join("\n")
 
 // The stories of `jobBoard`'s related section, with `relatedStories`.
 const harborStories = Array.from(
@@ -3083,7 +3108,9 @@ const harborStories = Array.from(
  * to be taken for one. Its signs of a board are `options`'.
  */
 export const jobBoard = (options: JobBoardOptions = {}) => {
-  const tag = options.paragraphInCard === true ? "div" : "li"
+  const tag = options.paragraphInCard === true || options.cardsBesideOpened === true || options.count === "inGrid"
+    ? "div"
+    : "li"
   const cards = Array.from({ length: 15 }, (_, index) => {
     const path = options.hashRoutes === true
       ? `#/role/${index + 1}`
@@ -3092,7 +3119,7 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
       ? `<a href="#save-${index + 1}" class="save" aria-label="Save this job"><svg></svg></a> `
       : ""
     const note = options.paragraphInCard === true && index === 0
-      ? `<p>Urgent: the post starts on the next spring tide, and the crew would like a new hand on deck before the summer timetable begins.</p>`
+      ? `<p>Urgent: the post starts on the next spring tide, and the crew would like a new hand on deck before the summer timetable begins. The hand would cast off, keep the car deck clear and help the passengers aboard.</p>`
       : ""
     return `<${tag} class="job-card">${save}<a href="${path}">${
       jobTitle(index, options.repeatedTitles)
@@ -3100,9 +3127,10 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
       townName(index)
     }</span> <span class="age">${index + 1} days ago</span>${note}</${tag}>`
   })
+  const inGrid = options.count === "inGrid" ? `<p class="summary">15 jobs on the water</p>` : ""
   const list = tag === "li" ?
     `<ul class="job-cards">${cards.join("\n")}</ul>` :
-    `<div class="job-cards">${cards.join("\n")}</div>`
+    `<div class="job-cards">${inGrid}${cards.join("\n")}</div>`
   const head = [
     options.declaresArticle === true ? `<meta property="og:type" content="article">` : "",
     options.declaresResults === true
@@ -3111,6 +3139,8 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
   ].join("")
   const count = options.count === "bold"
     ? `<p class="summary"><strong>15</strong> jobs on the water</p>`
+    : options.count === "spans"
+    ? `<p class="summary"><span>15</span> <span>jobs on the water</span></p>`
     : options.count === "plain"
     ? `<p class="summary">15 jobs on the water</p>`
     : ""
@@ -3120,16 +3150,33 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
   const heading = options.openedTitle === undefined
     ? `<h2>About the role</h2>`
     : `<${options.openedTitle}>${jobTitle(0)}</${options.openedTitle}>`
-  return `<!DOCTYPE html><html><head><title>Work on the water | Quayside Work</title>${head}</head><body>
-<header><nav><a href="/">Quayside Work</a> <a href="/employers">Employers</a> <a href="/pay">Pay</a></nav></header>
-<main><div class="board"><div class="results">
+  const opened = `<div class="opened">${heading}
+${descriptionParagraphs}${
+    options.openedFirst === true ? `<h3>Recommended qualifications</h3><p>A first aid certificate.</p>` : ""
+  }
+</div>`
+  const results = options.cardsBesideOpened === true
+    ? `${count}${cards.join("\n")}${pages}`
+    : `<div class="results">
 ${count}
 ${list}
 ${pages}
-</div>
-<div class="opened">${heading}
-${descriptionParagraphs}
-</div>
+</div>`
+  const title = options.titleIsOpened === true ? jobTitle(0) : "Work on the water | Quayside Work"
+  return `<!DOCTYPE html><html><head><title>${title}</title>${head}</head><body>
+<header><nav><a href="/">Quayside Work</a> <a href="/employers">Employers</a> <a href="/pay">Pay</a></nav></header>
+<main>${
+    options.readingBefore === true
+      ? `<section class="reading"><h2>Recommended reading</h2><p>Guides for the season ahead.</p></section>`
+      : ""
+  }<div class="board">${options.openedFirst === true ? `${opened}\n${results}` : `${results}\n${opened}`}
+${
+    options.employerRow === true
+      ? `<div class="employers"><h2>Firms on the quay</h2>${employerCards}</div><div class="sidebar"><h3>${
+        jobEmployers[1]
+      } 2</h3><p>Hiring now.</p></div>`
+      : ""
+  }
 ${
     options.relatedStories === true
       ? `<section class="related"><h2>Related industry stories</h2>${harborStories}</section>`
@@ -3161,6 +3208,14 @@ export type CardRow =
   | "nextArticle"
   /** Story cards, and a count of results beside them that a stylesheet hides. */
   | "hiddenCount"
+  /** Story cards, and a visible label beside them whose count of results a stylesheet hides. */
+  | "hiddenCountInLabel"
+  /** Story cards, and a visible pagination beside them whose one link a stylesheet hides. */
+  | "hiddenPageLink"
+  /** Story cards, and a link to the next article, numbered one more than this one's. */
+  | "nextNumberedArticle"
+  /** Story cards, on a page whose markup declares it an article and a collection. */
+  | "articleDeclaringCollection"
 
 // The story names of `proseBesideCardRow`'s story cards.
 const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and salt", "The last wick", "Night tides"]
@@ -3195,12 +3250,21 @@ export const proseBesideCardRow = (row: CardRow) => {
     ? `<p><a rel="next" href="/lanterns/wicks">Next: trimming a wick</a></p>`
     : row === "hiddenCount"
     ? `<p class="count">5 results</p>`
+    : row === "hiddenCountInLabel"
+    ? `<p>Archive <span class="count">5 results</span></p>`
+    : row === "hiddenPageLink"
+    ? `<nav class="pagination" aria-label="Pagination">Page 1 <a class="later" href="?page=2">2</a></nav>`
+    : row === "nextNumberedArticle"
+    ? `<p><a rel="next" href="/lanterns/29">Next: trimming a wick</a></p>`
     : ""
   const elsewhere = row === "headingElsewhere"
     ? `<section class="program"><h3>${rowStories[1]}</h3><p>A reading at the harbor museum.</p></section>`
     : ""
   const countLine = row === "countInProse" ? `<p>We tried 15 products.</p>` : ""
-  return `<!DOCTYPE html><html><head><title>Harbor Lantern | Quayside</title></head><body>
+  const head = row === "articleDeclaringCollection"
+    ? `<meta property="og:type" content="article"><script type="application/ld+json">{"@context":"https://schema.org","@type":"CollectionPage"}</script>`
+    : ""
+  return `<!DOCTYPE html><html><head><title>Harbor Lantern | Quayside</title>${head}</head><body>
 <header><nav><a href="/">Quayside</a> <a href="/about">About</a></nav></header>
 <main><div class="page"><div class="text"><h1>Harbor Lantern</h1>
 ${countLine}
