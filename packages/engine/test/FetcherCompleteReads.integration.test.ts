@@ -17,6 +17,7 @@ import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
 import { botSuspicionPage, page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
+import { eventPage } from "./EventPages.ts"
 import { browserReadingThrough, engineLayer, executablePath, fetcherOver, paragraph, request } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
 import { timeScale } from "./TimeScale.ts"
@@ -251,7 +252,9 @@ const harbors = `<h1>Harbors of the North</h1>${
  * browser's read of it is about 12.5 million characters in each of its
  * `rawHtml`, its text and its Markdown; `/held-article`, the article with
  * the picture `/short` has, whose end the site holds until
- * `releaseArticle`, telling `articleAsked` once it is asked for;
+ * `releaseArticle`, telling `articleAsked` once it is asked for; `/event`,
+ * an event's page whose stylesheet hides text in the region around its
+ * heading (`eventPage`), with the picture `/short` has;
  * `/fetching`, `/short` whose script also fetches data the site
  * holds for half as long again as its picture; `/landing`, `/short` whose
  * script moves the page to `/products/42/` within its document, by
@@ -347,6 +350,8 @@ const completeSite = Effect.gen(function*() {
           "<title>Rivers of Europe</title>"
         )
       )
+    } else if (pathname === "/event") {
+      answer(eventPage({ beside: `<img src="/briefly-held.png" alt="">` }))
     } else if (pathname === "/held-article") {
       const whole = page(`${article}<img src="/briefly-held.png" alt="">`, "<title>Rivers of Europe</title>")
       const end = whole.indexOf("</article>")
@@ -1167,7 +1172,7 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
-      "with memory and Content on the Engine's thread, sets the two reads against each other only once the cache has kept the result",
+      "with memory and Content on the Engine's thread, sets the two reads against each other only once the cache has kept the result and the caller has it",
       () =>
         Effect.gen(function*() {
           const score = { ...scoreReturningAt(), levels: { strict: 1 } }
@@ -1193,9 +1198,11 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             })
           )
           const result = yield* fetcher.fetch(yield* request({ url: `${origin}/complete` }))
+          const returnedAt = performance.now()
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
-          assert.isAbove(comparedAt ?? Number.NEGATIVE_INFINITY, keptAt ?? Number.POSITIVE_INFINITY)
+          assert.isAbove(returnedAt, keptAt ?? Number.POSITIVE_INFINITY)
+          assert.isAbove(comparedAt ?? Number.NEGATIVE_INFINITY, returnedAt)
         }),
       60_000 * timeScale
     )
@@ -1282,6 +1289,41 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           const { read, result } = yield* Fiber.join(second)
           assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "bodyEnd"])
           assert.include(result.data.markdown ?? "", "old stone bridges")
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, sets the same Markdown of the browser's read against the early read whether the Formats hold Markdown or not",
+      () =>
+        Effect.gen(function*() {
+          const score = { ...scoreReturningAt(), levels: { strict: 1 } }
+          const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          const compared: Array<string> = []
+          const fetcher = yield* rememberingOver(engine, score, (content) =>
+            Content.Content.of({
+              ...content,
+              readCoverage: (asked) =>
+                Effect.andThen(Effect.sync(() => compared.push(asked.browser)), content.readCoverage(asked))
+            }))
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          for (const [formats, pages] of [[["markdown"], 1], [["text"], 2]] as const) {
+            const { result } = yield* fetchLogged(origin, "/event", { formats }).pipe(
+              Effect.provideService(Fetcher.Fetcher, fetcher)
+            )
+            assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+            // The returned Markdown leaves out what the stylesheet hides, as the browser drew the page.
+            if (result.data.markdown !== undefined) assert.notInclude(result.data.markdown, "Sold out")
+            let held = yield* playbooks.earlyReads(siteOf(origin))
+            for (let tries = 0; (held?.known ?? 0) < pages && tries < 100; tries++) {
+              yield* Effect.sleep("50 millis")
+              held = yield* playbooks.earlyReads(siteOf(origin))
+            }
+            assert.strictEqual(held?.known, pages)
+          }
+          // The Markdown learned from is the same for both requests, whatever the returned one holds.
+          assert.strictEqual(compared.length, 2)
+          assert.strictEqual(compared[0], compared[1])
         }),
       60_000 * timeScale
     )
