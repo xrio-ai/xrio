@@ -393,61 +393,116 @@ const isSlipOf = (asked: string, corrected: string) => {
   return edits <= mostSpellingEdits && edits * 3 <= Math.max(Array.from(asked).length, Array.from(corrected).length)
 }
 
-/** How two queries' words match from a place on: the words of the query answered, and whether a pair differed. */
+/**
+ * What a query holds besides its letters: every character that is no letter,
+ * mark or white space, normalized, in order, as the digits of `9/11`, the
+ * `++` of `C++` or the hyphen of `10W-40`, which name what a query is about
+ * as much as its words do.
+ */
+const besidesLetters = (text: string) => normalized(text).replace(/[\p{L}\p{M}\s]/gu, "")
+
+/** A word of a query: as compared, normalized; where it starts in the query; and as the query writes it. */
+interface PlacedWord {
+  readonly word: string
+  readonly at: number
+  readonly written: string
+}
+
+/** The word-like segments of `text`, by Unicode word segmentation, each placed. */
+const placedWordsOf = (text: string): ReadonlyArray<PlacedWord> =>
+  [...segmenter.segment(text)].flatMap(({ index, isWordLike, segment }) =>
+    isWordLike === true ? [{ word: normalized(segment), at: index, written: segment }] : []
+  )
+
+/**
+ * How two queries' words match from a place on: the pairs, by their places
+ * in the correction and in the query asked, of the words the correction kept
+ * as they were, and whether any pair differed.
+ */
 interface Matched {
-  readonly words: ReadonlyArray<string>
+  readonly kept: ReadonlyArray<readonly [number, number]>
   readonly changed: boolean
 }
 
 /**
  * The query whose results a page that names `corrected` shows, when that is
- * a spelling of `asked`: each word of `asked` as it wrote it, but those the
- * correction changed, as `corrected` writes them; `undefined` when it is no
- * spelling of it. It is one when neither uses search syntax (`usesSyntax`)
- * and their words, by Unicode word segmentation, normalized, can be matched
- * in order, each pair the same, a slip of the other (`isSlipOf`), or a word
- * of one written as two of the other with nothing else changed, as
- * `nighttrains` is `night trains`, at least one pair not the same. So a
- * correction of a typing slip is one, while a query shortened, lengthened or
- * rewritten into another, as a search engine answers for a degraded page, is
- * not. A word kept as the query asked wrote it keeps its capitals, as `IT`
- * in `certfication IT`, which the judgment of a page reached by a redirect
- * reads as an abbreviation (`holdsQueryWords`).
+ * a spelling of `asked`; `undefined` when it is no spelling of it.
+ *
+ * It is one when all of these hold:
+ * - neither uses search syntax (`usesSyntax`);
+ * - both hold the same characters besides their letters (`besidesLetters`),
+ *   so that a correction of `C++` to `C`, of `9/11` to `911` or of `10W40`
+ *   to `10W-40` is none;
+ * - their words, by Unicode word segmentation, normalized, can be matched in
+ *   order, each pair the same, a slip of the other (`isSlipOf`), or a word of
+ *   one written as two of the other with nothing else changed, as
+ *   `nighttrains` is `night trains`;
+ * - at least one pair is not the same.
+ *
+ * So a correction of a typing slip is one, while a query shortened,
+ * lengthened or rewritten into another, as a search engine answers for a
+ * degraded page, is not.
+ *
+ * The query given is `corrected` as written, its punctuation kept, but for
+ * the words it kept as they were, which take the form `asked` gave them, so
+ * that one in capitals stays an abbreviation for the judgment of a page
+ * reached by a redirect (`holdsQueryWords`), as `IT` in `certfication IT`;
+ * not from a query with no lowercase letter, whose capitals say nothing. A
+ * query given so that would use search syntax is none either.
  */
 const spellingOf = (asked: string, corrected: string): string | undefined => {
-  if (usesSyntax(asked) || usesSyntax(corrected)) return undefined
-  const written = wordsOf(asked.normalize("NFKC"))
-  const from = written.map(normalized)
-  const to = wordsOf(normalized(corrected))
+  if (usesSyntax(asked) || usesSyntax(corrected) || besidesLetters(asked) !== besidesLetters(corrected)) {
+    return undefined
+  }
+  const askedText = asked.normalize("NFKC")
+  const correctedText = corrected.normalize("NFKC")
+  const from = placedWordsOf(askedText)
+  const to = placedWordsOf(correctedText)
   if (from.length === 0 || to.length === 0) return undefined
   const known = new Map<number, Matched | undefined>()
   // How `from` from `i` on and `to` from `j` on match, each place worked out once.
   const match = (i: number, j: number): Matched | undefined => {
-    const word = from[i]
-    const other = to[j]
+    const word = from[i]?.word
+    const other = to[j]?.word
     if (word === undefined || other === undefined) {
-      return word === undefined && other === undefined ? { words: [], changed: false } : undefined
+      return word === undefined && other === undefined ? { kept: [], changed: false } : undefined
     }
     const place = i * (to.length + 1) + j
     if (known.has(place)) return known.get(place)
     const ways: Array<Matched> = []
-    const then = (nextFrom: number, nextTo: number, words: ReadonlyArray<string>, changed: boolean) => {
+    const then = (
+      nextFrom: number,
+      nextTo: number,
+      kept: ReadonlyArray<readonly [number, number]>,
+      changed: boolean
+    ) => {
       const rest = match(nextFrom, nextTo)
-      if (rest !== undefined) ways.push({ words: [...words, ...rest.words], changed: changed || rest.changed })
+      if (rest !== undefined) ways.push({ kept: [...kept, ...rest.kept], changed: changed || rest.changed })
     }
-    const nextWord = from[i + 1]
-    const nextOther = to[j + 1]
-    if (word === other) then(i + 1, j + 1, [written[i] ?? word], false)
-    else if (isSlipOf(word, other)) then(i + 1, j + 1, [other], true)
-    if (nextOther !== undefined && word === other + nextOther) then(i + 1, j + 2, [other, nextOther], true)
-    if (nextWord !== undefined && word + nextWord === other) then(i + 2, j + 1, [other], true)
+    const nextWord = from[i + 1]?.word
+    const nextOther = to[j + 1]?.word
+    if (word === other) then(i + 1, j + 1, [[j, i]], false)
+    else if (isSlipOf(word, other)) then(i + 1, j + 1, [], true)
+    if (nextOther !== undefined && word === other + nextOther) then(i + 1, j + 2, [], true)
+    if (nextWord !== undefined && word + nextWord === other) then(i + 2, j + 1, [], true)
     // A way with no change is the same query, which no other way can make a correction of.
     const found = ways.find((way) => !way.changed) ?? ways[0]
     known.set(place, found)
     return found
   }
   const matched = match(0, 0)
-  return matched?.changed === true ? matched.words.join(" ") : undefined
+  if (matched?.changed !== true) return undefined
+  let answered = correctedText
+  if (/\p{Ll}/u.test(askedText)) {
+    // From the last word back, so that each word's place in the text still holds.
+    for (const [shown, written] of matched.kept.toReversed()) {
+      const kept = to[shown]
+      const form = from[written]?.written
+      if (kept === undefined || form === undefined) continue
+      answered = answered.slice(0, kept.at) + form + answered.slice(kept.at + kept.written.length)
+    }
+  }
+  return usesSyntax(answered) ? undefined : answered
 }
 
 /**

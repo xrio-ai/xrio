@@ -126,7 +126,11 @@ const answerBoxOf = (document: Document): string | undefined => {
  * of the query: its link to that query's results, and beside it the offer of
  * the query asked alone, which the page also keeps in its search box.
  */
-const correctionNotice: CorrectionNotice = { corrected: ".sp_requery a[href]", offers: ".sp_recourse a[href]" }
+const correctionNotice: CorrectionNotice = {
+  corrected: ".sp_requery a[href]",
+  offers: ".sp_recourse a[href]",
+  box: "#sb_form_q"
+}
 
 /** The query a results page's search box shows it answered, if it has one. */
 const echoOf = (document: Document) => document.querySelector("#sb_form_q")?.getAttribute("value") ?? undefined

@@ -45,7 +45,7 @@ export interface Page {
   /**
    * The query a notice above the results says the page shows results for, as
    * the engine names a corrected spelling, and the query it offers to search
-   * instead, as the engine writes it with quotes, if it offers one; written
+   * instead, as the engine writes it with quotes around its words, if it offers one; written
    * in made-up words, since the reader reads the notice's links alone.
    */
   readonly correction?: { readonly to: string; readonly offered?: string }
@@ -151,9 +151,9 @@ export const duckDuckGoPage = (page: Page): string => {
     }&amp;kl=us-en">${escaped(page.correction.to)}</a></p>${
       page.correction.offered === undefined
         ? ""
-        : `<p>Instead <a href="/?q=${encodeURIComponent(`"${page.correction.offered}"`)}&amp;norw=1&amp;kl=us-en">${
-          escaped(page.correction.offered)
-        }</a></p>`
+        : `<p>Instead <a href="/?q=${
+          encodeURIComponent(page.correction.offered.split(" ").map((word) => `"${word}"`).join(" "))
+        }&amp;norw=1&amp;kl=us-en">${escaped(page.correction.offered)}</a></p>`
     }</div>`
   const more = page.more === true ? "<button type=\"button\" id=\"more-results\">More results</button>" : ""
   const column = page.noColumn === true

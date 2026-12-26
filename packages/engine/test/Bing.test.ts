@@ -285,8 +285,8 @@ describe("The Bing backend", () => {
     const asked = "nigth trains"
     const correction = { to: "night trains", offered: asked }
     /** The query `page`'s reading gives as the one its results are for, as a browser built it unless `served`. */
-    const correctedOf = (page: Page, served = false) => {
-      const read = readingOf({ ...onTopic(10), echo: asked, ...page }, { query: asked, served })
+    const correctedOf = (page: Page, served = false, query = asked) => {
+      const read = readingOf({ ...onTopic(10), echo: query, ...page }, { query, served })
       return read._tag === "Results" ? read.correctedQuery : read._tag
     }
 
@@ -301,6 +301,18 @@ describe("The Bing backend", () => {
       assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
       // A notice beside another query's results offers that query.
       assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+      // Nor does a page whose search box shows another query, built by a browser or not.
+      assert.isUndefined(correctedOf({ echo: "light trains", correction }))
+    })
+
+    it("takes a mark off a whole word of the offer alone, so that a sign of the query asked counts", () => {
+      const to = "notepad tutorial"
+      assert.strictEqual(
+        correctedOf({ correction: { to, offered: "notepad tutroial" } }, false, "notepad tutroial"),
+        to
+      )
+      assert.isUndefined(correctedOf({ correction: { to, offered: "Notepad tutroial" } }, false, "Notepad++ tutroial"))
+      assert.isUndefined(correctedOf({ correction: { to, offered: "C tutorilas" } }, false, "C++ tutorilas"))
     })
 
     it.prop(

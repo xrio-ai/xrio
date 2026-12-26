@@ -310,6 +310,39 @@ describe("A corrected spelling of a query", () => {
     assert.isTrue(isSpellingOf("form 1040 instrucitons", "form 1040 instructions"))
   })
 
+  it("refuses a correction that changes what the query holds besides its letters", () => {
+    assert.isFalse(isSpellingOf("C++ tutorilas", "C tutorials"))
+    assert.isFalse(isSpellingOf("9/11 documetnary", "911 documentary"))
+    assert.isFalse(isSpellingOf("10W40 oil", "10W-40 oil"))
+    assert.isTrue(isSpellingOf("C++ tutorilas", "C++ tutorials"))
+  })
+
+  it("gives the corrected query as written, its punctuation kept, so a word stays what it was", () => {
+    assert.strictEqual(
+      queryAnswered("python OR-Tools tutroial", "python OR-Tools tutorial"),
+      "python OR-Tools tutorial"
+    )
+    assert.strictEqual(queryAnswered("AND/OR gate schemtic", "and/or gate schematic"), "AND/OR gate schematic")
+    // So results about something else stay off topic against it, as against either query written out.
+    assert.strictEqual(
+      judged(elsewhere(10), queryAnswered("python OR-Tools tutroial", "python OR-Tools tutorial")),
+      "offTopic"
+    )
+    assert.strictEqual(
+      judged(elsewhere(10), queryAnswered("AND/OR gate schemtic", "and/or gate schematic")),
+      "offTopic"
+    )
+  })
+
+  it("keeps no capitals of a query written all in capitals, which say nothing", () => {
+    assert.strictEqual(queryAnswered("HOW TO CALIBRTAE", "how to calibrate"), "how to calibrate")
+    const calibrating = Array.from({ length: 10 }, (_, index) => ({
+      title: `How to calibrate a scale, way ${index + 1}`,
+      url: `https://example.org/calibrate/${index + 1}`
+    }))
+    assert.isTrue(holds(calibrating, queryAnswered("HOW TO CALIBRTAE", "how to calibrate")))
+  })
+
   it("keeps the words the correction did not change as the query asked wrote them", () => {
     assert.strictEqual(queryAnswered("certfication IT", "certification it"), "certification IT")
     // So the judgment of a page reached by a redirect still reads `IT` as an abbreviation only in capitals.
