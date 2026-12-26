@@ -190,7 +190,11 @@ source_set("windows_log") {
 }
 
 source_set("windows_log2") {
-  sources = [ "windows_log2.cc" ]
+  sources = [
+    "windows_log2.cc",
+    "windows_log2_away_from_one.cc",
+    "windows_log2_away_from_one.h",
+  ]
   deps = [ ":windows_math_interface" ]
 }
 
@@ -299,6 +303,7 @@ source_set("windows_math_unittests") {
     "windows_exp_unittest.cc",
     "windows_hypot_unittest.cc",
     "windows_hypotf_unittest.cc",
+    "windows_log2_unittest.cc",
     "windows_log2f_unittest.cc",
     "windows_log_unittest.cc",
     "windows_pow_unittest.cc",

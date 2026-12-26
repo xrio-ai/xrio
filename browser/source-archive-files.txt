@@ -169,6 +169,9 @@ browser/xrio/common/windows_log10f.cc
 browser/xrio/common/windows_log10f.h
 browser/xrio/common/windows_log10f_unittest.cc
 browser/xrio/common/windows_log2.cc
+browser/xrio/common/windows_log2_away_from_one.cc
+browser/xrio/common/windows_log2_away_from_one.h
+browser/xrio/common/windows_log2_unittest.cc
 browser/xrio/common/windows_log2f.cc
 browser/xrio/common/windows_log2f_unittest.cc
 browser/xrio/common/windows_log_unittest.cc
