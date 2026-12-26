@@ -9,10 +9,11 @@ import { Connection } from "@xrio-ai/driver"
 import { Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { maxFormatsLength } from "xrio-contract"
+import { HttpUrl, maxFormatsLength } from "xrio-contract"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
-import type { PlaybookSettingsInput } from "../src/Playbook.ts"
+import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
+import * as Site from "../src/Site.ts"
 import { page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
 import { browserReadingThrough, engineLayer, executablePath, fetcherOver, paragraph, request } from "./Fetchers.ts"
@@ -52,6 +53,9 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
     trees: [{ feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }]
   }))
 })
+
+/** The Site of the local site at `origin`, whose Playbook a Fetch there teaches. */
+const siteOf = (origin: string) => Site.of(HttpUrl.make(origin))
 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
@@ -424,6 +428,7 @@ const engineBeside = (
     readonly playbooks?: PlaybookSettingsInput
     readonly browser?: string
     readonly score?: CompleteReadScore
+    readonly earlyReadMemory?: boolean
   } = {}
 ) =>
   Effect.gen(function*() {
@@ -751,6 +756,58 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.include(result.data.markdown ?? "", "old stone bridges")
           assert.deepStrictEqual([read?.["complete"], read?.["returnedAt"]], [true, "bodyEnd"])
           assert.isDefined(returned)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site how much of the browser's read the scored document's read held, once the browser's read is returned",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["why"]], ["headless", "notConfident"])
+          // Recorded apart from the Fetch, so read once the recording has landed.
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          const site = siteOf(origin)
+          let held = (yield* playbooks.show(site)).earlyReads
+          for (let tries = 0; held === undefined && tries < 100; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = (yield* playbooks.show(site)).earlyReads
+          }
+          // The page's document holds the whole of what the browser shows of it.
+          assert.deepStrictEqual(held, { scored: 1, known: 1, held: 1, coverage: { mean: 1, lowest: 1 } })
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site only that a page returned early was scored, and without it, nothing",
+      () =>
+        Effect.gen(function*() {
+          const score = { ...scoreReturningAt(), levels: { strict: 0 } }
+          const remembering = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          const early = yield* fetchLogged(remembering.origin, "/complete").pipe(Effect.provide(remembering.engine))
+          assert.deepStrictEqual(early.read?.["returnedAt"], "bodyEnd")
+          const playbooks = yield* Playbooks.pipe(Effect.provide(remembering.engine))
+          const site = siteOf(remembering.origin)
+          let held = (yield* playbooks.show(site)).earlyReads
+          for (let tries = 0; held === undefined && tries < 100; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = (yield* playbooks.show(site)).earlyReads
+          }
+          assert.deepStrictEqual(held, { scored: 1, known: 0, held: 0, coverage: undefined })
+          // Without memory, the same Fetch and one left to the browser teach the Site nothing of its early reads.
+          for (const strict of [0, 1]) {
+            const forgetting = yield* engineBeside(atStrict, { score: { ...scoreReturningAt(), levels: { strict } } })
+            yield* fetchLogged(forgetting.origin, "/complete").pipe(Effect.provide(forgetting.engine))
+            yield* Effect.sleep("500 millis")
+            const unlearned = yield* Playbooks.pipe(Effect.provide(forgetting.engine))
+            assert.isUndefined((yield* unlearned.show(siteOf(forgetting.origin))).earlyReads)
+          }
         }),
       60_000 * timeScale
     )
