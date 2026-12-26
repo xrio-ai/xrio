@@ -469,6 +469,13 @@ export interface EngineOptions {
    */
   readonly completeReadScore?: CompleteReadScore
   /**
+   * Whether the early answers of `completeReadsInAuto` at a level learn from
+   * each Site's earlier pages, its Playbook keeping how much of the
+   * browser's read each page's early read held
+   * (`FetcherOptions.earlyReadMemory`). Off unless given.
+   */
+  readonly earlyReadMemory?: boolean
+  /**
    * The rates from which each result's `meta.cost` gives an estimated
    * price: none unless given, and then no result has a price.
    */
@@ -839,7 +846,8 @@ export const layer = (
       maxBodyBytes: maxBodyMiB * Fetcher.mebibyte,
       ...(completeReads === undefined ? {} : {
         completeReadsInAuto: completeReads.setting,
-        completeReadScore: completeReads.score
+        completeReadScore: completeReads.score,
+        ...(options.earlyReadMemory === true ? { earlyReadMemory: true } : {})
       })
     }).pipe(
       // Keyed by the setting and the score the Fetcher is given, as the Engine decoded and checked them.

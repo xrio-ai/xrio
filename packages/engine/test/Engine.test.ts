@@ -617,6 +617,22 @@ describe("cachePartition", () => {
     assert.strictEqual(keyOf({ completeReadScore: scoreAt(0) }), Engine.cachePartition(options()))
   })
 
+  it("parts the results of complete reads at a level by whether they learn from a Site's earlier pages", () => {
+    const keyOf = (others: Partial<Engine.EngineOptions>) => Engine.cachePartition(options(others))
+    for (const level of [{ at: "bodyEnd", level: "strict" }, { at: "bodyEndAndHalfSecond", level: "high" }] as const) {
+      const without = keyOf({ completeReadsInAuto: level })
+      assert.notStrictEqual(keyOf({ completeReadsInAuto: level, earlyReadMemory: true }), without)
+      // Off, given or not, keeps the key results were kept under before there was memory.
+      assert.strictEqual(keyOf({ completeReadsInAuto: level, earlyReadMemory: false }), without)
+    }
+    // Memory changes nothing at every moment, nor with the switch off.
+    assert.strictEqual(
+      keyOf({ completeReadsInAuto: true, earlyReadMemory: true }),
+      keyOf({ completeReadsInAuto: true })
+    )
+    assert.strictEqual(keyOf({ earlyReadMemory: true }), Engine.cachePartition(options()))
+  })
+
   it("keeps the key of complete reads at every moment, with a score given or not", () => {
     const base = Engine.cachePartition(options({ completeReadsInAuto: true }))
     assert.strictEqual(

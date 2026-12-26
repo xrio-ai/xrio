@@ -810,6 +810,7 @@ export const engineLayer = (options: {
   readonly directExitIpMaxAgeMs?: number
   readonly completeReadsInAuto?: Engine.EngineOptions["completeReadsInAuto"]
   readonly completeReadScore?: CompleteReadScore
+  readonly earlyReadMemory?: boolean
   readonly launch?: SessionPoolOptions["launch"]
 }) =>
   Layer.unwrap(Effect.gen(function*() {
@@ -835,6 +836,7 @@ export const engineLayer = (options: {
       ...(options.directExitIpMaxAgeMs === undefined ? {} : { directExitIpMaxAgeMs: options.directExitIpMaxAgeMs }),
       ...(options.completeReadsInAuto === undefined ? {} : { completeReadsInAuto: options.completeReadsInAuto }),
       ...(options.completeReadScore === undefined ? {} : { completeReadScore: options.completeReadScore }),
+      ...(options.earlyReadMemory === undefined ? {} : { earlyReadMemory: options.earlyReadMemory }),
       ...(options.launch === undefined ? {} : { launch: options.launch })
     })
   }))
