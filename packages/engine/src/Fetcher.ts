@@ -80,9 +80,11 @@ import {
   bodyEndScoreOf,
   type CheckedScore,
   type CompleteReadScore,
+  memoryInputsOf,
   returnsAt,
   returnsAtBodyEndAt,
   returnsAtSecondLookAt,
+  returnsWithMemoryAt,
   SecondLookLevel
 } from "./CompleteReadScore.ts"
 import * as CompleteReadSecondLook from "./CompleteReadSecondLook.ts"
@@ -6575,6 +6577,16 @@ export const make = Effect.fn("Fetcher.make")(function*(
     loadStartedAt: Monotonic.Moment
   ) {
     const startedAt = yield* Monotonic.now
+    // With memory models, the Site's early reads as its Playbook holds them as the page starts, its pages still being
+    // fetched teaching it nothing yet. A Playbook that cannot be read leaves the page to be decided without memory.
+    const memory = remembers && score.memory !== undefined
+      ? memoryInputsOf(
+        yield* playbooks.show(Site.of(request.url)).pipe(
+          Effect.map((playbook) => playbook.earlyReads),
+          Effect.catch(() => Effect.succeed(undefined))
+        )
+      )
+      : undefined
     const requests = new CompleteReadInputs.RequestLog()
     const lifecycle = secondLookLevel === undefined ? undefined : new CompleteReadSecondLook.LifecycleLog()
     // What watches the page for the decision, its requests and its main document's stream with the Network buffers
@@ -6735,6 +6747,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
           // time it took to read a body the stream did not carry. Read with the records the gate reads, so that it
           // sets the two clocks by every event they hold.
           requestsAheadMs: () => CompleteReadInputs.requestsAheadMs(bodyEndedAt, requests, document.endedAt),
+          ...(memory === undefined ? {} : { memory }),
           ...(remembers
             ? {
               scoredDocument: (markdown: string) => {
@@ -6886,7 +6899,7 @@ export const make = Effect.fn("Fetcher.make")(function*(
     request: FetchRequest,
     keep: KeepRead,
     score: CompleteReadScore,
-    { bodyAfterFetchMs, inTurn, requests, requestsAheadMs, scheduled, scoredDocument, secondLook, serving }: {
+    { bodyAfterFetchMs, inTurn, memory, requests, requestsAheadMs, scheduled, scoredDocument, secondLook, serving }: {
       readonly inTurn: <A, E, R>(step: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
       readonly serving: (gated: boolean) => Effect.Effect<"served" | "replaced" | "abandoned" | "pending">
       readonly requests: () => ReadonlyArray<CompleteReadInputs.RequestRecord>
@@ -6903,6 +6916,11 @@ export const make = Effect.fn("Fetcher.make")(function*(
       readonly requestsAheadMs: () => number
       /** Told the Markdown of the main document's read once it is judged `ok`, before it is scored. */
       readonly scoredDocument?: (markdown: string) => void
+      /**
+       * The memory inputs of the page's Site (`memoryInputsOf`), when the
+       * score's memory models decide it in place of the levels' thresholds.
+       */
+      readonly memory?: Readonly<Record<string, number>>
     }
   ) {
     if (document._tag !== "Loaded") return incompleteRead(document._tag === "Failed" ? "loadFailed" : "bodyUnread")
@@ -6995,6 +7013,8 @@ export const make = Effect.fn("Fetcher.make")(function*(
       if (
         !tooLong && (bodyEndLevel === undefined
           ? returnsAt(score, "bodyEnd", documentInputs)
+          : memory !== undefined
+          ? returnsWithMemoryAt(score, "bodyEnd", bodyEndLevel, { ...documentInputs, ...memory })
           : secondLook === undefined
           ? returnsAtBodyEndAt(score, bodyEndLevel, documentInputs)
           : documentScore !== undefined && bodyEndThreshold !== undefined && documentScore >= bodyEndThreshold)
@@ -7035,7 +7055,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
           runs: { read: lookText.runs, document: documentText.runs },
           characters: { read: lookText.characters, document: documentText.characters }
         })
-        if (!returnsAtSecondLookAt(score, secondLookLevel, lookInputs)) return "notConfident" as const
+        const returns = memory === undefined
+          ? returnsAtSecondLookAt(score, secondLookLevel, lookInputs)
+          : returnsWithMemoryAt(score, "secondLook", secondLookLevel, { ...lookInputs, ...memory })
+        if (!returns) return "notConfident" as const
         return yield* complete("secondLook", { inspected, measured, warnings }, read, "document")
       }
       const inputs = { ...documentInputs }
