@@ -158,7 +158,10 @@ browser/xrio/common/windows_cos.cc
 browser/xrio/common/windows_cosf.cc
 browser/xrio/common/windows_exp.cc
 browser/xrio/common/windows_exp2f.cc
+browser/xrio/common/windows_exp2f_unittest.cc
+browser/xrio/common/windows_exp_unittest.cc
 browser/xrio/common/windows_hypot.cc
+browser/xrio/common/windows_hypot_unittest.cc
 browser/xrio/common/windows_hypotf.cc
 browser/xrio/common/windows_log.cc
 browser/xrio/common/windows_log10f.cc
@@ -166,6 +169,8 @@ browser/xrio/common/windows_log10f.h
 browser/xrio/common/windows_log10f_unittest.cc
 browser/xrio/common/windows_log2.cc
 browser/xrio/common/windows_log2f.cc
+browser/xrio/common/windows_log2f_unittest.cc
+browser/xrio/common/windows_log_unittest.cc
 browser/xrio/common/windows_math.h
 browser/xrio/common/windows_pow.cc
 browser/xrio/common/windows_pow_unittest.cc
@@ -242,6 +247,8 @@ browser/xrio/notices/tslib/README.chromium
 browser/xrio/notices/utf8-decoder/README.chromium
 browser/xrio/notices/v8-array-sort/README.chromium
 browser/xrio/notices/valgrind/README.chromium
+browser/xrio/notices/win-libm/LICENSE
+browser/xrio/notices/win-libm/README.chromium
 browser/xrio/notices/xrio-browser/LICENSE
 browser/xrio/notices/xrio-browser/README.chromium
 browser/xrio/protocol/Xrio.pdl

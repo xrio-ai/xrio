@@ -153,6 +153,11 @@ export const requiredCredits: ReadonlyArray<RequiredCredit> = ([
     from: "xrio/notices/optimized-routines/LICENSE"
   },
   {
+    name: "win-libm",
+    url: "https://github.com/amd/win-libm",
+    from: "xrio/notices/win-libm/LICENSE"
+  },
+  {
     name: "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package",
     url: "https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html",
     from: "xrio/notices/fft2d/LICENSE"

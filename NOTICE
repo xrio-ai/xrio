@@ -77,9 +77,24 @@ below the list, or at an address the entry gives.
 - browser/fonts/mint-22.3.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-24.04.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-26.04.fonts.conf: the same, for its font set.
+- browser/xrio/common/windows_exp.cc: a port of AMD's Windows exp, with its
+  tables; Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in
+  the file.
+- browser/xrio/common/windows_exp2f.cc: a port of the float exp2 of Arm's
+  optimized-routines, with its table; Copyright 2017-2025 Arm Limited; MIT,
+  of the two licenses it is offered under; its text in the file.
+- browser/xrio/common/windows_hypot.cc: a port of AMD's Windows hypot;
+  Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the
+  file.
+- browser/xrio/common/windows_log.cc: a port of AMD's Windows log, with its
+  tables; Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in
+  the file.
 - browser/xrio/common/windows_log10f.cc: a port of AMD's log10f, with its
   tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
+- browser/xrio/common/windows_log2f.cc: a port of the float log2 of Arm's
+  optimized-routines, with its table; Copyright 2017-2025 Arm Limited; MIT,
+  of the two licenses it is offered under; its text in the file.
 - browser/xrio/common/windows_pow.cc: a port of the double pow of Arm's
   optimized-routines, with its tables; Copyright 2018-2026 Arm Limited; MIT,
   of the two licenses it is offered under; its text in the file.
@@ -107,6 +122,10 @@ below the list, or at an address the entry gives.
 - browser/xrio/notices/tslib/LICENSE: the license from microsoft/tslib
   v2.6.2 for the TypeScript helpers in the DevTools Lighthouse worker;
   Copyright Microsoft Corporation; 0BSD, its text in the file.
+- browser/xrio/notices/win-libm/LICENSE: the notice at the head of each file
+  of amd/win-libm at 6121d02a that the Windows math ports follow, without its
+  comment marks, for Xrio Browser's credits; Copyright 2002-2019 Advanced
+  Micro Devices, Inc.; MIT; its text in the file.
 - infra/ci-runner/seccomp.json: Docker's default seccomp profile, from
   moby/moby at docker-v29.1.3, with one rule added; Copyright 2013-2018
   Docker, Inc.; Apache-2.0, Docker's license and notice below.

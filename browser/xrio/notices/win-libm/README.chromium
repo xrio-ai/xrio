@@ -1,0 +1,17 @@
+Name: win-libm
+URL: https://github.com/amd/win-libm
+Version: 6121d02aef0c775947d5dc655d7fc4ccfe2144ab
+License: MIT
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Ports of this library's math functions, each step for step with its tables,
+compute a Windows Session's results as Windows does. LICENSE is the notice
+at the head of each file ported, at the revision above, without its comment
+marks; the repository has no license file of its own.
+Ported from it:
+- xrio/common/windows_exp.cc: exp.asm (its FMA3 body) and exp_special.c.
+- xrio/common/windows_hypot.cc: hypot.c, as the library builds it.
+- xrio/common/windows_log.cc: log.asm (its FMA3 body) and log_special.c.

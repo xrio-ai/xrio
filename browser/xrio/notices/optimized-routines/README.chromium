@@ -13,5 +13,7 @@ under MIT or Apache-2.0 WITH LLVM-exception; the ports take it under MIT.
 LICENSE is the MIT part of the library's LICENSE file at the revision above,
 with the copyright lines the files ported carry added below its own.
 Ported from it:
+- xrio/common/windows_exp2f.cc: math/exp2f.c, with math/exp2f_data.c.
+- xrio/common/windows_log2f.cc: math/log2f.c, with math/log2f_data.c.
 - xrio/common/windows_pow.cc: math/pow.c, with math/pow_log_data.c and the
   256-entry configuration of math/exp_data.c.
