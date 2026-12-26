@@ -4073,7 +4073,9 @@ describe("Content.render, a board's listing beside one item opened", () => {
         ["its address names a search", {}, searchUrl],
         ["a result count beside the cards", { count: "plain" }, plainUrl],
         ["a result count with its number in bold", { count: "bold" }, plainUrl],
-        ["page links after the cards", { pageLinks: true }, plainUrl],
+        ["page links after the cards", { pageLinks: "numbered" }, plainUrl],
+        ["a next page link alone, its number under the list's own key", { pageLinks: "nextByListKey" }, plainUrl],
+        ["a count of results beside a pagination of one page", { count: "inPageLinks" }, plainUrl],
         ["the job opened is titled as a card is", { openedTitle: "h2" }, plainUrl],
         ["the job opened is the page's h1, titled as a card is", { openedTitle: "h1" }, plainUrl],
         ["its linked data says it is a search's results", { declaresResults: true }, plainUrl],
@@ -4284,6 +4286,20 @@ describe("Content.render, a board's listing beside one item opened", () => {
       assert.include(markdown, Pages.jobDescriptionLine)
       for (let index = 0; index < 15; index++) {
         assert.strictEqual(occurrences(markdown, `[${Pages.jobTitle(index)}]`), 1, `job ${index}`)
+      }
+    }))
+
+  it.effect("gives the module of the story a front opens, past larger modules whose stories other headings name", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.storyModules(), ["markdown"], {
+          mode,
+          url: "https://example.com/front"
+        })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (let index = 1; index < 5; index++) {
+          assert.include(markdown, Pages.moduleStory(3, index), `${mode}, ${index}`)
+        }
       }
     }))
 

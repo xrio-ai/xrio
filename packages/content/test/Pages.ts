@@ -3056,9 +3056,13 @@ export interface JobBoardOptions {
    * number in bold, with its number and its noun each in an element of its
    * own, or as the first child of the element that holds the cards.
    */
-  readonly count?: "plain" | "bold" | "spans" | "inGrid"
-  /** Page links after the cards: numbered links to the board's next pages. */
-  readonly pageLinks?: boolean
+  readonly count?: "plain" | "bold" | "spans" | "inGrid" | "inPageLinks"
+  /**
+   * Page links after the cards: numbered links to the board's next pages, or,
+   * as `"nextByListKey"`, a "Next Page" link alone, its page's number under a
+   * query key named after the list, as `?8eb5252b_page=2`.
+   */
+  readonly pageLinks?: "numbered" | "nextByListKey"
   /** The job opened is headed by its card's title, in an `<h2>` or the page's `<h1>`. */
   readonly openedTitle?: "h2" | "h1"
   /** The page's markup says it is an article, one work of its own (`og:type`). */
@@ -3204,8 +3208,12 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     : options.count === "plain"
     ? `<p class="summary">15 jobs on the water</p>`
     : ""
-  const pages = options.pageLinks === true
+  const pages = options.pageLinks === "numbered"
     ? `<div class="pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></div>`
+    : options.pageLinks === "nextByListKey"
+    ? `<div class="pages"><a href="?8eb5252b_page=2" aria-label="Next Page" class="pagination-next">Next</a></div>`
+    : options.count === "inPageLinks"
+    ? `<nav class="pages"><p class="summary">Showing 1-15 of 15 jobs</p><ul class="pagination"><li class="active"><span>1</span></li></ul></nav>`
     : ""
   const heading = options.openedTitle === undefined
     ? `<h2>About the role</h2>`
@@ -3254,6 +3262,44 @@ ${
   }
 </div></main>
 <footer><a href="/terms">Terms</a> <a href="/privacy">Privacy</a></footer>
+</body></html>`
+}
+
+// The modules of `storyModules`, larger first, each of stories of its own.
+const storyDesks = ["Harbor", "Weather", "Markets", "Ferries"]
+
+/** The title of story `index` of `storyModules`' module `desk`, of `storyDesks`. */
+export const moduleStory = (desk: number, index: number): string =>
+  `${storyDesks[desk]} desk story ${index + 1}: ${rowStories[index % rowStories.length]}`
+
+/**
+ * A front page that opens one story, its long text, beside four modules of
+ * five short stories each, each a link to a story's page of one shape: a
+ * box of top stories' linked headings names one story of each of the three
+ * larger modules, and the story opened is the first of the last module, the
+ * smallest; no sign says the page is a board.
+ */
+export const storyModules = (): string => {
+  const modules = storyDesks.map((desk, module) =>
+    `<div class="module"><h2>${desk}</h2><div class="cards">${
+      Array.from({ length: 5 }, (_, index) =>
+        `<div class="card"><a href="/news/${desk.toLowerCase()}-${index + 1}">${moduleStory(module, index)}</a> <span>${
+          module < 3 ? "A morning's reading from the quay, with the people who were there and what they saw." : "Today."
+        }</span></div>`).join("")
+    }</div></div>`
+  ).join("\n")
+  const top = [0, 1, 2].map((module) =>
+    `<li><h3><a href="/news/${storyDesks[module]?.toLowerCase()}-2">${moduleStory(module, 1)}</a></h3></li>`
+  ).join("")
+  return `<!DOCTYPE html><html><head><title>Quayside News</title></head><body>
+<header><nav><a href="/">Quayside News</a> <a href="/about">About</a></nav></header>
+<main><div class="front"><div class="story"><h2>${moduleStory(3, 0)}</h2>
+${descriptionParagraphs}
+</div>
+${modules}
+<div class="top"><h2>Top stories</h2><ul>${top}</ul></div>
+</div></main>
+<footer><a href="/terms">Terms</a></footer>
 </body></html>`
 }
 
