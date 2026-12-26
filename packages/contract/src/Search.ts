@@ -174,7 +174,10 @@ const SearchQuery = Schema.String.check(
  * builds it, in a new Session, where the site's limits and the Search's time
  * allow. One a browser built that the site refused ends the Search with
  * `Blocked`, but for a Search that names no backend, which may then end
- * otherwise on the other backend, as `backend` says.
+ * otherwise on the other backend, as `backend` says, and for one whose first
+ * page, read as the server sent it, was clean and held fewer results than
+ * `limit` asks: that page's results answer in place of the refused one, and
+ * of any later page that fails.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
