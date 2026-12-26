@@ -539,8 +539,8 @@ double WindowsPow(double base, double exponent) {
   uint32_t top_x = Top12(base);
   uint32_t top_y = Top12(exponent);
   if (top_x - 0x001 >= 0x7ff - 0x001 || (top_y & 0x7ff) - 0x3be >= 0x43e - 0x3be) {
-    // x is subnormal, zero, infinite or NaN, or |y| < 2^-65, |y| >= 2^63 or y
-    // is NaN.
+    // x is negative, subnormal, zero, infinite or NaN, or |y| < 2^-65,
+    // |y| >= 2^63 or y is NaN.
     if (IsZeroInfinityOrNan(y)) {
       // x^0 and 1^y are 1, but for a signaling NaN, which comes back quiet.
       if (2 * y == 0) {
