@@ -237,7 +237,8 @@ describe("WaitCondition", () => {
 
   it.effect("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
     Effect.gen(function*() {
-      // Each check takes no time on the test clock, so the deadline falls between two checks, never inside one.
+      // Each check takes no time on the test clock: the last begins and ends 900 ms into the wait, and the pause after
+      // it ends at the deadline, which leaves no time to begin another.
       const { held, replaced, taken } = yield* waitOnReplacingPage(0, 1_000)
       assert.isFalse(held)
       assert.isAbove(replaced, 5)
