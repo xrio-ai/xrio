@@ -277,11 +277,27 @@ export const returnsWithMemoryAt = (
   level: BodyEndLevel,
   inputs: Readonly<Record<string, number>>
 ): boolean => {
+  const threshold = score.memory?.[at]?.levels[level]
+  const value = memoryScoreOf(score, at, inputs)
+  return threshold !== undefined && value !== undefined && value >= threshold
+}
+
+/**
+ * A memory model's score on `inputs`, which hold the memory's
+ * (`memoryInputsOf`), or none when the score has no such model. The body-end
+ * model's is what the second look with memory reads as the document's score
+ * (`doc_score`), as the second look reads the body-end model's.
+ */
+export const memoryScoreOf = (
+  score: CompleteReadScore,
+  at: "bodyEnd" | "secondLook",
+  inputs: Readonly<Record<string, number>>
+): number | undefined => {
   const memory = score.memory
   const model = memory?.[at]
-  const threshold = model?.levels[level]
-  return memory !== undefined && model !== undefined && threshold !== undefined &&
-    scoreOf(model, Float64Array.from(memory.inputs, (name) => inputs[name] ?? Number.NaN)) >= threshold
+  return memory === undefined || model === undefined
+    ? undefined
+    : scoreOf(model, Float64Array.from(memory.inputs, (name) => inputs[name] ?? Number.NaN))
 }
 
 /**

@@ -305,11 +305,18 @@ export class Playbooks extends Context.Service<Playbooks, {
   /**
    * Learns how one page's early read held, forgetting its Site's pages
    * beyond the latest `earlyReadsKept`, and keeps the Site for another
-   * `forgetAfterMs` from now.
+   * `forgetAfterMs` from now; unless this Engine has reset the Site since
+   * `resets` was read of it (`resetsOf`), as while the reads were set against
+   * each other, so that a page fetched before a reset never teaches the Site
+   * after it.
    */
-  readonly recordEarlyRead: (read: EarlyRead) => Effect.Effect<void, PlaybookFailed>
+  readonly recordEarlyRead: (read: EarlyRead, resets: number) => Effect.Effect<void, PlaybookFailed>
+  /** How many times this Engine has reset a Site (`reset`), for `recordEarlyRead`. */
+  readonly resetsOf: (site: Site.Site) => number
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
+  /** How a Site's early reads held (`Playbook.earlyReads`), read alone. */
+  readonly earlyReads: (site: Site.Site) => Effect.Effect<EarlyReadRecord | undefined, PlaybookFailed>
   /**
    * The Mode a request in `auto` for a page of the Site starts in when it
    * lets `auto` read the page in `http` (see {@link startingMode}): a random
@@ -493,12 +500,18 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     }))
   }, Effect.mapError(failed))
 
-  const recordEarlyRead = Effect.fn("Playbooks.recordEarlyRead")(function*(read: EarlyRead) {
+  // How many times this Engine has reset each Site it has reset, counted before the reset's transaction begins, so that
+  // a recording whose transaction reads the count runs wholly before the reset's deletion or sees the new count.
+  const resets = new Map<Site.Site, number>()
+  const resetsOf = (site: Site.Site): number => resets.get(site) ?? 0
+
+  const recordEarlyRead = Effect.fn("Playbooks.recordEarlyRead")(function*(read: EarlyRead, since: number) {
     const { coverage, site } = yield* Schema.decodeEffect(EarlyRead)(read)
     // As for an attempt: a Site no host can have is not kept.
     if (Buffer.byteLength(site) > Site.maxSiteBytes) return
     const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
+      if (resetsOf(site) !== since) return
       yield* sql`INSERT INTO playbook_early_reads (site, coverage) VALUES (${site}, ${coverage ?? null})`
       yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
         ON CONFLICT (site) DO UPDATE SET last_attempt_at = max(last_attempt_at, excluded.last_attempt_at)`
@@ -511,24 +524,35 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   const pinnedMode = (site: Site.Site): ResolvedMode | undefined =>
     Object.hasOwn(pinned, site) ? pinned[site] : undefined
 
+  const attemptRowsOf = (site: Site.Site) =>
+    sql`SELECT mode, verdict, cleared_after_ms, shown_characters FROM playbook_attempts
+      WHERE site = ${site} ORDER BY sequence`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)))
+
+  const earlyReadRowsOf = (site: Site.Site) =>
+    sql`SELECT coverage FROM playbook_early_reads WHERE site = ${site} ORDER BY sequence`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(EarlyReadRows))
+    )
+
   const show = Effect.fn("Playbooks.show")(function*(site: Site.Site) {
-    const [rows, earlyReadRows] = yield* Effect.all([
-      sql`SELECT mode, verdict, cleared_after_ms, shown_characters FROM playbook_attempts
-        WHERE site = ${site} ORDER BY sequence`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows))),
-      sql`SELECT coverage FROM playbook_early_reads WHERE site = ${site} ORDER BY sequence`.pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(EarlyReadRows))
-      )
-    ]).pipe(Effect.mapError(failed))
+    const [rows, earlyReadRows] = yield* Effect.all([attemptRowsOf(site), earlyReadRowsOf(site)]).pipe(
+      Effect.mapError(failed)
+    )
     return playbookOf(site, pinnedMode(site), rows, earlyReadRows)
   })
 
+  const earlyReads = Effect.fn("Playbooks.earlyReads")(function*(site: Site.Site) {
+    return earlyReadsOf(yield* earlyReadRowsOf(site).pipe(Effect.mapError(failed)))
+  })
+
   const chooseStartingMode = Effect.fn("Playbooks.startingMode")(function*(site: Site.Site) {
-    const playbook = yield* show(site)
+    // From its attempts alone: which Mode to start in learns nothing from how early reads held.
+    const playbook = playbookOf(site, pinnedMode(site), yield* attemptRowsOf(site).pipe(Effect.mapError(failed)), [])
     // `Random.next` is below 1, so a share of 1 probes every time and 0 never.
     return startingMode(playbook, (yield* Random.next) < probeShare)
   })
 
   const reset = Effect.fn("Playbooks.reset")(function*(site: Site.Site) {
+    resets.set(site, resetsOf(site) + 1)
     const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
       yield* sql`DELETE FROM playbook_sites WHERE site = ${site}`
       yield* sql`DELETE FROM playbook_early_reads WHERE site = ${site}`
@@ -636,7 +660,16 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   // Until the Engine stops writing, when every forgetting would be refused.
   yield* Effect.forkScoped(untilNewer(newer, forget.pipe(Effect.andThen(Effect.sleep(forgetEvery)), Effect.forever)))
 
-  return Playbooks.of({ record, recordEarlyRead, show, startingMode: chooseStartingMode, pinnedMode, reset })
+  return Playbooks.of({
+    record,
+    recordEarlyRead,
+    resetsOf,
+    show,
+    earlyReads,
+    startingMode: chooseStartingMode,
+    pinnedMode,
+    reset
+  })
 })
 
 /** The Playbooks as a Layer, with their settings, for the Engine to provide. */

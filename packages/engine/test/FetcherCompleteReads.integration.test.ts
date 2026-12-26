@@ -6,7 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
-import { Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { Context, Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { HttpUrl, maxFormatsLength } from "xrio-contract"
@@ -56,6 +56,33 @@ const scoreReturningAt = (...at: ReadonlyArray<ScoreMoment>): CompleteReadScore 
 
 /** The Site of the local site at `origin`, whose Playbook a Fetch there teaches. */
 const siteOf = (origin: string) => Site.of(HttpUrl.make(origin))
+
+/**
+ * How the early reads of the local site at `origin` held, as the Playbooks
+ * of `engine` give them once a recording has landed, which comes apart from
+ * the Fetch: within 5 s, or none.
+ */
+const earlyReadsLearned = (engine: Context.Context<Playbooks>, origin: string) =>
+  Effect.gen(function*() {
+    const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+    let held = yield* playbooks.earlyReads(siteOf(origin))
+    for (let tries = 0; held === undefined && tries < 100; tries++) {
+      yield* Effect.sleep("50 millis")
+      held = yield* playbooks.earlyReads(siteOf(origin))
+    }
+    return held
+  })
+
+/** A tree that is one leaf, `value`: a model of it gives every page that score. */
+const leafOf = (value: number) => ({
+  feature: [],
+  threshold: [],
+  defaultLeft: [],
+  missing: [],
+  left: [],
+  right: [],
+  leaf: [value]
+})
 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
@@ -162,7 +189,9 @@ const harbors = `<h1>Harbors of the North</h1>${
  * for `brieflyHeldMs`; `/plain`, the article alone, which
  * loads at once; `/moves`, the article, whose script replaces the page, as
  * it is read, with `/moved`, the article again, which the site holds for
- * `movedMs`; `/fetching`, `/short` whose script also fetches data the site
+ * `movedMs`; `/moves-later`, the article with the picture the site holds,
+ * whose script replaces the page with `/moved` 500 ms after it runs, once
+ * its served document has been read; `/fetching`, `/short` whose script also fetches data the site
  * holds for half as long again as its picture; `/landing`, `/short` whose
  * script moves the page to `/products/42/` within its document, by
  * `history.replaceState`, and adds a link to `details`, which leads from
@@ -228,6 +257,13 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/moves") {
       answer(
         page(`<script>location.replace("/moved")</script>${article}`, "<title>Rivers of Europe</title>")
+      )
+    } else if (pathname === "/moves-later") {
+      answer(
+        page(
+          `<script>setTimeout(() => location.replace("/moved"), 500)</script>${article}<img src="/held.png" alt="">`,
+          "<title>Rivers of Europe</title>"
+        )
       )
     } else if (pathname === "/moved") {
       const timer = setTimeout(() => answer(page(article, "<title>Rivers of Europe</title>")), movedMs)
@@ -894,6 +930,93 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "with memory, teaches the Site only that a page was scored when the browser read the document the page went on to",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { read, result } = yield* fetchLogged(origin, "/moves-later").pipe(Effect.provide(engine))
+          // Scored, and left to the browser.
+          assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "notConfident"])
+          // The browser's read, of the article again, at the address the page went on to: as much as the scored
+          // document holds, but not its read.
+          assert.deepStrictEqual([result.data.url, result.meta.verdict], [`${origin}/moved`, "ok"])
+          assert.deepStrictEqual(yield* earlyReadsLearned(engine, origin), {
+            scored: 1,
+            known: 0,
+            held: 0,
+            coverage: undefined
+          })
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site the coverage of a page whose Formats hold no Markdown, and returns none",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { result } = yield* fetchLogged(origin, "/complete", { formats: ["text"] }).pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.isUndefined(result.data.markdown)
+          assert.include(result.data.text ?? "", "old stone bridges")
+          assert.deepStrictEqual(yield* earlyReadsLearned(engine, origin), {
+            scored: 1,
+            known: 1,
+            held: 1,
+            coverage: { mean: 1, lowest: 1 }
+          })
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, gives the second look with memory the body-end model with memory's score as the document's",
+      () =>
+        Effect.gen(function*() {
+          // The body-end model gives every page 0.5 and the body-end model with memory 2, neither returning it at the
+          // body's end; the second look with memory returns a page whose document's score is over 1, which only the
+          // body-end model with memory's is.
+          const score: CompleteReadScore = {
+            ...scoreReturningAt(),
+            levels: { strict: 1 },
+            memory: {
+              inputs: ["doc_score"],
+              bodyEnd: { trees: [leafOf(2)], levels: { strict: 3 } },
+              secondLook: {
+                trees: [{
+                  feature: [0],
+                  threshold: [1],
+                  defaultLeft: [1],
+                  missing: [0],
+                  left: [-1],
+                  right: [-2],
+                  leaf: [-1, 1]
+                }],
+                levels: { strict: 0 }
+              }
+            }
+          }
+          const { engine, origin } = yield* engineBeside(
+            { at: "bodyEndAndHalfSecond", level: "strict" },
+            { score, earlyReadMemory: true }
+          )
+          yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
+          const { read, result } = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "secondLook"])
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "at the body's end alone, reads nothing of the page after it, and leaves the page to the browser at once",
       () =>
         Effect.gen(function*() {
@@ -978,8 +1101,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
       "at the body's end alone, scores no read whose Formats pass the bound only with the text its main content left out",
       () =>
         Effect.gen(function*() {
+          // With memory, which learns only of a read that was scored.
           const { engine, origin } = yield* engineBeside(atStrict, {
-            score: { ...scoreReturningAt(), levels: { strict: 0 } }
+            score: { ...scoreReturningAt(), levels: { strict: 0 } },
+            earlyReadMemory: true
           })
           // The Formats the read at the body's end is rendered in, as the Engine reads the served document, with no
           // padding and then with the left-out text: the padding is sized so that the first is under the bound a
@@ -1006,6 +1131,10 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.deepStrictEqual([read?.["complete"], read?.["why"]], [false, "tooLong"])
           // The browser's read, whose DOM the page's script has taken the comment out of.
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          // Never scored, so its Site learns nothing of it.
+          yield* Effect.sleep("500 millis")
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          assert.isUndefined(yield* playbooks.earlyReads(siteOf(origin)))
         }),
       60_000 * timeScale
     )
