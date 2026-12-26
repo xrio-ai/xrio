@@ -163,6 +163,7 @@ browser/xrio/common/windows_exp_unittest.cc
 browser/xrio/common/windows_hypot.cc
 browser/xrio/common/windows_hypot_unittest.cc
 browser/xrio/common/windows_hypotf.cc
+browser/xrio/common/windows_hypotf_unittest.cc
 browser/xrio/common/windows_log.cc
 browser/xrio/common/windows_log10f.cc
 browser/xrio/common/windows_log10f.h
