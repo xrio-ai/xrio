@@ -96,13 +96,14 @@ export type EarlyRead = typeof EarlyRead.Type
  * carried to its recording (`Playbooks.recordEarlyRead`), however long the
  * Engine then takes to set the two reads against each other: how many resets
  * this Engine had made by then, so that a reset of the Site after it keeps
- * the page from teaching the Site; and when it was scored, which orders the
- * Site's pages, so that the latest `earlyReadsKept` scored are the ones kept,
- * whichever is recorded first.
+ * the page from teaching the Site; and its number among the pages this
+ * Engine has scored, which orders the Site's pages, so that the latest
+ * `earlyReadsKept` scored are the ones kept, whichever is recorded first,
+ * with no time of the page's kept.
  */
 export interface EarlyReadMark {
   readonly resets: number
-  readonly scoredAt: number
+  readonly scored: number
 }
 
 /** How a Site's early reads held, over the latest `earlyReadsKept` pages scored there. */
@@ -326,7 +327,7 @@ export class Playbooks extends Context.Service<Playbooks, {
    */
   readonly recordEarlyRead: (read: EarlyRead, mark: EarlyReadMark) => Effect.Effect<void, PlaybookFailed>
   /** The mark of a page whose early read is scored now, for its recording (`recordEarlyRead`). */
-  readonly markScored: Effect.Effect<EarlyReadMark>
+  readonly markScored: () => EarlyReadMark
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
   /** How a Site's early reads held (`Playbook.earlyReads`), read alone. */
@@ -372,6 +373,8 @@ const countsAsSuccess = (row: typeof Rows.Type[number]): boolean =>
   && (row.mode !== "http" || row.shown_characters === null || row.shown_characters >= fewestCharactersInHttp)
 
 const EarlyReadRows = Schema.Array(Schema.Struct({ coverage: Schema.NullOr(Coverage) }))
+
+const LatestScored = Schema.Array(Schema.Struct({ latest: Schema.Int }))
 
 /** How a Site's early reads held, from the rows kept for it; none when it has none. */
 const earlyReadsOf = (rows: typeof EarlyReadRows.Type): EarlyReadRecord | undefined => {
@@ -526,10 +529,15 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   // when it was, kept only for `resetsKeptMs`, past which no recording begun before it can still land.
   let resetsMade = 0
   const latestResets = new Map<Site.Site, { readonly number: number; readonly at: number }>()
-  const markScored = Effect.map(
-    Clock.currentTimeMillis,
-    (scoredAt): EarlyReadMark => ({ resets: resetsMade, scoredAt })
+  // The pages scored, numbered on from the highest number the database keeps, so that a page scored after a restart
+  // orders after those scored before it. A database that cannot be read numbers from 0, ordering the pages kept
+  // before it as later, until they leave the window.
+  let scoredMade = yield* sql`SELECT COALESCE(MAX(scored), 0) AS latest FROM playbook_early_reads`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(LatestScored)),
+    Effect.map(([row]) => row?.latest ?? 0),
+    Effect.orElseSucceed(() => 0)
   )
+  const markScored = (): EarlyReadMark => ({ resets: resetsMade, scored: ++scoredMade })
 
   const recordEarlyRead = Effect.fn("Playbooks.recordEarlyRead")(function*(read: EarlyRead, mark: EarlyReadMark) {
     const { coverage, site } = yield* Schema.decodeEffect(EarlyRead)(read)
@@ -538,13 +546,13 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
       if ((latestResets.get(site)?.number ?? 0) > mark.resets) return
-      yield* sql`INSERT INTO playbook_early_reads (site, scored_at, coverage)
-        VALUES (${site}, ${mark.scoredAt}, ${coverage ?? null})`
+      yield* sql`INSERT INTO playbook_early_reads (site, scored, coverage)
+        VALUES (${site}, ${mark.scored}, ${coverage ?? null})`
       yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
         ON CONFLICT (site) DO UPDATE SET last_attempt_at = max(last_attempt_at, excluded.last_attempt_at)`
       yield* sql`DELETE FROM playbook_early_reads WHERE site = ${site} AND sequence NOT IN (
         SELECT sequence FROM playbook_early_reads WHERE site = ${site}
-          ORDER BY scored_at DESC, sequence DESC LIMIT ${earlyReadsKept}
+          ORDER BY scored DESC, sequence DESC LIMIT ${earlyReadsKept}
       )`
     }))
   }, Effect.mapError(failed))
