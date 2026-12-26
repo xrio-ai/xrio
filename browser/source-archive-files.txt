@@ -168,6 +168,7 @@ browser/xrio/common/windows_log2.cc
 browser/xrio/common/windows_log2f.cc
 browser/xrio/common/windows_math.h
 browser/xrio/common/windows_pow.cc
+browser/xrio/common/windows_pow_unittest.cc
 browser/xrio/common/windows_powf.cc
 browser/xrio/common/windows_sin.cc
 browser/xrio/common/windows_sinf.cc
@@ -232,6 +233,8 @@ browser/xrio/notices/esbuild/LICENSE
 browser/xrio/notices/esbuild/README.chromium
 browser/xrio/notices/fft2d/LICENSE
 browser/xrio/notices/fft2d/README.chromium
+browser/xrio/notices/optimized-routines/LICENSE
+browser/xrio/notices/optimized-routines/README.chromium
 browser/xrio/notices/rust-std/README.chromium
 browser/xrio/notices/siphash/README.chromium
 browser/xrio/notices/tslib/LICENSE

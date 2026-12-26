@@ -293,7 +293,10 @@ source_set("windows_atan2f") {
 # windows_<name>_unittest.cc here.
 source_set("windows_math_unittests") {
   testonly = true
-  sources = [ "session_math_unittest.cc" ]
+  sources = [
+    "session_math_unittest.cc",
+    "windows_pow_unittest.cc",
+  ]
   deps = [
     ":session_math",
     ":windows_math_interface",
