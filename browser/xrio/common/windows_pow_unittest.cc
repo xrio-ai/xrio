@@ -29,9 +29,12 @@ TEST(WindowsMathPowTest, RoundsAsChromeOnWindowsNearATie) {
   EXPECT_EQ(Bits(WindowsPow(2.05, -1.4)), Bits(0x1.76d6bc4ac7c2ap-2));
 }
 
-// Results Chrome on Windows gives, from a page's random sample of powers,
-// where pows of other libraries round the other way: glibc's, and a
-// correctly rounded one for the first two.
+// Results Chrome on Windows gives where pows of other libraries round the
+// other way: glibc's, and a correctly rounded one for the first two. The
+// inputs come from a fixed sample whose results Chrome on Windows gave: a
+// 32-bit xorshift generator (shifts 13, 17, 5) seeded with 2, each draw
+// divided by 2^32, the base ten times one draw and the exponent twenty times
+// the next less ten.
 TEST(WindowsMathPowTest, GivesChromeOnWindowsResults) {
   EXPECT_EQ(Bits(WindowsPow(0x1.223ca4c9p+3, 0x1.1a8dc48a8p+3)),
             Bits(0x1.102c508110259p+28));
@@ -93,8 +96,13 @@ TEST(WindowsMathPowTest, HandlesZerosInfinitiesAndOne) {
 TEST(WindowsMathPowTest, GivesChromeOnWindowsNaNs) {
   // A negative base with a non-integer exponent: the negative default NaN.
   EXPECT_EQ(Bits(WindowsPow(-2.0, 0.5)), 0xfff8000000000000u);
-  // A NaN base comes back quiet and wins over a NaN exponent.
+  // A NaN base comes back quiet and wins over a NaN exponent; an odd integer
+  // exponent turns its sign, as it turns a negative base's result.
   EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 2.5)),
+            0xfffa987654321000u);
+  EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 3.0)),
+            0x7ffa987654321000u);
+  EXPECT_EQ(Bits(WindowsPow(Double(0xfffa987654321000u), 2.0)),
             0xfffa987654321000u);
   EXPECT_EQ(Bits(WindowsPow(Double(0x7ff0000000000001u),
                             Double(0x7ff8000000012345u))),
@@ -108,8 +116,8 @@ TEST(WindowsMathPowTest, GivesChromeOnWindowsNaNs) {
             0x7ff8000000000001u);
 }
 
-// Subnormal bases, bases near one, large and tiny exponents and results near
-// overflow and underflow each take their own path, and each stays within one
+// Over a sweep of bases from subnormal to huge, near one among them, and
+// exponents from -700 to 700, every normal finite result stays within one
 // unit in the last place of the system's own pow, which is within a little
 // more than half a unit of the exact power on every system Xrio Browser
 // builds for.
