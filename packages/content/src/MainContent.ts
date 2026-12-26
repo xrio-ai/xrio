@@ -2915,7 +2915,7 @@ const titleLinksIn = (root: Element, base: URL, wanted?: ReadonlySet<string>): R
 
 /**
  * The places where `content`, the main content taken, gives a card already,
- * of those that lead where a card or a story its copy holds does, `wanted`:
+ * of those that lead where a card, or a story its copy holds, does, `wanted`:
  * where its title links lead (`titleLinksIn`), and where its links that show
  * the name of a card that leads there lead, `names` giving each card's name
  * by where it leads, as a summary that names a story by its headline's
@@ -3002,7 +3002,11 @@ const cardsToAdd = (
   const given = givenIn(
     content,
     base,
-    new Set(copies.flatMap((copy) => copy?.stories.map(({ destination }) => destination) ?? [])),
+    new Set(
+      copies.flatMap((copy) =>
+        copy === undefined ? [] : [copy.href, ...copy.stories.map(({ destination }) => destination)]
+      )
+    ),
     names
   )
   const itemsHeld = outermostByKey(content, cardItemsMark)

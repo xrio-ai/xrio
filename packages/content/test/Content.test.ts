@@ -2506,6 +2506,22 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("adds no card for a story the main content gives already, whatever its own title link's line holds", () =>
+    Effect.gen(function*() {
+      // The first topic card, which Readability leaves out, is story 13's, which the feed gives, by a shorter headline
+      // whose link stands beside a longer kicker.
+      const kicker = "From the harbor office, the traders and the night crews on the quay this week"
+      const html = edited(
+        Pages.storiesInModules({ headlinesOnly: true }),
+        `<a href="/stories/5"><span>${Pages.moduleStories[4]}</span></a></div>`,
+        `<a href="/stories/13"><span>Fares hold</span></a> <span>${kicker}</span></div>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(occurrences(markdown, "](https://example.com/stories/13)"), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
   it.effect("tells apart cards whose links are routes of one page", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/reader#/stories/`)
