@@ -4114,9 +4114,14 @@ const boxedStory = (number: number) =>
  * holds stories 2, 3 and 4 and then `boxNote`, in a section whose class
  * Readability takes for one of a part beside the content, so that it keeps
  * nothing of it. The box is a card of the opening module's template, and each
- * of its stories a card of the feed's.
+ * of its stories a card of the feed's. With `regional`, a "Regional reporting"
+ * section stands before the feed, its heading followed by story 20 in a
+ * `block__item` of its own, a card of the opening module's template, then
+ * story 21's bare `<article>`, a card of the feed's, both in an element whose
+ * class Readability takes for one of a part beside the content, so that it
+ * keeps the heading and neither story.
  */
-export const storiesInBoxes = () =>
+export const storiesInBoxes = (options: { readonly regional?: boolean } = {}) =>
   `<!DOCTYPE html><html><head><title>News | Harbor Town Post</title></head><body><main><h1>News</h1>
 <div class="page">
 <section class="opening"><div class="block__items">${
@@ -4125,6 +4130,12 @@ export const storiesInBoxes = () =>
 <section class="more extra-stories"><div class="block__item">${
     [2, 3, 4].map(boxedStory).join("")
   }<p class="box-note">${boxNote}</p></div></section>
+${
+    options.regional === true
+      ? `<section class="regional"><h2>Regional reporting</h2><div class="extra-stories">` +
+        `<div class="block__item">${boxedStory(20)}</div>${boxedStory(21)}</div></section>`
+      : ""
+  }
 <section class="feed"><div class="feed-list">${
     [12, 13, 14, 15, 16, 17, 18, 19].map(boxedStory).join("")
   }</div></section>
