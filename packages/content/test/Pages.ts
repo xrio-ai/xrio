@@ -3067,8 +3067,12 @@ export interface JobBoardOptions {
   readonly declaresResults?: boolean
   /** Each card's title is its role alone, which three jobs share. */
   readonly repeatedTitles?: boolean
-  /** Each card a `<div>`, the first holding a short paragraph of its own, which Readability keeps beside the job. */
-  readonly paragraphInCard?: boolean
+  /**
+   * Each card a `<div>`, the first holding a short paragraph of its own,
+   * which Readability keeps beside the job, or, as `"duties"`, a paragraph of
+   * the job's duties that Readability keeps with the card.
+   */
+  readonly paragraphInCard?: boolean | "duties"
   /** An icon's link to save the job, to a place on the page, before each card's title. */
   readonly saveLinks?: boolean
   /** Each card's title links to the job's view by a hash route, `#/role/<n>`. */
@@ -3083,8 +3087,16 @@ export interface JobBoardOptions {
   readonly readingBefore?: boolean
   /** A larger row of employers' cards beside the board, and a sidebar whose heading names one employer. */
   readonly employerRow?: boolean
-  /** The page's `<title>` names the job opened. */
-  readonly titleIsOpened?: boolean
+  /** The page's `<title>` names the job opened, alone or, as `"withSite"`, before the site's name. */
+  readonly titleIsOpened?: "alone" | "withSite"
+  /** A larger directory of employers before the board, its first card holding a long paragraph. */
+  readonly employerDirectory?: boolean
+  /** A section of 23 related vessels after the job, each a card of a long title link and a short label. */
+  readonly relatedVessels?: boolean
+  /** Before each card's title link, a copy of it for narrow screens, `.narrow`, which a stylesheet can hide. */
+  readonly narrowTitleCopies?: boolean
+  /** The first card's link with a fragment that names no route, `#//`. */
+  readonly fragmentWithoutRoute?: boolean
 }
 
 // The employers of `jobBoard`'s employer row, with `employerRow`.
@@ -3096,6 +3108,36 @@ const employerCards = Array.from(
     }</a><p>A cooperative of the north quay that has run boats, nets and moorings on the estuary for ${
       index + 20
     } years.</p></div>`
+).join("\n")
+
+// A paragraph of a job's duties, which Readability keeps with the card that holds it.
+const dutiesParagraph =
+  "On weekdays the new hand checks the ropes, cleans the deck, speaks with the harbor crew and helps passengers board. On weekends the new hand checks the ramps, files the log, stocks the cabin and helps the skipper dock."
+
+// The employers of `jobBoard`'s directory, with `employerDirectory`: each
+// card shows more than a job's, and the first holds a paragraph Readability
+// keeps with it.
+const employerDirectory = Array.from(
+  { length: 10 },
+  (_, index) =>
+    `<div class="firm"><a href="/firm/${index + 1}">${jobEmployers[index % jobEmployers.length]} ${
+      index + 1
+    }</a> <span>Boats, nets and moorings on the estuary, run by its crews for ${index + 20} years.</span>${
+      index === 0 ? `<p>${dutiesParagraph}</p>` : ""
+    }</div>`
+).join("\n")
+
+/** The title of vessel `index` of `jobBoard`'s related vessels (`JobBoardOptions.relatedVessels`). */
+export const vesselTitle = (index: number): string =>
+  `The ${
+    townName(index)
+  } ferry, a forty-foot wooden boat built on the north quay and refitted for the estuary crossing No. ${index + 1}`
+
+// The cards of `jobBoard`'s related vessels, with `relatedVessels`.
+const relatedVessels = Array.from(
+  { length: 23 },
+  (_, index) =>
+    `<div class="vessel"><a href="/vessels/${index + 1}">${vesselTitle(index)}</a> <span>In service</span></div>`
 ).join("\n")
 
 // The stories of `jobBoard`'s related section, with `relatedStories`.
@@ -3119,20 +3161,27 @@ const harborStories = Array.from(
  * to be taken for one. Its signs of a board are `options`'.
  */
 export const jobBoard = (options: JobBoardOptions = {}) => {
-  const tag = options.paragraphInCard === true || options.cardsBesideOpened === true || options.count === "inGrid"
+  const tag = options.paragraphInCard !== undefined || options.cardsBesideOpened === true || options.count === "inGrid"
     ? "div"
     : "li"
   const cards = Array.from({ length: 15 }, (_, index) => {
     const path = options.hashRoutes === true
       ? `#/role/${index + 1}`
-      : `/role/${index + 1}-${jobRoles[index % jobRoles.length]?.toLowerCase().replace(" ", "-")}`
+      : `/role/${index + 1}-${jobRoles[index % jobRoles.length]?.toLowerCase().replace(" ", "-")}${
+        options.fragmentWithoutRoute === true && index === 0 ? "#//" : ""
+      }`
     const save = options.saveLinks === true
       ? `<a href="#save-${index + 1}" class="save" aria-label="Save this job"><svg></svg></a> `
       : ""
-    const note = options.paragraphInCard === true && index === 0
-      ? `<p>Urgent: the post starts on the next spring tide, and the crew would like a new hand on deck before the summer timetable begins. The hand would cast off, keep the car deck clear and help the passengers aboard.</p>`
+    const note = index !== 0 || options.paragraphInCard === undefined
+      ? ""
+      : options.paragraphInCard === "duties"
+      ? `<p>${dutiesParagraph}</p>`
+      : `<p>Urgent: the post starts on the next spring tide, and the crew would like a new hand on deck before the summer timetable begins. The hand would cast off, keep the car deck clear and help the passengers aboard.</p>`
+    const narrow = options.narrowTitleCopies === true
+      ? `<a class="narrow" href="${path}">${jobTitle(index, options.repeatedTitles)}</a> `
       : ""
-    return `<${tag} class="job-card">${save}<a href="${path}">${
+    return `<${tag} class="job-card">${save}${narrow}<a href="${path}">${
       jobTitle(index, options.repeatedTitles)
     }</a> <span class="employer">${jobEmployers[index % jobEmployers.length]}</span> <span class="town">${
       townName(index)
@@ -3173,14 +3222,20 @@ ${count}
 ${list}
 ${pages}
 </div>`
-  const title = options.titleIsOpened === true ? jobTitle(0) : "Work on the water | Quayside Work"
+  const title = options.titleIsOpened === "alone"
+    ? jobTitle(0)
+    : options.titleIsOpened === "withSite"
+    ? `${jobTitle(0)} | Quayside Work`
+    : "Work on the water | Quayside Work"
   return `<!DOCTYPE html><html><head><title>${title}</title>${head}</head><body>
 <header><nav><a href="/">Quayside Work</a> <a href="/employers">Employers</a> <a href="/pay">Pay</a></nav></header>
 <main>${
     options.readingBefore === true
       ? `<section class="reading"><h2>Recommended reading</h2><p>Guides for the season ahead.</p></section>`
       : ""
-  }<div class="board">${options.openedFirst === true ? `${opened}\n${results}` : `${results}\n${opened}`}
+  }<div class="board">${
+    options.employerDirectory === true ? `<div class="firms"><h2>Firms on the quay</h2>${employerDirectory}</div>` : ""
+  }${options.openedFirst === true ? `${opened}\n${results}` : `${results}\n${opened}`}
 ${
     options.employerRow === true
       ? `<div class="employers"><h2>Firms on the quay</h2>${employerCards}</div><div class="sidebar"><h3>${
@@ -3191,6 +3246,10 @@ ${
 ${
     options.relatedStories === true
       ? `<section class="related"><h2>Related industry stories</h2>${harborStories}</section>`
+      : ""
+  }${
+    options.relatedVessels === true
+      ? `<section class="vessels"><h2>Related vessels</h2>${relatedVessels}</section>`
       : ""
   }
 </div></main>
@@ -3227,6 +3286,18 @@ export type CardRow =
   | "nextNumberedArticle"
   /** Story cards, on a page whose markup declares it an article and a collection. */
   | "articleDeclaringCollection"
+  /** Story cards under a "Related stories" heading in a `<header>` with a long introduction. */
+  | "relatedInHeader"
+  /** Four story cards, the fourth's title link with an empty address. */
+  | "emptyLink"
+  /** Story cards, and an element named a pagination holding a link to the next article. */
+  | "articlePagination"
+  /** Story cards, and a count of results in a section of its own beside them. */
+  | "countInOwnSection"
+  /** Story cards, and a count of results whose number a stylesheet hides inside an element it draws. */
+  | "hiddenCountRun"
+  /** Story cards, and a section of four short job cards with a count of them beside the row. */
+  | "jobsBesideArchive"
 
 // The story names of `proseBesideCardRow`'s story cards.
 const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and salt", "The last wick", "Night tides"]
@@ -3238,20 +3309,22 @@ const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and 
  */
 export const proseBesideCardRow = (row: CardRow) => {
   const button = row === "button"
-  const cards = Array.from({ length: button ? 8 : 5 }, (_, index) =>
+  const cards = Array.from({ length: button ? 8 : row === "emptyLink" ? 4 : 5 }, (_, index) =>
     button
       ? `<div class="feature"><h3>Grade ${index + 1} brass</h3><p>Sealed against salt air and spray for ${
         index + 2
       } winters.</p><p><a href="/features/${index + 1}">${
         index < 5 ? "Learn more" : `See grade ${index + 1}`
       }</a></p></div>`
-      : `<div class="story"><a href="/stories/${index + 1}">${
+      : `<div class="story"><a href="${row === "emptyLink" && index === 3 ? "" : `/stories/${index + 1}`}">${
         rowStories[index]
       }</a> <span>How the north quay kept its lights through ${index + 2} hard winters.</span></div>`)
   const heading = row === "related"
     ? `<h2>Related stories</h2>`
     : row === "relatedWithIntroduction"
     ? `<h2>Related stories</h2><p>Picked by our editors.</p>`
+    : row === "relatedInHeader"
+    ? `<header><h2>Related stories</h2><p>${relatedIntroduction}</p></header>`
     : button
     ? `<h2>Why brass</h2>`
     : `<h2>From the archive</h2>`
@@ -3267,9 +3340,22 @@ export const proseBesideCardRow = (row: CardRow) => {
     ? `<nav class="pagination" aria-label="Pagination">Page 1 <a class="later" href="?page=2">2</a></nav>`
     : row === "nextNumberedArticle"
     ? `<p><a rel="next" href="/lanterns/29">Next: trimming a wick</a></p>`
+    : row === "articlePagination"
+    ? `<nav class="post-pagination"><a href="/lanterns/29">Next: trimming a wick</a></nav><nav aria-label="Article pagination"><a href="?article=wicks">Next article</a></nav>`
+    : row === "countInOwnSection"
+    ? `<section><p>15 jobs</p></section>`
+    : row === "hiddenCountRun"
+    ? `<p class="count">5 <span>results</span></p>`
     : ""
   const elsewhere = row === "headingElsewhere"
     ? `<section class="program"><h3>${rowStories[1]}</h3><p>A reading at the harbor museum.</p></section>`
+    : row === "jobsBesideArchive"
+    ? `<div class="roles"><p>4 jobs</p><div class="role-list">${
+      quayRoles.map((role, index) =>
+        `<div class="role"><a href="/roles/${index + 1}">${role}</a> <span>Quayside, part time</span></div>`
+      )
+        .join("")
+    }</div></div>`
     : ""
   const countLine = row === "countInProse" ? `<p>We tried 15 products.</p>` : ""
   const head = row === "articleDeclaringCollection"
@@ -3287,6 +3373,13 @@ ${elsewhere}
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`
 }
+
+// A line below `proseBesideCardRow`'s "Related stories" heading, longer than a summary line.
+const relatedIntroduction =
+  "Our editors read the archive each week for stories of the lamps, the keepers and the boats that worked by their light, and these are the ones that readers of this piece went on to read most often after it."
+
+/** The roles of `proseBesideCardRow`'s short job cards (`CardRow`'s `"jobsBesideArchive"`). */
+export const quayRoles = ["Lamp keeper", "Wick trimmer", "Brass polisher", "Night watch"]
 
 /** The text of the first card of `proseBesideCardRow`'s row, which the main content leaves out. */
 export const cardRowText = (row: CardRow): string => row === "button" ? "Grade 1 brass" : rowStories[0] ?? ""

@@ -4096,8 +4096,16 @@ describe("Content.render, a board's listing beside one item opened", () => {
           { employerRow: true, openedTitle: "h2" },
           plainUrl
         ],
-        ["the page's title names the job opened", { titleIsOpened: true, openedTitle: "h1" }, plainUrl],
-        ["its address names a search in a hash route", {}, "https://example.com/portal#/jobs?q=harbor"]
+        ["the page's title names the job opened", { titleIsOpened: "alone", openedTitle: "h1" }, plainUrl],
+        ["its address names a search in a hash route", {}, "https://example.com/portal#/jobs?q=harbor"],
+        ["its address names a search, with a fragment that names no route", {}, `${searchUrl}#//`],
+        ["a card's link with a fragment that names no route", { fragmentWithoutRoute: true }, searchUrl],
+        ["a larger directory of firms first, one firm's paragraph in the pick", { employerDirectory: true }, searchUrl],
+        [
+          "the page's title names the job opened, then the site",
+          { titleIsOpened: "withSite", openedTitle: "h1" },
+          plainUrl
+        ]
       ]
       for (const mode of ["http", "headless"] as const) {
         for (const [label, options, url] of pages) {
@@ -4189,6 +4197,42 @@ describe("Content.render, a board's listing beside one item opened", () => {
           plain,
           Pages.cardRowText("articleDeclaringCollection")
         ],
+        [
+          "an article that also declares a collection, at a collection's address",
+          Pages.proseBesideCardRow("articleDeclaringCollection"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("articleDeclaringCollection")
+        ],
+        [
+          "a related box whose heading stands in a header with a long introduction",
+          Pages.proseBesideCardRow("relatedInHeader"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedInHeader")
+        ],
+        [
+          "four cards, one title link with an empty address",
+          Pages.proseBesideCardRow("emptyLink"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("emptyLink")
+        ],
+        [
+          "a pagination of the next article, numbered one on",
+          Pages.proseBesideCardRow("articlePagination"),
+          "https://example.com/lanterns/28",
+          Pages.cardRowText("articlePagination")
+        ],
+        [
+          "a pagination of the next article, by its query",
+          Pages.proseBesideCardRow("articlePagination"),
+          "https://example.com/lanterns?article=brass",
+          Pages.cardRowText("articlePagination")
+        ],
+        [
+          "a count in a section of its own",
+          Pages.proseBesideCardRow("countInOwnSection"),
+          plain,
+          Pages.cardRowText("countInOwnSection")
+        ],
         ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
       ]
       for (const mode of ["http", "headless"] as const) {
@@ -4214,16 +4258,55 @@ describe("Content.render, a board's listing beside one item opened", () => {
   it.effect("reads no count, page link or heading the browser drew nothing of", () =>
     Effect.gen(function*() {
       const url = "https://example.com/harbor-lantern"
-      const rows: ReadonlyArray<readonly [Pages.CardRow, string]> = [
-        ["hiddenCount", ".count"],
-        ["hiddenCountInLabel", ".count"],
-        ["hiddenPageLink", ".later"]
+      const rows: ReadonlyArray<
+        readonly [Pages.CardRow, { readonly undrawn?: string; readonly undrawnText?: string }]
+      > = [
+        ["hiddenCount", { undrawn: ".count" }],
+        ["hiddenCountInLabel", { undrawn: ".count" }],
+        ["hiddenPageLink", { undrawn: ".later" }],
+        ["hiddenCountRun", { undrawnText: ".count" }]
       ]
       for (const [row, undrawn] of rows) {
         const html = Pages.proseBesideCardRow(row)
-        const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, { undrawn }) })
+        const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, undrawn) })
         assert.include(markdown, Pages.jobDescriptionLine, row)
         assert.notInclude(markdown, Pages.cardRowText(row), row)
+      }
+    }))
+
+  it.effect("gives every card where the browser drew nothing of a copy of each title link before it", () =>
+    Effect.gen(function*() {
+      const html = Pages.jobBoard({ narrowTitleCopies: true })
+      const { markdown = "" } = yield* render(html, ["markdown"], {
+        url: searchUrl,
+        drawn: drawnAs(html, { undrawn: ".narrow" })
+      })
+      assert.include(markdown, Pages.jobDescriptionLine)
+      for (let index = 0; index < 15; index++) {
+        assert.strictEqual(occurrences(markdown, `[${Pages.jobTitle(index)}]`), 1, `job ${index}`)
+      }
+    }))
+
+  it.effect("gives a short listing beside its own count, not a larger row that reads that count", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.proseBesideCardRow("jobsBesideArchive"), ["markdown"], {
+          mode,
+          url: "https://example.com/harbor-lantern"
+        })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (const role of Pages.quayRoles) assert.include(markdown, role, mode)
+        assert.notInclude(markdown, Pages.cardRowText("jobsBesideArchive"), mode)
+      }
+    }))
+
+  it.effect("still gives the page's largest listing where the pick holds a card of a short listing of the page's own", () =>
+    Effect.gen(function*() {
+      const html = Pages.jobBoard({ paragraphInCard: "duties", cardsBesideOpened: true, relatedVessels: true })
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: searchUrl })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (let index = 0; index < 23; index++) assert.include(markdown, Pages.vesselTitle(index), `${mode}, ${index}`)
       }
     }))
 })
