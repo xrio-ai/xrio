@@ -25,9 +25,10 @@ const shellQuoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
 
 /**
  * The browsers a case runs in to compare them: the browser under test,
- * `XRIO_BROWSER_PATH`, and Chrome for Testing of the same version where the
- * run names it, `XRIO_REFERENCE_PATH`, which presents the machine. One entry
- * when the run names no reference browser.
+ * `XRIO_BROWSER_PATH`, and Chrome for Testing of the reference version
+ * (packages/engine/tools/chrome-for-testing-version.sh) where the run names
+ * it, `XRIO_REFERENCE_PATH`, which presents the machine. One entry when the
+ * run names no reference browser.
  */
 export const browsersToCompare: ReadonlyArray<string> = [
   ...new Set([

@@ -91,7 +91,10 @@ const withCopiedModule = Effect.fn("Widevine.withCopiedModule")(function*<A, E, 
   use: (module: string) => Effect.Effect<A, E, R>
 ) {
   const fileSystem = yield* FileSystem.FileSystem
-  const reference = yield* executable("XRIO_REFERENCE_PATH", "Chrome for Testing of the same version")
+  const reference = yield* executable(
+    "XRIO_REFERENCE_PATH",
+    "Chrome for Testing of the reference's version (packages/engine/tools/chrome-for-testing-version.sh)"
+  )
   const copies = yield* fileSystem.makeTempDirectory({ prefix: "xrio-widevine-reference-" })
   const removed = fileSystem.remove(copies, { recursive: true }).pipe(
     Effect.andThen(fileSystem.exists(copies)),

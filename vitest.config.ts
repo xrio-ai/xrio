@@ -117,7 +117,7 @@ const integrationTest = {
 // XRIO_LOCATION_DATABASE; each is skipped without its variable. Those of the
 // job queue need neither: they run Engine processes and always run. The
 // browser is a build of Xrio Browser or, on a machine without one, Chrome for
-// Testing of the same version, which
+// Testing of the reference version, which
 // packages/engine/tools/fetch-chrome-for-testing.sh downloads. The Fetcher's
 // case of a renderer's crash runs on Chrome for Testing named by
 // XRIO_REFERENCE_PATH, as CI names it, or else on XRIO_BROWSER_PATH unless
@@ -141,7 +141,7 @@ const integrationTest = {
 // at least 10 processors and memory bucket 16, and that has no Bluetooth
 // adapter, since a BrowserContext without a Persona gives the host's WebAuthn
 // answers and the tests expect those of a host without one. The parity harness
-// compares Xrio Browser with Chrome for Testing of the same version, named by
+// compares Xrio Browser with Chrome for Testing of the reference version, named by
 // XRIO_REFERENCE_PATH, in a network namespace with loopback alone
 // (tests/reference/isolated.sh). The leak tests and the check that the
 // browser contacts no host but its pages' run on Linux, each in a network
