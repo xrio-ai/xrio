@@ -1850,6 +1850,54 @@ describe("Searcher's page read as the server sent it", () => {
         ])
       }))
 
+    it.effect("adds no later page whose search box shows another query to the results the held page answered with", () =>
+      Effect.gen(function*() {
+        // The second page a browser builds holds results that hold the query's words, for another query.
+        const kits = { results: aboutTrains(5, 201), echo: "night trains model kits" }
+        const { requests, searcher } = searcherSendingAndBuilding(
+          sparse,
+          (page) => page === 0 ? redirectedElsewhere : kits
+        )
+        const { data } = yield* searcher.search(search({ limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
+      }))
+
+    it.effect("judges the later pages after a held page that named a spelling of the query against that spelling", () =>
+      Effect.gen(function*() {
+        const misspelled = "nigth trains"
+        const corrected = { ...sparse, echo: misspelled, correction: { to: "night trains", offered: misspelled } }
+        // The second page a browser builds shows the query asked in its search box, and no notice.
+        const later = { results: aboutTrains(5, 201), echo: misspelled }
+        const { searcher } = searcherSendingAndBuilding(
+          corrected,
+          (page) => page === 0 ? redirectedElsewhere : later
+        )
+        const { data } = yield* searcher.search(search({ query: misspelled, limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), [...sparseTitles, ...titlesOf({ results: later.results })])
+      }))
+
+    it.effect("is thin when the engine reached it by a redirect, as its few results may be another query's", () =>
+      Effect.gen(function*() {
+        // Three results about night trains to Berlin, on a page reached by a redirect that shows the query asked
+        // in its search box, from whose results the words rule lets one word of the query go missing.
+        const query = "night trains vienna"
+        const toBerlin = aboutTrains(3).map((result) => ({
+          ...result,
+          title: result.title.replace("Night trains", "Night trains to Berlin")
+        }))
+        const redirected = { ...sparse, results: toBerlin, echo: query, redirected: true }
+        const { requests, searcher } = searcherSendingAndBuilding(redirected, builtPage)
+        const { data } = yield* searcher.search(search({ query }))
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+      }))
+
     it.effect("still ends blocked when the page read first was degraded for another reason", () =>
       Effect.gen(function*() {
         const offTopic = { ...sparse, results: aboutGardens(3) }

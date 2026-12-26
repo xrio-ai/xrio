@@ -35,18 +35,22 @@ export interface JudgedResult {
 /**
  * What a results page shows beside its results that tells the search
  * engine's full page from a smaller one: whether it links to a next page,
- * and the searches it shows as related to the query.
+ * and the searches it shows as related to the query; and whether the engine
+ * reached it by redirecting its first load, which the signs do not tell.
  */
 export interface PageSigns {
   readonly hasNextPage: boolean
   readonly relatedSearches: ReadonlyArray<string>
+  readonly redirected: boolean
 }
 
 /**
  * Whether a page that shows `signs` is the search engine's full page: it
- * links to a next page and shows related searches.
+ * links to a next page and shows related searches, and no redirect reached
+ * it.
  */
-const isFullPage = ({ hasNextPage, relatedSearches }: PageSigns) => hasNextPage && relatedSearches.length > 0
+const isFullPage = ({ hasNextPage, redirected, relatedSearches }: PageSigns) =>
+  hasNextPage && relatedSearches.length > 0 && !redirected
 
 /** Words that say nothing of what a query is about, left out of its words. */
 const stopWords: ReadonlySet<string> = new Set([
@@ -640,7 +644,11 @@ export const queryAnswered = (asked: string, corrected: string | undefined) =>
  * results linked to a next page and showed related searches; where a
  * browser built the same query's first page minutes later and the engine
  * served it with no redirect, it held as few in 14 of 17. The smaller page
- * the engine sends a client it doubts shows no related searches.
+ * the engine sends a client it doubts shows no related searches. A page the
+ * engine reached by a redirect is thin all the same: every page measured so
+ * came by no redirect, and the results of one that does may be about
+ * another query, as about another place, which the words rule, letting one
+ * word of the query go missing from such a page, would not refuse.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,

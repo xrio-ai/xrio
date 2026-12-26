@@ -845,7 +845,8 @@ class SearchMeta(_Result):
     cost: Cost
     """What it cost.
 
-    The attempts of every results page's request are counted, but for a request stopped as another backend answered.
+    The attempts of every results page's request are counted, but for a request stopped as another backend answered
+    or as a page read first answered in its place.
     """
 
 

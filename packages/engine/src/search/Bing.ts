@@ -176,8 +176,9 @@ const showsQueryAsked = (echoed: string | undefined, { page, query }: PageQuery)
  * page, which was the first page again on some; when its query uses search
  * syntax, whose results are never judged on its words; when its search box
  * does not show the query asked (`showsQueryAsked`); or when it shows no
- * results. A page read as the server sent it is also degraded when, for a
- * query that uses no search syntax, its search box shows another query
+ * results. A page read as the server sent it, or held to its checks
+ * (`FetchedPage.judgedAsSent`), is also degraded when, for a query that uses
+ * no search syntax, its search box shows another query
  * (`answersAnotherQuery`). A page that says it includes results for a
  * corrected spelling of the query gives the query it names
  * (`correctedQuery`), when the notice also offers the query asked alone
@@ -186,7 +187,11 @@ const showsQueryAsked = (echoed: string | undefined, { page, query }: PageQuery)
  * query asked in its search box, and every one named the query a misspelled
  * one meant, as the server sent the page and as a browser built it.
  */
-const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
+const readDocument = (
+  document: Document,
+  { judgedAsSent, scripting, url }: FetchedPage,
+  query: PageQuery
+): PageReading => {
   const redirected = url.searchParams.get("rdr") === "1"
   const echoed = echoOf(document)
   if (redirected && !showsQueryAsked(echoed, query)) return { _tag: "Degraded", reason: "redirected" }
@@ -199,7 +204,9 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   const [first, ...rest] = results
   if (redirected && first === undefined) return { _tag: "Degraded", reason: "redirected" }
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
-  if (!scripting && answersAnotherQuery(echoed, query)) return { _tag: "Degraded", reason: "otherQuery" }
+  if ((!scripting || judgedAsSent) && answersAnotherQuery(echoed, query)) {
+    return { _tag: "Degraded", reason: "otherQuery" }
+  }
   if (first === undefined) return { _tag: "NoResults", extras }
   const correctedQuery = correctedQueryOf(document, correctionNotice, url, query.query)
   return {

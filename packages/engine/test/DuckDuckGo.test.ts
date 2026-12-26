@@ -15,7 +15,10 @@ const pageUrl = new URL("https://duckduckgo.com/?q=the+query&ia=web")
  * `scripts`.
  */
 const readingHtml = (html: string, url = pageUrl, scripts: ReadonlyArray<unknown> = []) => {
-  const read = duckDuckGo.read({ html, url, scripting: true, scripts }, { query: "the query", page: 0 })
+  const read = duckDuckGo.read({ html, url, scripting: true, judgedAsSent: false, scripts }, {
+    query: "the query",
+    page: 0
+  })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
@@ -206,6 +209,7 @@ describe("The DuckDuckGo backend", () => {
         html: duckDuckGoPage({ results, ...page }),
         url: misspelled,
         scripting: true,
+        judgedAsSent: false,
         scripts: []
       }, {
         query: "nigth trains",
@@ -386,7 +390,7 @@ const formPageUrl = formUrlFor({ query: "the query", page: 0 })
 /** `page`, written by hand, as the backend reads its page without scripts for `query`, as the client got it. */
 const readingForm = (page: FormPage, query = "the query") => {
   const read = duckDuckGo.read(
-    { html: duckDuckGoFormPage(page), url: formPageUrl, scripting: false, scripts: [] },
+    { html: duckDuckGoFormPage(page), url: formPageUrl, scripting: false, judgedAsSent: false, scripts: [] },
     { query, page: 0 }
   )
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")

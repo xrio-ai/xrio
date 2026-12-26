@@ -121,7 +121,12 @@ const SearchQuery = Schema.String.check(
  * Site's limits allow, as a site's `Retry-After` past the Search's time does
  * not, when that backend's try ends with that site's refusal, which ends a
  * Search that names its backend and sends one that names none from the
- * backend it started on to the other backend. After a page it reads that is no
+ * backend it started on to the other backend. But a page it reads clean
+ * that holds fewer results than the Search wants answers in place of the
+ * page a browser builds for it when that page fails, as when it is about
+ * something else, the site refuses it, or the Site's limits hold it past the
+ * Search's time; the Search then reads its later pages as after any first
+ * page, and one of them that fails ends it with the results it holds. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
  * first page on that backend is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
@@ -428,12 +433,13 @@ export const SearchMeta = Schema.Struct({
   /**
    * What the Search cost, as a Fetch's `cost` counts it, over the attempts
    * of every results page's Fetch, on each backend it tried, that had ended
-   * when it answered: a Fetch stopped as another backend answered counts
+   * when it answered: a Fetch stopped as another backend answered, or as a
+   * page read first answered in place of the page a browser builds, counts
    * nothing, its earlier attempts included.
    */
   cost: described(
     Cost,
-    "What the Search cost, the attempts of every results page's request on every backend it tried counted, but for a request stopped as another backend answered"
+    "What the Search cost, the attempts of every results page's request on every backend it tried counted, but for a request stopped as another backend answered or as a page read first answered in its place"
   )
 })
 export type SearchMeta = typeof SearchMeta.Type

@@ -65,6 +65,14 @@ export interface FetchedPage {
    * page the server sent.
    */
   readonly scripting: boolean
+  /**
+   * Whether the page is held to every check a page read as the server sent
+   * it is, though a browser built it, as its search box showing another
+   * query: as the Searcher asks of a Search's later pages once its first
+   * page, read as the server sent it, answered in place of the one a
+   * browser built, which failed.
+   */
+  readonly judgedAsSent: boolean
   /** The values the scripts among its actions returned, in their order: none for a page without them. */
   readonly scripts: ReadonlyArray<unknown>
 }
