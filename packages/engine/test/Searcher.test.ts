@@ -1603,6 +1603,10 @@ const builtPage: ModeAnswer = { results: aboutTrains(10, 101) }
 /** The Mode each of `requests` asked for. */
 const modesOf = (requests: ReadonlyArray<FetchRequest>) => requests.map((request) => request.mode)
 
+/** The titles of the results of a Search's `data`, in order. */
+const titlesOf = (data: { readonly results: ReadonlyArray<{ readonly title: string }> }) =>
+  data.results.map((result) => result.title)
+
 describe("Searcher's page read as the server sent it", () => {
   for (
     const [degradation, query, sent] of [
@@ -1719,8 +1723,6 @@ describe("Searcher's page read as the server sent it", () => {
     const sparseTitles = ["Night trains, Result 1", "Night trains, Result 2", "Night trains, Result 3"]
     // A page the engine reached by a redirect, whose results do not hold the query: degraded.
     const redirectedElsewhere = { results: aboutGardens(10, 101), redirected: true }
-    const titlesOf = (data: { readonly results: ReadonlyArray<{ readonly title: string }> }) =>
-      data.results.map((result) => result.title)
 
     it.effect("answers a Search that reads its first page alone", () =>
       Effect.gen(function*() {
