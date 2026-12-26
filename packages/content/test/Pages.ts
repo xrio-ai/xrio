@@ -1195,7 +1195,18 @@ export interface LampsPageOptions {
   readonly cardsHeading?: string
   /** An open dialog of filter help, holding an element with the `main` role, stands after the cards. */
   readonly dialogMainAfter?: boolean
+  /** The cards stand in two panels of eight, side by side before the guide, the panel of cards and one more after it. */
+  readonly splitCards?: boolean
+  /** A bar of filter links, a `<nav>` of `Desk lamps` and `Floor lamps`, stands between `cardsHeading` and the cards. */
+  readonly cardFilters?: boolean
+  /** The card list stands in two more wrappers, a carousel's and its viewport's. */
+  readonly carousel?: boolean
+  /** The panel of cards carries the class `results`, which a stylesheet hides. */
+  readonly resultsHidden?: boolean
 }
+
+/** A list of the cards `lampsAboveGuide` draws, in a stack of its own. */
+const lampListOf = (cards: ReadonlyArray<string>) => `<div class="stack"><ul class="lamps">${cards.join("")}</ul></div>`
 
 /**
  * A store's page of lamps, whose `<main>` holds only its buying guide, four
@@ -1232,7 +1243,7 @@ export const lampsAboveGuide = (
     `<div class="rating">Rated 4.${index % 10} by ${100 + index * 7} buyers</div>` +
     `<ul class="features"><li>Linen shade</li><li>Brass stem</li><li>Two-meter cord</li><li>Warm bulb</li>` +
     `<li>Dimmer switch</li><li>Felt base</li></ul><span class="price">$${40 + index * 5}</span></li>`
-  ).join("")
+  )
   const guideParagraphs = Array.from(
     { length: options.longFirstCard === true ? 2 : 4 },
     (_, index) => `<p>${lampGuideParagraph(index)}</p>`
@@ -1249,9 +1260,17 @@ export const lampsAboveGuide = (
     ? `<dialog open class="filter-help"><div>Filter by room</div><div>Filter by shade</div>` +
       `<div>Filter by bulb</div><div>Filter by price</div></dialog>`
     : ""
+  const [first, second] = options.splitCards === true ? [cards.slice(0, 8), cards.slice(8)] : [cards, []]
+  const filters = options.cardFilters === true
+    ? `<nav class="filters"><a href="/lamps/desk">Desk lamps</a> <a href="/lamps/floor">Floor lamps</a></nav>`
+    : ""
   const results = `<div class="results">${
     options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
-  }<div class="stack"><ul class="lamps">${cards}</ul></div></div>`
+  }${filters}${
+    options.carousel === true
+      ? `<div class="carousel"><div class="viewport">${lampListOf(first)}</div></div>`
+      : lampListOf(first)
+  }</div>${second.length === 0 ? "" : `<div class="results">${lampListOf(second)}</div>`}`
   const dialogMain = options.dialogMainAfter === true
     ? `<dialog open><div role="main"><p>Filter by room, shade, bulb and price.</p></div></dialog>`
     : ""
@@ -1259,8 +1278,8 @@ export const lampsAboveGuide = (
     ? `<main class="narrow"><p>${lampGuideParagraph(0)}</p></main>`
     : ""
   const title = options.iconTitleOnly === true ? "" : `<title>${options.title ?? "Lamps | Harbor Furniture"}</title>`
-  const style = options.headingHidden === true || options.narrowMainAfter === true
-    ? "<style>.wide-only, .narrow { display: none }</style>"
+  const style = options.headingHidden === true || options.narrowMainAfter === true || options.resultsHidden === true
+    ? `<style>.wide-only, .narrow${options.resultsHidden === true ? ", .results" : ""} { display: none }</style>`
     : ""
   const icon = options.iconTitleOnly === true
     ? `<svg viewBox="0 0 10 10"><title>Lamps</title><circle cx="5" cy="5" r="4"/></svg>`
