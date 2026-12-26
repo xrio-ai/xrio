@@ -4,8 +4,8 @@ Date: Sat, 26 Dec 2026 02:42:11 +0000
 Subject: Compute CSS math with the Session's library
 
 CSS math functions' results reach a page exactly, through an integer
-property, so a Session computes them with the math library of the system
-it presents. A float calc, whose results reach a page only after layout
+property, so they compute with the functions the Session's renderer
+chose. A float calc, whose results reach a page only after layout
 rounds them, keeps the system's.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

@@ -3,9 +3,9 @@ From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 03:28:35 +0000
 Subject: Choose a Session's math library at start
 
-A renderer of a Session that presents Windows computes what a page can
-read exactly with Chrome on Windows' math library, chosen once before
-any page code runs.
+A renderer of a Session that presents Windows chooses Xrio Browser's
+Windows math functions, once, before any page code runs. Every other
+renderer, and every other process, keeps the system's library.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
