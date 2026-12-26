@@ -18,8 +18,7 @@ import { type MathRow, rowsOf } from "./WindowsMath.ts"
  * read in Chromium 159, on Linux and on Windows. The others are the C
  * libraries' results carried through the browser's own arithmetic after the
  * call: glibc's, the same in glibc 2.35, 2.39 and 2.43, and Windows' C
- * runtime's on x86 with FMA3. A Windows value not recorded is one whose
- * calls no run on Windows has answered yet.
+ * runtime's on x86 with FMA3.
  */
 export const windowsMathRows: ReadonlyArray<MathRow> = [
   ...rowsOf("cssLog", [
