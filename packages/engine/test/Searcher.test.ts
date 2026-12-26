@@ -1690,6 +1690,27 @@ describe("Searcher's page read as the server sent it", () => {
           .pipe(Effect.flip)
         assert.strictEqual(error._tag, "Blocked")
       }))
+
+    it.effect("lets no part of a word its notice split go missing from a page reached by a redirect", () =>
+      Effect.gen(function*() {
+        const asked = "nighttrains vienna"
+        const sent = { results: aboutGardens(10), echo: asked }
+        // Results about night buses to Vienna hold two of the three words of `night trains vienna`.
+        const buses = aboutTrains(10, 101).map((result) => ({
+          ...result,
+          title: result.title.replace("Night trains", "Night buses to Vienna"),
+          snippet: "About night buses."
+        }))
+        const redirected = {
+          results: buses,
+          echo: asked,
+          correction: { to: "night trains vienna", offered: asked },
+          redirected: true
+        }
+        const error = yield* searcherSendingAndBuilding(sent, redirected).searcher.search(search({ query: asked }))
+          .pipe(Effect.flip)
+        assert.strictEqual(error._tag, "Blocked")
+      }))
   })
 
   it.effect("asks for a page a browser builds in place of one the site refused, of any kind, and reads that one", () =>

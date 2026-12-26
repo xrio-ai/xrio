@@ -394,14 +394,21 @@ const isSlipOf = (asked: string, corrected: string) => {
 }
 
 /**
- * What a query holds besides its letters: every character that is no letter,
- * mark or white space, normalized, in order, as the digits of `9/11`, the
- * `++` of `C++` or the hyphen of `10W-40`, which name what a query is about
- * as much as its words do.
+ * An apostrophe, which a corrected spelling may add or leave out, as
+ * `mcdonald's` does of `mcdonalds`: unlike a digit or a sign, it never
+ * names another thing.
  */
-const besidesLetters = (text: string) => normalized(text).replace(/[\p{L}\p{M}\s]/gu, "")
+const apostrophes = /['\u2019]/gu
 
-/** A word of a query: as compared, normalized; where it starts in the query; and as the query writes it. */
+/**
+ * What a query holds besides its letters: every character that is no letter,
+ * mark, white space or apostrophe, normalized, in order, as the digits of
+ * `9/11`, the `++` of `C++` or the hyphen of `10W-40`, which name what a
+ * query is about as much as its words do.
+ */
+const besidesLetters = (text: string) => normalized(text).replace(/[\p{L}\p{M}\s'\u2019]/gu, "")
+
+/** A word of a query: as compared, normalized, with no apostrophe; where it starts in the query; and as the query writes it. */
 interface PlacedWord {
   readonly word: string
   readonly at: number
@@ -411,7 +418,7 @@ interface PlacedWord {
 /** The word-like segments of `text`, by Unicode word segmentation, each placed. */
 const placedWordsOf = (text: string): ReadonlyArray<PlacedWord> =>
   [...segmenter.segment(text)].flatMap(({ index, isWordLike, segment }) =>
-    isWordLike === true ? [{ word: normalized(segment), at: index, written: segment }] : []
+    isWordLike === true ? [{ word: normalized(segment).replace(apostrophes, ""), at: index, written: segment }] : []
   )
 
 /**
@@ -430,9 +437,10 @@ interface Matched {
  *
  * It is one when all of these hold:
  * - neither uses search syntax (`usesSyntax`);
- * - both hold the same characters besides their letters (`besidesLetters`),
- *   so that a correction of `C++` to `C`, of `9/11` to `911` or of `10W40`
- *   to `10W-40` is none;
+ * - both hold the same characters besides their letters and apostrophes
+ *   (`besidesLetters`), so that a correction of `C++` to `C`, of `9/11` to
+ *   `911` or of `10W40` to `10W-40` is none, while one of `mcdoanlds` to
+ *   `mcdonald's` can be;
  * - their words, by Unicode word segmentation, normalized, can be matched in
  *   order, each pair the same, a slip of the other (`isSlipOf`), or a word of
  *   one written as two of the other with nothing else changed, as
@@ -503,7 +511,8 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
   for (const [shown, written] of matched.kept.toReversed()) {
     const kept = to[shown]
     const form = from[written]?.written
-    if (kept === undefined || form === undefined) continue
+    // A word kept but for an apostrophe keeps the correction's, as `don't` for `dont`.
+    if (kept === undefined || form === undefined || normalized(form) !== normalized(kept.written)) continue
     answered = answered.slice(0, kept.at) + form + answered.slice(kept.at + kept.written.length)
   }
   return usesSyntax(answered) ? undefined : answered
@@ -668,7 +677,10 @@ const plainWords = (query: string): PlainWords => {
  * and at least half of them, hold each of the query's plain words
  * (`plainWords`) in their title or snippet, or all but one of them for a
  * query of three or more. False for a query with no such word, and for no
- * results.
+ * results. When `query` is the corrected spelling of `asked`, the query the
+ * user asked (`queryAnswered`), one word may be missing only when each of
+ * the two has three or more, so that a correction that splits a word, as
+ * `javascript` into `java script`, never lets one of its parts go missing.
  *
  * Such a page needs more than `degradationOf`, which takes results that
  * hold a word of the query anywhere, their destination included. As
@@ -680,11 +692,12 @@ const plainWords = (query: string): PlainWords => {
  * answered the query asked, every page this rule took was on the query, read
  * by hand.
  */
-export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedResult>) => {
+export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedResult>, asked = query) => {
   const { abbreviations, words } = plainWords(query)
   const wanted = words.size + abbreviations.size
   if (wanted === 0 || returned.length === 0) return false
-  const allowedMissing = wanted >= 3 ? 1 : 0
+  const askedWords = plainWords(asked)
+  const allowedMissing = wanted >= 3 && askedWords.words.size + askedWords.abbreviations.size >= 3 ? 1 : 0
   const holding = returned.map((result) => {
     const texts = [result.title, result.snippet]
     const written = wordsOf(texts.filter((part) => part !== undefined).join(" ").normalize("NFKC"))

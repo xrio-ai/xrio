@@ -325,6 +325,14 @@ describe("A corrected spelling of a query", () => {
     assert.isTrue(isSpellingOf("C++ tutorilas", "C++ tutorials"))
   })
 
+  it("takes a correction that adds or leaves out an apostrophe, which names nothing else", () => {
+    assert.strictEqual(queryAnswered("mcdoanlds menu", "mcdonald\u2019s menu"), "mcdonald\u2019s menu")
+    assert.strictEqual(queryAnswered("dont stop beleiving", "don't stop believing"), "don't stop believing")
+    assert.isTrue(isSpellingOf("bakers dozne", "baker's dozen"))
+    assert.isFalse(isSpellingOf("C++ tutorilas", "C tutorials"))
+    assert.isFalse(isSpellingOf("9/11 documetnary", "911 documentary"))
+  })
+
   it("gives the corrected query as written, its punctuation kept, so a word stays what it was", () => {
     assert.strictEqual(
       queryAnswered("python OR-Tools tutroial", "python OR-Tools tutorial"),
@@ -579,6 +587,21 @@ describe("Judging the results of a page the search engine reached by redirecting
   it("lets a result of a query of three words or more lack one of them, and no more", () => {
     assert.isTrue(holds(onTopic(10), "night trains vienna"))
     assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
+  })
+
+  it("lets no word go missing for a corrected spelling that split a word of a query of fewer than three", () => {
+    const aboutJava = holding(10, { title: "Java tutorials for beginners" })
+    assert.isTrue(holdsQueryWords("java script tutorials", aboutJava))
+    assert.isFalse(holdsQueryWords("java script tutorials", aboutJava, "javascript tutroials"))
+    assert.isTrue(
+      holdsQueryWords(
+        "java script tutorials",
+        holding(10, { title: "Java script tutorials for beginners" }),
+        "javascript tutroials"
+      )
+    )
+    // A query asked of three words or more still lets one go missing.
+    assert.isTrue(holdsQueryWords("night trains vienna", onTopic(10), "nigth trains vienna"))
   })
 
   it("counts a short word of the query as a whole word, but not the short words that say nothing", () => {

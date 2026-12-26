@@ -1279,13 +1279,16 @@ export const make = Effect.fn("Searcher.make")(function*(
     // it is degraded for its redirect, as the backend reads one it cannot
     // judge, and asked for once more. Both judge the results against the
     // query the page says they are for, when it is a spelling of the query
-    // asked (`Topic.queryAnswered`), as a person typing the query sees them.
+    // asked (`Topic.queryAnswered`), as a person typing the query sees them;
+    // the words rule lets no more go missing than the query asked allows.
     const redirected = reading.redirected === true
     const answered = { ...query, query: Topic.queryAnswered(query.query, reading.correctedQuery) }
     const degradation = (mode === "http" || redirected) && added.returned.length > 0
       ? Topic.degradationOf(answered, added.returned, soFar.wanted)
       : undefined
-    if (redirected && (degradation !== undefined || !Topic.holdsQueryWords(answered.query, added.returned))) {
+    if (
+      redirected && (degradation !== undefined || !Topic.holdsQueryWords(answered.query, added.returned, query.query))
+    ) {
       return yield* escalated("redirected")
     }
     // A page whose every result leads nowhere a result may is no search
