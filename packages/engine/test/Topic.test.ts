@@ -307,12 +307,11 @@ describe("A corrected spelling of a query", () => {
     ([letters, place]) => {
       const words = spelled(letters)
       const at = place % words.length
-      const word = words[at]!
-      const swap = [...word].findIndex((letter, index) => index > 0 && letter !== word[index - 1])
+      const word = letters[at]!
+      const swap = word.findIndex((letter, index) => index > 0 && letter !== word[index - 1])
       if (word.length < 3 || swap === -1) return
-      const slipped = [...word]
-      ;[slipped[swap - 1], slipped[swap]] = [slipped[swap]!, slipped[swap - 1]!]
-      const asked = words.map((each, index) => index === at ? slipped.join("") : each).join(" ")
+      const slipped = [...word.slice(0, swap - 1), word[swap]!, word[swap - 1]!, ...word.slice(swap + 1)].join("")
+      const asked = words.map((each, index) => index === at ? slipped : each).join(" ")
       assert.isTrue(isSpellingOf(asked, words.join(" ")))
       assert.isFalse(isSpellingOf(words.join(" "), words.join(" ")))
     }

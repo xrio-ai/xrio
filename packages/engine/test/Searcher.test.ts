@@ -1634,7 +1634,11 @@ describe("Searcher's page read as the server sent it", () => {
 
   describe("a page that shows results for a corrected spelling of the query", () => {
     const misspelled = "nigth trains"
-    const corrected = (to: string) => ({ results: aboutTrains(10), echo: misspelled, correction: { to, asked: misspelled } })
+    const corrected = (to: string) => ({
+      results: aboutTrains(10),
+      echo: misspelled,
+      correction: { to, asked: misspelled }
+    })
 
     it.effect("takes the page when the spelling its notice names is the query's, its results judged against it", () =>
       Effect.gen(function*() {
@@ -1673,7 +1677,9 @@ describe("Searcher's page read as the server sent it", () => {
       Effect.gen(function*() {
         const sent = { results: aboutGardens(10), echo: misspelled }
         const redirected = { ...corrected("night trains"), results: aboutTrains(10, 101), redirected: true }
-        const { data } = yield* searcherSendingAndBuilding(sent, redirected).searcher.search(search({ query: misspelled }))
+        const { data } = yield* searcherSendingAndBuilding(sent, redirected).searcher.search(
+          search({ query: misspelled })
+        )
         assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
         // Without the notice, the same page is degraded for its redirect, and the Search ends blocked.
         const unnamed = { results: aboutTrains(10, 101), echo: misspelled, redirected: true }
