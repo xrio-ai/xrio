@@ -140,5 +140,16 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "linuxMaximizedWindow",
   "linuxKeyboard",
   "linuxSystemColors",
-  "linuxFontSets"
+  "linuxFontSets",
+  "windowsMathCss",
+  "windowsMathLog",
+  "windowsMathLog2",
+  "windowsMathExp",
+  "windowsMathPow",
+  "windowsMathHypot",
+  "windowsMathTan",
+  "windowsMathAsin",
+  "windowsMathAcos",
+  "windowsMathAtan",
+  "windowsMathAtan2"
 ])

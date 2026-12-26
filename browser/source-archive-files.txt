@@ -139,6 +139,8 @@ browser/xrio/common/session_locale_pack.h
 browser/xrio/common/session_locale_validation.h
 browser/xrio/common/session_math.cc
 browser/xrio/common/session_math.h
+browser/xrio/common/session_math_choice.h
+browser/xrio/common/session_math_if_double.h
 browser/xrio/common/session_math_unittest.cc
 browser/xrio/common/session_media.cc
 browser/xrio/common/session_media.h

@@ -178,6 +178,19 @@ source_set("session_math") {
   ]
 }
 
+source_set("session_math_choice") {
+  sources = [ "session_math_choice.h" ]
+  public_deps = [
+    ":session_math",
+    ":session_platform",
+  ]
+}
+
+source_set("session_math_if_double") {
+  sources = [ "session_math_if_double.h" ]
+  public_deps = [ ":session_math" ]
+}
+
 source_set("windows_math_interface") {
   sources = [ "windows_math.h" ]
 }

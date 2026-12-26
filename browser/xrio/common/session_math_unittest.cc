@@ -50,15 +50,32 @@ T Opaque(T x) {
   return hidden;
 }
 
-TEST(WindowsMathSwitchboardTest, ComputesWithTheSystemsLibrary) {
+class WindowsMathSwitchboardTest : public testing::Test {
+ protected:
+  void TearDown() override {
+    SetSessionMathLibrary(SessionMathLibrary::kSystem);
+  }
+};
+
+TEST_F(WindowsMathSwitchboardTest, ComputesWithTheSystemsLibraryUnlessChosen) {
+  EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
   EXPECT_NE(&SessionMathFunctionsOf(SessionMathLibrary::kSystem),
             &SessionMathFunctionsOf(SessionMathLibrary::kWindows));
   EXPECT_EQ(&SessionMath(),
             &SessionMathFunctionsOf(SessionMathLibrary::kSystem));
 }
 
-// Windows' table holds every Windows function, whatever each returns.
-TEST(WindowsMathSwitchboardTest, WindowsTableHoldsEachWindowsFunction) {
+TEST_F(WindowsMathSwitchboardTest, KeepsTheLibraryChosen) {
+  SetSessionMathLibrary(SessionMathLibrary::kWindows);
+  EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kWindows);
+  SetSessionMathLibrary(SessionMathLibrary::kSystem);
+  EXPECT_EQ(GetSessionMathLibrary(), SessionMathLibrary::kSystem);
+}
+
+// Choosing Windows makes every function compute with its Windows
+// counterpart, whatever that returns, and choosing the system with the
+// system's.
+TEST_F(WindowsMathSwitchboardTest, ChoosesTheLibrarysTable) {
   const SessionMathFunctions& windows =
       SessionMathFunctionsOf(SessionMathLibrary::kWindows);
   EXPECT_EQ(windows.log, &WindowsLog);
@@ -82,65 +99,66 @@ TEST(WindowsMathSwitchboardTest, WindowsTableHoldsEachWindowsFunction) {
   EXPECT_EQ(windows.tanf, &WindowsTanf);
   EXPECT_EQ(windows.acosf, &WindowsAcosf);
   EXPECT_EQ(windows.atan2f, &WindowsAtan2f);
+  SetSessionMathLibrary(SessionMathLibrary::kWindows);
+  EXPECT_EQ(&SessionMath(), &windows);
+  SetSessionMathLibrary(SessionMathLibrary::kSystem);
+  EXPECT_EQ(&SessionMath(),
+            &SessionMathFunctionsOf(SessionMathLibrary::kSystem));
 }
 
-// Each function of each table: the system's must give std's result exactly,
-// and Windows' its Windows function's.
-#define EXPECT_UNARY(name, windows, system, inputs)                         \
-  for (auto input : inputs) {                                               \
-    auto x = Opaque(input);                                                 \
-    EXPECT_EQ(                                                              \
-        Bits(SessionMathFunctionsOf(SessionMathLibrary::kSystem).name(x)),  \
-        Bits(system(x)))                                                    \
-        << #name << "(" << x << ")";                                        \
-    EXPECT_EQ(                                                              \
-        Bits(SessionMathFunctionsOf(SessionMathLibrary::kWindows).name(x)), \
-        Bits(windows(x)))                                                   \
-        << #name << "(" << x << ")";                                        \
+// Each function, for each library: the system's must be std's exactly, and
+// Windows' the port's, so that a function routed to the wrong one fails here
+// once its port differs from the system's.
+#define EXPECT_UNARY(session, windows, system, inputs)   \
+  for (auto input : inputs) {                            \
+    auto x = Opaque(input);                              \
+    SetSessionMathLibrary(SessionMathLibrary::kSystem);  \
+    EXPECT_EQ(Bits(session(x)), Bits(system(x)))         \
+        << #session << "(" << x << ")";                  \
+    SetSessionMathLibrary(SessionMathLibrary::kWindows); \
+    EXPECT_EQ(Bits(session(x)), Bits(windows(x)))        \
+        << #session << "(" << x << ")";                  \
   }
 
-#define EXPECT_BINARY(name, windows, system, inputs)                           \
-  for (auto first : inputs) {                                                  \
-    for (auto second : inputs) {                                               \
-      auto x = Opaque(first);                                                  \
-      auto y = Opaque(second);                                                 \
-      EXPECT_EQ(                                                               \
-          Bits(                                                                \
-              SessionMathFunctionsOf(SessionMathLibrary::kSystem).name(x, y)), \
-          Bits(system(x, y)))                                                  \
-          << #name << "(" << x << ", " << y << ")";                            \
-      EXPECT_EQ(Bits(SessionMathFunctionsOf(SessionMathLibrary::kWindows)      \
-                         .name(x, y)),                                         \
-                Bits(windows(x, y)))                                           \
-          << #name << "(" << x << ", " << y << ")";                            \
-    }                                                                          \
+#define EXPECT_BINARY(session, windows, system, inputs)    \
+  for (auto first : inputs) {                              \
+    for (auto second : inputs) {                           \
+      auto x = Opaque(first);                              \
+      auto y = Opaque(second);                             \
+      SetSessionMathLibrary(SessionMathLibrary::kSystem);  \
+      EXPECT_EQ(Bits(session(x, y)), Bits(system(x, y)))   \
+          << #session << "(" << x << ", " << y << ")";     \
+      SetSessionMathLibrary(SessionMathLibrary::kWindows); \
+      EXPECT_EQ(Bits(session(x, y)), Bits(windows(x, y)))  \
+          << #session << "(" << x << ", " << y << ")";     \
+    }                                                      \
   }
 
-TEST(WindowsMathSwitchboardTest, RoutesEachDoubleFunction) {
-  EXPECT_UNARY(log, WindowsLog, std::log, kDoubles);
-  EXPECT_UNARY(log2, WindowsLog2, std::log2, kDoubles);
-  EXPECT_UNARY(exp, WindowsExp, std::exp, kDoubles);
-  EXPECT_BINARY(pow, WindowsPow, std::pow, kDoubles);
-  EXPECT_BINARY(hypot, WindowsHypot, std::hypot, kDoubles);
-  EXPECT_UNARY(sin, WindowsSin, std::sin, kDoubles);
-  EXPECT_UNARY(cos, WindowsCos, std::cos, kDoubles);
-  EXPECT_UNARY(tan, WindowsTan, std::tan, kDoubles);
-  EXPECT_UNARY(asin, WindowsAsin, std::asin, kDoubles);
-  EXPECT_UNARY(acos, WindowsAcos, std::acos, kDoubles);
-  EXPECT_UNARY(atan, WindowsAtan, std::atan, kDoubles);
-  EXPECT_BINARY(atan2, WindowsAtan2, std::atan2, kDoubles);
+TEST_F(WindowsMathSwitchboardTest, RoutesEachDoubleFunction) {
+  EXPECT_UNARY(SessionMath().log, WindowsLog, std::log, kDoubles);
+  EXPECT_UNARY(SessionMath().log2, WindowsLog2, std::log2, kDoubles);
+  EXPECT_UNARY(SessionMath().exp, WindowsExp, std::exp, kDoubles);
+  EXPECT_BINARY(SessionMath().pow, WindowsPow, std::pow, kDoubles);
+  EXPECT_BINARY(SessionMath().hypot, WindowsHypot, std::hypot, kDoubles);
+  EXPECT_UNARY(SessionMath().sin, WindowsSin, std::sin, kDoubles);
+  EXPECT_UNARY(SessionMath().cos, WindowsCos, std::cos, kDoubles);
+  EXPECT_UNARY(SessionMath().tan, WindowsTan, std::tan, kDoubles);
+  EXPECT_UNARY(SessionMath().asin, WindowsAsin, std::asin, kDoubles);
+  EXPECT_UNARY(SessionMath().acos, WindowsAcos, std::acos, kDoubles);
+  EXPECT_UNARY(SessionMath().atan, WindowsAtan, std::atan, kDoubles);
+  EXPECT_BINARY(SessionMath().atan2, WindowsAtan2, std::atan2, kDoubles);
 }
 
-TEST(WindowsMathSwitchboardTest, RoutesEachFloatFunction) {
-  EXPECT_UNARY(log2f, WindowsLog2f, std::log2, kFloats);
-  EXPECT_UNARY(exp2f, WindowsExp2f, std::exp2, kFloats);
-  EXPECT_BINARY(powf, WindowsPowf, std::pow, kFloats);
-  EXPECT_BINARY(hypotf, WindowsHypotf, std::hypot, kFloats);
-  EXPECT_UNARY(sinf, WindowsSinf, std::sin, kFloats);
-  EXPECT_UNARY(cosf, WindowsCosf, std::cos, kFloats);
-  EXPECT_UNARY(tanf, WindowsTanf, std::tan, kFloats);
-  EXPECT_UNARY(acosf, WindowsAcosf, std::acos, kFloats);
-  EXPECT_BINARY(atan2f, WindowsAtan2f, std::atan2, kFloats);
+TEST_F(WindowsMathSwitchboardTest, RoutesEachFloatFunction) {
+  EXPECT_UNARY(SessionMath().log2f, WindowsLog2f, std::log2, kFloats);
+  EXPECT_UNARY(SessionMath().exp2f, WindowsExp2f, std::exp2, kFloats);
+  EXPECT_BINARY(SessionMath().powf, WindowsPowf, std::pow, kFloats);
+  EXPECT_BINARY(SessionMath().hypotf, WindowsHypotf, std::hypot, kFloats);
+  EXPECT_UNARY(SessionMath().sinf, WindowsSinf, std::sin, kFloats);
+  EXPECT_UNARY(SessionMath().cosf, WindowsCosf, std::cos, kFloats);
+  EXPECT_UNARY(SessionMath().tanf, WindowsTanf, std::tan, kFloats);
+  EXPECT_UNARY(SessionMath().acosf, WindowsAcosf, std::acos, kFloats);
+  EXPECT_BINARY(SessionMath().atan2f, WindowsAtan2f, std::atan2, kFloats);
 }
 
 #undef EXPECT_UNARY
