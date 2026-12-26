@@ -2643,7 +2643,7 @@ const madeWith = (maxBodyBytes: number) =>
 
 // The same, with a setting of complete reads given as a program reading its options from JSON can give it, which the
 // option's type rules out.
-const madeReadingCompletely = (completeReadsInAuto: unknown, earlyReadMemory = false) => {
+const madeReadingCompletely = (completeReadsInAuto: unknown, earlyReadMemory: unknown = false) => {
   const options = Object.fromEntries([
     ["completeReadsInAuto", completeReadsInAuto],
     ["earlyReadMemory", earlyReadMemory]
@@ -3149,6 +3149,16 @@ describe("Fetcher.make", () => {
       // With memory, a second look at `strict` is a setting: the Fetcher goes on to its services, which are missing.
       const remembering = yield* madeReadingCompletely({ at: "bodyEndAndHalfSecond", level: "strict" }, true)
       assert.isTrue(Exit.isFailure(remembering) && Exit.hasDies(remembering))
+      // A switch of memory that is no boolean, as a program reading its options from JSON can give, is refused, never
+      // taken by its truthiness.
+      for (const earlyReadMemory of ["false", 1, null]) {
+        const exit = yield* madeReadingCompletely({ at: "bodyEnd", level: "strict" }, earlyReadMemory)
+        assert.isTrue(
+          Exit.isFailure(exit) &&
+            Cause.findErrorOption(exit.cause).pipe(Option.exists((e) => e instanceof InvalidCompleteReadsInAuto)),
+          JSON.stringify(earlyReadMemory)
+        )
+      }
     }))
 
   it.effect("refuses with InvalidMaxBodyBytes a longest body that is no whole number of bytes from 1 to 100 MiB", () =>

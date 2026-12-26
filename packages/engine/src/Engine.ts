@@ -912,12 +912,17 @@ export const layer = (
       Schema.decodeEffect(Schema.UndefinedOr(DirectExitIpMaxAgeMs))(options.directExitIpMaxAgeMs).pipe(
         Effect.mapError((error) => new InvalidDirectExitIpMaxAgeMs({ reason: error.message }))
       ),
-      // The switch, then its score, read only with it on, so that an Engine without it reads nothing more as it
-      // starts; a score given is checked as the file is.
-      Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
-        options.completeReadsInAuto
-      ).pipe(
-        Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })),
+      // The switch and its memory's, then its score, read only with it on, so that an Engine without it reads nothing
+      // more as it starts; a score given is checked as the file is.
+      Schema.decodeUnknownEffect(Schema.UndefinedOr(Schema.Boolean))(options.earlyReadMemory).pipe(
+        Effect.mapError((error) =>
+          new Fetcher.InvalidCompleteReadsInAuto({ reason: `earlyReadMemory: ${error.message}` })
+        ),
+        Effect.andThen(
+          Schema.decodeUnknownEffect(Schema.UndefinedOr(Fetcher.CompleteReadsInAuto), { onExcessProperty: "error" })(
+            options.completeReadsInAuto
+          ).pipe(Effect.mapError((error) => new Fetcher.InvalidCompleteReadsInAuto({ reason: error.message })))
+        ),
         Effect.flatMap((setting) => {
           const refusal = setting === undefined
             ? undefined

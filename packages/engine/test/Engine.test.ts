@@ -314,6 +314,20 @@ describe("Engine.layer", () => {
       assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
     }))
 
+  it.effect("refuses a switch of memory that is no boolean, before it reads a score", () =>
+    Effect.gen(function*() {
+      for (const earlyReadMemory of ["false", 1, null]) {
+        const error = yield* startWith({}, {}, undefined, undefined, {
+          completeReadsInAuto: { at: "bodyEnd", level: "strict" },
+          // As a program that reads its settings from JSON can give it, which the option's type rules out.
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          earlyReadMemory: earlyReadMemory as unknown as boolean,
+          completeReadScore: looping
+        })
+        assert.strictEqual(error._tag, "InvalidCompleteReadsInAuto", JSON.stringify(earlyReadMemory))
+      }
+    }))
+
   it.effect("refuses a setting of complete reads in auto that is no setting of it, before it reads a score", () =>
     Effect.gen(function*() {
       for (
