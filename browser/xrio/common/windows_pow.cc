@@ -412,6 +412,21 @@ int IntegerKind(uint64_t y) {
   return 2;
 }
 
+constexpr uint64_t kQuietBit = uint64_t{1} << 51;
+// The NaN the runtime returns for a negative base and a non-integer
+// exponent: the default NaN of x86, negative.
+constexpr uint64_t kIndefinite = 0xfff8000000000000;
+
+bool IsNan(uint64_t bits) {
+  return 2 * bits > 2 * Bits(INFINITY);
+}
+
+// A NaN comes back quiet, with its sign and payload, as the runtime returns
+// it whatever the processor would do.
+double Quiet(uint64_t bits) {
+  return Double(bits | kQuietBit);
+}
+
 // True for zero, infinity and NaN.
 bool IsZeroInfinityOrNan(uint64_t bits) {
   return 2 * bits - 1 >= 2 * Bits(INFINITY) - 1;
@@ -530,7 +545,8 @@ double WindowsPow(double base, double exponent) {
         return 1.0;
       }
       if (2 * x > 2 * Bits(INFINITY) || 2 * y > 2 * Bits(INFINITY)) {
-        return base + exponent;
+        // A NaN base wins over a NaN exponent.
+        return IsNan(x) ? Quiet(x) : Quiet(y);
       }
       if (2 * x == 2 * Bits(1.0)) {
         return 1.0;
@@ -541,8 +557,14 @@ double WindowsPow(double base, double exponent) {
       return exponent * exponent;
     }
     if (IsZeroInfinityOrNan(x)) {
+      bool negate = x >> 63 && IntegerKind(y) == 1;
+      if (IsNan(x)) {
+        // A NaN base comes back quiet, its sign turned as a negative base's
+        // result is for an odd exponent.
+        return Double((x | kQuietBit) ^ (negate ? uint64_t{1} << 63 : 0));
+      }
       double x2 = base * base;
-      if (x >> 63 && IntegerKind(y) == 1) {
+      if (negate) {
         x2 = -x2;
       }
       return y >> 63 ? 1 / x2 : x2;
@@ -551,7 +573,7 @@ double WindowsPow(double base, double exponent) {
       // A finite x < 0 needs an integral y; an odd one gives a negative result.
       int kind = IntegerKind(y);
       if (kind == 0) {
-        return (base - base) / (base - base);
+        return Double(kIndefinite);
       }
       if (kind == 1) {
         sign_bias = kSignBias;
