@@ -12,16 +12,24 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, CSS math functions read as on Windows to the last bit, and in a Linux Session as on Linux"
 ---
- .../core/css/css_math_expression_node.cc      |  4 ++--
+ .../core/css/css_math_expression_node.cc      |  5 +++--
  third_party/blink/renderer/platform/BUILD.gn  |  1 +
  .../platform/geometry/math_functions.h        | 20 ++++++++++---------
- 3 files changed, 14 insertions(+), 11 deletions(-)
+ 3 files changed, 15 insertions(+), 11 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/css/css_math_expression_node.cc b/third_party/blink/renderer/core/css/css_math_expression_node.cc
-index 6582ea9d5a63156de36ff360415f87ad0e03d787..bbddd062cf0745401c883b4aa7a186048763e5f7 100644
+index 6582ea9d5a63156de36ff360415f87ad0e03d787..3f6dc9272b79e40293c2fc1d425b78c2c7787e69 100644
 --- a/third_party/blink/renderer/core/css/css_math_expression_node.cc
 +++ b/third_party/blink/renderer/core/css/css_math_expression_node.cc
-@@ -2175,7 +2175,7 @@ CSSMathExpressionNode* CSSMathExpressionOperation::CreateExponentialFunction(
+@@ -72,6 +72,7 @@
+ #include "third_party/blink/renderer/platform/wtf/vector_traits.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
+ #include "ui/gfx/geometry/sin_cos_degrees.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -2175,7 +2176,7 @@ CSSMathExpressionNode* CSSMathExpressionOperation::CreateExponentialFunction(
              CSSMathType());
        }
        double a = ValueAsNumber(operands[0], error);
@@ -30,7 +38,7 @@ index 6582ea9d5a63156de36ff360415f87ad0e03d787..bbddd062cf0745401c883b4aa7a18604
        break;
      }
      default:
-@@ -3770,7 +3770,7 @@ double CSSMathExpressionOperation::EvaluateOperator(
+@@ -3770,7 +3771,7 @@ double CSSMathExpressionOperation::EvaluateOperator(
      }
      case CSSMathOperator::kExp: {
        DCHECK_EQ(operands.size(), 1u);
