@@ -2340,6 +2340,69 @@ describe("Content.render, a listing's page", () => {
     }))
 })
 
+describe("Content.render, the cards of a listing's template", () => {
+  it.effect("gives every card of the template the page shows in its other modules, each once, where the page shows it", () =>
+    Effect.gen(function*() {
+      // Only the feed is a listing; the lead cluster's and the topic sections' cards share its template, so they are
+      // given with it, before it, as the page shows them.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInModules(), ["markdown"], { mode })
+        let last = -1
+        Pages.moduleStories.forEach((story, index) => {
+          assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, `${mode}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+          assert.isAbove(markdown.indexOf(story), last, `${mode}: ${story}`)
+          last = markdown.indexOf(story)
+        })
+      }
+    }))
+
+  it.effect("gives the cards of a section whose heading the main content keeps under that heading", () =>
+    Effect.gen(function*() {
+      // Readability keeps the topic sections' headings and nothing of their cards, which show their headline's link
+      // alone: each card goes under its own section's heading, in the page's order, not beside the feed.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInModules({ headlinesOnly: true }), ["markdown"], { mode })
+        const headings = ["## Markets", "## Port", "## Energy", "## Towns", "## Latest"].map((heading) =>
+          markdown.indexOf(heading)
+        )
+        Pages.moduleStories.slice(4, 12).forEach((story, index) => {
+          const at = markdown.indexOf(`[${story}](https://example.com/stories/${index + 5})`)
+          const topic = Math.floor(index / 2)
+          assert.isAbove(at, headings[topic] ?? Infinity, `${mode}: ${story}: ${markdown}`)
+          assert.isBelow(at, headings[topic + 1] ?? -1, `${mode}: ${story}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+        })
+      }
+    }))
+
+  it.effect("gives a grid's cards that the page wraps in an element of another kind, with what they show", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.laptopsWithSponsored(), ["markdown"], { mode })
+        let last = -1
+        Pages.gridLaptops.forEach((laptop, index) => {
+          assert.include(markdown, `[${laptop}](https://example.com/laptops/${index + 1})`, `${mode}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, laptop), 1, `${mode}: ${laptop}: ${markdown}`)
+          assert.isAbove(markdown.indexOf(laptop), last, `${mode}: ${laptop}`)
+          last = markdown.indexOf(laptop)
+        })
+        assert.strictEqual(occurrences(markdown, "Sponsored"), Pages.sponsoredLaptops.length, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card of the template that leads to another site, nor a menu's short entries", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ partnerCards: true, menuOfTemplate: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, Pages.moduleStories[0] ?? "", `${mode}: ${markdown}`)
+        for (const story of Pages.partnerStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, "](https://example.com/markets)", `${mode}: ${markdown}`)
+      }
+    }))
+})
+
 describe("Content.render, a main content that is not what the page shows", () => {
   it.effect("gives the whole page when Readability's pick is a sliver of it, as tooLittle", () =>
     Effect.gen(function*() {

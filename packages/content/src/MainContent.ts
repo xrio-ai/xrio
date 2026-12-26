@@ -35,6 +35,7 @@ import {
   removeItems,
   restoreItems,
   type Shown,
+  templateCardsOf,
   titleLinkOf,
   titlePlaceOf,
   titlesLeftOut,
@@ -43,6 +44,7 @@ import {
 } from "./Listings.ts"
 import type { DeclaredContent } from "./Metadata.ts"
 import {
+  isRelatedBox,
   namesOpenedItem,
   type OpenedItemTitles,
   openedItemTitlesOf,
@@ -59,6 +61,7 @@ import {
   isElement,
   isHtmlElement,
   isText,
+  siteOf,
   titlesOf
 } from "./Parsing.ts"
 import { setsWordsApart } from "./Text.ts"
@@ -1196,6 +1199,14 @@ export const leastMainContentCharacters = 1_000
 export const leastMainContentShare = 0.25
 
 /**
+ * Whether a main content that shows `length` characters, of a page that
+ * shows `pageLength`, is long enough to be taken: at least
+ * `leastMainContentCharacters`, or `leastMainContentShare` of the page.
+ */
+const isLongEnough = (length: number, pageLength: number): boolean =>
+  length >= leastMainContentCharacters || length >= leastMainContentShare * pageLength
+
+/**
  * How much text each element under `root` that a reader sees shows, as
  * `partLengthOf` counts it, read in one walk: what a reader does not see
  * (`isHidden`) and what a `<noscript>` holds count for nothing, and an
@@ -1271,6 +1282,19 @@ interface PageListings {
   readonly headings?: ReadonlyMap<Listing, Element>
   /** The page's own listings read under its heading outside its main regions (`underHeadingOf`). */
   readonly underHeading?: ReadonlySet<Listing>
+  /** The other cards of each listing's template that the page shows as its content (`cardsOf`), in the page's order. */
+  readonly cards?: ReadonlyMap<Listing, ReadonlyArray<TemplateCard>>
+}
+
+/**
+ * A card of a listing's template that is none of its items (`cardsOf`), how
+ * many of its items the page shows before it, and the heading right before
+ * the box it stands in, where one is (`headingBefore`).
+ */
+interface TemplateCard {
+  readonly card: Element
+  readonly itemsBefore: number
+  readonly heading?: Element
 }
 
 /**
@@ -1629,6 +1653,10 @@ const listingsIn = (
   )
   const listings = [...longEnough, ...shortOwns, ...underHeading]
   const drawn = drawing === undefined ? {} : { drawing }
+  const cards = new Map(listings.flatMap((listing) => {
+    const found = cardsOf(listing, elements, shown, drawing, page.base)
+    return found.length === 0 ? [] : [[listing, found] as const]
+  }))
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
       ? undefined
@@ -1654,8 +1682,87 @@ const listingsIn = (
     owns: owns.map((own) => ({ ...own, headingsOutside: headingsOutside(own.listing) })),
     shortOwns,
     underHeading,
+    cards,
     ...drawn
   }
+}
+
+/**
+ * The other cards of `listing`'s template (`templateCardsOf`) among
+ * `elements`, those `listingsIn` reads listings in, that the page shows as
+ * its content beside the listing's items, in the page's order: none of a
+ * listing that is mostly the site's navigation (`isNavigationListing`), and
+ * none that is a short entry (`isShortEntry`), stands in the page's frame, a
+ * menu or navigation, or that the browser drew nothing of where that is known
+ * (`drawing`), nor cards that are together mostly navigation, nor those of a
+ * box under a heading that names its items related or recommended
+ * (`isRelatedBox`), each element's cards read as one box; each leading,
+ * by its title link read against `base`, to the Site most of the items lead
+ * to, so that a partner site's promotion drawn as a story is none; and only
+ * where the items and the cards together show more than half of the text of
+ * the element that holds them all, as a listing's widening asks
+ * (`widenedTo`), so that cards scattered through a page of other content are
+ * none. Each with the heading right before its box (`headingBefore`).
+ */
+const cardsOf = (
+  listing: Listing,
+  elements: ReadonlyArray<Element>,
+  shown: Shown,
+  drawing: CopyDrawing | undefined,
+  base: URL
+): ReadonlyArray<TemplateCard> => {
+  const { lengthOf } = shown
+  if (isNavigationListing(listing, lengthOf)) return []
+  const siteOfTitle = (element: Element): string | undefined => {
+    const href = titleLinkOf(element, shown)?.getAttribute("href")?.trim()
+    const url = href === undefined || href === "" ? null : URL.parse(href, base)
+    return url === null ? undefined : siteOf(url.hostname)
+  }
+  const sites = new Map<string, number>()
+  for (const item of listing.items) {
+    const site = siteOfTitle(item)
+    if (site !== undefined) countKey(sites, site)
+  }
+  const site = [...sites].reduce<readonly [string, number] | undefined>(
+    (most, each) => most === undefined || each[1] > most[1] ? each : most,
+    undefined
+  )?.[0]
+  const found = templateCardsOf(listing, elements, shown).filter((card) =>
+    !isShortEntry(card, lengthOf(card), lengthOf) && !isFrameOrMenu(card) && !hasAncestor(card, isFrameOrMenu) &&
+    !hasAncestor(card, isNavigation) && drawing?.undrawn(card) !== true && siteOfTitle(card) === site
+  )
+  const reader = {
+    isShown: (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true,
+    lengthOf: shown.drawnLengthOf ?? lengthOf,
+    textOf: readerTextOf(drawing)
+  }
+  const boxes = new Map<Element | null, Array<Element>>()
+  for (const card of found) boxes.set(card.parentElement, [...(boxes.get(card.parentElement) ?? []), card])
+  const related = new Set([...boxes.values()].filter((box) => isRelatedBox(box, reader)).flat())
+  const cards = found.filter((card) => !related.has(card))
+  if (cards.length === 0 || isNavigationListing({ container: listing.container, items: cards }, lengthOf)) return []
+  const all = [...listing.items, ...cards]
+  const holder = innermostHolderOf(all)
+  const length = all.reduce((sum, card) => sum + lengthOf(card), 0)
+  if (holder === undefined || length * 2 <= lengthOf(holder)) return []
+  const order = new Map(elements.map((element, index) => [element, index]))
+  const itemOrders = listing.items.map((item) => order.get(item) ?? -1)
+  const headings = new Map([...boxes].flatMap(([container, box]) => {
+    const first = box.find((card) => !related.has(card))
+    const heading = container === null || first === undefined
+      ? undefined
+      : headingBefore({ container, items: [first] }, reader.lengthOf)
+    return heading === undefined ? [] : [[container, heading] as const]
+  }))
+  return cards.map((card) => {
+    const at = order.get(card) ?? -1
+    const heading = headings.get(card.parentElement)
+    return {
+      card,
+      itemsBefore: itemOrders.filter((itemAt) => itemAt < at).length,
+      ...(heading === undefined ? {} : { heading })
+    }
+  })
 }
 
 // The listings a sign of the page makes its own that are read, from the largest down: the pick may hold part of the
@@ -1888,7 +1995,7 @@ const listedOrPicked = (
   const pickedLength = partLengthOf(picked)
   const found = listingPickedFrom(picked, page.listings, page.shown.lengthOf)
   // A pick too short to be taken gives the whole page, which holds the listing and all beside it.
-  const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
+  const taken = isLongEnough(pickedLength, page.pageLength)
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
     // The page's own listing, of which the pick holds nothing, follows it whatever else of a listing the pick holds,
@@ -2354,6 +2461,196 @@ const unmarkedPick = (picked: Element, pageUrl: URL): Taken => {
   return { content: picked, shares: sharesOf(picked), itemNames, pick: picked }
 }
 
+// Marks each element of each item of a listing that has other cards of its template (`PageListings.cards`) with the
+// item's key, `<listing>.<item>`, a key for each such listing it is in, as `markItems` marks them; it stays on whatever
+// way the main content is taken, which takes those marks off, so that the cards are put beside the items it holds
+// (`addCards`), which then takes it off.
+const cardItemsMark = "data-xrio-card-items"
+
+// Marks each element of each such card with the card's key, `<listing>.<card>`, so that what the main content holds of
+// a card, as its date where Readability left out its headline's link, is found and the card given in its place.
+const cardMark = "data-xrio-card"
+
+// Marks the heading right before each such card's box with the card's key, so that a card goes under it where the main
+// content holds it, as a section's heading whose cards Readability left out.
+const cardHeadingMark = "data-xrio-card-heading"
+
+/** Gives each element of `root`, `root` among them, `key` among the keys its attribute `mark` holds. */
+const addMarkKey = (root: Element, mark: string, key: string): void => {
+  for (const element of [root, ...root.querySelectorAll("*")]) {
+    const keys = element.getAttribute(mark)
+    element.setAttribute(mark, keys === null ? key : `${keys} ${key}`)
+  }
+}
+
+/**
+ * Gives each element of each item of each listing that has cards
+ * (`PageListings.cards`) its key (`cardItemsMark`), each element of each of
+ * those cards its key (`cardMark`), and the heading right before each card's
+ * box the card's key (`cardHeadingMark`).
+ */
+const markCards = (page: PageListings): void => {
+  page.listings.forEach((listing, listingIndex) => {
+    const cards = page.cards?.get(listing)
+    if (cards === undefined) return
+    listing.items.forEach((item, itemIndex) => addMarkKey(item, cardItemsMark, `${listingIndex}.${itemIndex}`))
+    cards.forEach(({ card, heading }, cardIndex) => {
+      addMarkKey(card, cardMark, `${listingIndex}.${cardIndex}`)
+      if (heading !== undefined) {
+        const keys = heading.getAttribute(cardHeadingMark)
+        const key = `${listingIndex}.${cardIndex}`
+        heading.setAttribute(cardHeadingMark, keys === null ? key : `${keys} ${key}`)
+      }
+    })
+  })
+}
+
+/** Takes the marks `markCards` gave off `root` and every element inside it. */
+const unmarkCards = (root: Element): void => {
+  for (const mark of [cardItemsMark, cardMark, cardHeadingMark]) {
+    for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
+  }
+}
+
+/** The outermost elements under `root` whose attribute `mark` holds each key, by the key, in `root`'s order. */
+const outermostByKey = (root: Element, mark: string): ReadonlyMap<string, ReadonlyArray<Element>> => {
+  const found = new Map<string, Array<Element>>()
+  for (const element of root.querySelectorAll(`[${mark}]`)) {
+    const above = element.parentElement?.closest(`[${mark}]`)?.getAttribute(mark)?.split(" ") ?? []
+    for (const key of (element.getAttribute(mark) ?? "").split(" ")) {
+      if (!above.includes(key)) found.set(key, [...(found.get(key) ?? []), element])
+    }
+  }
+  return found
+}
+
+/**
+ * A copy of a card of a listing's template (`TemplateCard`), made ready as
+ * a listing's items are (`readyForReading`, `linkLabelsShown`), without what
+ * the browser drew nothing of inside it; how many of the listing's items the
+ * page shows before it; and where its title link leads, resolved and
+ * without its fragment, and the name it gives, without white space, by
+ * which a main content that gives the card already is told.
+ */
+interface CardCopy {
+  readonly copy: Element
+  readonly itemsBefore: number
+  readonly href: string | undefined
+  readonly name: string
+}
+
+/** `href` read against `base`, without its fragment, as two links to one page compare alike; undefined for none. */
+const destinationOf = (href: string | null | undefined, base: URL): string | undefined => {
+  const url = href === null || href === undefined ? null : URL.parse(href.trim(), base)
+  if (url === null) return undefined
+  url.hash = ""
+  return url.href
+}
+
+/** `text` without its white space, so that texts written apart or together compare alike. */
+const withoutSpaces = (text: string): string => text.replaceAll(/\s+/g, "")
+
+/** The copies of a listing's cards (`CardCopy`), in the page's order, and how many items the listing has. */
+interface ListingCards {
+  readonly items: number
+  readonly copies: ReadonlyArray<CardCopy>
+}
+
+/**
+ * The copies of the cards of each of the page's listings that has some
+ * (`PageListings.cards`), by the listing's index (`ListingCards`), read
+ * against `base`, made before Readability rearranges the page.
+ */
+const cardCopiesOf = (page: PageListings, base: URL): ReadonlyMap<number, ListingCards> =>
+  new Map(page.listings.flatMap((listing, index) => {
+    const cards = page.cards?.get(listing)
+    if (cards === undefined) return []
+    return [[index, {
+      items: listing.items.length,
+      copies: cards.flatMap(({ card, itemsBefore }): ReadonlyArray<CardCopy> => {
+        const link = titleLinkOf(card, page.shown)
+        const copy = card.cloneNode(true)
+        if (link === undefined || !isElement(copy)) return []
+        unmarkItems(copy)
+        const wrapper = wrapped(copy)
+        readyForReading(wrapper)
+        linkLabelsShown(wrapper)
+        if (page.drawing !== undefined) leaveOutUndrawn(wrapper, page.drawing)
+        return [{
+          copy: wrapper,
+          itemsBefore,
+          href: destinationOf(link.getAttribute("href"), base),
+          name: withoutSpaces(linkTitleOf(link))
+        }]
+      })
+    }] as const]
+  }))
+
+/**
+ * Adds to `content`, the main content taken, the cards (`cards`, by their
+ * listing's index) of each listing at least half of whose items it holds a
+ * part of (`cardItemsMark`), each where the page shows it: in place of what
+ * it holds of the card (`cardMark`), as a lead story's date where Readability
+ * left out its headline's link; or else under the heading of the card's box
+ * where it holds that heading (`cardHeadingMark`), after the cards put there
+ * before it, as a section's heading whose cards Readability left out; or
+ * else before the first item it holds that the page shows after the card, or
+ * after the last it holds, in the page's order. A card whose title link leads where a link of `content` does, read
+ * against `base`, or whose name `content` shows, is given already, as a
+ * story both in a lead box and in the feed, and is not added. A listing
+ * given in part is a pick's, not the listing a reader came for, and gets
+ * none. Takes the marks `markCards` gave off `content`.
+ */
+const addCards = (content: Element, cards: ReadonlyMap<number, ListingCards>, base: URL): void => {
+  const destinations = new Set(
+    [...content.querySelectorAll("a[href]")].map((link) => destinationOf(link.getAttribute("href"), base))
+  )
+  let shown = withoutSpaces(content.textContent ?? "")
+  const itemsHeld = outermostByKey(content, cardItemsMark)
+  const cardsHeld = outermostByKey(content, cardMark)
+  const headingsHeld = outermostByKey(content, cardHeadingMark)
+  // The last card put under each heading, so that the next goes after it.
+  const lastUnder = new Map<Element, Element>()
+  for (const [index, { items, copies }] of cards) {
+    const held = [...itemsHeld.keys()].flatMap((key) => {
+      const [listing, item] = key.split(".")
+      return Number(listing) === index ? [Number(item)] : []
+    }).toSorted((one, other) => one - other)
+    if (held.length === 0 || held.length * 2 < items) continue
+    const itemAt = (item: number | undefined) => itemsHeld.get(`${index}.${item}`)?.[0]
+    let last: Element | undefined
+    copies.forEach((card, cardIndex) => {
+      if (card.href === undefined || destinations.has(card.href) || card.name === "" || shown.includes(card.name)) {
+        return
+      }
+      destinations.add(card.href)
+      shown += withoutSpaces(card.copy.textContent ?? "")
+      const [shell, ...rest] = cardsHeld.get(`${index}.${cardIndex}`) ?? []
+      if (shell !== undefined) {
+        for (const part of rest) part.remove()
+        shell.replaceWith(...childrenOf(card.copy))
+        return
+      }
+      const heading = headingsHeld.get(`${index}.${cardIndex}`)?.[0]
+      if (heading !== undefined) {
+        const after = lastUnder.get(heading) ?? heading
+        after.after(card.copy)
+        lastUnder.set(heading, card.copy)
+        return
+      }
+      const next = held.find((item) => item >= card.itemsBefore)
+      if (next !== undefined) {
+        itemAt(next)?.before(card.copy)
+        return
+      }
+      const after = last ?? itemAt(held.at(-1))
+      after?.after(card.copy)
+      last = card.copy
+    })
+  }
+  unmarkCards(content)
+}
+
 // A box of links holds at least this many, as a box of related posts does.
 const leastBoxLinks = 3
 
@@ -2469,6 +2766,8 @@ export const mainContentOf = (
     : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
   const marks = markItems(listings.listings, listings.shown)
   markHeadings(listings.listings, (listing) => listings.headings?.get(listing))
+  const cardCopies = cardCopiesOf(listings, base)
+  if (cardCopies.size > 0) markCards(listings)
   const listingCopies = copiesOf(listings.listings)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
@@ -2485,6 +2784,11 @@ export const mainContentOf = (
     options.declared.ownWork && !options.declared.listing,
     title
   )
+  if (cardCopies.size > 0) {
+    // A main content too short to be taken gives the whole page, as before, which holds the cards.
+    if (isLongEnough(partLengthOf(content), pageLength)) addCards(content, cardCopies, base)
+    for (const root of [content, pick, ...(asPicked === undefined ? [] : [asPicked])]) unmarkCards(root)
+  }
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
   const fromDialog = mostlyDialog || (!shownBehind && modalLength > 0 && isMostlyLinks(asPicked ?? pick))
   for (const heading of content.querySelectorAll(`[${topHeadingMark}]`)) retag(heading, "h1")

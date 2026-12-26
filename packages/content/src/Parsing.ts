@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
 import { parseHTML } from "linkedom"
+import { getDomain } from "tldts"
 import {
   defaultTreeAdapter,
   type DefaultTreeAdapterMap,
@@ -93,6 +94,9 @@ export const isWebUrl = (url: URL): boolean => url.protocol === "http:" || url.p
  * one, `#/items/7` or `#!/items/7`, rather than a place on it.
  */
 export const routeFragment = /^#!?\//
+
+/** The registrable domain of a host, such as `example.co.uk`, or the host itself, as for an IP address: its Site. */
+export const siteOf = (hostname: string): string => getDomain(hostname, { allowPrivateDomains: true }) ?? hostname
 
 /**
  * A node's children, copied once. linkedom builds `childNodes` anew on every

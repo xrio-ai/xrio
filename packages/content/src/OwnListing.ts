@@ -3,26 +3,31 @@ import { type Listing, sectionAround } from "./Listings.ts"
 import { collapseWhiteSpace, descendantsOf, isText, routeFragment } from "./Parsing.ts"
 
 /**
+ * What a reader sees of a page: which elements (`isShown`), how much text
+ * each shows (`lengthOf`) and the text itself (`textOf`), each but for what
+ * the browser drew nothing of, where that is known.
+ */
+export interface ReaderView {
+  readonly isShown: (element: Element) => boolean
+  readonly lengthOf: (element: Element) => number
+  readonly textOf: (element: Element) => string
+}
+
+/**
  * What `ownListingSign` reads of the page around a listing: its own address,
  * the address its links are read against, each item's title link, by the
  * item's index, undefined for an item with none, and the title it gives
  * (`titleOf`), whether the page declares itself a search's results or a
  * collection in its markup, the page's other listings that are not its
- * navigation (`listings`), and what a reader sees: which elements
- * (`isShown`), how much text each shows (`lengthOf`) and the text itself
- * (`textOf`), each but for what the browser drew nothing of, where that is
- * known.
+ * navigation (`listings`), and what a reader sees (`ReaderView`).
  */
-interface OwnListingPage {
+interface OwnListingPage extends ReaderView {
   readonly pageUrl: URL
   readonly base: URL
   readonly titleLinks: ReadonlyArray<Element | undefined>
   readonly titleOf: (link: Element) => string
   readonly declaresListing: boolean
   readonly listings: ReadonlyArray<Listing>
-  readonly isShown: (element: Element) => boolean
-  readonly lengthOf: (element: Element) => number
-  readonly textOf: (element: Element) => string
 }
 
 /**
@@ -129,7 +134,7 @@ const sectionSelector = `nav, ${ownPartSelector}`
  * board opens, or a box of reading before the board, since a heading inside
  * it is that part's, not the listing's.
  */
-const headingAbove = (listing: Listing, page: OwnListingPage): string => {
+const headingAbove = (listing: Listing, page: ReaderView): string => {
   const limit = besideOf(listing.container)
   for (let node = listing.items[0]; node !== undefined && node !== limit; node = node.parentElement ?? undefined) {
     for (let before = node.previousElementSibling; before !== null; before = before.previousElementSibling) {
@@ -154,8 +159,23 @@ const headingAbove = (listing: Listing, page: OwnListingPage): string => {
   return ""
 }
 
+/**
+ * Whether `cards`, cards of a listing's template that stand together in one
+ * element, the first of them in the page's order first, stand in a box under
+ * a heading that names its items related or recommended (`relatedHeading`,
+ * `headingAbove`), as recommended products beside a store's grid: such cards
+ * are beside the page's content, not of it. English words only, as for a
+ * listing of the page's own.
+ */
+export const isRelatedBox = (cards: ReadonlyArray<Element>, page: ReaderView): boolean => {
+  const [first] = cards
+  const container = first?.parentElement
+  return first !== undefined && container !== null && container !== undefined &&
+    relatedHeading.test(headingAbove({ container, items: [first] }, page))
+}
+
 /** Whether the first text a reader sees in `part` is `heading`'s. */
-const opensWith = (part: Element, heading: Element, page: OwnListingPage): boolean => {
+const opensWith = (part: Element, heading: Element, page: ReaderView): boolean => {
   const first = descendantsOf(part).find((node) =>
     isText(node) && node.data.trim() !== "" && node.parentElement !== null && page.isShown(node.parentElement)
   )

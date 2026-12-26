@@ -452,6 +452,65 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
   return [...listings.values()]
 }
 
+/**
+ * The other cards of `listing`'s template among `elements`, as `shown` shows
+ * the page, in the page's order: each outermost element, of whatever tag,
+ * that names a class at least half of the listing's items name and that
+ * neither the listing's container nor any element around it names, since a
+ * class every element of a part of the page names tells nothing of a
+ * template; whose title link shows text and sits where one of the items
+ * holds theirs (`titlePlaceOf`); and that is none of the items, inside none
+ * and holds none. A page can draw the cards of one template in several
+ * modules, as a front page's lead stories, its sections' pairs and its feed,
+ * each module a listing of its own or none, or wrap a few of a grid's cards
+ * in an element of another kind, as sponsored products, which are then none
+ * of the grid's items (`listingsOf`). A title named only by a label says
+ * less of a template than one a reader sees, and gives no card.
+ */
+export const templateCardsOf = (
+  listing: Listing,
+  elements: ReadonlyArray<Element>,
+  shown: Shown
+): ReadonlyArray<Element> => {
+  const counts = new Map<string, number>()
+  for (const item of listing.items) {
+    for (const name of new Set(classesOf(item))) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const around = new Set<string>()
+  for (let node: Element | null = listing.container; node !== null; node = node.parentElement) {
+    for (const name of classesOf(node)) around.add(name)
+  }
+  const own = new Set(
+    [...counts].filter(([name, count]) => count * 2 >= listing.items.length && !around.has(name)).map(([name]) => name)
+  )
+  const places = new Set(listing.items.flatMap((item) => titlePlaceOf(item, shown) ?? []))
+  if (own.size === 0 || places.size === 0) return []
+  const items: ReadonlySet<Element> = new Set(listing.items)
+  const holdingItems = new Set<Element>()
+  for (const item of listing.items) {
+    for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
+      holdingItems.add(node)
+    }
+  }
+  const inItem = (element: Element): boolean => {
+    for (let node: Element | null = element; node !== null; node = node.parentElement) if (items.has(node)) return true
+    return false
+  }
+  const showsTitle = (element: Element): boolean => {
+    const link = titleLinkOf(element, shown)
+    return link !== undefined && shown.lengthOf(link) > 0
+  }
+  const cards = elements.filter((element) =>
+    classesOf(element).some((name) => own.has(name)) && !inItem(element) && !holdingItems.has(element) &&
+    showsTitle(element) && places.has(titlePlaceOf(element, shown) ?? "")
+  )
+  const found: ReadonlySet<Element> = new Set(cards)
+  return cards.filter((card) => {
+    for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
+    return true
+  })
+}
+
 // Marks each element of each listed item with the item's key, `<listing>.<item>`,
 // a key for each listing it is in, so that the main content Readability
 // returns shows which of its text came from which item. Readability scores
