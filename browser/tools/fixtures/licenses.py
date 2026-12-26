@@ -21,6 +21,7 @@ TEXTS = {
     "valgrind": "Valgrind fixture",
     "AOCL-LibM": "AMD fixture",
     "Arm Optimized Routines": "Arm fixture",
+    "win-libm": "AMD Windows fixture",
     "esbuild runtime": "esbuild runtime terms fixture.",
     "tslib": "tslib runtime terms fixture.",
     "2-dim General Purpose FFT (Fast Fourier/Cosine/Sine Transform) Package": "2-dim fixture",

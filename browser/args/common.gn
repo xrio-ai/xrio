@@ -66,6 +66,7 @@ extra_third_party_notice_dirs = [
   "xrio/notices/utf8-decoder",
   "xrio/notices/v8-array-sort",
   "xrio/notices/valgrind",
+  "xrio/notices/win-libm",
   "xrio/notices/xrio-browser",
 ]
 
