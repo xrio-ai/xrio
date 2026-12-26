@@ -88,7 +88,9 @@ export const areaSurfaces: { readonly [A in MathArea]: Surface } = {
  * below 2^54. The integer read back is 2^20 plus the result's distance from
  * M / S in half steps of its last bit, which also counts a step down from a
  * power of two; a calc that gives NaN reads 0, and one out of range reads
- * the integers' limit, so neither reads as a result near M / S.
+ * the integers' limit, so neither reads as a result near M / S. Blink clamps
+ * a CSS number to the float range, so an argument or an S past 2^100 is
+ * written as an exact product of powers of two that stay inside it.
  *
  * Transforms: `new DOMMatrix().rotate(x)`'s `a` and `b`, `skewX(x)`'s `c`,
  * `rotateFromVector(x, y)`'s `a` and `b`, and a canvas's `getTransform()`
@@ -231,9 +233,10 @@ export const runsWith = (surfaces: ReadonlySet<Surface>) => (row: MathRow): bool
 export const describeRow = (row: MathRow): string => `${row.read}(${row.arguments.join(", ")})`
 
 /**
- * Declares `fromBits`, `bitsOf` and `cssDecode`, by which the math page turns
- * a row's bits into a number and back, and a CSS read's integer into the
- * value it read; the unit tests read them too.
+ * Declares `fromBits`, `bitsOf`, `cssDecode` and `cssLiteral`, by which the
+ * math page turns a row's bits into a number and back, a CSS read's integer
+ * into the value it read, and a number into CSS that Blink reads exactly; the
+ * unit tests read them too.
  */
 export const mathEncoding = `const mathView = new DataView(new ArrayBuffer(8))
 function fromBits(text) {
@@ -262,6 +265,17 @@ function cssScale(near) {
 function cssDecode(near, z) {
   const { scale, subtrahend } = cssScale(near)
   return bitsOf((subtrahend + z) / scale)
+}
+// Blink clamps a number written in CSS to the float range, about 3.4e38, so
+// a number past 2^100 is written as its first 61 bits times powers of two of
+// at most 2^100 each, a product calc() takes exactly in double.
+function cssLiteral(value) {
+  if (!(Math.abs(value) > 2 ** 100)) return String(value)
+  mathView.setFloat64(0, value)
+  const exponent = ((mathView.getUint16(0) >> 4) & 0x7ff) - 1023
+  const factors = [String(value / 2 ** (exponent - 60))]
+  for (let rest = exponent - 60; rest > 0; rest -= 100) factors.push(String(2 ** Math.min(rest, 100)))
+  return "(" + factors.join(" * ") + ")"
 }`
 
 /**
@@ -279,7 +293,7 @@ const stage = document.getElementById("stage")
 function cssValue(expression, near) {
   const { scale, subtrahend } = cssScale(near)
   const element = document.createElement("div")
-  element.style.zIndex = "calc(" + expression + " * " + String(scale) + " - " + String(subtrahend) + ")"
+  element.style.zIndex = "calc(" + expression + " * " + cssLiteral(scale) + " - " + String(subtrahend) + ")"
   if (element.style.zIndex === "") throw new Error("z-index refused " + expression)
   stage.append(element)
   const z = Number(getComputedStyle(element).zIndex)
@@ -524,7 +538,7 @@ async function compressorRender(threshold) {
   return sha256((await context.startRendering()).getChannelData(0))
 }
 async function readRow({ read, arguments: args, near }) {
-  if (read in cssExpressions) return cssValue(cssExpressions[read](args.map(fromBits).map(String)), near)
+  if (read in cssExpressions) return cssValue(cssExpressions[read](args.map(fromBits).map(cssLiteral)), near)
   if (read in numericReads) return bitsOf(numericReads[read](args.map(fromBits)))
   if (read in pathReads) return bitsOf(pathReads[read](args))
   if (read === "audioChannel") return sha256((await rendered(args[0])).buffer.getChannelData(Number(args[1])))
