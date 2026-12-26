@@ -272,8 +272,46 @@ const scopes = (main: boolean, frame: boolean): Reading => ({
   detectors: {}
 })
 
+/** A reading of `version` whose page and request show the version `shown`. */
+const atVersion = (version: string, shown: string, main: object = {}): Reading => ({
+  ...reading(
+    { ...main, identity: { uaFullVersion: shown, fullVersionList: [{ brand: "Chromium", version: shown }] } },
+    [{
+      method: "GET",
+      target: "site/",
+      headers: [["Sec-CH-UA-Full-Version-List", `"Chromium";v="${shown}"`]],
+      from: "browser"
+    }]
+  ),
+  version
+})
+
+/** `xrio` compared with `reference` as each of the references. */
+const againstEach = (xrio: Reading, reference: Reading) =>
+  compare({ xrio, headful: reference, headless: reference, offTheRecord: reference, withoutInfobar: reference }, [])
+
 describe("compare", () => {
   const base = { webdriver: false, languages: ["en-US"] }
+
+  it("reads a reference of another version at Xrio Browser's version, and nothing else of it", () => {
+    assert.isTrue(passes(againstEach(atVersion("1.2.3.5", "1.2.3.5"), atVersion("1.2.3.4", "1.2.3.4"))))
+    // Xrio Browser showing the reference's number in place of its own still differs, as does anything else.
+    assert.deepStrictEqual(
+      againstEach(atVersion("1.2.3.5", "1.2.3.4"), atVersion("1.2.3.4", "1.2.3.4")).differences.map((difference) =>
+        difference.path
+      ),
+      [
+        "page.main.identity.fullVersionList",
+        "page.main.identity.uaFullVersion",
+        "requests.site/#1.header.sec-ch-ua-full-version-list"
+      ]
+    )
+    assert.deepStrictEqual(
+      againstEach(atVersion("1.2.3.5", "1.2.3.5", base), atVersion("1.2.3.4", "1.2.3.4", { ...base, webdriver: true }))
+        .differences.map((difference) => difference.path),
+      ["page.main.webdriver"]
+    )
+  })
 
   it("passes when every path is equal", () => {
     const comparison = compare(readings(base, base, base, base), [])

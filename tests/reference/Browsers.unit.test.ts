@@ -2,7 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem } from "effect"
-import { checkRoute, type Reading, type Route, sameVersion, start } from "./Browsers.ts"
+import { checkRoute, comparableVersions, type Reading, type Route, start } from "./Browsers.ts"
 import type { From } from "./Fixture.ts"
 
 /** A reading with one request and one TLS connection to the fixtures, from `from`, and `proxied` to the proxy. */
@@ -73,14 +73,27 @@ describe("checkRoute", () => {
 
 const at = (version: string): Reading => ({ ...reading(["browser"]), version })
 
-describe("sameVersion", () => {
+describe("comparableVersions", () => {
   it.effect("passes browsers of one version, and fails naming the first of another", () =>
     Effect.gen(function*() {
-      yield* sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")]])
+      yield* comparableVersions([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")]], new Map())
       const error = yield* Effect.flip(
-        sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")], ["headless", at("155.0.1.2")]])
+        comparableVersions(
+          [["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")], ["headless", at("155.0.1.2")]],
+          new Map()
+        )
       )
       assert.include(error.message, "xrio is version 156.0.8078.80 and headless 155.0.1.2")
+    }))
+
+  it.effect("passes a reference of the version the record gives for Xrio Browser's, and no other", () =>
+    Effect.gen(function*() {
+      const readings = [["xrio", at("1.2.3.5")], ["xrio-proxied", at("1.2.3.5")], ["headful", at("1.2.3.4")]] as const
+      yield* comparableVersions(readings, new Map([["1.2.3.5", "1.2.3.4"]]))
+      for (const known of [new Map(), new Map([["1.2.3.6", "1.2.3.4"]]), new Map([["1.2.3.5", "1.2.3.3"]])]) {
+        const error = yield* Effect.flip(comparableVersions(readings, known))
+        assert.include(error.message, "xrio is version 1.2.3.5 and headful 1.2.3.4")
+      }
     }))
 })
 

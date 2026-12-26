@@ -2,6 +2,7 @@
 import { Deferred, Effect, Schema } from "effect"
 import { createServer } from "node:http"
 import { listen } from "../parity/Server.ts"
+import { comparable, type References } from "./ReferenceVersion.ts"
 import { ReferenceSetupError } from "./Setup.ts"
 
 /** Widevine's key system, as pages name it. */
@@ -243,15 +244,18 @@ export const answersFrom = Effect.fn("KeySystems.answersFrom")(function*(body: s
 
 /**
  * Fails unless each of Xrio Browser's launches, given by their versions, is
- * the reference's version: answers of two versions compare nothing.
+ * the reference's version, or one the record `known` gives the reference's
+ * version for (`ReferenceVersion.ts`): answers of two versions compare
+ * nothing.
  */
-export const sameVersion = (xrio: ReadonlyArray<string>, reference: string) => {
-  const other = xrio.find((version) => version !== reference)
+export const comparableVersions = (xrio: ReadonlyArray<string>, reference: string, known: References) => {
+  const other = xrio.find((version) => !comparable(known, version, reference))
   return other === undefined ? Effect.void : Effect.fail(
     new ReferenceSetupError({
       message:
         `Xrio Browser is version ${other} and Chrome for Testing ${reference}: the case compares only browsers ` +
-        "of the same version"
+        "of the same version, or Chrome for Testing of the version that " +
+        "packages/engine/tools/chrome-for-testing-references.txt gives for Xrio Browser's"
     })
   )
 }

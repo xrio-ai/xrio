@@ -6,6 +6,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { detectorNames, summarize } from "./Detectors.ts"
 import { fieldTrialSwitches } from "./FieldTrials.ts"
 import type { Fixture, From, Network, ProxiedRequest, RecordedRequest } from "./Fixture.ts"
+import { comparable, type References } from "./ReferenceVersion.ts"
 import { executable, ReferenceSetupError } from "./Setup.ts"
 
 /**
@@ -440,18 +441,25 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
 
 /**
  * Fails unless every browser read is the same version as Xrio Browser, the
- * first: a reference of another version differs everywhere, which compares
- * nothing.
+ * first, or the version of Chrome for Testing that the record `known` gives
+ * for it (`ReferenceVersion.ts`): a reference of another version differs
+ * everywhere, which compares nothing.
  */
-export const sameVersion = (readings: ReadonlyArray<readonly [run: string, reading: Reading]>) => {
+export const comparableVersions = (
+  readings: ReadonlyArray<readonly [run: string, reading: Reading]>,
+  known: References
+) => {
   const [first, ...others] = readings
-  const other = others.find(([, reading]) => reading.version !== first?.[1].version)
+  const other = first === undefined
+    ? undefined
+    : others.find(([, reading]) => !comparable(known, first[1].version, reading.version))
   return first === undefined || other === undefined
     ? Effect.void
     : Effect.fail(
       new ReferenceSetupError({
         message: `${first[0]} is version ${first[1].version} and ${other[0]} ${other[1].version}: ` +
-          "the harness compares only browsers of the same version"
+          "the harness compares only browsers of the same version, or Chrome for Testing of the version that " +
+          "packages/engine/tools/chrome-for-testing-references.txt gives for Xrio Browser's"
       })
     )
 }

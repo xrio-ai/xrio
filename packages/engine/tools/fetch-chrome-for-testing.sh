@@ -7,10 +7,12 @@
 #
 # Usage: fetch-chrome-for-testing.sh
 #
-# The version is the one in browser/chromium_version.txt. The archive for this
-# machine's platform must have the SHA-256 that chrome-for-testing-checksums.txt,
-# beside this script, gives for that version and platform, and a version or
-# platform without one is refused. The browser goes in
+# The version is the one chrome-for-testing-version.sh, beside this script,
+# prints: browser/chromium_version.txt's, or the one that
+# chrome-for-testing-references.txt gives in its place where Chrome for
+# Testing publishes no build of it. The archive for this machine's platform
+# must have the SHA-256 that chrome-for-testing-checksums.txt gives for that
+# version and platform, and a version or platform without one is refused. The browser goes in
 # $XDG_CACHE_HOME/xrio/chrome-for-testing/<version>/ only once its archive has
 # downloaded whole and passed that check, and a browser already there is kept.
 # An unset, empty or relative XDG_CACHE_HOME, which the XDG Base Directory
@@ -41,8 +43,7 @@ done
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 checksums=$here/chrome-for-testing-checksums.txt
-version=$(<"$here/../../../browser/chromium_version.txt")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "browser/chromium_version.txt holds '$version', not a version"
+version=$(bash "$here/chrome-for-testing-version.sh")
 
 # Chrome for Testing's names for the platforms it publishes archives for.
 case $(uname -s)/$(uname -m) in
@@ -76,7 +77,7 @@ sha256=$(awk -v version="$version" -v platform="$platform" '$1 == version && $2 
 if [[ -z $sha256 ]]; then
   pinned=$(awk -v version="$version" '$1 == version { printf "%s%s", separator, $2; separator = ", " }' "$checksums")
   [[ -n $pinned ]] ||
-    die "$checksums pins no Chrome for Testing $version, the version in browser/chromium_version.txt; add its checksums there, as the file says"
+    die "$checksums pins no Chrome for Testing $version, the reference for browser/chromium_version.txt; add its checksums there, as the file says"
   die "$checksums pins Chrome for Testing $version for $pinned, not for $platform"
 fi
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$checksums has a malformed line for Chrome for Testing $version on $platform"

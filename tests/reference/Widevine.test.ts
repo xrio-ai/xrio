@@ -6,7 +6,8 @@ import { Duration, Effect, FileSystem } from "effect"
 import { dirname, join } from "node:path"
 import { windowsSession } from "../persona/Sessions.ts"
 import { referenceSwitches, screen, start } from "./Browsers.ts"
-import { type Answers, queryNames, sameVersion, serve, widevine } from "./KeySystems.ts"
+import { type Answers, comparableVersions, queryNames, serve, widevine } from "./KeySystems.ts"
+import { references } from "./ReferenceVersion.ts"
 import { checkIsolated, executable, ReferenceSetupError } from "./Setup.ts"
 
 /** How the key systems page is loaded and its answers read. */
@@ -140,7 +141,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Widevine", (it) => {
             windows: readXrio(answersOf, url, module, "windows")
           }, { concurrency: 1 })
         )
-        yield* sameVersion([xrio.machine.version, xrio.windows.version], reference.version)
+        yield* comparableVersions([xrio.machine.version, xrio.windows.version], reference.version, yield* references())
         assert.deepStrictEqual(xrio.machine.answers, reference.answers)
         assert.deepStrictEqual(xrio.windows.answers, reference.answers)
       })

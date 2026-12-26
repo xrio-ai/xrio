@@ -6,10 +6,11 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { windowsSession } from "../persona/Sessions.ts"
 import { allowed } from "./Allowed.ts"
-import { readReference, readXrio, sameVersion } from "./Browsers.ts"
+import { comparableVersions, readReference, readXrio } from "./Browsers.ts"
 import { compare, flatten, passes } from "./Compare.ts"
 import { serve } from "./Fixture.ts"
 import { expectedBrands, languagesCovers, personaCovers, presentsWindows } from "./Persona.ts"
+import { references } from "./ReferenceVersion.ts"
 import * as Report from "./Report.ts"
 import { expectedRevalidation } from "./Revalidation.ts"
 import { checkIsolated } from "./Setup.ts"
@@ -85,13 +86,13 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
           // No path this pass compares is one the harness decides.
           withoutInfobar: preferring
         }
-        yield* sameVersion([
+        yield* comparableVersions([
           ...Object.entries(direct),
           ...Object.entries(proxied),
           ["xrio-persona", persona.xrio],
           ["headful-languages", preferring],
           ["offTheRecord-languages", languagesPass.offTheRecord]
-        ])
+        ], yield* references())
         const results: ReadonlyArray<Report.Pass> = [
           {
             name: "Direct",

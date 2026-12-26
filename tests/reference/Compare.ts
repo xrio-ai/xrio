@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Reading } from "./Browsers.ts"
 import type { RecordedRequest } from "./Fixture.ts"
+import { asVersion } from "./ReferenceVersion.ts"
 import type { ClientHello } from "./Tls.ts"
 
 /** A value as JSON writes it; `undefined` where one browser has no value at a path. */
@@ -327,7 +328,11 @@ const readNothing = (value: Value) => value === null || (Array.isArray(value) &&
  * or with the headless reference without the information bar where the
  * harness would decide the headful value, or with a value expected of it
  * where one is given; labels each difference by the other references, and
- * matches it against the allowed differences.
+ * matches it against the allowed differences. A reference of another version
+ * than Xrio Browser, which `Browsers.comparableVersions` admits only where
+ * the record gives its version for Xrio Browser's, is read as Chrome of Xrio
+ * Browser's version, its version number replaced by Xrio Browser's wherever
+ * it shows it, since their sources differ by that number alone.
  */
 export const compare = (
   readings: Readings,
@@ -341,10 +346,14 @@ export const compare = (
   expected: ReadonlyMap<string, Value> = new Map()
 ): Comparison => {
   const xrio = flatten(readings.xrio)
-  const headful = flatten(readings.headful)
-  const headless = readings.headless === undefined ? undefined : flatten(readings.headless)
-  const offTheRecord = readings.offTheRecord === undefined ? undefined : flatten(readings.offTheRecord)
-  const withoutInfobar = flatten(readings.withoutInfobar)
+  const asXrio = (reading: Reading): Flat =>
+    new Map(
+      [...flatten(reading)].map(([path, value]) => [path, asVersion(value, reading.version, readings.xrio.version)])
+    )
+  const headful = asXrio(readings.headful)
+  const headless = readings.headless === undefined ? undefined : asXrio(readings.headless)
+  const offTheRecord = readings.offTheRecord === undefined ? undefined : asXrio(readings.offTheRecord)
+  const withoutInfobar = asXrio(readings.withoutInfobar)
   const paths = [...new Set([...xrio.keys(), ...headful.keys(), ...withoutInfobar.keys(), ...expected.keys()])]
     .filter(covers).toSorted()
   const ownList = allowedList.filter((entry) => covers(entry.path))
