@@ -1,5 +1,13 @@
 # @xrio-ai/content
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [f369c90]
+- Updated dependencies [b060951]
+  - xrio-contract@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes

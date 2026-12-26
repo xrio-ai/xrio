@@ -1,5 +1,15 @@
 # xrio-contract
 
+## 0.7.0
+
+### Minor Changes
+
+- b060951: A Fetch's result now warns when its main content holds a small share of the page, whatever the page's heading: `meta.warnings` holds `smallShareOfPage` when Markdown or text of the main content hold under 30% of the words the page shows outside its frame (its header, menus and footer where they hold no heading, article or main region, and its side panels unless one holds the heading that names the page), as when a listing's page gave a block of prose beside its items and not the items. `headingContentLeftOut` reads only the part of the page around a heading that names it, so a page whose heading names it otherwise, or whose items stand outside that part, carried no warning. A short article on a page of long surroundings is flagged too; a caller that wants the rest can fetch the page again with `fullPage`. Like `headingContentLeftOut`, it is not given where a page read in a browser would be rendered again with what the browser drew and could not be, as when too little time was left. Plain `xrio fetch` says it on standard error, and the MCP server under the Verdict.
+
+### Patch Changes
+
+- f369c90: The description of a Search's `backend`, of the REST API's `/v1/search`, of `--backend` and of `--search-backend` now names every case in which a Search that names no backend goes to the other backend: beside a refusal, a page that cannot be read and a page the site's limits hold past the time left, a results page that, fetched once more, is not taken as an answer to the query was missing. They also now say when such Searches start on the other backend for ten minutes, counting only Searches that start on the first backend and end while it is not held, and that one that ends there without results is tried once more on the first. Where the descriptions of a Search, of the `blocked` error and of the SDKs' `search` said that a refused page, or a site's `Retry-After` past the Search's time, ends the Search, they now say that a Search that names no backend may go on to the other backend instead. The descriptions of `/v1/search` and of the SDKs' `search` now say that a page read first as the server sent it is fetched once more in a browser when the site refused it, where the site's limits and the Search's time allow. Searches behave as before.
+
 ## 0.6.0
 
 ### Minor Changes
