@@ -90,7 +90,8 @@ export const areaSurfaces: { readonly [A in MathArea]: Surface } = {
  * power of two; a calc that gives NaN reads 0, and one out of range reads
  * the integers' limit, so neither reads as a result near M / S. Blink clamps
  * a CSS number to the float range, so an argument or an S past 2^100 is
- * written as an exact product of powers of two that stay inside it.
+ * written as its scaled significand times powers of two, an exact product
+ * whose factors stay inside it.
  *
  * Transforms: `new DOMMatrix().rotate(x)`'s `a` and `b`, `skewX(x)`'s `c`,
  * `rotateFromVector(x, y)`'s `a` and `b`, and a canvas's `getTransform()`
