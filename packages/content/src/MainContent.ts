@@ -12,10 +12,12 @@ import {
   holdsPartOf,
   isBesideContent,
   isInListedItem,
+  itemElementsIn,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
+  itemsHeldOf,
   linkLabelsShown,
   linkTitleOf,
   type Listing,
@@ -30,6 +32,7 @@ import {
   type PickedPart,
   placeItemsBeside,
   pruneToItems,
+  removeItems,
   restoreItems,
   type Shown,
   titleLinkOf,
@@ -1793,10 +1796,15 @@ const mostPickShareBesideListing = 0.4
  * that stands in the listing's container beside its items, as an
  * introduction inside the element that holds them, gets the items where the
  * page shows them instead (`placeItemsBeside`), since the listing's copy
- * holds that text too. Undefined, for the pick alone, where the pick is
- * mostly what stands aside of the page's content (`isMostlyAside`), which
- * gives the whole page as it is, or where the listing's copy made ready is
- * so.
+ * holds that text too. What the pick already holds of an item
+ * (`itemsHeldOf`) is not given again: an item it holds a part of its own,
+ * as one given back in it whole for its title (`titlesGivenBack`), is left
+ * out of the listing, and the items of a listing inside an item, given back
+ * so without the item's own parts, are left out of the item, which stays
+ * with its heading; what else the listing's copy holds, as a notice among
+ * its items, stays. Undefined, for the pick alone, where the pick is mostly
+ * what stands aside of the page's content (`isMostlyAside`), which gives
+ * the whole page as it is, or where the listing's copy made ready is so.
  */
 const listingAfterPick = (
   picked: Element,
@@ -1813,9 +1821,18 @@ const listingAfterPick = (
   const ready = readyItemsOf(copy)
   const { listed } = ready
   if (isMostlyAside(sharesIn(listed))) return undefined
-  // Nothing the browser drew nothing of, nor the site's navigation or a side panel that stands beside the items, as a
-  // menu in an entry of its own among them; a card that is an `<aside>`, or holds one, stays.
-  const items = drawnItemsOf(ready, copy, page.drawing)
+  // Nothing the browser drew nothing of, nor what the pick holds already, as an item whose element Readability emptied
+  // and the titles' restore gave back whole, or the items of a listing inside an item, given back so, the item's own
+  // heading staying; nor the site's navigation or a side panel that stands beside the items, as a menu in an entry of
+  // its own among them; a card that is an `<aside>`, or holds one, stays.
+  const listingIndex = page.listings.indexOf(largest.listing)
+  const held = itemsHeldOf(picked, listingIndex, marks)
+  removeItems(listed, held.inner)
+  const items = drawnItemsOf(ready, copy, page.drawing).map((item, index) => {
+    if (item === undefined || !held.items.has(index)) return item
+    item.remove()
+    return undefined
+  })
   const given = ready.given.filter((item) => items.includes(item))
   for (const part of listed.querySelectorAll("nav, aside, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))
@@ -1839,7 +1856,19 @@ const listingAfterPick = (
   const outside = title !== undefined && largest.headingsOutside.some((text) => namesThePage(title, text))
   if (outside) named?.remove()
   const heading = title === undefined || outside || holdsHeadingOf(picked, title) ? undefined : named
-  const itemNames = itemNamesOf(given, pageUrl)
+  // The items the pick gives in the listing's place, as cards given back whole, are named with the listing's, as its
+  // copy's would be (`itemNamesOf`); and those it gives in the place of an item's inner items, each listing's apart,
+  // as `itemNamesIn` names a pick's.
+  const heldKeys = new Set([...held.items].map((item) => `${listingIndex}.${item}`))
+  const innerKeys = new Map<string, Set<string>>()
+  for (const key of held.inner) {
+    const listing = key.split(".")[0] ?? ""
+    innerKeys.set(listing, (innerKeys.get(listing) ?? new Set()).add(key))
+  }
+  const itemNames = new Map([
+    ...itemNamesOf([...given, ...itemElementsIn(picked, heldKeys)], pageUrl),
+    ...[...innerKeys.values()].flatMap((keys) => [...itemNamesOf(itemElementsIn(picked, keys), pageUrl)])
+  ])
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(listed)
   const document = picked.ownerDocument

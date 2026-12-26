@@ -3105,7 +3105,40 @@ export interface JobBoardOptions {
   readonly narrowTitleCopies?: boolean
   /** The first card's link with a fragment that names no route, `#//`. */
   readonly fragmentWithoutRoute?: boolean
+  /**
+   * The cards inside the job opened, after its description, each card's
+   * content in a block of its own, a logo, a heading and the employer's link,
+   * which Readability takes out of the card and leaves its element; with
+   * `"notice"`, a notice of the board's own before the cards, an entry of
+   * the list that is no card, a paragraph with a link in an entry whose
+   * class Readability takes for a side panel's, which leaves it out; with
+   * `"offices"`, the list inside the first of seven offices of a directory,
+   * each office an entry whose link stands in a block of its own; with
+   * `"teams"`, the list inside the first of four teams of the first office,
+   * each team an entry so; with `"pictureTitle"`, the first card named only
+   * by its picture link's `aria-label`, in a block of a class Readability
+   * takes for share buttons; with `"officesPicture"`, the directory of
+   * `"offices"` and the first card of `"pictureTitle"`, the first office's
+   * title a heading beside a link that shows only an icon, in a block of a
+   * class Readability takes for a side panel's, and each other card's title
+   * and employer links in paragraphs of their own; with
+   * `"twoBatches"`, 14 cards in two lists under one heading, the first four
+   * cards and the next four each named so by its picture, with their terms,
+   * the last six short cards named by their text.
+   */
+  readonly emptiedCards?: boolean | "notice" | "offices" | "teams" | "pictureTitle" | "officesPicture" | "twoBatches"
 }
+
+/** The notice of `jobBoard`'s list after its emptied cards (`JobBoardOptions.emptiedCards`). */
+export const boardNotice = "Applications close on Friday at noon"
+
+/** The title of team `index` of `jobBoard`'s first office around its emptied cards (`JobBoardOptions.emptiedCards`). */
+export const teamTitle = (index: number): string =>
+  `Apply with the waterfront operations team No. ${index + 1}, our coastal division`
+
+/** The title of office `index` of `jobBoard`'s directory around its emptied cards (`JobBoardOptions.emptiedCards`). */
+export const officeTitle = (index: number): string =>
+  `Open roles at the north quay office No. ${index + 1}, for the summer season`
 
 // The employers of `jobBoard`'s employer row, with `employerRow`.
 const employerCards = Array.from(
@@ -3161,6 +3194,15 @@ const harborStories = Array.from(
     } winters.</p></div>`
 ).join("\n")
 
+/** `jobBoard`'s four teams of its first office, the first holding `inFirst` (`JobBoardOptions.emptiedCards`). */
+const teamsAround = (inFirst: string): string =>
+  `<ul class="teams">${
+    Array.from({ length: 4 }, (_, index) =>
+      `<li class="team"><div class="team-info"><a href="/teams/team-${index + 1}">${teamTitle(index)}</a></div>${
+        index === 0 ? inFirst : ""
+      }</li>`).join("\n")
+  }</ul>`
+
 /**
  * A job board's page: 15 short cards, each a job's title linking to the
  * job's own page, its employer, its town and its age, with one job's long
@@ -3189,6 +3231,49 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     const narrow = options.narrowTitleCopies === true
       ? `<a class="narrow" href="${path}">${jobTitle(index, options.repeatedTitles)}</a> `
       : ""
+    const pictureTitled = (options.emptiedCards === "pictureTitle" || options.emptiedCards === "officesPicture") &&
+        index === 0 || options.emptiedCards === "twoBatches" && index < 8
+    if (pictureTitled) {
+      return `<li class="job-card">
+  <div class="card-body share"><a class="card-link" href="${path}" aria-label="${jobTitle(index)}"><img src="/logos/${
+        index + 1
+      }.png" alt=""></a><div class="info"><span>${
+        jobEmployers[index % jobEmployers.length]
+      }</span> <div class="meta"><span class="town">${townName(index)}</span> <span class="age">${
+        index + 1
+      } days ago</span>${
+        options.emptiedCards === "twoBatches"
+          ? ` <span class="terms">Full time, with paid training on board</span>`
+          : ""
+      }</div></div></div>
+</li>`
+    }
+    if (options.emptiedCards === "officesPicture") {
+      return `<li class="job-card">
+  <div class="card-body"><p><a class="card-link" href="${path}"><span class="label">${
+        jobTitle(index)
+      }</span></a></p><div class="logo"><img src="/logos/${index + 1}.png" alt=""></div><div class="info"><h3>${
+        jobTitle(index)
+      }</h3><p><a href="/firm/${index % jobEmployers.length}">${
+        jobEmployers[index % jobEmployers.length]
+      }</a></p><div class="meta"><span class="town">${townName(index)}</span> <span class="age">${
+        index + 1
+      } days ago</span></div></div></div>
+</li>`
+    }
+    if (options.emptiedCards !== undefined && options.emptiedCards !== "twoBatches") {
+      return `<li class="job-card">
+  <div class="card-body"><a class="card-link" href="${path}"><span class="label">${
+        jobTitle(index, options.repeatedTitles)
+      }</span></a><div class="logo"><img src="/logos/${index + 1}.png" alt=""></div><div class="info"><h3>${
+        jobTitle(index, options.repeatedTitles)
+      }</h3><h4><a href="/firm/${index % jobEmployers.length}">${
+        jobEmployers[index % jobEmployers.length]
+      }</a></h4><div class="meta"><span class="town">${townName(index)}</span> <span class="age">${
+        index + 1
+      } days ago</span></div></div></div>
+</li>`
+    }
     return `<${tag} class="job-card">${save}${narrow}<a href="${path}">${
       jobTitle(index, options.repeatedTitles)
     }</a> <span class="employer">${jobEmployers[index % jobEmployers.length]}</span> <span class="town">${
@@ -3196,8 +3281,15 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     }</span> <span class="age">${index + 1} days ago</span>${note}</${tag}>`
   })
   const inGrid = options.count === "inGrid" ? `<p class="summary">15 jobs on the water</p>` : ""
-  const list = tag === "li" ?
-    `<ul class="job-cards">${cards.join("\n")}</ul>` :
+
+  const notice = options.emptiedCards === "notice"
+    ? `<li class="sidebar"><p>${boardNotice}, and a ferry pass is needed for the early crossings. <a href="/rules">Read the rules for applying</a>.</p></li>\n`
+    : ""
+  const list = options.emptiedCards === "twoBatches"
+    ? `<div class="more-jobs"><h3>More work on the water</h3><ul class="job-cards">${cards.slice(0, 4).join("\n")}</ul>
+<ul class="job-cards">${cards.slice(4, 14).join("\n")}</ul></div>`
+    : tag === "li" ?
+    `<ul class="job-cards">${notice}${cards.join("\n")}</ul>` :
     `<div class="job-cards">${inGrid}${cards.join("\n")}</div>`
   const head = [
     options.declaresArticle === true ? `<meta property="og:type" content="article">` : "",
@@ -3229,9 +3321,26 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
   const opened = `<div class="opened">${heading}
 ${descriptionParagraphs}${
     options.openedFirst === true ? `<h3>Recommended qualifications</h3><p>A first aid certificate.</p>` : ""
+  }${
+    options.emptiedCards === "offices" || options.emptiedCards === "teams" || options.emptiedCards === "officesPicture"
+      ? `<ul class="offices">${
+        Array.from({ length: 7 }, (_, index) =>
+          `<li class="office">${
+            options.emptiedCards === "officesPicture" && index === 0
+              ? `<div class="office-info sidebar"><h3>${
+                officeTitle(index)
+              }</h3><a class="map" href="/locations/office-${index + 1}"><svg></svg></a></div>`
+              : `<div class="office-info"><a href="/locations/office-${index + 1}">${officeTitle(index)}</a></div>`
+          }${index === 0 ? options.emptiedCards === "teams" ? teamsAround(list) : list : ""}</li>`).join("\n")
+      }</ul>`
+      : options.emptiedCards !== undefined
+      ? list
+      : ""
   }
 </div>`
-  const results = options.cardsBesideOpened === true
+  const results = options.emptiedCards !== undefined
+    ? `<div class="results">${count}${pages}</div>`
+    : options.cardsBesideOpened === true
     ? `${count}${cards.join("\n")}${pages}`
     : `<div class="results">
 ${count}

@@ -4118,7 +4118,8 @@ describe("Content.render, a board's listing beside one item opened", () => {
           "the page's title names the job opened, then the site",
           { titleIsOpened: "withSite", openedTitle: "h1" },
           plainUrl
-        ]
+        ],
+        ["the cards inside the job opened, each emptied by Readability", { emptiedCards: true }, searchUrl]
       ]
       for (const mode of ["http", "headless"] as const) {
         for (const [label, options, url] of pages) {
@@ -4137,6 +4138,74 @@ describe("Content.render, a board's listing beside one item opened", () => {
               assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(" 2 days ago"), at)
             }
             assert.notInclude(given, "Employers", at)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives each emptied card once beside what the pick leaves out of the list or around it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const notice =
+            (yield* render(Pages.jobBoard({ emptiedCards: "notice" }), [format], { mode, url: searchUrl }))[
+              format
+            ] ?? ""
+          const offices =
+            (yield* render(Pages.jobBoard({ emptiedCards: "offices" }), [format], { mode, url: searchUrl }))[
+              format
+            ] ?? ""
+          const teams = (yield* render(Pages.jobBoard({ emptiedCards: "teams" }), [format], { mode, url: searchUrl }))[
+            format
+          ] ?? ""
+          const picture = (yield* render(Pages.jobBoard({ emptiedCards: "pictureTitle" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
+          const officePicture = (yield* render(Pages.jobBoard({ emptiedCards: "officesPicture" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
+          const batches = (yield* render(Pages.jobBoard({ emptiedCards: "twoBatches" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
+          const pages: ReadonlyArray<readonly [string, string, number]> = [
+            ["a notice before the cards", notice, 15],
+            ["a directory of offices", offices, 15],
+            ["teams inside an office", teams, 15],
+            ["a card named by its picture", picture, 15],
+            ["a card named by its picture inside an office", officePicture, 15],
+            ["cards two listings share", batches, 14]
+          ]
+          for (const [label, given, count] of pages) {
+            for (let index = 0; index < count; index++) {
+              const age = new RegExp(`(?<![0-9])${index + 1} days ago`, "g")
+              assert.strictEqual(given.match(age)?.length, 1, `${label}, ${mode}, ${format}, job ${index}`)
+            }
+          }
+          assert.strictEqual(notice.split(Pages.boardNotice).length - 1, 1, `the notice, ${mode}, ${format}`)
+          for (let index = 0; index < 7; index++) {
+            assert.strictEqual(
+              offices.split(Pages.officeTitle(index)).length - 1,
+              1,
+              `office ${index}, ${mode}, ${format}`
+            )
+            assert.strictEqual(
+              teams.split(Pages.officeTitle(index)).length - 1,
+              1,
+              `teams' office ${index}, ${mode}, ${format}`
+            )
+          }
+          for (let index = 0; index < 4; index++) {
+            assert.strictEqual(teams.split(Pages.teamTitle(index)).length - 1, 1, `team ${index}, ${mode}, ${format}`)
+          }
+          for (const [label, given] of [["alone", picture], ["inside an office", officePicture]] as const) {
+            assert.strictEqual(
+              given.match(/Deckhand No\. 1(?![0-9])/g)?.length,
+              1,
+              `the picture's name ${label}, ${mode}, ${format}`
+            )
           }
         }
       }
