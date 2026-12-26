@@ -84,8 +84,7 @@ import {
   returnsAt,
   returnsAtBodyEndAt,
   returnsAtSecondLookAt,
-  returnsWithMemoryAt,
-  SecondLookLevel
+  returnsWithMemoryAt
 } from "./CompleteReadScore.ts"
 import * as CompleteReadSecondLook from "./CompleteReadSecondLook.ts"
 import * as Cost from "./Cost.ts"
@@ -4928,10 +4927,17 @@ export type CompleteReadsAtBodyEnd = typeof CompleteReadsAtBodyEnd.Type
  * page is read after the second look, nor sent to the browser after the body
  * end once the page has been returned there, but the enabling of the page's
  * metrics as the body ends, which count from it.
+ *
+ * At `strict`, which no second look keeps its share at without a Site's
+ * memory, the setting is valid only with `FetcherOptions.earlyReadMemory`
+ * (`secondLookRefusal`): a page whose Site's earlier pages taught how their
+ * early reads held is decided by the memory models at both moments, and any
+ * other page as `{ at: "bodyEnd", level: "strict" }` decides it, with no
+ * second look.
  */
 export const CompleteReadsWithSecondLook = Schema.Struct({
   at: Schema.Literal("bodyEndAndHalfSecond"),
-  level: SecondLookLevel
+  level: BodyEndLevel
 })
 export type CompleteReadsWithSecondLook = typeof CompleteReadsWithSecondLook.Type
 
@@ -4943,6 +4949,17 @@ export type CompleteReadsWithSecondLook = typeof CompleteReadsWithSecondLook.Typ
  */
 export const CompleteReadsInAuto = Schema.Union([Schema.Boolean, CompleteReadsAtBodyEnd, CompleteReadsWithSecondLook])
 export type CompleteReadsInAuto = typeof CompleteReadsInAuto.Type
+
+/**
+ * Why `setting` cannot be used with memory on or off (`earlyReadMemory`), or
+ * none when it can: a second look at `strict` decides only with a Site's
+ * memory (`CompleteReadsWithSecondLook`).
+ */
+export const secondLookRefusal = (setting: CompleteReadsInAuto, earlyReadMemory: boolean): string | undefined =>
+  typeof setting === "object" && setting.at === "bodyEndAndHalfSecond" && setting.level === "strict" &&
+    !earlyReadMemory
+    ? "a second look at the level strict decides only with earlyReadMemory"
+    : undefined
 
 /** `completeReadsInAuto` cannot be used: it is neither a boolean nor a setting of a known moment at a known level. */
 export class InvalidCompleteReadsInAuto
@@ -5091,7 +5108,13 @@ export const make = Effect.fn("Fetcher.make")(function*(
   const completeReadsInAuto = yield* Schema.decodeUnknownEffect(CompleteReadsInAuto, { onExcessProperty: "error" })(
     givenCompleteReads
   ).pipe(
-    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` }))
+    Effect.mapError((error) => new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${error.message}` })),
+    Effect.flatMap((setting) => {
+      const refusal = secondLookRefusal(setting, earlyReadMemory)
+      return refusal === undefined
+        ? Effect.succeed(setting)
+        : Effect.fail(new InvalidCompleteReadsInAuto({ reason: `completeReadsInAuto: ${refusal}` }))
+    })
   )
   // The level a read is returned at when the body's end is the first moment decided at, none for every moment, and
   // the level of the second look after it, none without one.
@@ -6588,7 +6611,10 @@ export const make = Effect.fn("Fetcher.make")(function*(
       )
       : undefined
     const requests = new CompleteReadInputs.RequestLog()
-    const lifecycle = secondLookLevel === undefined ? undefined : new CompleteReadSecondLook.LifecycleLog()
+    // A second look at `strict` is the memory models' alone: a page of a Site with no memory is decided at the body's
+    // end, as at `strict` there alone, and nothing of it is read for a second look.
+    const looks = secondLookLevel !== undefined && (secondLookLevel !== "strict" || memory !== undefined)
+    const lifecycle = looks ? new CompleteReadSecondLook.LifecycleLog() : undefined
     // What watches the page for the decision, its requests and its main document's stream with the Network buffers
     // that stream sets, closed once the decision is made or abandoned, so that a page left to the browser is watched
     // no longer, as it loads on.
@@ -7055,9 +7081,9 @@ export const make = Effect.fn("Fetcher.make")(function*(
           runs: { read: lookText.runs, document: documentText.runs },
           characters: { read: lookText.characters, document: documentText.characters }
         })
-        const returns = memory === undefined
-          ? returnsAtSecondLookAt(score, secondLookLevel, lookInputs)
-          : returnsWithMemoryAt(score, "secondLook", secondLookLevel, { ...lookInputs, ...memory })
+        const returns = memory !== undefined
+          ? returnsWithMemoryAt(score, "secondLook", secondLookLevel, { ...lookInputs, ...memory })
+          : secondLookLevel !== "strict" && returnsAtSecondLookAt(score, secondLookLevel, lookInputs)
         if (!returns) return "notConfident" as const
         return yield* complete("secondLook", { inspected, measured, warnings }, read, "document")
       }
