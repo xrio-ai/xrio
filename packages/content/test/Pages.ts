@@ -352,6 +352,112 @@ export const profileBehindFoldedSignUp = profileBehindSignUp(true)
   .replace(`<div role="dialog"`, `<details><summary>Help</summary><div role="dialog"`)
   .replace("<button>Sign up</button></div>", "<button>Sign up</button></div></details>")
 
+const canvasPackStory = [
+  "The first canvas packs came off the bench in March, waxed by hand with a blend of beeswax and paraffin.",
+  "Each pack cures for two days in the loft, where the air stays dry and the light stays low.",
+  "Every seam is tested with a bucket of water and a stopwatch before a pack is boxed for the road.",
+  "The straps are cut from one hide, so that a pair wears in at the same pace and stays even on the shoulders.",
+  "Repairs come back to the same bench, and most need no more than a new strap or a fresh coat of wax.",
+  "A pack that has seen ten winters still sheds rain, as long as it is waxed again every second autumn."
+]
+
+/** The canvas pack story's main region, its heading and its paragraphs. */
+const canvasPackMain = `<main id="content"><h1>How we wax a canvas pack</h1>
+<article>${canvasPackStory.map((sentence) => `<p>${sentence}</p>`).join("\n")}</article></main>`
+
+/**
+ * A story behind a gate that hides the page without a dialog: a frame first
+ * in the body, over the whole viewport and itself `aria-hidden="true"`,
+ * whose text is not in this page, and every other part of the body marked
+ * `aria-hidden="true"` but the skip link: the page's wrapper, with its menu,
+ * its main region and its footer, and a cookie notice. Nothing hides the page
+ * from sight, and no modal dialog is shown. `wrapper` gives the wrapper's
+ * other attributes.
+ */
+export const storyBehindGate = (wrapper = "") =>
+  `<!DOCTYPE html><html><head><title>Waxed canvas | Harbor Ridge Packs</title></head><body>
+<iframe aria-hidden="true" src="https://gate.example.com/ask" style="position: fixed; width: 100%; height: 100%; z-index: 2147483647"></iframe>
+<a class="skip-link" href="#content">Skip to content</a>
+<div class="site" aria-hidden="true"${wrapper}>
+<header><nav><a href="/">Home</a> <a href="/packs">Packs</a> <a href="/repairs">Repairs</a> <a href="/stories">Stories</a></nav></header>
+${canvasPackMain}
+<footer><p>Harbor Ridge Packs, 4 Quay Lane, Fernvale</p></footer>
+</div>
+<div class="notice" aria-hidden="true"><p>We use cookies to remember your choices and to count visits.</p><button>Accept all</button></div>
+</body></html>`
+
+const drawerMenu = [
+  "Day packs",
+  "Travel packs",
+  "Roll-top bags",
+  "Tote bags",
+  "Waxed jackets",
+  "Wool blankets",
+  "Leather straps",
+  "Brass buckles",
+  "Wax tins",
+  "Repair kits",
+  "Gift cards",
+  "Our workshop",
+  "Visit the bench",
+  "Care guides",
+  "Shipping and returns",
+  "Wholesale enquiries"
+]
+
+/**
+ * The canvas pack story beside a closed menu drawer, which the page marks
+ * `aria-hidden="true"` until it is opened, its menu longer than the story.
+ */
+export const storyBesideClosedDrawer = `<!DOCTYPE html><html><head><title>Harbor Ridge Packs</title></head><body>
+<div class="drawer" aria-hidden="true"><nav><ul>${
+  drawerMenu.map((item) =>
+    `<li><a href="/${item.toLowerCase().replaceAll(" ", "-")}">${item}, the full range and every colour</a></li>`
+  )
+    .join("")
+}</ul></nav></div>
+${canvasPackMain}
+</body></html>`
+
+/**
+ * The canvas pack story's page with its care guide in tabs: the first tab's
+ * panel shown, and the others, longer together than it, marked
+ * `aria-hidden="true"` until each is chosen.
+ */
+export const storyWithClosedTabPanels =
+  `<!DOCTYPE html><html><head><title>Care guide | Harbor Ridge Packs</title></head><body>
+<main><h1>Caring for a canvas pack</h1>
+<div role="tablist"><button role="tab" aria-selected="true">Cleaning</button><button role="tab">Waxing</button><button role="tab">Storing</button></div>
+<div role="tabpanel"><p>${canvasPackStory[0]}</p><p>${canvasPackStory[1]}</p><p>${canvasPackStory[2]}</p></div>
+<div role="tabpanel" aria-hidden="true"><p>Warm the wax tin in a bowl of hot water until the wax turns soft enough to spread with a cloth.</p><p>Work the wax into the canvas in small circles, seam by seam, and leave the pack overnight before a light buffing.</p></div>
+<div role="tabpanel" aria-hidden="true"><p>Store the pack empty and unbuckled, away from radiators, in a cotton bag that lets the canvas breathe.</p><p>Stuff the pack loosely with paper over a long winter, so that the folds do not set into creases that crack the wax.</p></div>
+</main>
+</body></html>`
+
+/**
+ * The canvas pack story beside a closed lightbox, a long caption of a photo
+ * the page marks `aria-hidden="true"` until a picture is opened.
+ */
+export const storyBesideClosedLightbox = `<!DOCTYPE html><html><head><title>Harbor Ridge Packs</title></head><body>
+${canvasPackMain}
+<div class="lightbox" aria-hidden="true"><figure><img src="/bench.jpg" alt="The bench"><figcaption>${
+  "The bench in the old boathouse, its vise worn smooth by forty years of straps and seams, under the loft window. "
+    .repeat(4)
+}</figcaption></figure></div>
+</body></html>`
+
+/**
+ * A page's new view beside its old one, which the page keeps in place, marked
+ * `aria-hidden="true"`, while it moves between them, the old view longer than
+ * the new.
+ */
+export const newViewBesideOldView = `<!DOCTYPE html><html><head><title>Harbor Ridge Packs</title></head><body>
+<div aria-hidden="true"><main><h1>All our packs</h1>${
+  drawerMenu.map((item) => `<p>${item}: waxed canvas, leather straps, brass buckles, made at the bench.</p>`).join("")
+}</main></div>
+<div>${canvasPackMain}</div>
+</body></html>`
+
 /**
  * An article a reader sees whole, with a modal sign-up dialog,
  * `aria-modal="true"`, shown beside it, while the article marks out of view

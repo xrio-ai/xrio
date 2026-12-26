@@ -3010,6 +3010,111 @@ describe("Content.render, a main content that is not what the page shows", () =>
     }))
 })
 
+/** Every way a render is told what a browser drew of `html`: not at all, not yet known, and drawn whole. */
+const drawingsOf = (html: string) =>
+  [["no drawing", undefined], ["a drawing not yet known", "unknown"], ["a drawing", drawnAs(html, {})]] as const
+
+describe("Content.render, a page that hides itself from assistive technology behind a layer", () => {
+  it.effect("reads the story behind a gate that marks every part of the page aria-hidden, as a reader sees it", () =>
+    Effect.gen(function*() {
+      const html = Pages.storyBehindGate()
+      for (const mode of ["http", "headless", "headed"] as const) {
+        for (const [drawing, drawn] of drawingsOf(html)) {
+          const rendered = yield* render(html, ["markdown", "text"], {
+            mode,
+            ...(drawn === undefined ? {} : { drawn })
+          })
+          for (const format of ["markdown", "text"] as const) {
+            for (
+              const expected of ["How we wax a canvas pack", "cures for two days", "waxed again every second autumn"]
+            ) {
+              assert.include(rendered[format], expected, `${mode} ${drawing} ${format}`)
+            }
+            // The gate's cookie notice is no part of the story.
+            assert.notInclude(rendered[format], "Accept all", `${mode} ${drawing} ${format}`)
+          }
+        }
+      }
+    }))
+
+  it.effect("keeps out a story behind a gate that the page also hides from sight", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const rendered = yield* render(Pages.storyBehindGate(` style="display: none"`), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered[format], "cures for two days", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps out a story behind a gate that a browser drew nothing of", () =>
+    Effect.gen(function*() {
+      // A class the HTML does not say hides the page, which only the browser's drawing shows.
+      const html = Pages.storyBehindGate()
+      for (const mode of ["headless", "headed"] as const) {
+        const rendered = yield* render(html, ["markdown", "text"], {
+          mode,
+          drawn: drawnAs(html, { undrawn: "div.site" })
+        })
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered[format], "cures for two days", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  it.effect("keeps out a story behind a gate while the page says it is still loading it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const rendered = yield* render(Pages.storyBehindGate(` aria-busy="true"`), ["markdown", "text"], { mode })
+        for (const format of ["markdown", "text"] as const) {
+          assert.notInclude(rendered[format], "cures for two days", `${mode} ${format}`)
+        }
+      }
+    }))
+
+  for (
+    const [name, html, hidden] of [
+      ["a closed menu drawer longer than the story", Pages.storyBesideClosedDrawer, "the full range and every colour"],
+      ["a closed lightbox's caption longer than the story", Pages.storyBesideClosedLightbox, "forty years of straps"],
+      ["an old view longer than the new one", Pages.newViewBesideOldView, "All our packs"]
+    ] as const
+  ) {
+    it.effect(`keeps out ${name}, marked aria-hidden beside the main region the page shows`, () =>
+      Effect.gen(function*() {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          for (const [drawing, drawn] of drawingsOf(html)) {
+            const rendered = yield* render(html, ["markdown", "text"], {
+              mode,
+              ...(drawn === undefined ? {} : { drawn })
+            })
+            for (const format of ["markdown", "text"] as const) {
+              assert.include(rendered[format], "cures for two days", `${mode} ${drawing} ${format}`)
+              assert.notInclude(rendered[format], hidden, `${mode} ${drawing} ${format}`)
+            }
+          }
+        }
+      }))
+  }
+
+  it.effect("keeps out the closed tabs' panels, longer together than the one shown, inside the main region", () =>
+    Effect.gen(function*() {
+      const html = Pages.storyWithClosedTabPanels
+      for (const mode of ["http", "headless", "headed"] as const) {
+        for (const [drawing, drawn] of drawingsOf(html)) {
+          const rendered = yield* render(html, ["markdown", "text"], {
+            mode,
+            ...(drawn === undefined ? {} : { drawn })
+          })
+          for (const format of ["markdown", "text"] as const) {
+            assert.include(rendered[format], "cures for two days", `${mode} ${drawing} ${format}`)
+            assert.notInclude(rendered[format], "Warm the wax tin", `${mode} ${drawing} ${format}`)
+            assert.notInclude(rendered[format], "Store the pack empty", `${mode} ${drawing} ${format}`)
+          }
+        }
+      }
+    }))
+})
+
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1
 
