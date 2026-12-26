@@ -1131,6 +1131,66 @@ ${
 </ul></div></div>
 </div></body></html>`
 
+/** The lamps `lampsAboveGuide` lists, each card's title a link with the name. */
+export const guideLamps = [
+  "Harbor Desk Lamp",
+  "Quay Floor Lamp",
+  "Lantern Pendant",
+  "Mooring Wall Light",
+  "Beacon Table Lamp",
+  "Tidewater Reading Lamp",
+  "Driftwood Lamp",
+  "Keel Arc Lamp",
+  "Anchor Clip Lamp",
+  "Breakwater Torchiere",
+  "Gull Task Lamp",
+  "Pier Swing Arm Lamp",
+  "Buoy Globe Lamp",
+  "Compass Bedside Lamp",
+  "Rigging Tripod Lamp",
+  "Signal Night Light"
+]
+
+/** A paragraph of the buying guide `lampsAboveGuide` keeps in its `<main>`, at `index`. */
+export const lampGuideParagraph = (index: number) =>
+  `Choosing a lamp, part ${index + 1}: measure the table, the reach you need and the light the room gets by day, ` +
+  `then pick a shade that throws the light down, a bulb warm enough for the evening, and a base heavy enough to ` +
+  `stand steady, so that the lamp suits the room for years.`
+
+/**
+ * A store's page of lamps, whose `<main>` holds only its buying guide, four
+ * paragraphs Readability takes for the main content (`lampGuideParagraph`),
+ * while the cards of the lamps (`guideLamps`), each a heading with its
+ * name's link, a rating, six short features and a price, none of them a
+ * paragraph Readability scores, stand above it in the same panel, outside
+ * the `<main>`, showing more than the guide. By `heading`: with `outside`,
+ * the page's heading, which names it by its title, stands above the panel,
+ * outside the `<main>`, as a reader sees it over the cards; with `inMain`,
+ * inside the `<main>`, above the guide; with `other`, outside it but naming
+ * something else than the page; with `cardsAfter`, outside it as with
+ * `outside`, the cards in a column after the `<main>`, as a rail beside it.
+ */
+export const lampsAboveGuide = (heading: "outside" | "inMain" | "other" | "cardsAfter") => {
+  const pageHeading = heading === "other" ? "<h1>Free delivery on orders over $50</h1>" : "<h1>Lamps</h1>"
+  const cards = guideLamps.map((lamp, index) =>
+    `<li class="lamp-card"><h3><a href="/lamps/${index + 1}">${lamp}</a></h3>` +
+    `<div class="rating">Rated 4.${index % 10} by ${100 + index * 7} buyers</div>` +
+    `<ul class="features"><li>Linen shade</li><li>Brass stem</li><li>Two-meter cord</li><li>Warm bulb</li><li>Dimmer switch</li><li>Felt base</li></ul>` +
+    `<span class="price">$${40 + index * 5}</span></li>`
+  ).join("")
+  const guide = Array.from({ length: 4 }, (_, index) => `<p>${lampGuideParagraph(index)}</p>`).join("")
+  const results = `<div class="results"><div class="stack"><ul class="lamps">${cards}</ul></div></div>`
+  return `<!DOCTYPE html><html><head><title>Lamps | Harbor Furniture</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav></header>
+<div class="page">${heading === "inMain" ? "" : pageHeading}
+<div class="panel">${heading === "cardsAfter" ? "" : results}
+<div class="guide"><main>${heading === "inMain" ? pageHeading : ""}<h2>How to choose a lamp</h2>` +
+    `<div class="guide-body">${guide}</div></main></div>${heading === "cardsAfter" ? results : ""}</div>
+</div>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
+}
+
 /** The chairs of `chairsInTwoGrids`, in stock and made to order: the first of each, `Willow Chair`, in both. */
 export const chairGrids = {
   inStock: ["Willow Chair", "Aspen Stool", "Juniper Bench", "Hazel Rocker", "Poplar Armchair", "Larch Lounger"],

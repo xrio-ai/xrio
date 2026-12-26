@@ -1170,6 +1170,36 @@ describe("Content.render, a listing's page", () => {
       }
     }))
 
+  it.effect("gives the cards beside a main region that leaves out the page's own heading, after the main content", () =>
+    Effect.gen(function*() {
+      // The page's heading over the cards names the page, outside the `<main>`: the `<main>` is a part of the content,
+      // the guide, and the cards beside it are read as a listing of the page's, which follows the guide.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.lampsAboveGuide("outside"), ["markdown"], { mode })
+        assert.include(markdown, Pages.lampGuideParagraph(3), `${mode}: ${markdown}`)
+        Pages.guideLamps.forEach((lamp, index) => {
+          assert.include(markdown, `[${lamp}](https://example.com/lamps/${index + 1})`, `${mode}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, lamp), 1, `${mode}: ${lamp}: ${markdown}`)
+        })
+        assert.isBelow(markdown.indexOf(Pages.lampGuideParagraph(0)), markdown.indexOf(Pages.guideLamps[0] ?? ""), mode)
+        assert.notInclude(markdown, "Copyright", mode)
+      }
+    }))
+
+  it.effect("leaves the cards outside a main region that holds the page's own heading, beside a heading that names something else, or after the main region", () =>
+    Effect.gen(function*() {
+      // A `<main>` that holds the page's heading bounds its content, a heading that does not name the page says nothing
+      // of where the content is, and a column after the `<main>` stands beside the content, not under its heading: the
+      // cards outside the `<main>` stay out, as before.
+      for (const heading of ["inMain", "other", "cardsAfter"] as const) {
+        for (const mode of ["headless", "http"] as const) {
+          const { markdown = "" } = yield* render(Pages.lampsAboveGuide(heading), ["markdown"], { mode })
+          assert.include(markdown, Pages.lampGuideParagraph(3), `${heading} ${mode}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, `${heading} ${mode}: ${markdown}`)
+        }
+      }
+    }))
+
   it.effect("gives every post of a feed whose longest post shows an icon link, or holds a hidden link, named by its aria-label before its title link", () =>
     Effect.gen(function*() {
       // The icon's link is the post's own button, and the hidden link no reader's, not its title: the post's title
