@@ -6,8 +6,10 @@ import {
   degradationOf,
   holdsQueryWords,
   inOtherScripts,
+  isSpellingOf,
   type JudgedResult,
   normalized,
+  queryAnswered,
   queryWords,
   sameQuery,
   scriptsOf,
@@ -270,6 +272,150 @@ describe("A query's topic", () => {
   })
 })
 
+describe("A corrected spelling of a query", () => {
+  it("takes a query whose words are each the asked one's or a slip away from it", () => {
+    // Two letters swapped, one added, one left out, one changed, in any word.
+    assert.isTrue(isSpellingOf("nigth trains", "night trains"))
+    assert.isTrue(isSpellingOf("night trians to vienna", "night trains to vienna"))
+    assert.isTrue(isSpellingOf("sleeper carriges", "sleeper carriages"))
+    assert.isTrue(isSpellingOf("sleeperr cars", "sleeper cars"))
+    assert.isTrue(isSpellingOf("sleaper cars", "sleeper cars"))
+    // Two edits in a word of ten letters, and another case and spacing.
+    assert.isTrue(isSpellingOf("Tinetebles", "timetables"))
+    assert.isTrue(isSpellingOf("nigth  Trains", "night trains"))
+  })
+
+  it("refuses a query shortened, lengthened, rewritten or the same", () => {
+    assert.isFalse(isSpellingOf("nigth trains", "night"))
+    assert.isFalse(isSpellingOf("nigth trains", "night trains to vienna"))
+    assert.isFalse(isSpellingOf("nigth trains", "garden furniture"))
+    // Two edits in a word of five letters are more than a third of it.
+    assert.isFalse(isSpellingOf("plain tickets", "plane tickets"))
+    assert.isFalse(isSpellingOf("night trains", "Night  trains"))
+    assert.isFalse(isSpellingOf("", ""))
+  })
+
+  it("takes a word the correction splits in two or joins, with nothing else changed", () => {
+    assert.isTrue(isSpellingOf("nighttrains", "night trains"))
+    assert.isTrue(isSpellingOf("night trains to vien na", "night trains to vienna"))
+    assert.isFalse(isSpellingOf("nighttrians", "night trains"))
+    // A word dropped, or one added beside the split, is no slip.
+    assert.isFalse(isSpellingOf("nighttrains", "night"))
+    assert.isFalse(isSpellingOf("nighttrains", "night trains vienna"))
+  })
+
+  it("splits or joins no word that holds a digit, which would make its number a word the judgment may miss", () => {
+    assert.isFalse(isSpellingOf("10W40 oil", "10W 40 oil"))
+    assert.isFalse(isSpellingOf("iPhone15 cases", "iPhone 15 cases"))
+    assert.isFalse(isSpellingOf("iPhone 15 cases", "iPhone15 cases"))
+    assert.isFalse(isSpellingOf("iPhone15 casse", "iPhone 15 cases"))
+    assert.isTrue(isSpellingOf("iPhone15 casse", "iPhone15 cases"))
+  })
+
+  it("refuses a correction that changes a digit, as it names another thing", () => {
+    assert.isFalse(isSpellingOf("form 1040 instrucitons", "form 1041 instructions"))
+    assert.isFalse(isSpellingOf("rfc 9110", "rfc 9111"))
+    assert.isTrue(isSpellingOf("form 1040 instrucitons", "form 1040 instructions"))
+  })
+
+  it("refuses a correction that changes what the query holds besides its letters", () => {
+    assert.isFalse(isSpellingOf("C++ tutorilas", "C tutorials"))
+    assert.isFalse(isSpellingOf("9/11 documetnary", "911 documentary"))
+    assert.isFalse(isSpellingOf("10W40 oil", "10W-40 oil"))
+    assert.isTrue(isSpellingOf("C++ tutorilas", "C++ tutorials"))
+  })
+
+  it("takes a correction that adds or leaves out an apostrophe, which names nothing else", () => {
+    assert.strictEqual(queryAnswered("mcdoanlds menu", "mcdonald\u2019s menu"), "mcdonald\u2019s menu")
+    assert.strictEqual(queryAnswered("dont stop beleiving", "don't stop believing"), "don't stop believing")
+    // An apostrophe alone is a correction: the judgment tells the two apart.
+    assert.strictEqual(queryAnswered("dont panic", "don't panic"), "don't panic")
+    assert.strictEqual(queryAnswered("darcys menu", "darcy\u2019s menu"), "darcy\u2019s menu")
+    // A typed apostrophe and a curly one are the same.
+    assert.isFalse(isSpellingOf("don't panic", "don\u2019t panic"))
+    assert.isTrue(isSpellingOf("bakers dozne", "baker's dozen"))
+    assert.isFalse(isSpellingOf("C++ tutorilas", "C tutorials"))
+    assert.isFalse(isSpellingOf("9/11 documetnary", "911 documentary"))
+  })
+
+  it("gives the corrected query as written, its punctuation kept, so a word stays what it was", () => {
+    assert.strictEqual(
+      queryAnswered("python OR-Tools tutroial", "python OR-Tools tutorial"),
+      "python OR-Tools tutorial"
+    )
+    assert.strictEqual(queryAnswered("AND/OR gate schemtic", "and/or gate schematic"), "AND/OR gate schematic")
+    // So results about something else stay off topic against it, as against either query written out.
+    assert.strictEqual(
+      judged(elsewhere(10), queryAnswered("python OR-Tools tutroial", "python OR-Tools tutorial")),
+      "offTopic"
+    )
+    assert.strictEqual(
+      judged(elsewhere(10), queryAnswered("AND/OR gate schemtic", "and/or gate schematic")),
+      "offTopic"
+    )
+  })
+
+  it("keeps no capitals of a query written all in capitals, which say nothing", () => {
+    assert.strictEqual(queryAnswered("HOW TO CALIBRTAE", "how to calibrate"), "how to calibrate")
+    const calibrating = Array.from({ length: 10 }, (_, index) => ({
+      title: `How to calibrate a scale, way ${index + 1}`,
+      url: `https://example.org/calibrate/${index + 1}`
+    }))
+    assert.isTrue(holds(calibrating, queryAnswered("HOW TO CALIBRTAE", "how to calibrate")))
+    // Nor the capitals of a notice that kept some of the query's, which would read as abbreviations.
+    assert.strictEqual(queryAnswered("HOW TO CALIBRTAE", "HOW TO calibrate"), "how to calibrate")
+    assert.isTrue(holds(calibrating, queryAnswered("HOW TO CALIBRTAE", "HOW TO calibrate")))
+  })
+
+  it("keeps the words the correction did not change as the query asked wrote them", () => {
+    assert.strictEqual(queryAnswered("certfication IT", "certification it"), "certification IT")
+    // So the judgment of a page reached by a redirect still reads `IT` as an abbreviation only in capitals.
+    const nursing = Array.from({ length: 10 }, (_, index) => ({
+      title: `Nursing certification: is it worth it, part ${index + 1}`,
+      url: `https://example.org/nursing/${index + 1}`
+    }))
+    assert.isFalse(holds(nursing, queryAnswered("certfication IT", "certification it")))
+    assert.isTrue(
+      holds(
+        nursing.map((result) => ({ ...result, title: `IT certification, ${result.title}` })),
+        queryAnswered("certfication IT", "certification it")
+      )
+    )
+  })
+
+  it("refuses a query that uses search syntax, on either side", () => {
+    assert.isFalse(isSpellingOf("\"nigth trains\"", "\"night trains\""))
+    assert.isFalse(isSpellingOf("nigth trains", "night trains site:example.com"))
+    assert.isFalse(isSpellingOf("site:exmaple.com", "site:example.com"))
+  })
+
+  it.prop(
+    "takes a query with two letters side by side swapped in a word of three or more, unless the word holds a digit",
+    [PlainWords, Place],
+    ([letters, place]) => {
+      const words = spelled(letters)
+      const at = place % words.length
+      const word = letters[at]!
+      const swap = word.findIndex((letter, index) => index > 0 && letter !== word[index - 1])
+      if (word.length < 3 || swap === -1) return
+      const slipped = [...word.slice(0, swap - 1), word[swap]!, word[swap - 1]!, ...word.slice(swap + 1)].join("")
+      const asked = words.map((each, index) => index === at ? slipped : each).join(" ")
+      assert.strictEqual(isSpellingOf(asked, words.join(" ")), !word.some((letter) => /\d/.test(letter)))
+      assert.isFalse(isSpellingOf(words.join(" "), words.join(" ")))
+    }
+  )
+
+  it("judges a page's results against the spelling it names, and against the query asked otherwise", () => {
+    assert.strictEqual(queryAnswered("nigth trains", "night trains"), "night trains")
+    assert.strictEqual(queryAnswered("nigth trains", "night"), "nigth trains")
+    assert.strictEqual(queryAnswered("nigth trains", undefined), "nigth trains")
+    // So results about night trains answer the misspelled query only with the page's correction.
+    assert.strictEqual(judged(onTopic(10), "nigth trians"), "offTopic")
+    assert.isUndefined(judged(onTopic(10), queryAnswered("nigth trians", "night trains")))
+    assert.strictEqual(judged(elsewhere(10), queryAnswered("nigth trians", "night trains")), "offTopic")
+  })
+})
+
 describe("Judging the results a page adds", () => {
   it("finds results about the query not degraded", () => {
     assert.isUndefined(judged(onTopic(10)))
@@ -447,6 +593,47 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isTrue(holds(onTopic(10), "night trains vienna"))
     assert.isFalse(holds(onTopic(10), "night trains vienna munich"))
   })
+
+  it("lets no word go missing for a corrected spelling that split or joined a word", () => {
+    const aboutJava = holding(10, { title: "Java tutorials for beginners" })
+    assert.isTrue(holdsQueryWords("java script tutorials", aboutJava))
+    assert.isFalse(holdsQueryWords("java script tutorials", aboutJava, "javascript tutroials"))
+    assert.isTrue(
+      holdsQueryWords(
+        "java script tutorials",
+        holding(10, { title: "Java script tutorials for beginners" }),
+        "javascript tutroials"
+      )
+    )
+    // Nor for a query asked of three words or more: results about butter cookies answer no peanut butter.
+    const butter = holding(10, { title: "Butter recipes for cookies" })
+    assert.isFalse(holdsQueryWords("peanut butter recipes cookies", butter, "peanutbutter recipies cookies"))
+    // A join lets the joined word go missing no more than the two it stands for.
+    assert.isFalse(holdsQueryWords("peanutbutter recipes cookies", butter, "peanut butter recipies cookies"))
+    // However many words the two count: one repeated, or a short word left out of the count.
+    const repeated = holding(10, { title: "Recipes with butter" })
+    assert.isFalse(holdsQueryWords("peanut butter recipes with butter", repeated, "peanutbutter recpies with butter"))
+    const quality = holding(10, { title: "Quality statistics for manufacturing" })
+    assert.isFalse(holdsQueryWords("quality of life statistics", quality, "quailty oflife statistics"))
+    // A correction that keeps as many words still lets one go missing.
+    assert.isTrue(holdsQueryWords("night trains vienna", onTopic(10), "nigth trains vienna"))
+  })
+
+  it.prop(
+    "lets neither part of a word a correction split go missing, however many words the query has",
+    [PlainWords, Schema.Array(PlainLetter).check(Schema.isMinLength(3), Schema.isMaxLength(8))],
+    ([letters, first]) => {
+      const [head = "", ...rest] = spelled(letters)
+      const part = first.join("")
+      // The split word's first part, which no other word holds, as itself or with a short ending.
+      if (head.length < 3 || [head, ...rest].some((word) => word.startsWith(part) || part.startsWith(word))) return
+      const asked = [part + head, ...rest].join(" ")
+      const corrected = [part, head, ...rest].join(" ")
+      // Results that hold every word of the correction but the split word's first part.
+      const lacking = holding(10, { title: [head, ...rest].join(" ") })
+      assert.isFalse(holdsQueryWords(corrected, lacking, asked))
+    }
+  )
 
   it("counts a short word of the query as a whole word, but not the short words that say nothing", () => {
     // Results about visas for any country, for a query that names one.

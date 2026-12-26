@@ -42,6 +42,17 @@ export interface Page {
   readonly more?: boolean
   /** Whether the page lacks its main column, as one whose markup the engine changed. */
   readonly noColumn?: boolean
+  /**
+   * The query a notice above the results says the page shows results for, as
+   * the engine names a corrected spelling, and the query it offers to search
+   * instead, as the engine writes it with quotes around its words, if it offers one; written
+   * in made-up words, since the reader reads the notice's links alone.
+   */
+  readonly correction?: { readonly to: string; readonly offered?: string; readonly offeredApart?: boolean }
+  /** The query a page that says it found nothing names, `the query` unless given. */
+  readonly nothingFoundFor?: string
+  /** The value of the page's search box, if it holds one. */
+  readonly box?: string
 }
 
 const escaped = (text: string) =>
@@ -131,14 +142,29 @@ export const duckDuckGoPage = (page: Page): string => {
     ? ""
     : `<div data-testid="duckassist-answer-content"><div><div><p>${escaped(page.assistant)}</p></div></div></div>`
   const nothingFound = page.nothingFound === true
-    ? "<div><div><h2><span>No results found for <b>\"the query\"</b></span></h2><div><p>Suggestions:</p></div></div></div>"
+    ? `<div><div><h2><span>No results found for <b>"${
+      escaped(page.nothingFoundFor ?? "the query")
+    }"</b></span></h2><div><p>Suggestions:</p></div></div></div>`
     : ""
+  const correction = page.correction === undefined
+    ? ""
+    : `<div data-testid="spelling-message"><p>Shown for <a href="/?q=${
+      encodeURIComponent(page.correction.to)
+    }&amp;kl=us-en">${escaped(page.correction.to)}</a></p>${
+      page.correction.offered === undefined
+        ? ""
+        // An offer apart stands outside the notice.
+        : `${page.correction.offeredApart === true ? "</div><div>" : ""}<p>Instead <a href="/?q=${
+          encodeURIComponent(page.correction.offered.split(" ").map((word) => `"${word}"`).join(" "))
+        }&amp;norw=1&amp;kl=us-en">${escaped(page.correction.offered)}</a></p>`
+    }</div>`
+  const box = page.box === undefined ? "" : `<form><input name="q" value="${escaped(page.box)}"></form>`
   const more = page.more === true ? "<button type=\"button\" id=\"more-results\">More results</button>" : ""
   const column = page.noColumn === true
     ? `<div><ol>${blocks}</ol></div>`
-    : `<section data-testid="mainline" data-area="mainline">${assistant}${nothingFound}<ol>${blocks}</ol>${more}</section>`
+    : `<section data-testid="mainline" data-area="mainline">${correction}${assistant}${nothingFound}<ol>${blocks}</ol>${more}</section>`
   return "<!doctype html><html lang=\"en-US\"><head><title>the query at DuckDuckGo</title></head><body>"
-    + `<div id="react-layout"><div><div>${column}</div></div></div></body></html>`
+    + `<div id="react-layout">${box}<div><div>${column}</div></div></div></body></html>`
 }
 
 /** What a hand-written page without scripts, the engine's `html` form, shows. */

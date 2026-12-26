@@ -198,6 +198,52 @@ describe("The DuckDuckGo backend", () => {
     assert.isTrue(assisted._tag === "Results" && assisted.extras.answerBox === undefined)
   })
 
+  it("gives the query a built page's spelling notice names in its first link, when it offers the query asked", () => {
+    const results = [{ title: "Night trains", url: "https://example.org/" }]
+    const misspelled = new URL("https://duckduckgo.com/?q=nigth+trains&ia=web")
+    const correctedOf = (page: Page) => {
+      const read = duckDuckGo.read({
+        html: duckDuckGoPage({ results, ...page }),
+        url: misspelled,
+        scripting: true,
+        scripts: []
+      }, {
+        query: "nigth trains",
+        page: 0
+      })
+      if (Result.isFailure(read)) return assert.fail("A hand-written page always parses")
+      return read.success._tag === "Results" ? read.success.correctedQuery : read.success._tag
+    }
+    assert.strictEqual(correctedOf({ correction: { to: "night trains", offered: "nigth trains" } }), "night trains")
+    assert.isUndefined(correctedOf({}))
+    // No offer of the query asked, or an offer of another query: no correction of this one.
+    assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
+    assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+    // An offer outside the notice is none of its own.
+    assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "nigth trains", offeredApart: true } }))
+    // A search box that shows another query ties the notice to that one; one that shows the query asked, to this one.
+    assert.isUndefined(
+      correctedOf({ box: "nigth trians", correction: { to: "night trains", offered: "nigth trains" } })
+    )
+    assert.strictEqual(
+      correctedOf({ box: "nigth trains", correction: { to: "night trains", offered: "nigth trains" } }),
+      "night trains"
+    )
+    // A page that says it found nothing reads as it does without the notice, whichever query its heading names.
+    for (const nothingFoundFor of ["nigth trains", "night trains"]) {
+      assert.strictEqual(
+        correctedOf({
+          results: [],
+          nothingFound: true,
+          nothingFoundFor,
+          correction: { to: "night trains", offered: "nigth trains" }
+        }),
+        correctedOf({ results: [], nothingFound: true, nothingFoundFor }),
+        nothingFoundFor
+      )
+    }
+  })
+
   it("tells a page that says it found nothing from a page it cannot read", () => {
     assert.deepStrictEqual(reading({ nothingFound: true }), {
       _tag: "NoResults",
