@@ -6,7 +6,7 @@ import { assert, describe, layer } from "@effect/vitest"
 import { Content } from "@xrio-ai/content"
 import { productBesideItsReviews } from "@xrio-ai/content/test/Pages"
 import { Connection } from "@xrio-ai/driver"
-import { Context, Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
+import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger, References, Tracer } from "effect"
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { HttpUrl, maxFormatsLength } from "xrio-contract"
@@ -83,6 +83,50 @@ const leafOf = (value: number) => ({
   right: [],
   leaf: [value]
 })
+
+/**
+ * A Fetcher of its own over `engine`'s Sessions and Playbooks, with memory,
+ * deciding at the body's end alone at `strict` by `score`, and Content read in
+ * the calling process as `changed` gives it.
+ */
+const rememberingOver = <S>(
+  engine: Context.Context<S>,
+  score: CompleteReadScore,
+  changed: (content: Content.Content["Service"]) => Content.Content["Service"]
+) =>
+  Effect.gen(function*() {
+    const content = Layer.effect(Content.Content)(Effect.gen(function*() {
+      return Content.Content.of(changed(yield* Content.Content))
+    })).pipe(Layer.provide(Content.layer))
+    return yield* fetcherOver(engine, {
+      completeReadsInAuto: atStrict,
+      completeReadScore: yield* checkScore(score, "score"),
+      earlyReadMemory: true
+    }, content)
+  })
+
+/**
+ * `content` with each render of Markdown alone, as only a scored page's
+ * Markdown for learning is rendered, through an inspection or not, taking
+ * `slowMs` longer, and `ended` told as each such render ends.
+ */
+const slowMarkdownAlone = (content: Content.Content["Service"], slowMs: number, ended: () => void) => {
+  const slowed =
+    (options: { readonly formats: ReadonlyArray<string> }) =>
+    <A, E>(render: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+      options.formats.length === 1 && options.formats[0] === "markdown"
+        ? Effect.andThen(Effect.sleep(slowMs), render).pipe(Effect.tap(() => Effect.sync(ended)))
+        : render
+  return Content.Content.of({
+    ...content,
+    render: (source, options) => slowed(options)(content.render(source, options)),
+    inspect: (source, options) =>
+      Effect.map(content.inspect(source, options), (inspected) => ({
+        ...inspected,
+        render: (formatOptions, drawing) => slowed(formatOptions)(inspected.render(formatOptions, drawing))
+      }))
+  })
+}
 
 /** The setting that decides at the body's end alone, at the strictest level. */
 const atStrict = { at: "bodyEnd", level: "strict" } as const
@@ -198,7 +242,10 @@ const harbors = `<h1>Harbors of the North</h1>${
  * its place once it has loaded; `/grows-large`, the article, whose script
  * adds a paragraph of 2,500,000 words to it as it is parsed, so that a
  * browser's read of it is about 12.5 million characters in each of its
- * `rawHtml`, its text and its Markdown; `/fetching`, `/short` whose script also fetches data the site
+ * `rawHtml`, its text and its Markdown; `/held-article`, the article with
+ * the picture `/short` has, whose end the site holds until
+ * `releaseArticle`, telling `articleAsked` once it is asked for;
+ * `/fetching`, `/short` whose script also fetches data the site
  * holds for half as long again as its picture; `/landing`, `/short` whose
  * script moves the page to `/products/42/` within its document, by
  * `history.replaceState`, and adds a link to `details`, which leads from
@@ -236,6 +283,8 @@ const completeSite = Effect.gen(function*() {
   const signalled = Promise.withResolvers<void>()
   const dataReleased = Promise.withResolvers<void>()
   const pictureReleased = Promise.withResolvers<void>()
+  const articleAsked = Promise.withResolvers<void>()
+  const articleReleased = Promise.withResolvers<void>()
   const catalog = Array.from(
     { length: 40_000 },
     (_, index) =>
@@ -291,6 +340,12 @@ const completeSite = Effect.gen(function*() {
           "<title>Rivers of Europe</title>"
         )
       )
+    } else if (pathname === "/held-article") {
+      const whole = page(`${article}<img src="/briefly-held.png" alt="">`, "<title>Rivers of Europe</title>")
+      const end = whole.indexOf("</article>")
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(whole.slice(0, end))
+      articleAsked.resolve()
+      void articleReleased.promise.then(() => response.end(whole.slice(end)))
     } else if (pathname === "/moves-later") {
       answer(
         page(
@@ -435,7 +490,9 @@ const completeSite = Effect.gen(function*() {
     pictureEnded: () => pictureEnded,
     signal: () => signalled.resolve(),
     releaseData: () => dataReleased.resolve(),
-    releasePicture: () => pictureReleased.resolve()
+    releasePicture: () => pictureReleased.resolve(),
+    articleAsked: articleAsked.promise,
+    releaseArticle: () => articleReleased.resolve()
   }
 })
 
@@ -1045,6 +1102,169 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
         }),
       120_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site that a page was scored when the browser's read it returns is too long to render",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const error = yield* Effect.flip(
+            fetchLogged(origin, "/grows-large", { formats: ["rawHtml", "text", "markdown"] }).pipe(
+              Effect.provide(engine)
+            )
+          )
+          assert.include(error.message, "longer than one result holds")
+          assert.deepStrictEqual(yield* earlyReadsLearned(engine, origin), {
+            scored: 1,
+            known: 0,
+            held: 0,
+            coverage: undefined
+          })
+        }),
+      120_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, returns a page by its time limit however long its Markdown for learning takes, which teaches after",
+      () =>
+        Effect.gen(function*() {
+          const score = { ...scoreReturningAt(), levels: { strict: 1 } }
+          const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          // The Markdown rendered for learning alone, as the Formats hold none, takes the whole of the page's time.
+          const timeoutMs = 8_000 * timeScale
+          let rendersEnded = 0
+          const fetcher = yield* rememberingOver(
+            engine,
+            score,
+            (content) => slowMarkdownAlone(content, timeoutMs, () => rendersEnded++)
+          )
+          const { result } = yield* fetchLogged(origin, "/short", { formats: ["rawHtml"], timeoutMs }).pipe(
+            Effect.provideService(Fetcher.Fetcher, fetcher)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.strictEqual(rendersEnded, 0)
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          let held = yield* playbooks.earlyReads(siteOf(origin))
+          for (let tries = 0; held === undefined && tries < 400; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = yield* playbooks.earlyReads(siteOf(origin))
+          }
+          assert.deepStrictEqual(held, { scored: 1, known: 1, held: 1, coverage: { mean: 1, lowest: 1 } })
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory and Content on the Engine's thread, sets the two reads against each other only once the Fetch has returned",
+      () =>
+        Effect.gen(function*() {
+          const score = { ...scoreReturningAt(), levels: { strict: 1 } }
+          const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          let comparedAt: number | undefined
+          const fetcher = yield* rememberingOver(engine, score, (content) =>
+            Content.Content.of({
+              ...content,
+              readCoverage: (asked) =>
+                Effect.andThen(Effect.sync(() => (comparedAt = performance.now())), content.readCoverage(asked))
+            }))
+          // Kept by the cache, whose write the Fetch waits for, as it does by default.
+          const result = yield* fetcher.fetch(yield* request({ url: `${origin}/complete` }))
+          const returnedAt = performance.now()
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
+          assert.isAbove(comparedAt ?? Number.NEGATIVE_INFINITY, returnedAt)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches nothing of a page scored before its Site was reset, though the reset came as its result was rendered",
+      () =>
+        Effect.gen(function*() {
+          const score = { ...scoreReturningAt(), levels: { strict: 1 } }
+          const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          // The Site reset once, as the first browser's read's result begins to render, after its page was scored.
+          let reset = false
+          const fetcher = yield* rememberingOver(engine, score, (content) =>
+            Content.Content.of({
+              ...content,
+              inspect: (source, options) =>
+                Effect.map(content.inspect(source, options), (inspected) =>
+                  options.mode === "http" ? inspected : {
+                    ...inspected,
+                    render: (formatOptions, drawing) =>
+                      Effect.andThen(
+                        Effect.suspend(() => {
+                          if (reset) return Effect.void
+                          reset = true
+                          return Effect.ignore(playbooks.reset(siteOf(origin)))
+                        }),
+                        inspected.render(formatOptions, drawing)
+                      )
+                  })
+            }))
+          const fetchOnce = fetchLogged(origin, "/complete").pipe(Effect.provideService(Fetcher.Fetcher, fetcher))
+          const { result } = yield* fetchOnce
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, reset], ["headless", "ok", true])
+          // The next page, scored after the reset, is the only one the Site learns of.
+          yield* fetchOnce
+          assert.deepStrictEqual(yield* earlyReadsLearned(engine, origin), {
+            scored: 1,
+            known: 1,
+            held: 1,
+            coverage: { mean: 1, lowest: 1 }
+          })
+          yield* Effect.sleep("500 millis")
+          assert.strictEqual((yield* playbooks.earlyReads(siteOf(origin)))?.scored, 1)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory models, decides a page by what its Site learned after its request began and before its body ended",
+      () =>
+        Effect.gen(function*() {
+          // The level's own threshold returns nothing; the body-end model with memory returns every page it decides.
+          const score = {
+            ...scoreReturningAt(),
+            levels: { strict: 1 },
+            memory: { inputs: [], bodyEnd: { trees: [leafOf(0.5)], levels: { strict: 0 } } }
+          }
+          const site = yield* completeSite
+          const engine = yield* Layer.build(
+            engineLayer({ echoEndpoint: `${site.origin}/trace`, completeReadScore: score, earlyReadMemory: true })
+          )
+          // The first page's reads are set against each other only once the second page's request has reached the site.
+          const compared = yield* Deferred.make<void>()
+          let comparisons = 0
+          const fetcher = yield* rememberingOver(engine, score, (content) =>
+            Content.Content.of({
+              ...content,
+              readCoverage: (asked) =>
+                Effect.andThen(
+                  comparisons++ === 0 ? Deferred.await(compared) : Effect.void,
+                  content.readCoverage(asked)
+                )
+            }))
+          const fetchOf = (path: string) =>
+            fetchLogged(site.origin, path).pipe(Effect.provideService(Fetcher.Fetcher, fetcher))
+          const first = yield* fetchOf("/complete")
+          assert.deepStrictEqual([first.result.meta.mode, first.read?.["why"]], ["headless", "notConfident"])
+          const second = yield* Effect.forkChild(fetchOf("/held-article"))
+          yield* Effect.promise(() => site.articleAsked)
+          yield* Deferred.succeed(compared, undefined)
+          assert.strictEqual((yield* earlyReadsLearned(engine, site.origin))?.known, 1)
+          site.releaseArticle()
+          const { read, result } = yield* Fiber.join(second)
+          assert.deepStrictEqual([result.meta.mode, read?.["returnedAt"]], ["http", "bodyEnd"])
+          assert.include(result.data.markdown ?? "", "old stone bridges")
+        }),
+      60_000 * timeScale
     )
 
     it.effect(

@@ -215,9 +215,12 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const service = yield* playbooks()
       for (const coverage of [0.9, undefined, 0.5, 0.2, 1]) {
-        yield* service.recordEarlyRead(coverage === undefined ? { site: acme } : { site: acme, coverage }, 0)
+        yield* service.recordEarlyRead(
+          coverage === undefined ? { site: acme } : { site: acme, coverage },
+          yield* service.markScored
+        )
       }
-      yield* service.recordEarlyRead({ site: news, coverage: 0 }, 0)
+      yield* service.recordEarlyRead({ site: news, coverage: 0 }, yield* service.markScored)
       assert.deepStrictEqual((yield* service.show(acme)).earlyReads, {
         scored: 5,
         known: 4,
@@ -235,8 +238,8 @@ describe("Playbooks", () => {
   it.effect("counts a page whose early read was never set against the browser's as scored, with no coverage", () =>
     Effect.gen(function*() {
       const service = yield* playbooks()
-      yield* service.recordEarlyRead({ site: acme }, 0)
-      yield* service.recordEarlyRead({ site: acme }, 0)
+      yield* service.recordEarlyRead({ site: acme }, yield* service.markScored)
+      yield* service.recordEarlyRead({ site: acme }, yield* service.markScored)
       assert.deepStrictEqual((yield* service.show(acme)).earlyReads, {
         scored: 2,
         known: 0,
@@ -249,9 +252,11 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const service = yield* playbooks()
       // Five that held nothing, then twenty that held whole: the first five are forgotten.
-      for (let page = 0; page < 5; page++) yield* service.recordEarlyRead({ site: acme, coverage: 0 }, 0)
+      for (let page = 0; page < 5; page++) {
+        yield* service.recordEarlyRead({ site: acme, coverage: 0 }, yield* service.markScored)
+      }
       for (let page = 0; page < Playbook.earlyReadsKept; page++) {
-        yield* service.recordEarlyRead({ site: acme, coverage: 1 }, 0)
+        yield* service.recordEarlyRead({ site: acme, coverage: 1 }, yield* service.markScored)
       }
       const playbook = yield* service.show(acme)
       assert.deepStrictEqual(playbook.earlyReads, {
@@ -263,12 +268,33 @@ describe("Playbooks", () => {
       assert.deepStrictEqual(playbook.modes, {})
     }).pipe(Effect.scoped))
 
+  it.effect("keeps a Site's 20 pages scored latest, whichever was recorded first", () =>
+    Effect.gen(function*() {
+      const service = yield* playbooks()
+      // An early page whose reads were set against each other only after a later page's had been recorded.
+      const earlier = yield* service.markScored
+      yield* later("1 second")
+      yield* service.recordEarlyRead({ site: acme, coverage: 1 }, yield* service.markScored)
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.1 }, earlier)
+      for (let page = 1; page < Playbook.earlyReadsKept; page++) {
+        yield* later("1 second")
+        yield* service.recordEarlyRead({ site: acme, coverage: 1 }, yield* service.markScored)
+      }
+      // The early page is the one forgotten: the latest 20 scored all held whole.
+      assert.deepStrictEqual(yield* service.earlyReads(acme), {
+        scored: 20,
+        known: 20,
+        held: 20,
+        coverage: { mean: 1, lowest: 1 }
+      })
+    }).pipe(Effect.scoped))
+
   it.effect("refuses a coverage outside 0 to 1, and keeps nothing of it", () =>
     Effect.gen(function*() {
       const storage = yield* memoryStorage
       const service = yield* openPlaybooks(storage)
       for (const coverage of [-0.1, 1.5, Number.NaN]) {
-        const error = yield* Effect.flip(service.recordEarlyRead({ site: acme, coverage }, 0))
+        const error = yield* Effect.flip(service.recordEarlyRead({ site: acme, coverage }, yield* service.markScored))
         assert.instanceOf(error, Playbook.PlaybookFailed)
       }
       assert.isUndefined((yield* service.show(acme)).earlyReads)
@@ -280,7 +306,7 @@ describe("Playbooks", () => {
       const storage = yield* memoryStorage
       const service = yield* openPlaybooks(storage)
       const long = Site.Site.make(`${"a".repeat(Site.maxSiteBytes - 3)}.com`)
-      yield* service.recordEarlyRead({ site: long, coverage: 1 }, 0)
+      yield* service.recordEarlyRead({ site: long, coverage: 1 }, yield* service.markScored)
       assert.deepStrictEqual(yield* everythingKeptOf(storage, long), { attempts: 0, earlyReads: 0, sites: 0 })
     }).pipe(Effect.scoped))
 
@@ -289,9 +315,9 @@ describe("Playbooks", () => {
       const storage = yield* memoryStorage
       const service = yield* openPlaybooks(storage)
       yield* recordAll(service, acme, "headless", ["ok"])
-      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, 0)
-      yield* service.recordEarlyRead({ site: acme }, 0)
-      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, 0)
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, yield* service.markScored)
+      yield* service.recordEarlyRead({ site: acme }, yield* service.markScored)
+      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, yield* service.markScored)
       assert.strictEqual(yield* service.reset(acme), 1)
       assert.isUndefined((yield* service.show(acme)).earlyReads)
       assert.deepStrictEqual(yield* everythingKeptOf(storage, acme), { attempts: 0, earlyReads: 0, sites: 0 })
@@ -302,16 +328,16 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const storage = yield* memoryStorage
       const service = yield* openPlaybooks(storage)
-      // As a Fetch reads the count as its attempt ends, and records once Content has set the two reads against
+      // As a Fetch marks a page as its early read is scored, and records once Content has set the two reads against
       // each other, by which time the Site was reset.
-      const before = service.resetCount()
+      const before = yield* service.markScored
       assert.strictEqual(yield* service.reset(acme), 0)
       yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, before)
       assert.deepStrictEqual(yield* everythingKeptOf(storage, acme), { attempts: 0, earlyReads: 0, sites: 0 })
       // Another Site's count is its own.
-      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, service.resetCount())
+      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, yield* service.markScored)
       assert.strictEqual((yield* service.show(news)).earlyReads?.known, 1)
-      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, service.resetCount())
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, yield* service.markScored)
       assert.deepStrictEqual(yield* service.earlyReads(acme), (yield* service.show(acme)).earlyReads)
       assert.strictEqual((yield* service.earlyReads(acme))?.known, 1)
     }).pipe(Effect.scoped))
@@ -320,7 +346,7 @@ describe("Playbooks", () => {
     Effect.gen(function*() {
       const storage = yield* memoryStorage
       const service = yield* openPlaybooks(storage)
-      const before = service.resetCount()
+      const before = yield* service.markScored
       yield* service.reset(acme)
       yield* later("59 minutes")
       yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, before)
@@ -348,7 +374,7 @@ describe("Playbooks", () => {
       const service = yield* openPlaybooks(storage, { forgetAfterMs: hour })
       yield* recordAll(service, acme, "headless", ["ok"])
       yield* later("50 minutes")
-      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, 0)
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, yield* service.markScored)
       yield* later("50 minutes")
       assert.deepStrictEqual(yield* everythingKeptOf(storage, acme), { attempts: 1, earlyReads: 1, sites: 1 })
       yield* later("10 minutes")
