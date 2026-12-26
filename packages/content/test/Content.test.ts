@@ -41,11 +41,14 @@ const render = (
     )
   }).pipe(Effect.provide(Content.layer))
 
-/** Inspects a page in `headless` Mode and renders its Markdown and text, as `drawing` says a browser drew it. */
-const inspectedAs = (html: string, drawing: Content.Drawing) =>
+/**
+ * Inspects a page at `url` in `headless` Mode and renders its Markdown and
+ * text, as `drawing` says a browser drew it.
+ */
+const inspectedAs = (html: string, drawing: Content.Drawing, url = pageUrl) =>
   Effect.gen(function*() {
     const content = yield* Content.Content
-    const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+    const inspected = yield* content.inspect({ html, url }, { mode: "headless" })
     return (yield* inspected.render({ formats: ["markdown", "text"], fullPage: false }, drawing)).rendered
   }).pipe(Effect.scoped, Effect.provide(Content.layer))
 
@@ -981,6 +984,9 @@ const assertArticleKept = (text: string, stories: number, label: string) => {
   }
 }
 
+/** Where the made-up lamps pages are read: a collection's address, a sign that a listing of the page's is its own. */
+const lampsUrl = "https://example.com/category/lamps"
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1166,6 +1172,211 @@ describe("Content.render, a listing's page", () => {
               assert.include(value, `[![](${picture}) ${desk}](https://example.com/items/${index})`, label)
             }
           })
+        }
+      }
+    }))
+
+  it.effect("gives the cards beside a main region that leaves out the page's own heading, after the main content", () =>
+    Effect.gen(function*() {
+      // The page's heading over the cards names the page, outside the `<main>`: the `<main>` is a part of the content,
+      // the guide, and the cards beside it, at a collection's address, are read as the page's own listing, which
+      // follows the guide, in one list or in a carousel's wrappers; in two lists, whose items widen into a container
+      // that holds the `<main>` too, the cards stand where the page shows them, above the guide.
+      const shapes: ReadonlyArray<readonly [string, Pages.LampsPageOptions, "after" | "before"]> = [
+        ["one list", {}, "after"],
+        ["two lists", { splitCards: true }, "before"],
+        ["a carousel", { carousel: true }, "after"]
+      ]
+      for (const [shape, options, cardsAre] of shapes) {
+        for (const mode of ["headless", "http"] as const) {
+          const label = `${shape}, ${mode}`
+          const html = Pages.lampsAboveGuide("outside", options)
+          const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: lampsUrl })
+          assert.include(markdown, Pages.lampGuideParagraph(3), `${label}: ${markdown}`)
+          Pages.guideLamps.forEach((lamp, index) => {
+            assert.include(markdown, `[${lamp}](https://example.com/lamps/${index + 1})`, `${label}: ${markdown}`)
+            assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}: ${markdown}`)
+          })
+          const cardsAt = markdown.indexOf(Pages.guideLamps[0] ?? "")
+          assert.strictEqual(cardsAt > markdown.indexOf(Pages.lampGuideParagraph(0)), cardsAre === "after", label)
+          assert.notInclude(markdown, "Copyright", label)
+        }
+      }
+    }))
+
+  it.effect("leaves the cards outside a main region where no heading of the page's own stands outside it before the region's end", () =>
+    Effect.gen(function*() {
+      // Each shape leaves the cards out, as before, though they are read at a collection's address: a `<main>` that
+      // holds the page's heading bounds its content; a heading that does not name the page says nothing of where the
+      // content is; a column after the `<main>` stands beside the content, not under its heading, whatever an open
+      // dialog inside the `<main>` adds to the page or a dialog's own main region after it; a heading that names the
+      // page less than the `<main>`'s own is not the page's; a heading in the page's footer, by its role, in its
+      // navigation, or named by a drawing's title alone, is none; and cards under a heading that names them
+      // recommended are no listing of the page's own, however far that heading stands from them, past a bar of
+      // filters or a carousel's wrappers: another heading a reader sees stands between the page's and the cards.
+      const recommended = {
+        title: "Floor Lamp Buying Guide | Harbor Furniture",
+        heading: "Floor Lamp Buying Guide",
+        cardsHeading: "Recommended products"
+      }
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["heading in the main region", Pages.lampsAboveGuide("inMain")],
+        ["heading naming something else", Pages.lampsAboveGuide("other")],
+        ["cards after the main region", Pages.lampsAboveGuide("cardsAfter")],
+        ["cards after a main region with a dialog", Pages.lampsAboveGuide("cardsAfter", { dialogInMain: true })],
+        [
+          "cards after the main region, before a dialog's main region",
+          Pages.lampsAboveGuide("cardsAfter", { dialogMainAfter: true })
+        ],
+        [
+          "the main region's heading names the page more",
+          Pages.lampsAboveGuide("outside", { title: "Desk Lamps | Harbor Furniture", mainHeading: "Desk Lamps" })
+        ],
+        ["heading in the page's footer by its role", Pages.lampsAboveGuide("outside", { headingInContentInfo: true })],
+        ["heading in the page's navigation", Pages.lampsAboveGuide("outside", { headingInNav: true })],
+        ["a drawing's title and no page title", Pages.lampsAboveGuide("outside", { iconTitleOnly: true })],
+        ["cards under a heading that names them recommended", Pages.lampsAboveGuide("outside", recommended)],
+        [
+          "recommended cards past a bar of filters",
+          Pages.lampsAboveGuide("outside", { ...recommended, cardFilters: true })
+        ],
+        ["recommended cards in a carousel", Pages.lampsAboveGuide("outside", { ...recommended, carousel: true })]
+      ]
+      const givingCards: Array<string> = []
+      for (const [label, html] of cases) {
+        for (const mode of ["headless", "http"] as const) {
+          const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: lampsUrl })
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}, ${mode}: ${markdown}`)
+          if (Pages.guideLamps.some((lamp) => markdown.includes(lamp))) givingCards.push(`${label}, ${mode}`)
+        }
+      }
+      assert.deepStrictEqual(givingCards, [])
+    }))
+
+  it.effect("leaves the cards outside a main region under a heading, or before a main region, the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      // What a stylesheet hides is no heading and no main region of the page's: where the browser says it drew
+      // nothing of the page's only heading, nor of its name beside the store's name it drew, or of a second `<main>`
+      // after the cards, the cards stay out.
+      const branded = Pages.lampsAboveGuide("outside", { headingWithStore: true })
+      const cases: ReadonlyArray<
+        readonly [string, string, { readonly undrawn?: string; readonly undrawnText?: string }]
+      > = [
+        ["a hidden heading", Pages.lampsAboveGuide("outside", { headingHidden: true }), { undrawn: ".wide-only" }],
+        ["a heading's hidden name beside the store's", branded, { undrawnText: ".branded" }],
+        [
+          "a hidden main region after the cards",
+          Pages.lampsAboveGuide("cardsAfter", { narrowMainAfter: true }),
+          { undrawn: ".narrow" }
+        ]
+      ]
+      const givingCards: Array<string> = []
+      for (const [label, html, undrawn] of cases) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { url: lampsUrl, drawn: drawnAs(html, undrawn) })
+        assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+        if (Pages.guideLamps.some((lamp) => markdown.includes(lamp))) givingCards.push(label)
+      }
+      assert.deepStrictEqual(givingCards, [])
+    }))
+
+  it.effect(
+    "asks the browser what it drew where a listing read under the page's heading follows the pick, and leaves out cards it drew nothing of",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the panel of cards: the browser is asked, says it drew nothing of them, and they stay out,
+        // as before. Drawn, they are given after it is asked; a page with no such listing asks nothing; and on a page of
+        // more elements than the browser is asked of, which no ask can check, the cards stay out, as before.
+        const pastBound = Pages.lampsAboveGuide("outside", {
+          resultsHidden: true,
+          hiddenMenuLinks: mostElementsForDrawing
+        })
+        const cases: ReadonlyArray<readonly [string, string, string | undefined, number, boolean]> = [
+          ["hidden cards", Pages.lampsAboveGuide("outside", { resultsHidden: true }), ".results", 1, false],
+          ["hidden cards past the bound", pastBound, ".results", 0, false],
+          ["drawn cards", Pages.lampsAboveGuide("outside"), undefined, 1, true],
+          ["no heading of the page's own", Pages.lampsAboveGuide("other"), undefined, 0, false]
+        ]
+        for (const [label, html, undrawn, asks, givesCards] of cases) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return drawnAs(html, undrawn === undefined ? {} : { undrawn })
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing, lampsUrl)
+          assert.strictEqual(asked, asks, label)
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) {
+            assert.strictEqual(markdown.includes(lamp), givesCards, `${label}: ${lamp}`)
+          }
+        }
+      }),
+    60_000
+  )
+
+  it.effect("gives only the cards the page's heading leads, before the main region's end", () =>
+    Effect.gen(function*() {
+      // A second panel under a heading of its own, as recommendations, is not the page heading's, though its cards
+      // join the first panel's in one listing; nor are cards after the `<main>` in the same wrapper, though the wrapper
+      // holds the cards before it too. The first eight cards are given, each once, and none of the last eight.
+      const cases: ReadonlyArray<readonly [string, Pages.LampsPageOptions]> = [
+        ["recommendations in a second panel", { splitCards: true, secondPanelHeading: "Recommended products" }],
+        ["cards on both sides of the guide", { cardsAroundGuide: true }]
+      ]
+      for (const [shape, options] of cases) {
+        for (const mode of ["headless", "http"] as const) {
+          const label = `${shape}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAboveGuide("outside", options), ["markdown"], {
+            mode,
+            url: lampsUrl
+          })
+          assert.include(markdown, Pages.lampGuideParagraph(3), `${label}: ${markdown}`)
+          Pages.guideLamps.forEach((lamp, index) => {
+            assert.strictEqual(occurrences(markdown, lamp), index < 8 ? 1 : 0, `${label}: ${lamp}: ${markdown}`)
+          })
+        }
+      }
+      // Where the browser drew nothing of the first panel, the second panel's recommendations are not given either.
+      const html = Pages.lampsAboveGuide("outside", { splitCards: true, secondPanelHeading: "Recommended products" })
+      const { markdown = "" } = yield* render(html, ["markdown"], {
+        url: lampsUrl,
+        drawn: drawnAs(html, { undrawn: ".results:not(.second)" })
+      })
+      assert.include(markdown, Pages.lampGuideParagraph(3), markdown)
+      for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, markdown)
+    }))
+
+  it.effect("gives the whole page where Readability picks a card under the page's heading outside its main region", () =>
+    Effect.gen(function*() {
+      // The pick, a card of eight paragraphs, stands outside the main region, which the page then gives whole, as
+      // before: the cards read under the heading do not take its place and leave out the guide.
+      for (const mode of ["headless", "http"] as const) {
+        const html = Pages.lampsAboveGuide("outside", { longFirstCard: true })
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: lampsUrl })
+        for (const index of [0, 1]) assert.include(markdown, Pages.lampGuideParagraph(index), `${mode}: ${markdown}`)
+        assert.include(markdown, Pages.lampCardParagraph(7), `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives the listing inside the main region, not one read under the page's heading outside it", () =>
+    Effect.gen(function*() {
+      // The comparisons inside the `<main>` follow the guide, as before, nine as the page's largest listing, four as a
+      // listing of its own at its collection's address; the sixteen cards under the heading outside it do not take
+      // their place, in one list or in two, whose items together widen into a wrapper that holds the `<main>` too.
+      for (const splitCards of [false, true]) {
+        for (const count of [9, 4]) {
+          for (const mode of ["headless", "http"] as const) {
+            const label = `${splitCards ? "two lists" : "one list"}, ${count}, ${mode}`
+            const html = Pages.lampsAboveGuide("outside", { comparisonsInMain: count, splitCards })
+            const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: lampsUrl })
+            assert.include(markdown, Pages.lampGuideParagraph(3), `${label}: ${markdown}`)
+            for (let index = 0; index < count; index += 1) {
+              assert.include(markdown, Pages.lampComparison(index), `${label}: ${index}: ${markdown}`)
+            }
+          }
         }
       }
     }))

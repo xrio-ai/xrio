@@ -545,7 +545,10 @@ const coverOf = (
  * since the region would give text the browser may not show. Where what it
  * drew is known, a pick the page's largest listing was added to
  * (`MainContent.picked`) is searched again too, so that the places of the
- * copy's elements tell which listing the browser drew (`drawingByPlaces`).
+ * copy's elements tell which listing the browser drew (`drawingByPlaces`);
+ * where it is `unknown`, a pick a listing read under the page's heading
+ * follows (`MainContent.underHeading`) is given with `wantsDrawn`, so that
+ * what the browser drew of that listing is asked for.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -605,7 +608,10 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * known, a pick the page's largest listing was added to
  * (`MainContent.picked`), whose listing those places check against what it
  * drew; for a pick the region may replace on a page whose drawing is
- * `unknown`, the pick with `wantsDrawn`. A function of its own, so
+ * `unknown`, or one a listing read under the page's heading follows
+ * (`MainContent.underHeading`), whose items no main region vouches for, the
+ * render with `wantsDrawn`; on a page a browser drew where no second search
+ * can read what it drew, such a listing is not read. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  * `pageUrl` is the page's own address, and `declared` what its markup
  * declares its content to be.
@@ -621,16 +627,24 @@ const searchedWithoutPlaces = (
   mostElements: number,
   drawn: DrawnParts | "unknown" | undefined
 ) => {
+  const withinBound = !holdsMoreElementsThan(page, mostElements)
+  // A listing under the page's heading outside its main regions is read where no browser drew the page, or where what
+  // it drew of that listing is read in a second search, which a page past the bound, or with no copy to search
+  // again, never has: no main region vouches for its items, which a stylesheet may hide.
+  const underHeading = drawn === undefined || (withPlaces && withinBound)
   const main = copy === undefined
     ? undefined
-    : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, declared })
+    : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, declared, underHeading })
   const searchAgain = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
-    !isTooLittle(main, page) && !holdsMoreElementsThan(page, mostElements)
+    !isTooLittle(main, page) && withinBound
   const mayTakeRegion = searchAgain && mayTakeHeadingRegion(main, page)
   // What the browser drew is read for a listing added to the pick only through the places of a second search.
   const listingToCheck = searchAgain && typeof drawn === "object" && main.picked !== undefined
   if (listingToCheck) return undefined
-  if (!mayTakeRegion) return coverOf(main, page, [], base, undefined)
+  // A listing read under the page's heading outside its main regions is given only once what the browser drew of it
+  // is asked: no main region vouches for its items, which a stylesheet may hide.
+  const listingToAsk = searchAgain && drawn === "unknown" && main.underHeading === true
+  if (!mayTakeRegion && !listingToAsk) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }
 
