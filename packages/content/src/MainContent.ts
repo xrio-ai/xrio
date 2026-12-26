@@ -1128,10 +1128,10 @@ interface PageListings {
   /** The largest listing that is not the site's navigation, if any (`LargestListing`). */
   readonly largest?: LargestListing
   /**
-   * The page's own listings (`OwnLargestListing`), from the largest down, at
-   * most `mostOwnListings`: those a sign of the page makes its own, and those
-   * that may be the board of an item the page opens; the first of them that
-   * is so beside the pick, and of which the pick holds no part, follows it
+   * The page's own listings (`OwnLargestListing`), from the largest down
+   * (`ownListingsOf`): those a sign of the page makes its own, and those that
+   * may be the board of an item the page opens; the first of them that is so
+   * beside the pick, and of which the pick holds no part, follows it
    * (`isOwnBeside`).
    */
   readonly owns?: ReadonlyArray<OwnLargestListing>
@@ -1468,18 +1468,19 @@ const listingsIn = (
   }
 }
 
-// The page's own listings read, from the largest down: the pick may hold part of the largest, as of a directory of
-// firms beside a search's jobs, and the next is then read; a few, as each costs a reading of its parts.
-const mostOwnListings = 3
+// The listings a sign of the page makes its own that are read, from the largest down: the pick may hold part of the
+// largest, as of a directory of firms beside a search's jobs, and the next is then read; a few, as each costs a reading
+// of its parts.
+const mostPageListings = 3
 
 /**
  * The page's own listings (`ownListingSign`) among its listings, `ranked`
  * from the largest down (`rankedOf`), short ones among them, with why
- * (`OwnLargestListing`), the first `mostOwnListings` of them: those a sign
- * of the page makes its own, and those that may be the board of an item the
- * page opens, where a heading a reader sees outside it, its frame, its
- * footer and its dialogs is one of its items' titles, which the pick must
- * then hold (`isOwnBeside`). Each read as the browser drew the page where
+ * (`OwnLargestListing`): the first `mostPageListings` that a sign of the
+ * page makes its own, and before the last of them each that may be the
+ * board of an item the page opens, where a heading a reader sees outside
+ * it, its frame, its footer and its dialogs is one of its items' titles,
+ * which the pick must then hold (`isOwnBeside`). Each read as the browser drew the page where
  * that is known (`drawing`), so that what a stylesheet hides says nothing,
  * neither an element nor a run of text it left undrawn inside one it drew
  * (`drawnTextOf`), and each item's title link the first a reader sees
@@ -1518,7 +1519,7 @@ const ownListingsOf = (
       .map((heading) => [heading, openedTitleOf(heading.textContent ?? "")] as const)
   const owns: Array<Omit<OwnLargestListing, "headingsOutside">> = []
   for (const largest of ranked) {
-    if (owns.length === mostOwnListings) break
+    if (owns.filter((own) => own.by === "page").length === mostPageListings) break
     const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, seen))
     const by = ownListingSign(largest.listing, { ...reading, titleLinks })
     if (by === undefined) continue

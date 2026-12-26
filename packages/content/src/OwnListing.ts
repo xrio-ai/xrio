@@ -108,8 +108,12 @@ const relatedHeading =
 
 const headingSelector = "h1, h2, h3, h4, h5, h6, [role~=heading i]"
 
+// A part of a page that stands as a whole of its own, its heading and its counts its own, but a `nav`, which holds a
+// board's page links and often its count of results.
+const ownPartSelector = "article, aside, section, [role~=article i], [role~=complementary i], [role~=region i]"
+
 // A part of a page that stands as a whole of its own, its heading its own.
-const sectionSelector = "article, aside, nav, section, [role~=article i], [role~=complementary i], [role~=region i]"
+const sectionSelector = `nav, ${ownPartSelector}`
 
 /**
  * The text of a listing's own heading as a reader sees it: walking back from
@@ -304,8 +308,9 @@ const unnumbered = (path: string): string =>
 // A path segment that says the number after it is a page's, as `/page/2`.
 const pageWord = /^(page|p)$/i
 
-// A query's key whose number is a page's, or where a page starts, as `?page=2` or `?start=20`.
-const pageKey = /^(p|pg|pn|page|paged|pagenum|pagenumber|page_number|start|offset)$/i
+// A query's key whose number is a page's, or where a page starts, as `?page=2` or `?start=20`, also after a name of
+// the list it pages, as `?8eb5252b_page=2`.
+const pageKey = /^(\w*[_.-])?(p|pg|pn|page|paged|page_?num(ber)?|start|offset)$/i
 
 /**
  * Whether a link reads as a page's number: it shows a number, as `2`, or its
@@ -353,11 +358,11 @@ const resultCount =
  * Whether a count of results stands among `besides`, the elements a reader
  * sees beside `listing` (`besideParts`), read in the whole text a reader
  * sees of an element, so that a number in an element of its own beside its
- * noun counts; but for one in a section of its own (`sectionSelector`) that
- * does not hold the listing, which counts that section's things.
+ * noun counts; but for one in a part of its own (`ownPartSelector`) that
+ * does not hold the listing, which counts that part's things.
  */
 const resultCountBeside = (listing: Listing, besides: ReadonlyArray<Element>, page: OwnListingPage): boolean =>
   besides.some((element) => {
-    const section = element.closest(sectionSelector)
+    const section = element.closest(ownPartSelector)
     return (section === null || section.contains(listing.container)) && resultCount.test(page.textOf(element))
   })
