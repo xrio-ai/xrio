@@ -12,3 +12,11 @@ with its tables. LICENSE is the notice at the head of the file ported,
 src/isa/avx2/gas/log10f_fma3.S at the revision above, without its comment
 marks. The library's own LICENSE file, at that revision, ends partway
 through the disclaimer that this notice gives whole.
+xrio/common/windows_log2.cc is a port of this library's FMA3 log2,
+src/isa/avx2/masm/log2_fma3.asm at 155b5ab00879dd0d4fcf89aa602415ced5546218,
+whose notice is the same: its special values, its exponent and subnormal
+steps, its near-one series and its split of log2(e), with the departures
+Windows' results show: the near-one series' range and summing order, and how
+the natural logarithm away from one becomes log2. That natural logarithm,
+with its table, is xrio/common/windows_log2_away_from_one.cc, written for
+Xrio from Windows' results and under Xrio's own license.
