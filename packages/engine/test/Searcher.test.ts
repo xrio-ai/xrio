@@ -1783,6 +1783,28 @@ describe("Searcher's page read as the server sent it", () => {
         }
       }))
 
+    it.effect("answers within the Search's time when the page a browser builds in its place, or a later page, never comes", () =>
+      Effect.gen(function*() {
+        // A Search of 10 seconds; the page a browser builds never comes, or the first does, redirected off topic,
+        // and the second never comes.
+        for (const builtFirst of ["never", "redirected"] as const) {
+          const searcher = searcherOver((request) => {
+            if (request.mode === "http") return Effect.succeed(answered(request, bingPage(sparse)))
+            if (pageOf(request) === 0 && builtFirst === "redirected") {
+              return Effect.succeed(
+                answered(request, bingPage(redirectedElsewhere), `${request.url}&rdr=1&rdrig=5D2F0A`)
+              )
+            }
+            return Effect.never
+          })
+          const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 10_000 })))
+          yield* TestClock.adjust("9 seconds")
+          const { data, meta } = yield* Fiber.join(searching)
+          assert.deepStrictEqual(titlesOf(data), sparseTitles, builtFirst)
+          assert.isBelow(meta.timingsMs.total, 10_000)
+        }
+      }))
+
     it.effect("still ends blocked when the page read first was degraded for another reason", () =>
       Effect.gen(function*() {
         const offTopic = { ...sparse, results: aboutGardens(3) }
@@ -4892,17 +4914,16 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.strictEqual(meta.backend, first)
     }))
 
-  it.effect("takes the first backend's full page of few results at once, while the other asked in full has not answered", () =>
+  it.effect("takes a backend's full page of few results at once, while the other asked in full has not answered", () =>
     Effect.gen(function*() {
-      // A Search in French, which neither backend's client reads. The first backend's page shows three results
-      // about the query beside a link to its next page and related searches, 6 seconds in: the engine's full page,
-      // so about the query. The other's, asked in full at half the Search's time, never comes.
-      assert.strictEqual(first, "bing")
+      // A Search in French, which neither backend's client reads. One backend's page shows three results about
+      // the query beside a link to its next page and related searches, 6 seconds in, after both are asked in full:
+      // the engine's full page, so about the query. The other's never comes.
       const fetched: Array<FetchRequest> = []
       const searcher = searcherOver((request) =>
         Effect.suspend(() => {
           fetched.push(request)
-          return backendOf(request) === first
+          return backendOf(request) === "bing"
             ? Effect.andThen(
               Effect.sleep("6 seconds"),
               Effect.succeed(
@@ -4921,7 +4942,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       yield* firstPageAsked(fetched)
       yield* TestClock.adjust("6 seconds")
       const { data, meta } = yield* Fiber.join(searching)
-      assert.strictEqual(meta.backend, first)
+      assert.strictEqual(meta.backend, "bing")
       assert.strictEqual(data.results.length, 3)
     }))
 

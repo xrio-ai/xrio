@@ -180,6 +180,24 @@ const inEnglish = (language: SearchLanguage | undefined) =>
 const minPageTimeMs = 1_000
 
 /**
+ * The part of a Search's time kept back from the pages a browser builds once
+ * a first page read as the server sent it is held to answer in their place
+ * (`readPage`), so that when such a page runs out of its time, the held page
+ * still answers within the Search's, which ends any Search at its end with
+ * `Timeout`. After a page's time runs out, the Searcher asks the browser's
+ * network service, which answers in a few milliseconds while the browser
+ * works (`BrowserHealth.recheckNetworkService`); the Search's own steps after
+ * its last page take less.
+ */
+const heldAnswerMs = 1_000
+
+/** `run` with the Search's time less `heldAnswerMs`, for the pages a browser builds once a page is held. */
+const keptBack = (run: SearchRun): SearchRun => ({
+  ...run,
+  time: { ...run.time, deadline: Monotonic.at(run.time.deadline - heldAnswerMs) }
+})
+
+/**
  * The `timeoutMs` of the Fetch of a page as the server sends it, asked for at
  * `from`, which must end by `until`: what is left until then, rounded down so
  * that the Fetch is given no more than its share, and at least the least
@@ -1586,8 +1604,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     // A page a browser builds has the Search's time left. The site's refusal
     // of it counts the attempts of the pages fetched for it before,
     // `earlier`.
-    const built = (earlier: number) =>
-      fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
+    const built = (earlier: number, within: SearchRun = run) =>
+      fetchPage(backend, query, url, actions, soFar, within, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
     // The page as the server sends it, within its share of the Search's
@@ -1705,11 +1723,12 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the page a browser builds when that one fails: degraded, as one the
     // engine reached by a redirect whose results do not hold the query
     // plainly, refused, unreadable, not loaded, or out of time, held by its
-    // Site's limits or not. With an answer in hand, the page a browser builds
-    // is not asked for once more.
+    // Site's limits or not; its time ends `heldAnswerMs` before the Search's,
+    // so that the held page answers in time. With an answer in hand, the page
+    // a browser builds is not asked for once more.
     const held = setAside !== undefined && "held" in setAside ? setAside.held : undefined
     if (held !== undefined) {
-      const inPlace = yield* built(setAsideAttempts).pipe(
+      const inPlace = yield* built(setAsideAttempts, keptBack(run)).pipe(
         Effect.catchTag("PageHeld", (pageHeld) => Effect.fail(pageHeld.timeout)),
         Effect.catchIf(
           isSentPageError,
@@ -1770,7 +1789,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the one a browser built, which failed (`readPage`): a later page that
     // fails then ends the Search with the results it holds, since the
     // browser's pages of its query are the ones that fail, and the first
-    // page's answer would be lost to them.
+    // page's answer would be lost to them; each is given the Search's time
+    // less `heldAnswerMs`, so that one that runs out of it does too.
     let inPlaceOfBuilt = false
     const limit = request.limit ?? searchLimitByDefault
     for (let page = 0; results.length < limit; page++) {
@@ -1778,7 +1798,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
         { seen, count: results.length, wanted: limit - results.length },
-        run
+        inPlaceOfBuilt ? keptBack(run) : run
       )
       const read: Effect.Success<typeof asked> | undefined = inPlaceOfBuilt
         ? yield* asked.pipe(
