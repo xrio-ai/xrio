@@ -610,6 +610,11 @@ describe("Judging the results of a page the search engine reached by redirecting
     assert.isFalse(holdsQueryWords("peanut butter recipes cookies", butter, "peanutbutter recipies cookies"))
     // A join lets the joined word go missing no more than the two it stands for.
     assert.isFalse(holdsQueryWords("peanutbutter recipes cookies", butter, "peanut butter recipies cookies"))
+    // However many words the two count: one repeated, or a short word left out of the count.
+    const repeated = holding(10, { title: "Recipes with butter" })
+    assert.isFalse(holdsQueryWords("peanut butter recipes with butter", repeated, "peanutbutter recpies with butter"))
+    const quality = holding(10, { title: "Quality statistics for manufacturing" })
+    assert.isFalse(holdsQueryWords("quality of life statistics", quality, "quailty oflife statistics"))
     // A correction that keeps as many words still lets one go missing.
     assert.isTrue(holdsQueryWords("night trains vienna", onTopic(10), "nigth trains vienna"))
   })

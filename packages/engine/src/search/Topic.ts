@@ -427,12 +427,78 @@ const placedWordsOf = (text: string): ReadonlyArray<PlacedWord> =>
 /**
  * How two queries' words match from a place on: the pairs, by their places
  * in the correction and in the query asked, of the words the correction kept
- * as they were, and whether any pair differed.
+ * as they were, whether any pair differed, and whether a word of one is two
+ * of the other.
  */
 interface Matched {
   readonly kept: ReadonlyArray<readonly [number, number]>
   readonly changed: boolean
+  readonly split: boolean
 }
+
+/**
+ * How the words of `corrected` match those of `asked`, as `spellingOf` reads
+ * them, with each query's words placed and its text normalized; `undefined`
+ * when they cannot be matched so, or when either uses search syntax or holds
+ * other characters besides its letters than the other.
+ */
+const matchOf = (asked: string, corrected: string) => {
+  if (usesSyntax(asked) || usesSyntax(corrected) || besidesLetters(asked) !== besidesLetters(corrected)) {
+    return undefined
+  }
+  const askedText = asked.normalize("NFKC")
+  const correctedText = corrected.normalize("NFKC")
+  const from = placedWordsOf(askedText)
+  const to = placedWordsOf(correctedText)
+  if (from.length === 0 || to.length === 0) return undefined
+  const known = new Map<number, Matched | undefined>()
+  // How `from` from `i` on and `to` from `j` on match, each place worked out once.
+  const match = (i: number, j: number): Matched | undefined => {
+    const word = from[i]?.word
+    const other = to[j]?.word
+    if (word === undefined || other === undefined) {
+      return word === undefined && other === undefined ? { kept: [], changed: false, split: false } : undefined
+    }
+    const place = i * (to.length + 1) + j
+    if (known.has(place)) return known.get(place)
+    const ways: Array<Matched> = []
+    const then = (
+      nextFrom: number,
+      nextTo: number,
+      kept: ReadonlyArray<readonly [number, number]>,
+      changed: boolean,
+      split = false
+    ) => {
+      const rest = match(nextFrom, nextTo)
+      if (rest !== undefined) {
+        ways.push({ kept: [...kept, ...rest.kept], changed: changed || rest.changed, split: split || rest.split })
+      }
+    }
+    const nextWord = from[i + 1]?.word
+    const nextOther = to[j + 1]?.word
+    // A word the same but for an apostrophe added or left out is a change, as
+    // `don't` is of `dont`: the judgment tells the two apart.
+    if (word === other) then(i + 1, j + 1, [[j, i]], apostropheOf(from[i]!.written) !== apostropheOf(to[j]!.written))
+    else if (isSlipOf(word, other)) then(i + 1, j + 1, [], true)
+    // A word holding a digit stays one word, as typed: split, `iPhone15` would leave `15` a word of its own,
+    // which the judgment of a page reached by a redirect may find missing, and so take `iPhone 14`'s results.
+    if (nextOther !== undefined && word === other + nextOther && !digit.test(word)) then(i + 1, j + 2, [], true, true)
+    if (nextWord !== undefined && word + nextWord === other && !digit.test(other)) then(i + 2, j + 1, [], true, true)
+    // A way with no change is the same query, which no other way can make a correction of.
+    const found = ways.find((way) => !way.changed) ?? ways[0]
+    known.set(place, found)
+    return found
+  }
+  const matched = match(0, 0)
+  return matched === undefined ? undefined : { matched, askedText, correctedText, from, to }
+}
+
+/**
+ * Whether the words of `corrected` match those of `asked` as a spelling's do
+ * (`matchOf`), each a word of its own: none of `asked` is two of
+ * `corrected`, nor two one.
+ */
+const keepsWordsApart = (asked: string, corrected: string) => matchOf(asked, corrected)?.matched.split === false
 
 /**
  * The query whose results a page that names `corrected` shows, when that is
@@ -465,51 +531,9 @@ interface Matched {
  * abbreviation. A query given so that would use search syntax is none either.
  */
 const spellingOf = (asked: string, corrected: string): string | undefined => {
-  if (usesSyntax(asked) || usesSyntax(corrected) || besidesLetters(asked) !== besidesLetters(corrected)) {
-    return undefined
-  }
-  const askedText = asked.normalize("NFKC")
-  const correctedText = corrected.normalize("NFKC")
-  const from = placedWordsOf(askedText)
-  const to = placedWordsOf(correctedText)
-  if (from.length === 0 || to.length === 0) return undefined
-  const known = new Map<number, Matched | undefined>()
-  // How `from` from `i` on and `to` from `j` on match, each place worked out once.
-  const match = (i: number, j: number): Matched | undefined => {
-    const word = from[i]?.word
-    const other = to[j]?.word
-    if (word === undefined || other === undefined) {
-      return word === undefined && other === undefined ? { kept: [], changed: false } : undefined
-    }
-    const place = i * (to.length + 1) + j
-    if (known.has(place)) return known.get(place)
-    const ways: Array<Matched> = []
-    const then = (
-      nextFrom: number,
-      nextTo: number,
-      kept: ReadonlyArray<readonly [number, number]>,
-      changed: boolean
-    ) => {
-      const rest = match(nextFrom, nextTo)
-      if (rest !== undefined) ways.push({ kept: [...kept, ...rest.kept], changed: changed || rest.changed })
-    }
-    const nextWord = from[i + 1]?.word
-    const nextOther = to[j + 1]?.word
-    // A word the same but for an apostrophe added or left out is a change, as
-    // `don't` is of `dont`: the judgment tells the two apart.
-    if (word === other) then(i + 1, j + 1, [[j, i]], apostropheOf(from[i]!.written) !== apostropheOf(to[j]!.written))
-    else if (isSlipOf(word, other)) then(i + 1, j + 1, [], true)
-    // A word holding a digit stays one word, as typed: split, `iPhone15` would leave `15` a word of its own,
-    // which the judgment of a page reached by a redirect may find missing, and so take `iPhone 14`'s results.
-    if (nextOther !== undefined && word === other + nextOther && !digit.test(word)) then(i + 1, j + 2, [], true)
-    if (nextWord !== undefined && word + nextWord === other && !digit.test(other)) then(i + 2, j + 1, [], true)
-    // A way with no change is the same query, which no other way can make a correction of.
-    const found = ways.find((way) => !way.changed) ?? ways[0]
-    known.set(place, found)
-    return found
-  }
-  const matched = match(0, 0)
-  if (matched?.changed !== true) return undefined
+  const words = matchOf(asked, corrected)
+  if (words?.matched.changed !== true) return undefined
+  const { askedText, correctedText, from, matched, to } = words
   // Lowercase takes no search syntax away from a query that used none, nor gives it any.
   if (!/\p{Ll}/u.test(askedText)) return correctedText.toLowerCase()
   let answered = correctedText
@@ -684,10 +708,11 @@ const plainWords = (query: string): PlainWords => {
  * (`plainWords`) in their title or snippet, or all but one of them for a
  * query of three or more. False for a query with no such word, and for no
  * results. When `query` is the corrected spelling of `asked`, the query the
- * user asked (`queryAnswered`), one word may be missing only when the two
- * have as many, so that a correction that splits a word, as `javascript`
- * into `java script`, never lets one of its parts go missing, nor one that
- * joins two lets the word that stands for both.
+ * user asked (`queryAnswered`), one word may be missing only when the
+ * correction neither splits a word nor joins two (`keepsWordsApart`), so that
+ * a correction that splits `javascript` into `java script` never lets one of
+ * its parts go missing, however many words the query has or repeats, nor
+ * one that joins two lets the word that stands for both.
  *
  * Such a page needs more than `degradationOf`, which takes results that
  * hold a word of the query anywhere, their destination included. As
@@ -703,8 +728,7 @@ export const holdsQueryWords = (query: string, returned: ReadonlyArray<JudgedRes
   const { abbreviations, words } = plainWords(query)
   const wanted = words.size + abbreviations.size
   if (wanted === 0 || returned.length === 0) return false
-  const askedWords = plainWords(asked)
-  const allowedMissing = wanted >= 3 && askedWords.words.size + askedWords.abbreviations.size === wanted ? 1 : 0
+  const allowedMissing = wanted >= 3 && (query === asked || keepsWordsApart(asked, query)) ? 1 : 0
   const holding = returned.map((result) => {
     const texts = [result.title, result.snippet]
     const written = wordsOf(texts.filter((part) => part !== undefined).join(" ").normalize("NFKC"))
