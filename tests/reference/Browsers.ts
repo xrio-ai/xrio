@@ -449,11 +449,11 @@ const browseReference = Effect.fn("Browsers.browseReference")(function*(
  * version differs everywhere, which compares nothing, and a build of Xrio
  * Browser left from an earlier version must not pass as one of the pinned.
  */
-export const comparableVersions = (
+export const comparableVersions = Effect.fn("Browsers.comparableVersions")(function*(
   xrio: ReadonlyArray<readonly [run: string, reading: Reading]>,
   references: ReadonlyArray<readonly [run: string, reading: Reading]>,
   versions: Versions
-) => {
+) {
   const wrong = [
     ...xrio.filter(([, reading]) => reading.version !== versions.xrio).map(([run, reading]) =>
       `${run} is version ${reading.version}, not ${versions.xrio}, the version browser/chromium_version.txt pins`
@@ -463,7 +463,6 @@ export const comparableVersions = (
       `${versions.xrio} (packages/engine/tools/chrome-for-testing-version.sh)`
     )
   ]
-  return wrong.length === 0
-    ? Effect.void
-    : Effect.fail(new ReferenceSetupError({ message: `${wrong.join("; ")}: the harness compares nothing else` }))
-}
+  if (wrong.length === 0) return versions
+  return yield* new ReferenceSetupError({ message: `${wrong.join("; ")}: the harness compares nothing else` })
+})

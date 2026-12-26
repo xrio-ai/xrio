@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { afterAll, assert, describe, it, layer } from "@effect/vitest"
+import { afterAll, assert, beforeAll, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import { spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { asVersion, parsePin, parseReferences, versions, versionsFor } from "./ReferenceVersion.ts"
+import { asVersion, parseReferences, versions, versionsAt, versionsFor } from "./ReferenceVersion.ts"
 
 /** The blanks a line may have around and between its versions, and how it ends. */
 const Blanks = Schema.Literals(["", " ", "\t", "  \t "])
@@ -124,60 +124,71 @@ const rawRecord = (lines: ReadonlyArray<typeof RawLine.Type>) =>
   }).join("\n")
 
 /**
- * What the harness reads for the pinned version `pinned` and the record
- * `text`: the reference's version, or undefined where it fails.
- */
-const harnessReads = (pinned: string, text: string) => {
-  const exit = Effect.runSyncExit(parseReferences(text))
-  return Exit.isSuccess(exit) ? versionsFor(exit.value, pinned).reference : undefined
-}
-
-/**
- * The shell reader, `chrome-for-testing-version.sh`, in a folder of its own
- * laid out as the repository, run in a UTF-8 locale, where a shell's classes
- * of blanks take in more than spaces and tabs.
+ * The shell reader, `chrome-for-testing-version.sh`, and the harness's, each
+ * reading the same pin file and record from a folder laid out as the
+ * repository, the shell in a UTF-8 locale, where its classes of blanks take
+ * in more than spaces and tabs.
  */
 describe.runIf(process.platform !== "win32")("chrome-for-testing-version.sh beside the harness's reader", () => {
-  const folder = mkdtempSync(join(tmpdir(), "xrio-reference-version-"))
+  let folder = ""
+  beforeAll(() => {
+    folder = mkdtempSync(join(tmpdir(), "xrio-reference-version-"))
+    mkdirSync(join(folder, "packages", "engine", "tools"), { recursive: true })
+    mkdirSync(join(folder, "browser"))
+    copyFileSync(
+      fileURLToPath(new URL("../../packages/engine/tools/chrome-for-testing-version.sh", import.meta.url)),
+      join(folder, "packages", "engine", "tools", "chrome-for-testing-version.sh")
+    )
+  })
   afterAll(() => rmSync(folder, { recursive: true, force: true }))
-  const tools = join(folder, "packages", "engine", "tools")
-  mkdirSync(tools, { recursive: true })
-  mkdirSync(join(folder, "browser"))
-  copyFileSync(
-    fileURLToPath(new URL("../../packages/engine/tools/chrome-for-testing-version.sh", import.meta.url)),
-    join(tools, "chrome-for-testing-version.sh")
-  )
-  /** What the shell reader prints for the pin file `pin` and the record `text`, or undefined where it fails. */
-  const shellReads = (pin: string, text: string) => {
-    writeFileSync(join(folder, "browser", "chromium_version.txt"), pin)
-    writeFileSync(join(tools, "chrome-for-testing-references.txt"), text)
-    const run = spawnSync("bash", [join(tools, "chrome-for-testing-version.sh")], {
+
+  /**
+   * What each reader gives for the pin file `pin` and the record `record`,
+   * written as they are: the reference's version, or undefined where it fails.
+   */
+  const bothRead = Effect.fn("bothRead")(function*(pin: string, record: string) {
+    const pinPath = join(folder, "browser", "chromium_version.txt")
+    const recordPath = join(folder, "packages", "engine", "tools", "chrome-for-testing-references.txt")
+    writeFileSync(pinPath, pin)
+    writeFileSync(recordPath, record)
+    const run = spawnSync("bash", [join(folder, "packages", "engine", "tools", "chrome-for-testing-version.sh")], {
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C.UTF-8" }
     })
-    return run.status === 0 ? run.stdout.replace(/\n$/, "") : undefined
-  }
-  it.prop(
-    "gives the same reference as the harness for any record, or fails where it fails",
-    [Schema.Array(RawLine).check(Schema.isMaxLength(8)), Patch],
-    ([lines, pinned]) => {
-      const text = rawRecord(lines)
-      assert.strictEqual(shellReads(`${at(pinned)}\n`, text), harnessReads(at(pinned), text), JSON.stringify(text))
+    const harness = yield* Effect.exit(versionsAt(pinPath, recordPath))
+    return {
+      shell: run.status === 0 ? run.stdout.replace(/\n$/, "") : undefined,
+      harness: Exit.isSuccess(harness) ? harness.value.reference : undefined
     }
-  )
+  })
 
-  it.prop(
-    "reads the pin file as the harness does, whatever follows the version",
-    [Schema.Literals(["", "\n", "\n\n", "\r\n", " \n", "\t", "\n "])],
-    ([after]) => {
-      const exit = Effect.runSyncExit(parsePin(`159.0.8154.113${after}`))
-      assert.strictEqual(
-        shellReads(`159.0.8154.113${after}`, "159.0.8154.113 159.0.8154.112\n"),
-        Exit.isSuccess(exit) ? "159.0.8154.112" : undefined,
-        JSON.stringify(after)
-      )
-    }
-  )
+  layer(NodeServices.layer)("on the same files", (it) => {
+    it.effect.prop(
+      "give the same reference for any record, or both fail",
+      [Schema.Array(RawLine).check(Schema.isMaxLength(8)), Patch, Schema.Boolean],
+      ([lines, pinned, mark]) =>
+        Effect.gen(function*() {
+          const record = `${mark ? "\uFEFF" : ""}${rawRecord(lines)}`
+          const { shell, harness } = yield* bothRead(`${at(pinned)}\n`, record)
+          assert.strictEqual(shell, harness, JSON.stringify(record))
+        })
+    )
+
+    it.effect.prop(
+      "read the pin file alike, whatever comes before or after the version",
+      [Schema.Literals(["", "\uFEFF", " "]), Schema.Literals(["", "\n", "\n\n", "\r\n", " \n", "\t", "\n "])],
+      ([before, after]) =>
+        Effect.gen(function*() {
+          const { shell, harness } = yield* bothRead(
+            `${before}159.0.8154.113${after}`,
+            "159.0.8154.113 159.0.8154.112\n"
+          )
+          assert.strictEqual(shell, harness, JSON.stringify([before, after]))
+          // A version with nothing but line feeds after it is read; anything else fails both.
+          assert.strictEqual(harness, before === "" && /^\n*$/.test(after) ? "159.0.8154.112" : undefined)
+        })
+    )
+  })
 })
 
 describe("versionsFor", () => {
@@ -193,7 +204,7 @@ layer(NodeServices.layer)("the repository's pin and record", (it) => {
   it.effect("give Xrio Browser the pinned version", () =>
     Effect.gen(function*() {
       const pinned = readFileSync(new URL("../../browser/chromium_version.txt", import.meta.url), "utf8").trim()
-      assert.strictEqual((yield* versions()).xrio, pinned)
+      assert.strictEqual((yield* versions).xrio, pinned)
     }))
 })
 

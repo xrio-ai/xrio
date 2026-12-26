@@ -71,7 +71,7 @@ export const versionsFor = (known: References, pinned: string): Versions => ({
  * whole: its text without the line feeds after it, and nothing else left out,
  * which must be a version.
  */
-export const parsePin = Effect.fn("ReferenceVersion.parsePin")(function*(text: string) {
+const parsePin = Effect.fn("ReferenceVersion.parsePin")(function*(text: string) {
   const pinned = text.replace(/\n+$/, "")
   if (Option.isNone(Schema.decodeOption(BrowserVersion)(pinned))) {
     return yield* new ReferenceSetupError({ message: `${pinFile} holds '${pinned}', not a version` })
@@ -79,16 +79,26 @@ export const parsePin = Effect.fn("ReferenceVersion.parsePin")(function*(text: s
   return pinned
 })
 
-/** The versions the harness compares, by the repository's pin and record. */
-export const versions = Effect.fn("ReferenceVersion.versions")(function*() {
+/**
+ * Text as the file's bytes hold it, a byte-order mark kept, as a shell reads a
+ * file, so that a mark at a file's start fails both readers alike.
+ */
+const asWritten = new TextDecoder("utf-8", { ignoreBOM: true })
+
+/** The versions the harness compares, by the pin file at `pinPath` and the record at `recordPath`. */
+export const versionsAt = Effect.fn("ReferenceVersion.versionsAt")(function*(pinPath: string, recordPath: string) {
   const fileSystem = yield* FileSystem.FileSystem
   const read = (path: string) =>
-    fileSystem.readFileString(path).pipe(
+    fileSystem.readFile(path).pipe(
+      Effect.map((bytes) => asWritten.decode(bytes)),
       Effect.mapError((error) => new ReferenceSetupError({ message: `${path} cannot be read: ${error.message}` }))
     )
-  const pinned = yield* parsePin(yield* read(pinFile))
-  return versionsFor(yield* parseReferences(yield* read(recordFile)), pinned)
+  const pinned = yield* parsePin(yield* read(pinPath))
+  return versionsFor(yield* parseReferences(yield* read(recordPath)), pinned)
 })
+
+/** The versions the harness compares, by the repository's pin and record. */
+export const versions = versionsAt(pinFile, recordFile)
 
 /**
  * The value `value`, as a reading of Chrome for Testing of version `from`

@@ -98,7 +98,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("the parity harness", (
             ["headful-languages", preferring],
             ["offTheRecord-languages", languagesPass.offTheRecord]
           ],
-          yield* versions()
+          yield* versions
         )
         const results: ReadonlyArray<Report.Pass> = [
           {

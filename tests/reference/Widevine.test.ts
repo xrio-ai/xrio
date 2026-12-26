@@ -144,7 +144,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Widevine", (it) => {
             windows: readXrio(answersOf, url, module, "windows")
           }, { concurrency: 1 })
         )
-        yield* comparableVersions([xrio.machine.version, xrio.windows.version], reference.version, yield* versions())
+        yield* comparableVersions([xrio.machine.version, xrio.windows.version], reference.version, yield* versions)
         assert.deepStrictEqual(xrio.machine.answers, reference.answers)
         assert.deepStrictEqual(xrio.windows.answers, reference.answers)
       })

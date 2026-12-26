@@ -248,16 +248,19 @@ export const answersFrom = Effect.fn("KeySystems.answersFrom")(function*(body: s
  * version for it (`ReferenceVersion.ts`): answers of two versions compare
  * nothing.
  */
-export const comparableVersions = (xrio: ReadonlyArray<string>, reference: string, versions: Versions) => {
+export const comparableVersions = Effect.fn("KeySystems.comparableVersions")(function*(
+  xrio: ReadonlyArray<string>,
+  reference: string,
+  versions: Versions
+) {
   const other = xrio.find((version) => version !== versions.xrio)
-  return other === undefined && reference === versions.reference ? Effect.void : Effect.fail(
-    new ReferenceSetupError({
-      message: `Xrio Browser is version ${other ?? versions.xrio} and Chrome for Testing ${reference}: the case ` +
-        `compares only Xrio Browser of ${versions.xrio}, the version browser/chromium_version.txt pins, with ` +
-        `Chrome for Testing of ${versions.reference}, the reference's version for it`
-    })
-  )
-}
+  if (other === undefined && reference === versions.reference) return versions
+  return yield* new ReferenceSetupError({
+    message: `Xrio Browser is version ${other ?? versions.xrio} and Chrome for Testing ${reference}: the case ` +
+      `compares only Xrio Browser of ${versions.xrio}, the version browser/chromium_version.txt pins, with ` +
+      `Chrome for Testing of ${versions.reference}, the reference's version for it`
+  })
+})
 
 /**
  * Serves the page on loopback, a secure context as Encrypted Media
