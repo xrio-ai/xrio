@@ -1,0 +1,4 @@
+# The patches of Xrio Browser to v8, applied in this order by
+# tools/import.sh. Written by tools/export.sh from the commits of its
+# xrio branch: change the commits, not this file.
+Compute-Math.pow-with-the-Session-s-library.patch

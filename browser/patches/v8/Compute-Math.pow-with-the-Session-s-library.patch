@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:30 +0000
+Subject: Compute Math.pow with the Session's library
+
+Math.pow and ** give a page the whole double, so they compute with the
+pow the Session's renderer chose.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, Math.pow and ** read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ BUILD.gn               | 1 +
+ src/numbers/ieee754.cc | 4 +++-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 091e894a4742a1a69c4eb3ceaff72524d6041545..d87009d4abf2bec8c7233ac6a526c004079827bf 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -7403,6 +7403,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+   ]
+ 
+   deps = [
++    "//xrio/common:session_math",
+     ":v8_bigint",
+     ":v8_headers",
+     ":v8_heap_base",
+diff --git a/src/numbers/ieee754.cc b/src/numbers/ieee754.cc
+index 381c6c062ef30975bbf56aadf26be10845b40d31..83945e0bee38220046ee60c056c1f200881e0ad9 100644
+--- a/src/numbers/ieee754.cc
++++ b/src/numbers/ieee754.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "src/base/ieee754.h"
+ #include "src/flags/flags.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace v8::internal::math {
+ 
+@@ -52,7 +53,8 @@ double pow(double x, double y) {
+       // differences in std::pow during differential correctness fuzzing.
+       return 42;
+     }
+-    return std::pow(x, y);
++    // A Session computes Math.pow and ** as the system it presents does.
++    return xrio::SessionMath().pow(x, y);
+   }
+   return base::ieee754::legacy::pow(x, y);
+ }
