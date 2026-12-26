@@ -3062,7 +3062,7 @@ export interface JobBoardOptions {
    * as `"nextByListKey"`, a "Next Page" link alone, its page's number under a
    * query key named after the list, as `?8eb5252b_page=2`.
    */
-  readonly pageLinks?: "numbered" | "nextByListKey"
+  readonly pageLinks?: "numbered" | "nextByListKey" | "hashRoute"
   /** The job opened is headed by its card's title, in an `<h2>` or the page's `<h1>`. */
   readonly openedTitle?: "h2" | "h1"
   /** The page's markup says it is an article, one work of its own (`og:type`). */
@@ -3085,8 +3085,12 @@ export interface JobBoardOptions {
   readonly relatedStories?: boolean
   /** The cards and the job opened side by side in one element, the job after them. */
   readonly cardsBesideOpened?: boolean
-  /** The job opened before the cards, holding a heading of its own above its requirements. */
-  readonly openedFirst?: boolean
+  /**
+   * The job opened before the cards, holding a heading of its own above its
+   * requirements, or, as `"recommendedOnly"`, headed only by "Recommended
+   * qualifications" at its top.
+   */
+  readonly openedFirst?: boolean | "recommendedOnly"
   /** A section of its own before the board, of recommended reading. */
   readonly readingBefore?: boolean
   /** A larger row of employers' cards beside the board, and a sidebar whose heading names one employer. */
@@ -3210,12 +3214,16 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     : ""
   const pages = options.pageLinks === "numbered"
     ? `<div class="pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></div>`
+    : options.pageLinks === "hashRoute"
+    ? `<nav class="pagination"><a href="#/harbor-work?page=2">Next page</a></nav>`
     : options.pageLinks === "nextByListKey"
     ? `<div class="pages"><a href="?8eb5252b_page=2" aria-label="Next Page" class="pagination-next">Next</a></div>`
     : options.count === "inPageLinks"
     ? `<nav class="pages"><p class="summary">Showing 1-15 of 15 jobs</p><ul class="pagination"><li class="active"><span>1</span></li></ul></nav>`
     : ""
-  const heading = options.openedTitle === undefined
+  const heading = options.openedFirst === "recommendedOnly"
+    ? `<h3>Recommended qualifications</h3>`
+    : options.openedTitle === undefined
     ? `<h2>About the role</h2>`
     : `<${options.openedTitle}>${jobTitle(0)}</${options.openedTitle}>`
   const opened = `<div class="opened">${heading}
@@ -3243,7 +3251,7 @@ ${pages}
       : ""
   }<div class="board">${
     options.employerDirectory === true ? `<div class="firms"><h2>Firms on the quay</h2>${employerDirectory}</div>` : ""
-  }${options.openedFirst === true ? `${opened}\n${results}` : `${results}\n${opened}`}
+  }${options.openedFirst === undefined ? `${results}\n${opened}` : `${opened}\n${results}`}
 ${
     options.employerRow === true
       ? `<div class="employers"><h2>Firms on the quay</h2>${employerCards}</div><div class="sidebar"><h3>${
@@ -3344,6 +3352,18 @@ export type CardRow =
   | "hiddenCountRun"
   /** Story cards, and a section of four short job cards with a count of them beside the row. */
   | "jobsBesideArchive"
+  /** Story cards, and a pagination's link to another article on the same numbered page. */
+  | "articleOnSamePage"
+  /** Four story cards, the fourth's title link with an empty address, on a page whose base is the stories' folder. */
+  | "emptyLinkBesideBase"
+  /** Eight cards titled "Learn more", each with a different suffix a stylesheet hides. */
+  | "buttonHiddenSuffix"
+  /** Story cards, and a heading in the prose whose own text a stylesheet hides beside a child naming a card. */
+  | "headingPartlyHidden"
+  /** Story cards, and a count of results in a section of its own inside a plain wrapper. */
+  | "countInWrappedSection"
+  /** Story cards under a "Related stories" heading, a row of display buttons between them. */
+  | "relatedWithControls"
 
 // The story names of `proseBesideCardRow`'s story cards.
 const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and salt", "The last wick", "Night tides"]
@@ -3355,23 +3375,35 @@ const rowStories = ["Lanterns of the north quay", "A keeper's year", "Brass and 
  */
 export const proseBesideCardRow = (row: CardRow) => {
   const button = row === "button"
-  const cards = Array.from({ length: button ? 8 : row === "emptyLink" ? 4 : 5 }, (_, index) =>
-    button
-      ? `<div class="feature"><h3>Grade ${index + 1} brass</h3><p>Sealed against salt air and spray for ${
-        index + 2
-      } winters.</p><p><a href="/features/${index + 1}">${
-        index < 5 ? "Learn more" : `See grade ${index + 1}`
-      }</a></p></div>`
-      : `<div class="story"><a href="${row === "emptyLink" && index === 3 ? "" : `/stories/${index + 1}`}">${
-        rowStories[index]
-      }</a> <span>How the north quay kept its lights through ${index + 2} hard winters.</span></div>`)
+  const fourCards = row === "emptyLink" || row === "emptyLinkBesideBase"
+  const cards = Array.from(
+    { length: button || row === "buttonHiddenSuffix" ? 8 : fourCards ? 4 : 5 },
+    (_, index) =>
+      row === "buttonHiddenSuffix"
+        ? `<div class="feature"><h3>Grade ${index + 1} brass</h3><p>Sealed against salt air and spray for ${
+          index + 2
+        } winters.</p><p><a href="/features/${index + 1}">Learn more<span class="suffix"> about grade ${
+          index + 1
+        }</span></a></p></div>`
+        : button
+        ? `<div class="feature"><h3>Grade ${index + 1} brass</h3><p>Sealed against salt air and spray for ${
+          index + 2
+        } winters.</p><p><a href="/features/${index + 1}">${
+          index < 5 ? "Learn more" : `See grade ${index + 1}`
+        }</a></p></div>`
+        : `<div class="story"><a href="${fourCards && index === 3 ? "" : `/stories/${index + 1}`}">${
+          rowStories[index]
+        }</a> <span>How the north quay kept its lights through ${index + 2} hard winters.</span></div>`
+  )
   const heading = row === "related"
     ? `<h2>Related stories</h2>`
     : row === "relatedWithIntroduction"
     ? `<h2>Related stories</h2><p>Picked by our editors.</p>`
+    : row === "relatedWithControls"
+    ? `<h2>Related stories</h2><nav aria-label="Display options"><button>Grid</button><button>List</button></nav>`
     : row === "relatedInHeader"
     ? `<header><h2>Related stories</h2><p>${relatedIntroduction}</p></header>`
-    : button
+    : button || row === "buttonHiddenSuffix"
     ? `<h2>Why brass</h2>`
     : `<h2>From the archive</h2>`
   const beside = row === "emptyPagination"
@@ -3390,6 +3422,10 @@ export const proseBesideCardRow = (row: CardRow) => {
     ? `<nav class="post-pagination"><a href="/lanterns/29">Next: trimming a wick</a></nav><nav aria-label="Article pagination"><a href="?article=wicks">Next article</a></nav>`
     : row === "countInOwnSection"
     ? `<section><p>15 jobs</p></section>`
+    : row === "countInWrappedSection"
+    ? `<div><section><p>15 jobs</p></section></div>`
+    : row === "articleOnSamePage"
+    ? `<nav aria-label="Article pagination"><a href="?article=wicks&page=2">Next article</a></nav>`
     : row === "hiddenCountRun"
     ? `<p class="count">5 <span>results</span></p>`
     : ""
@@ -3403,9 +3439,15 @@ export const proseBesideCardRow = (row: CardRow) => {
         .join("")
     }</div></div>`
     : ""
-  const countLine = row === "countInProse" ? `<p>We tried 15 products.</p>` : ""
+  const countLine = row === "countInProse"
+    ? `<p>We tried 15 products.</p>`
+    : row === "headingPartlyHidden"
+    ? `<h2 class="partly">Lanterns of the <span>north quay</span></h2>`
+    : ""
   const head = row === "articleDeclaringCollection"
     ? `<meta property="og:type" content="article"><script type="application/ld+json">{"@context":"https://schema.org","@type":"CollectionPage"}</script>`
+    : row === "emptyLinkBesideBase"
+    ? `<base href="/stories/">`
     : ""
   return `<!DOCTYPE html><html><head><title>Harbor Lantern | Quayside</title>${head}</head><body>
 <header><nav><a href="/">Quayside</a> <a href="/about">About</a></nav></header>
@@ -3427,8 +3469,15 @@ const relatedIntroduction =
 /** The roles of `proseBesideCardRow`'s short job cards (`CardRow`'s `"jobsBesideArchive"`). */
 export const quayRoles = ["Lamp keeper", "Wick trimmer", "Brass polisher", "Night watch"]
 
-/** The text of the first card of `proseBesideCardRow`'s row, which the main content leaves out. */
-export const cardRowText = (row: CardRow): string => row === "button" ? "Grade 1 brass" : rowStories[0] ?? ""
+/**
+ * The text of a card of `proseBesideCardRow`'s row, which the main content
+ * leaves out: the first card's, but for `"headingPartlyHidden"`, whose
+ * prose holds the first card's title as a heading.
+ */
+export const cardRowText = (row: CardRow): string =>
+  row === "button" || row === "buttonHiddenSuffix"
+    ? "Grade 1 brass"
+    : rowStories[row === "headingPartlyHidden" ? 1 : 0] ?? ""
 
 // The short entries of `helpAnswerBesideMenu`'s menu of help pages.
 const helpTopics = ["Refunds", "Delivery", "Returns", "Gift cards", "Your account", "Tickets", "Lost items", "Seasons"]

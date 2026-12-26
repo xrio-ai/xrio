@@ -4076,6 +4076,12 @@ describe("Content.render, a board's listing beside one item opened", () => {
         ["page links after the cards", { pageLinks: "numbered" }, plainUrl],
         ["a next page link alone, its number under the list's own key", { pageLinks: "nextByListKey" }, plainUrl],
         ["a count of results beside a pagination of one page", { count: "inPageLinks" }, plainUrl],
+        [
+          "a next page link in a hash route",
+          { pageLinks: "hashRoute" },
+          "https://example.com/portal#/harbor-work?page=1"
+        ],
+        ["the job opened first, headed only by its qualifications", { openedFirst: "recommendedOnly" }, searchUrl],
         ["the job opened is titled as a card is", { openedTitle: "h2" }, plainUrl],
         ["the job opened is the page's h1, titled as a card is", { openedTitle: "h1" }, plainUrl],
         ["its linked data says it is a search's results", { declaresResults: true }, plainUrl],
@@ -4235,6 +4241,30 @@ describe("Content.render, a board's listing beside one item opened", () => {
           plain,
           Pages.cardRowText("countInOwnSection")
         ],
+        [
+          "a count in a section of its own inside a plain wrapper",
+          Pages.proseBesideCardRow("countInWrappedSection"),
+          plain,
+          Pages.cardRowText("countInWrappedSection")
+        ],
+        [
+          "a pagination of another article on the same numbered page",
+          Pages.proseBesideCardRow("articleOnSamePage"),
+          "https://example.com/lanterns?article=brass&page=2",
+          Pages.cardRowText("articleOnSamePage")
+        ],
+        [
+          "four cards, one title link with an empty address, beside a base of the stories' folder",
+          Pages.proseBesideCardRow("emptyLinkBesideBase"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("emptyLinkBesideBase")
+        ],
+        [
+          "a related box with display buttons below its heading",
+          Pages.proseBesideCardRow("relatedWithControls"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedWithControls")
+        ],
         ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
       ]
       for (const mode of ["http", "headless"] as const) {
@@ -4266,11 +4296,14 @@ describe("Content.render, a board's listing beside one item opened", () => {
         ["hiddenCount", { undrawn: ".count" }],
         ["hiddenCountInLabel", { undrawn: ".count" }],
         ["hiddenPageLink", { undrawn: ".later" }],
-        ["hiddenCountRun", { undrawnText: ".count" }]
+        ["hiddenCountRun", { undrawnText: ".count" }],
+        ["buttonHiddenSuffix", { undrawn: ".suffix" }],
+        ["headingPartlyHidden", { undrawnText: ".partly" }]
       ]
       for (const [row, undrawn] of rows) {
         const html = Pages.proseBesideCardRow(row)
-        const { markdown = "" } = yield* render(html, ["markdown"], { url, drawn: drawnAs(html, undrawn) })
+        const at = row === "buttonHiddenSuffix" ? "https://example.com/shop/harbor-lantern" : url
+        const { markdown = "" } = yield* render(html, ["markdown"], { url: at, drawn: drawnAs(html, undrawn) })
         assert.include(markdown, Pages.jobDescriptionLine, row)
         assert.notInclude(markdown, Pages.cardRowText(row), row)
       }
