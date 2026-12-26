@@ -531,20 +531,69 @@ export const headingsIn = (root: Element): ReadonlyMap<number, Element> => {
 export const holdsPartOf = (root: Element, index: number): boolean => itemsHeldBy(root, index).size > 0
 
 /**
- * The items of the listing at `index` among those `markItems` marked that
- * `root` holds any part of (`holdsPartOf`), by their index among its items.
+ * The keys (`itemsMark`) of each part of a listed item `root` holds, as
+ * `holdsPartOf` reads a part: a text that is not white space, a link or a
+ * picture inside one, each by the keys of the innermost item element around
+ * it, which holds the keys of every listing it is in.
  */
-export const itemsHeldBy = (root: Element, index: number): ReadonlySet<number> => {
+const partKeysIn = (root: Element): ReadonlyArray<ReadonlyArray<string>> =>
+  [
+    ...descendantsOf(root).flatMap((node) =>
+      isText(node) && node.data.trim() !== "" ? [itemKeysOf(node.parentElement)] : []
+    ),
+    ...[...root.querySelectorAll("a[href], img")].map(itemKeysOf)
+  ].filter((keys) => keys.length > 0)
+
+/** The keys (`itemsMark`) of the innermost item element around `element`, or `element` itself. */
+const itemKeysOf = (element: Element | null): ReadonlyArray<string> =>
+  (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ").filter((key) => key !== "")
+
+/** The items of the listing at `index` among those `markItems` marked that `root` holds any part of (`holdsPartOf`), by their index among its items. */
+const itemsHeldBy = (root: Element, index: number): ReadonlySet<number> => {
   const prefix = `${index}.`
-  const held = new Set<number>()
-  const add = (element: Element | null): void => {
-    for (const key of (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ")) {
-      if (key.startsWith(prefix)) held.add(Number(key.slice(prefix.length)))
+  return new Set(
+    partKeysIn(root).flatMap((keys) =>
+      keys.filter((key) => key.startsWith(prefix)).map((key) => Number(key.slice(prefix.length)))
+    )
+  )
+}
+
+/**
+ * What `root` holds of the items of the listing at `index`, as `markItems`
+ * marked them and read which stand inside which (`marks`), by
+ * `holdsPartOf`'s parts: `items`, by their
+ * index, those it holds a part of their own, outside the items of every
+ * other listing inside them; and `inner`, by their keys (`itemsMark`), the
+ * items of listings inside the others it holds parts of, as a section's
+ * stories given back whole without the section's own heading, which stands
+ * outside them.
+ */
+export const itemsHeldOf = (
+  root: Element,
+  index: number,
+  marks: ItemMarks
+): { readonly items: ReadonlySet<number>; readonly inner: ReadonlySet<string> } => {
+  const prefix = `${index}.`
+  const own = new Set<number>()
+  const inner = new Map<string, number>()
+  for (const keys of partKeysIn(root)) {
+    for (const key of keys.filter((each) => each.startsWith(prefix))) {
+      const item = Number(key.slice(prefix.length))
+      const inside = keys.filter((other) => marks.inside.get(other)?.has(key) === true)
+      if (inside.length === 0) own.add(item)
+      for (const other of inside) inner.set(other, item)
     }
   }
-  for (const node of descendantsOf(root)) if (isText(node) && node.data.trim() !== "") add(node.parentElement)
-  for (const element of root.querySelectorAll("a[href], img")) add(element)
-  return held
+  return { items: own, inner: new Set([...inner].filter(([, item]) => !own.has(item)).map(([key]) => key)) }
+}
+
+/** Takes out of `root`, a copy of a part of the page, each element of an item one of `keys` names (`itemsMark`). */
+export const removeItems = (root: Element, keys: ReadonlySet<string>): void => {
+  const named = (element: Element): boolean =>
+    (element.getAttribute(itemsMark) ?? "").split(" ").some((key) => keys.has(key))
+  for (const element of root.querySelectorAll(`[${itemsMark}]`)) {
+    if (named(element)) element.remove()
+  }
 }
 
 /**
@@ -597,6 +646,12 @@ export interface ItemMarks {
   readonly besideTexts: BesideTexts
   /** The name each item's title link gives, by the item's key (`TitleName`). */
   readonly titles: ReadonlyMap<string, TitleName>
+  /**
+   * The keys of the items of other listings each item stands inside, by its
+   * key, as the page held them before Readability moved any: a section's
+   * stories inside the section.
+   */
+  readonly inside: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 /**
@@ -641,16 +696,19 @@ const ownTitleLinkOf = (item: Element, shown: Shown): Element | undefined => {
  * Gives every element of every item of `listings` its key (`itemsMark`),
  * and each item's own title link (`ownTitleLinkOf`), as `shown` shows the
  * page, the item's key too (`titleMark`), and returns the place among the
- * items of each text of a listing's container outside them, and the name
- * each item's title link gives (`ItemMarks`).
+ * items of each text of a listing's container outside them, the name each
+ * item's title link gives, and which items stand inside which (`ItemMarks`).
  */
 export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemMarks => {
   const besideTexts = new Map<Text, Array<string>>()
   const titles = new Map<string, TitleName>()
+  // Each item's element with the keys it is the item of, one element being an item of several listings.
+  const itemKeys = new Map<Element, Array<string>>()
   listings.forEach((listing, listingIndex) => {
     const indexes = new Map(listing.items.map((item, index) => [item, index]))
     for (const [item, itemIndex] of indexes) {
       const key = keyOf(listingIndex, itemIndex)
+      itemKeys.set(item, [...(itemKeys.get(item) ?? []), key])
       for (const element of [item, ...item.querySelectorAll("*")]) addKey(element, itemsMark, key)
       const title = ownTitleLinkOf(item, shown)
       if (title === undefined) continue
@@ -675,7 +733,15 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
       }
     }
   })
-  return { besideTexts, titles }
+  const inside = new Map<string, Set<string>>()
+  for (const [item, keys] of itemKeys) {
+    for (let around = item.parentElement; around !== null; around = around.parentElement) {
+      for (const outer of itemKeys.get(around) ?? []) {
+        for (const key of keys) inside.set(key, (inside.get(key) ?? new Set()).add(outer))
+      }
+    }
+  }
+  return { besideTexts, titles, inside }
 }
 
 /** Whether `element` is part of an item `markItems` marked, or inside one. */

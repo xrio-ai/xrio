@@ -4143,6 +4143,40 @@ describe("Content.render, a board's listing beside one item opened", () => {
       }
     }))
 
+  it.effect("gives each emptied card once beside what the pick leaves out of the list or around it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const notice =
+            (yield* render(Pages.jobBoard({ emptiedCards: "notice" }), [format], { mode, url: searchUrl }))[
+              format
+            ] ?? ""
+          const offices =
+            (yield* render(Pages.jobBoard({ emptiedCards: "offices" }), [format], { mode, url: searchUrl }))[
+              format
+            ] ?? ""
+          const pages: ReadonlyArray<readonly [string, string]> = [
+            ["a notice before the cards", notice],
+            ["a directory of offices", offices]
+          ]
+          for (const [label, given] of pages) {
+            for (let index = 0; index < 15; index++) {
+              const age = new RegExp(`(?<![0-9])${index + 1} days ago`, "g")
+              assert.strictEqual(given.match(age)?.length, 1, `${label}, ${mode}, ${format}, job ${index}`)
+            }
+          }
+          assert.strictEqual(notice.split(Pages.boardNotice).length - 1, 1, `the notice, ${mode}, ${format}`)
+          for (let index = 0; index < 7; index++) {
+            assert.strictEqual(
+              offices.split(Pages.officeTitle(index)).length - 1,
+              1,
+              `office ${index}, ${mode}, ${format}`
+            )
+          }
+        }
+      }
+    }))
+
   it.effect("gives the job opened alone where nothing says the page is a board, or it declares an article", () =>
     Effect.gen(function*() {
       const pages = [

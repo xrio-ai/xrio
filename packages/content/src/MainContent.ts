@@ -16,7 +16,7 @@ import {
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
-  itemsHeldBy,
+  itemsHeldOf,
   linkLabelsShown,
   linkTitleOf,
   type Listing,
@@ -31,6 +31,7 @@ import {
   type PickedPart,
   placeItemsBeside,
   pruneToItems,
+  removeItems,
   restoreItems,
   type Shown,
   titleLinkOf,
@@ -1794,12 +1795,15 @@ const mostPickShareBesideListing = 0.4
  * that stands in the listing's container beside its items, as an
  * introduction inside the element that holds them, gets the items where the
  * page shows them instead (`placeItemsBeside`), since the listing's copy
- * holds that text too. An item the pick already holds a part of
- * (`itemsHeldBy`), as one given back in it whole for its title
- * (`titlesGivenBack`), is not given again. Undefined, for the pick alone,
- * where the pick is mostly what stands aside of the page's content
- * (`isMostlyAside`), which gives the whole page as it is, where the
- * listing's copy made ready is so, or where the pick holds every item.
+ * holds that text too. What the pick already holds of an item
+ * (`itemsHeldOf`) is not given again: an item it holds a part of its own,
+ * as one given back in it whole for its title (`titlesGivenBack`), is left
+ * out of the listing, and the items of a listing inside an item, given back
+ * so without the item's own parts, are left out of the item, which stays
+ * with its heading; what else the listing's copy holds, as a notice among
+ * its items, stays. Undefined, for the pick alone, where the pick is mostly
+ * what stands aside of the page's content (`isMostlyAside`), which gives
+ * the whole page as it is, or where the listing's copy made ready is so.
  */
 const listingAfterPick = (
   picked: Element,
@@ -1816,16 +1820,17 @@ const listingAfterPick = (
   const ready = readyItemsOf(copy)
   const { listed } = ready
   if (isMostlyAside(sharesIn(listed))) return undefined
-  // Nothing the browser drew nothing of, nor an item the pick holds already, as one whose element Readability emptied
-  // and the titles' restore gave back whole, nor the site's navigation or a side panel that stands beside the items, as
-  // a menu in an entry of its own among them; a card that is an `<aside>`, or holds one, stays.
-  const held = itemsHeldBy(picked, page.listings.indexOf(largest.listing))
+  // Nothing the browser drew nothing of, nor what the pick holds already, as an item whose element Readability emptied
+  // and the titles' restore gave back whole, or the items of a listing inside an item, given back so, the item's own
+  // heading staying; nor the site's navigation or a side panel that stands beside the items, as a menu in an entry of
+  // its own among them; a card that is an `<aside>`, or holds one, stays.
+  const held = itemsHeldOf(picked, page.listings.indexOf(largest.listing), marks)
+  removeItems(listed, held.inner)
   const items = drawnItemsOf(ready, copy, page.drawing).map((item, index) => {
-    if (item === undefined || !held.has(index)) return item
+    if (item === undefined || !held.items.has(index)) return item
     item.remove()
     return undefined
   })
-  if (items.every((item) => item === undefined)) return undefined
   const given = ready.given.filter((item) => items.includes(item))
   for (const part of listed.querySelectorAll("nav, aside, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))
