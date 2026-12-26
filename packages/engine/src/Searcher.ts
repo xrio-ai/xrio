@@ -46,6 +46,7 @@ import type {
   PageDegradation,
   PageExtras,
   PageQuery,
+  PageReading,
   PageResult,
   ReadsWithoutBrowser,
   SearchBackend
@@ -329,12 +330,14 @@ interface SearchRun {
 
 /**
  * A Search's answer on one backend: its data, how each results page it read
- * was read, and the query its first page said its results are for, when that
- * page named a corrected spelling of the query (`PageReading`).
+ * was read, whether its first page linked to a next page, and the query its
+ * first page said its results are for, when that page named a corrected
+ * spelling of the query (`PageReading`).
  */
 interface BackendAnswer {
   readonly data: SearchData
   readonly pages: SearchResponse["meta"]["pages"]
+  readonly hasNextPage: boolean
   readonly correctedQuery?: string
 }
 
@@ -350,8 +353,9 @@ const answeredWithResults = (tried: Tried) => Exit.isSuccess(tried) && tried.val
 /**
  * Whether `answer`, to the Search of `request`, is about its query, judged
  * as a page read without a browser is (`Topic.degradationOf`), on every
- * result it returns, against the query its first page said they are for when
- * that is a spelling of the query asked (`Topic.queryAnswered`).
+ * result it returns, with what its first page showed beside them, against
+ * the query its first page said they are for when that is a spelling of the
+ * query asked (`Topic.queryAnswered`).
  */
 const aboutQuery = (request: SearchRequest, answer: BackendAnswer) =>
   Topic.degradationOf(
@@ -362,7 +366,8 @@ const aboutQuery = (request: SearchRequest, answer: BackendAnswer) =>
       language: request.language
     },
     answer.data.results,
-    request.limit ?? searchLimitByDefault
+    request.limit ?? searchLimitByDefault,
+    { hasNextPage: answer.hasNextPage, relatedSearches: answer.data.relatedSearches }
   ) === undefined
 
 /** How the Engine's settings set Search up. */
@@ -456,13 +461,20 @@ export class Searcher extends Context.Service<Searcher, {
    * second degraded page ends the Search with `Blocked`, its attempts those
    * of every page fetched for it. A page a browser built that the site
    * refused ends the Search with the Fetch's `Blocked`, its attempts those
-   * of every page fetched for it too. Whether the results are about the query is
+   * of every page fetched for it too. But a first page asked for as the
+   * server sends it that was clean, and held fewer results than a Search
+   * that may read later pages wants, answers in place of the page a browser
+   * builds after it when that one is degraded, refused, cannot be read or
+   * loaded, or runs out of time, which is then not fetched once more; the
+   * Search then reads its later pages as after any first page, and a later
+   * page that fails so ends it with the results it holds. Whether the results are about the query is
    * never judged for a query that uses search syntax, nor whether the query
    * a page shows is the one asked: what such a query asks for is the
    * engine's to read, so its pages are judged by every other sign alone.
    *
    * A page the site refused as a browser built it ends the Search on its
-   * backend with `Blocked`, as its Fetch does, whatever earlier pages found:
+   * backend with `Blocked`, as its Fetch does, whatever earlier pages found,
+   * but after a first page that answered in place of a browser's, as above:
    * a block is never a result. When neither the request nor the settings
    * named the backend, a Search that ends with `Blocked` on the Engine's
    * own, for a page the site refused or one that was twice degraded, with
@@ -725,6 +737,17 @@ export const resultsAdded = (
   return { returned, seen: new Set([...soFar.seen, ...returned.map(({ url }) => url)]), leadingNowhere }
 }
 
+/**
+ * A results page read into results: what it shows, how its Fetch answered,
+ * and the results it adds to the Search (`resultsAdded`).
+ */
+interface ResultsRead {
+  readonly _tag: "Read"
+  readonly reading: Extract<PageReading, { readonly _tag: "Results" }>
+  readonly page: SearchPageMeta
+  readonly added: ReturnType<typeof resultsAdded>
+}
+
 /** A Search's data: its results, with what a page shows beside them. */
 const dataWith = (
   results: ReadonlyArray<SearchResult>,
@@ -826,8 +849,17 @@ const costOf = (error: FetchError | UnreadableResultsPage | PageHeld): ReadonlyA
  */
 class PageHeld extends Schema.TaggedError<PageHeld>()("PageHeld", { timeout: Timeout }) {}
 
-/** The errors of a page asked for as the server sends it that have it asked for again as a browser builds it. */
+/**
+ * The errors of a page asked for as the server sends it that have it asked
+ * for again as a browser builds it, and of a page a browser builds that have
+ * a page read first answer in its place (`readPage`).
+ */
 type SentPageError = Blocked | UnreadableResultsPage | NavigationFailed | Timeout
+
+/** Whether `error` is one of a page's that `SentPageError` names. */
+const isSentPageError = (error: { readonly _tag: string }): error is SentPageError =>
+  error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed" ||
+  error._tag === "Timeout"
 
 /** Why a page read as the server sent it that ended with `error` is asked for again. */
 const escalationOf = (error: SentPageError): Escalation =>
@@ -1215,8 +1247,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     // Whether the page is read as the server sent it, by a Fetch in `http`
     // Mode or by the Engine's own client.
     const asSent = ask !== "built"
-    const escalated = (reason: Escalation) =>
-      Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status })
+    // A page set aside though clean is `held`, so that it can answer in place
+    // of the page a browser builds after it (`readPage`).
+    const escalated = (reason: Escalation, held?: ResultsRead) =>
+      Effect.as(degraded(backend, query, ask, reason), { _tag: "Degraded" as const, reason, attempts, status, held })
     // A page a browser built that is no results page ends the Search with
     // `UnreadableResultsPage`; one read as the server sent it is asked for
     // again as a browser builds it.
@@ -1284,7 +1318,10 @@ export const make = Effect.fn("Searcher.make")(function*(
     const redirected = reading.redirected === true
     const answered = { ...query, query: Topic.queryAnswered(query.query, reading.correctedQuery) }
     const degradation = (mode === "http" || redirected) && added.returned.length > 0
-      ? Topic.degradationOf(answered, added.returned, soFar.wanted)
+      ? Topic.degradationOf(answered, added.returned, soFar.wanted, {
+        hasNextPage: reading.hasNextPage,
+        relatedSearches: reading.extras.relatedSearches
+      })
       : undefined
     if (
       redirected && (degradation !== undefined || !Topic.holdsQueryWords(answered.query, added.returned, query.query))
@@ -1307,7 +1344,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // returns what that page shows, as a request with no `limit` asks.
     if (asSent && !firstPageOnly && added.returned.length < soFar.wanted) {
       yield* keep
-      return yield* escalated("unfilled")
+      return yield* escalated("unfilled", { _tag: "Read", reading, page, added })
     }
     yield* keep
     return { _tag: "Read" as const, reading, page, added }
@@ -1510,7 +1547,10 @@ export const make = Effect.fn("Searcher.make")(function*(
    * and one whose Fetch ended before an attempt began reached no site, so
    * the page a browser builds in place of either is asked for as a first
    * page a browser builds is, degraded once and asked for once more before
-   * it ends the Search. When the site refused the page as the server sent it
+   * it ends the Search; but the page set aside clean answers in place of the
+   * one a browser builds after it when that one is degraded, or fails as a
+   * page as sent can (`SentPageError`), held by its Site's limits or not,
+   * and is then not asked for once more. When the site refused the page as the server sent it
    * and its Site's limits, as the site's `Retry-After`, hold the page a
    * browser builds past the Search's time (`PageHeld`), the Search ends with
    * that refusal.
@@ -1591,9 +1631,7 @@ export const make = Effect.fn("Searcher.make")(function*(
       // Held by its Site's limits, it ran out of its own time as any other.
       Effect.catchTag("PageHeld", (held) => Effect.fail(held.timeout)),
       Effect.catchIf(
-        (error): error is SentPageError =>
-          error._tag === "Blocked" || error._tag === "UnreadableResultsPage" || error._tag === "NavigationFailed" ||
-          error._tag === "Timeout",
+        isSentPageError,
         (error) => {
           const reason = escalationOf(error)
           return Effect.as(degraded(backend, query, "sent", reason), {
@@ -1646,10 +1684,11 @@ export const make = Effect.fn("Searcher.make")(function*(
     const asked = read?.page ??
       (sent ? yield* asSent : yield* endingOnRefusal(built(withoutBrowserAttempts), read?.refusal))
     // A page as the server sent it that holds fewer results than the Search
-    // wants is the site's clean answer, not a degraded one, and one whose
+    // wants is the site's clean answer, not a degraded one, which answers if
+    // the page a browser builds in its place fails (below), and one whose
     // Fetch ended before an attempt began reached no site, so the page a
-    // browser builds in place of either has the retry a first page a browser
-    // builds has.
+    // browser builds in place of that one has the retry a first page a
+    // browser builds has.
     const setAside = asked._tag === "Degraded" && (asked.reason === "unfilled" || asked.attempts === 0)
       ? asked
       : undefined
@@ -1661,6 +1700,29 @@ export const make = Effect.fn("Searcher.make")(function*(
     const standing = setAside !== undefined && setAside.attempts === 0 && read?.refusal !== undefined
       ? withAttempts(read.refusal, setAsideAttempts)
       : undefined
+    // A page as the server sent it set aside clean, only short of the results
+    // the Search wants, is the search engine's answer, and answers in place of
+    // the page a browser builds when that one fails: degraded, as one the
+    // engine reached by a redirect whose results do not hold the query
+    // plainly, refused, unreadable, not loaded, or out of time, held by its
+    // Site's limits or not. With an answer in hand, the page a browser builds
+    // is not asked for once more.
+    const held = setAside !== undefined && "held" in setAside ? setAside.held : undefined
+    if (held !== undefined) {
+      const inPlace = yield* built(setAsideAttempts).pipe(
+        Effect.catchTag("PageHeld", (pageHeld) => Effect.fail(pageHeld.timeout)),
+        Effect.catchIf(
+          isSentPageError,
+          (error) => Effect.succeed({ _tag: "Failed" as const, reason: escalationOf(error) })
+        )
+      )
+      if (inPlace._tag === "Read") return inPlace
+      yield* Effect.logInfo("A results page read as the server sent it answers in place of the one a browser built")
+        .pipe(
+          Effect.annotateLogs({ backend: backend.name, page: query.page, reason: inPlace.reason })
+        )
+      return { ...held, inPlaceOfBuilt: true as const }
+    }
     const first = setAside === undefined
       ? asked
       : yield* endingOnRefusal(built(setAsideAttempts), standing)
@@ -1686,8 +1748,11 @@ export const make = Effect.fn("Searcher.make")(function*(
    * reads the next page only while it has fewer results than it wants and
    * the page before added at least one, so it reads at most one page for
    * each result it wants, and never more than a Search's `meta` may name; a
-   * Search that reads its first page alone reads one. The run's `spent`
-   * takes the cost of each of its Fetches.
+   * Search that reads its first page alone reads one. Once its first page
+   * read as the server sent it answered in place of the one a browser built
+   * (`readPage`), a later page that fails as a page as sent can
+   * (`SentPageError`), or is degraded twice, ends it with the results it
+   * holds. The run's `spent` takes the cost of each of its Fetches.
    */
   const readPages = Effect.fn("Searcher.readPages")(function*(
     backend: SearchBackend,
@@ -1700,18 +1765,43 @@ export const make = Effect.fn("Searcher.make")(function*(
     const pages: Array<SearchPageMeta> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
     let correctedQuery: string | undefined
+    let hasNextPage = false
+    // Whether the first page read as the server sent it answered in place of
+    // the one a browser built, which failed (`readPage`): a later page that
+    // fails then ends the Search with the results it holds, since the
+    // browser's pages of its query are the ones that fail, and the first
+    // page's answer would be lost to them.
+    let inPlaceOfBuilt = false
     const limit = request.limit ?? searchLimitByDefault
     for (let page = 0; results.length < limit; page++) {
-      const { added, page: pageRead, reading } = yield* readPage(
+      const asked = readPage(
         backend,
         { query: request.query, page, country: request.country, language: request.language },
         { seen, count: results.length, wanted: limit - results.length },
         run
       )
+      const read: Effect.Success<typeof asked> | undefined = inPlaceOfBuilt
+        ? yield* asked.pipe(
+          Effect.catchTag("PageHeld", (pageHeld) => Effect.fail(pageHeld.timeout)),
+          Effect.catchIf(isSentPageError, (error) =>
+            Effect.as(
+              Effect.logInfo("A later results page failed, so the Search ends with the results it holds").pipe(
+                Effect.annotateLogs({ backend: backend.name, page, reason: escalationOf(error) })
+              ),
+              undefined
+            ))
+        )
+        : yield* asked
+      if (read === undefined) break
+      const { added, page: pageRead, reading } = read
       pages.push(pageRead)
       if (page === 0) {
         data = dataWith(results, reading.extras)
-        if (reading._tag === "Results") correctedQuery = reading.correctedQuery
+        if (reading._tag === "Results") {
+          correctedQuery = reading.correctedQuery
+          hasNextPage = reading.hasNextPage
+        }
+        inPlaceOfBuilt = "inPlaceOfBuilt" in read
       }
       if (reading._tag === "NoResults" || added === undefined) break
       results.push(...added.returned)
@@ -1733,6 +1823,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const answer: BackendAnswer = {
       data,
       pages: [first, ...rest],
+      hasNextPage,
       ...(correctedQuery === undefined ? {} : { correctedQuery })
     }
     return answer

@@ -9,6 +9,7 @@ import {
   isSpellingOf,
   type JudgedResult,
   normalized,
+  type PageSigns,
   queryAnswered,
   queryWords,
   sameQuery,
@@ -77,14 +78,20 @@ const holding = (count: number, part: Partial<JudgedResult>): Array<JudgedResult
 
 const language = Schema.decodeSync(SearchLanguage)
 
+/** What the search engine's full page shows beside its results. */
+const fullPage: PageSigns = { hasNextPage: true, relatedSearches: ["sleeper trains"] }
+
 /**
  * Why `results` of the first page of `query`, for a Search that wants ten,
- * are degraded, each one returned, or the first as many as it wants.
+ * are degraded, each one returned, or the first as many as it wants, on a
+ * page that shows `signs` beside them, by default neither a next page's
+ * link nor related searches.
  */
 const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", options: {
   readonly page?: number
   readonly wanted?: number
   readonly language?: string
+  readonly signs?: PageSigns
 } = {}) => {
   const wanted = options.wanted ?? 10
   return degradationOf(
@@ -94,7 +101,8 @@ const judged = (results: ReadonlyArray<JudgedResult>, query = "night trains", op
       ...(options.language === undefined ? {} : { language: language(options.language) })
     },
     results.slice(0, wanted),
-    wanted
+    wanted,
+    options.signs ?? { hasNextPage: false, relatedSearches: [] }
   )
 }
 
@@ -432,6 +440,17 @@ describe("Judging the results a page adds", () => {
     assert.isUndefined(judged(onTopic(5)))
     assert.isUndefined(judged(onTopic(3), "night trains", { wanted: 3 }))
     assert.isUndefined(judged(onTopic(4), "night trains", { page: 1 }))
+  })
+
+  it("finds a first page with few results that links to a next page and shows related searches not thin", () => {
+    assert.isUndefined(judged(onTopic(2), "night trains", { signs: fullPage }))
+    // Either alone is not the full page.
+    assert.strictEqual(judged(onTopic(2), "night trains", { signs: { ...fullPage, hasNextPage: false } }), "thin")
+    assert.strictEqual(judged(onTopic(2), "night trains", { signs: { ...fullPage, relatedSearches: [] } }), "thin")
+    // Every other rule still judges it.
+    assert.strictEqual(judged(elsewhere(3), "night trains", { signs: fullPage }), "offTopic")
+    assert.strictEqual(judged([...decoys(2), ...onTopic(1)], "night trains", { signs: fullPage }), "decoys")
+    assert.strictEqual(judged(onTopic(2), "how to", { signs: fullPage }), "nothingToJudge")
   })
 
   it("finds results whose titles are mostly in another script than the query and its language decoys", () => {

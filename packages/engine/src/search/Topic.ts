@@ -15,7 +15,8 @@ import type { PageQuery } from "./SearchBackend.ts"
 /**
  * Why the results a page adds to a Search are degraded: the query has no
  * word to judge them by (`nothingToJudge`); a first page adds fewer than it
- * should (`thin`); most of their titles are in another script than the
+ * should, and lacks what the search engine's full page shows beside its
+ * results (`thin`); most of their titles are in another script than the
  * query and the language asked for (`decoys`); or under half of them hold a
  * word of the query, or together they hold half of the query's words or
  * fewer (`offTopic`). Neither `nothingToJudge` nor `offTopic` is ever given
@@ -30,6 +31,22 @@ export interface JudgedResult {
   readonly displayedUrl?: string | undefined
   readonly snippet?: string | undefined
 }
+
+/**
+ * What a results page shows beside its results that tells the search
+ * engine's full page from a smaller one: whether it links to a next page,
+ * and the searches it shows as related to the query.
+ */
+export interface PageSigns {
+  readonly hasNextPage: boolean
+  readonly relatedSearches: ReadonlyArray<string>
+}
+
+/**
+ * Whether a page that shows `signs` is the search engine's full page: it
+ * links to a next page and shows related searches.
+ */
+const isFullPage = ({ hasNextPage, relatedSearches }: PageSigns) => hasNextPage && relatedSearches.length > 0
 
 /** Words that say nothing of what a query is about, left out of its words. */
 const stopWords: ReadonlySet<string> = new Set([
@@ -66,7 +83,10 @@ const shortEnding = /^\p{L}{1,2}$/u
  */
 const digitsOnly = /^\p{Nd}+$/u
 
-/** The fewest results a first page adds, or as many as the Search wants when that is fewer. */
+/**
+ * The fewest results a first page that is not the search engine's full page
+ * adds, or as many as the Search wants when that is fewer.
+ */
 const leastFirstPageResults = 5
 
 const letterOrDigit = /[\p{L}\p{N}]/gu
@@ -571,10 +591,11 @@ export const queryAnswered = (asked: string, corrected: string | undefined) =>
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
- * would return, at most the `wanted` it wants, are degraded, if they are.
- * The query has no word to judge
+ * would return, at most the `wanted` it wants, are degraded, if they are,
+ * on a page that shows `signs` beside them. The query has no word to judge
  * them by; a first page adds fewer than five, or than the Search wants when
- * that is fewer; more than half of their titles are mostly in another
+ * that is fewer, and is not the search engine's full page (`isFullPage`);
+ * more than half of their titles are mostly in another
  * script than the query and its language (`scriptsOf`); under half of them
  * hold a word of the query in their title, snippet, displayed URL or
  * destination; or together they hold half of the query's words or fewer.
@@ -609,16 +630,28 @@ export const queryAnswered = (asked: string, corrected: string | undefined) =>
  * referer, and none of 259 that a browser built, that another backend
  * served, or that another client read. A page of decoys titled them in
  * another script.
+ *
+ * A first page with few results that links to a next page and shows related
+ * searches is the search engine's full page, with its own answers, as a
+ * block of videos or a top answer, in the place of some results and the
+ * rest on the next page, as a person sees it: so it is judged by every
+ * other rule, and not thin. As measured on first pages read as the server
+ * sent them and as a browser built them, each of 63 with fewer than five
+ * results linked to a next page and showed related searches; where a
+ * browser built the same query's first page minutes later and the engine
+ * served it with no redirect, it held as few in 14 of 17. The smaller page
+ * the engine sends a client it doubts shows no related searches.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,
   returned: ReadonlyArray<JudgedResult>,
-  wanted: number
+  wanted: number,
+  signs: PageSigns
 ): ResultsDegradation | undefined => {
   const judgesWords = !usesSyntax(query)
   const words = queryWords(query)
   if (judgesWords && words.size === 0) return "nothingToJudge"
-  if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted)) return "thin"
+  if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted) && !isFullPage(signs)) return "thin"
   const allowed = scriptsOf(query, language)
   if (
     allowed !== undefined &&
