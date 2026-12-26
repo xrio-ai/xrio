@@ -10,6 +10,7 @@ import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Logger, References
 import { writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { HttpUrl, maxFormatsLength } from "xrio-contract"
+import type { Cache } from "../src/Cache.ts"
 import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/CompleteReadScore.ts"
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
@@ -86,23 +87,29 @@ const leafOf = (value: number) => ({
 
 /**
  * A Fetcher of its own over `engine`'s Sessions and Playbooks, with memory,
- * deciding at the body's end alone at `strict` by `score`, and Content read in
- * the calling process as `changed` gives it.
+ * deciding at the body's end alone at `strict` by `score`, Content read in
+ * the calling process as `changed` gives it, and its cache as `cache` does.
  */
 const rememberingOver = <S>(
   engine: Context.Context<S>,
   score: CompleteReadScore,
-  changed: (content: Content.Content["Service"]) => Content.Content["Service"]
+  changed: (content: Content.Content["Service"]) => Content.Content["Service"],
+  cache?: (kept: Cache["Service"]) => Cache["Service"]
 ) =>
   Effect.gen(function*() {
     const content = Layer.effect(Content.Content)(Effect.gen(function*() {
       return Content.Content.of(changed(yield* Content.Content))
     })).pipe(Layer.provide(Content.layer))
-    return yield* fetcherOver(engine, {
-      completeReadsInAuto: atStrict,
-      completeReadScore: yield* checkScore(score, "score"),
-      earlyReadMemory: true
-    }, content)
+    return yield* fetcherOver(
+      engine,
+      {
+        completeReadsInAuto: atStrict,
+        completeReadScore: yield* checkScore(score, "score"),
+        earlyReadMemory: true
+      },
+      content,
+      cache
+    )
   })
 
 /**
@@ -1153,30 +1160,42 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
             yield* Effect.sleep("50 millis")
             held = yield* playbooks.earlyReads(siteOf(origin))
           }
-          assert.deepStrictEqual(held, { scored: 1, known: 1, held: 1, coverage: { mean: 1, lowest: 1 } })
+          // Known, whatever share of the page its script's article leaves the served document.
+          assert.deepStrictEqual([held?.scored, held?.known, rendersEnded], [1, 1, 1])
         }),
       60_000 * timeScale
     )
 
     it.effect(
-      "with memory and Content on the Engine's thread, sets the two reads against each other only once the Fetch has returned",
+      "with memory and Content on the Engine's thread, sets the two reads against each other only once the cache has kept the result",
       () =>
         Effect.gen(function*() {
           const score = { ...scoreReturningAt(), levels: { strict: 1 } }
           const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
           let comparedAt: number | undefined
-          const fetcher = yield* rememberingOver(engine, score, (content) =>
-            Content.Content.of({
-              ...content,
-              readCoverage: (asked) =>
-                Effect.andThen(Effect.sync(() => (comparedAt = performance.now())), content.readCoverage(asked))
-            }))
-          // Kept by the cache, whose write the Fetch waits for, as it does by default.
+          let keptAt: number | undefined
+          const fetcher = yield* rememberingOver(
+            engine,
+            score,
+            (content) =>
+              Content.Content.of({
+                ...content,
+                readCoverage: (asked) =>
+                  Effect.andThen(Effect.sync(() => (comparedAt = performance.now())), content.readCoverage(asked))
+              }),
+            // A cache whose keeping of the result, which the Fetch waits for, takes 200 ms more.
+            (kept) => ({
+              through: (fetchRequest, fetch, live) =>
+                kept.through(fetchRequest, fetch, live).pipe(
+                  Effect.tap(() => Effect.sleep("200 millis")),
+                  Effect.tap(() => Effect.sync(() => (keptAt = performance.now())))
+                )
+            })
+          )
           const result = yield* fetcher.fetch(yield* request({ url: `${origin}/complete` }))
-          const returnedAt = performance.now()
           assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
           assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
-          assert.isAbove(comparedAt ?? Number.NEGATIVE_INFINITY, returnedAt)
+          assert.isAbove(comparedAt ?? Number.NEGATIVE_INFINITY, keptAt ?? Number.POSITIVE_INFINITY)
         }),
       60_000 * timeScale
     )

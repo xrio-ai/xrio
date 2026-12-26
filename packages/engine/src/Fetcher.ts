@@ -5073,10 +5073,12 @@ export interface FetcherOptions {
    * Playbook learns how much of the browser's read of that same document,
    * judged `ok`, the scored read held (`Playbooks.recordEarlyRead`), set
    * against the Markdown of the browser's read, rendered whatever the
-   * request's Formats; or only that a page was scored, for one returned
-   * early, one whose browser read was not judged `ok`, failed or was cut
-   * off, one a retry follows, or one whose page went on to another
-   * document. A page is decided by the Site's memory as its Playbook holds
+   * request's Formats, once the Fetch has returned, so that a Fetch takes
+   * no longer with it than without; or only that a page was scored, for one
+   * returned early, one whose browser read was not judged `ok`, failed or
+   * was cut off, or whose result failed to render, one a retry follows, or
+   * one whose page went on to another document. A page is decided by the
+   * Site's memory as its Playbook holds
    * it when the page's document has been read. Off unless given, and with
    * `completeReadsInAuto` `true` or off, nothing is learned.
    */

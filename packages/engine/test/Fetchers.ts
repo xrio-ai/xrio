@@ -845,12 +845,14 @@ export const engineLayer = (options: {
  * A Fetcher of its own over `engine`'s Session Pool and Playbooks, with
  * `options` and the Engine's other services as the tests' Engine has them
  * but for Content, `content`, or else read in the calling process, and its
- * cache, empty: for an option the Engine does not let its settings give.
+ * cache, empty, as `cache` changes it: for an option the Engine does not let
+ * its settings give.
  */
 export const fetcherOver = <S>(
   engine: Context.Context<S>,
   options: Fetcher.FetcherOptions,
-  content: Layer.Layer<Content.Content> = Content.layer
+  content: Layer.Layer<Content.Content> = Content.layer,
+  cache: (kept: Cache.Cache["Service"]) => Cache.Cache["Service"] = (kept) => kept
 ) =>
   Effect.gen(function*() {
     const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
@@ -859,7 +861,12 @@ export const fetcherOver = <S>(
         Layer.provide(Layer.mergeAll(
           content,
           Guard.layer({ allow: ["127.0.0.1", "localhost"] }),
-          Cache.layer(directory).pipe(Layer.provide(Storage.layer(directory))),
+          Layer.effect(Cache.Cache)(Effect.gen(function*() {
+            return Cache.Cache.of(cache(yield* Cache.Cache))
+          })).pipe(
+            Layer.provide(Cache.layer(directory)),
+            Layer.provide(Storage.layer(directory))
+          ),
           Politeness.layer(unlimited),
           Layer.succeedContext(engine)
         ))
