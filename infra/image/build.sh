@@ -41,10 +41,14 @@
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
-# prints the image's ID. Docker's daemon runs the steps, not this script, so
-# running it under nice does not make a build yield to other work. Docker's
-# legacy builder, the one the image has been built with, gives --cpu-shares,
-# as --cpu-shares 2, to the containers its steps run in.
+# prints the image's ID. Docker's output goes to standard error only when the
+# build fails. With Docker's legacy builder, it then removes the steps this
+# build made that the image is not built on, the other stages' among them,
+# which that builder would leave with no tag; a removal Docker refuses is
+# said and does not fail the run. Docker's daemon runs the steps, not this
+# script, so running it under nice does not make a build yield to other work.
+# Docker's legacy builder, the one the image has been built with, gives
+# --cpu-shares, as --cpu-shares 2, to the containers its steps run in.
 #
 # save reads the commit <image>'s label org.opencontainers.image.revision
 # names, exports it from this checkout as context does, into <dir>/.export,
@@ -251,7 +255,38 @@ image() {
       die "$dir/build-args holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
-  docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
+  local before log id under step full
+  remove_made_on_exit
+  log="$(mktemp -d)" || die "no folder for the build's log could be made"
+  made+=("$log")
+  before="$(docker images --all --quiet --no-trunc)" || die "Docker did not list its images"
+  if ! docker build --tag "$tag" "${arguments[@]}" "$@" "$dir" > "$log/build.log" 2>&1; then
+    cat -- "$log/build.log" >&2
+    die "docker build did not build $dir"
+  fi
+  id="$(docker image inspect --format '{{.Id}}' "$tag")" || die "Docker has no image $tag after building it"
+  under="$(docker history --quiet --no-trunc "$id")" || die "Docker gave no history of $tag ($id)"
+  # Docker's legacy builder keeps the image each step made. The final stage
+  # is built on the steps of its own history; every other stage's steps,
+  # the node and browser stages' results among them, are left with no tag,
+  # about 4 GB a build. Each step it ran is in its log as " ---> <ID>". Those
+  # this build made, which Docker did not hold before it, and which the image
+  # is not built on, are removed by ID, children first, so the log is read
+  # from its end. Steps Docker held before the build, as the base image or a
+  # step taken from the cache, are left as they are. BuildKit keeps no such
+  # steps, and leaves none in its log.
+  while IFS= read -r step; do
+    full="$(docker image inspect --format '{{.Id}}' "$step" 2> /dev/null)" || continue
+    if [[ $full == "$id" ]] || grep -qxF -- "$full" <<< "$before" || grep -qxF -- "$full" <<< "$under"; then
+      continue
+    fi
+    docker image rm --no-prune "$full" > /dev/null ||
+      echo "build.sh: Docker did not remove $full, a step of this build that $tag is not built on" >&2
+  done < <(
+    sed -n 's/^ ---> \([0-9a-f]\{12\}\)$/\1/p' "$log/build.log" |
+      awk '{ step[NR] = $0 } END { for (i = NR; i > 0; i--) print step[i] }'
+  )
+  echo "$id"
 }
 
 save() {
