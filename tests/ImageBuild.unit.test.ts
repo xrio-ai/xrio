@@ -17,10 +17,12 @@
  * build arguments it cannot read, or the options --quiet and --iidfile,
  * before it runs Docker, and, against a stand-in for Docker's legacy builder,
  * removes the steps its build made that the image is not built on and the
- * image the tag named before, never a step with a tag, or one tagged since
- * Docker's images were read, or another image's parent. `save`, against
- * stand-ins for Docker and check-image.sh, saves an image only once the check
- * passed it, and leaves no folder when a signal ends it.
+ * image the tag named before, never a step with a tag, one whose tags read
+ * right before its removal name one, or another image's parent. `save`,
+ * against stand-ins for Docker and check-image.sh, saves an image only once
+ * the check passed it, and leaves no folder when a signal ends it. Each
+ * refuses to start, before it asks Docker anything, while another run holds
+ * the lock they share.
  */
 import { it as effectIt } from "@effect/vitest"
 import { Schema } from "effect"
@@ -179,6 +181,7 @@ const standInDocker = (end: string) =>
     "if [[ $1 == build ]]; then",
     "  [[ $2 == --iidfile ]] || { echo 'stand-in docker: no --iidfile' >&2; exit 2; }",
     "  : > \"$STATE/built\"; cat \"$STATE/build.log\"",
+    "  if [[ -n ${BUILD_WAITS:-} ]]; then : > \"$BUILD_WAITS\"; while [[ ! -e $BUILD_GOES ]]; do sleep 0.05; done; fi",
     "  [[ ${BUILD_STATUS:-0} == 0 ]] || exit 1",
     "  cp \"$STATE/id\" \"$3\"; exit 0",
     "fi",
@@ -200,6 +203,7 @@ const standInDocker = (end: string) =>
     "  cat \"$STATE/history/${4#sha256:}\" 2> /dev/null || { echo \"Error: No such image: $4\" >&2; exit 1; }; exit 0",
     "fi",
     "if [[ $1 == image && $2 == rm && $3 == --no-prune ]]; then",
+    "  echo \"stand-in docker: removing $4\" >&2",
     "  ! grep -qxF -- \"$4\" \"$STATE/refused\" || { echo \"Error: conflict: unable to delete $4\" >&2; exit 1; }",
     "  echo \"Deleted: $4\"; exit 0",
     "fi",
@@ -230,8 +234,12 @@ describe("build.sh image, the steps it leaves", () => {
   })
   afterEach(() => rmSync(folder, { recursive: true, force: true }))
 
-  /** Writes `world` for the stand-in, and runs image with `options`: its status, output, and each Docker call's words. */
-  const image = (world: World, options: ReadonlyArray<string> = [], env: Record<string, string> = {}) => {
+  /**
+   * Writes `world` for the stand-in: image's arguments with `options`, its
+   * environment, with the case's folder as TMPDIR, so that its lock is the
+   * case's own, and a reader of each Docker call's words.
+   */
+  const prepare = (world: World, options: ReadonlyArray<string> = [], env: Record<string, string> = {}) => {
     const state = pathOf(`state-${Math.random().toString(16).slice(2)}`)
     mkdirSync(join(state, "history"), { recursive: true })
     const parentOf = new Map(world.images.map((each) => [each.id, each.parent]))
@@ -256,13 +264,28 @@ describe("build.sh image, the steps it leaves", () => {
     writeFileSync(join(state, "gone"), (world.gone ?? []).map((id) => `${full(id)}\n`).join(""))
     writeFileSync(join(state, "late"), (world.late ?? []).map((id) => `${full(id)}\n`).join(""))
     const log = join(state, "log")
-    const ran = spawnSync(realBash, [script, "image", pathOf("context"), "xrio:test", ...options], {
-      encoding: "utf8",
-      env: { ...process.env, ...env, LOG: log, STATE: state, PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}` }
-    })
-    const logged = existsSync(log) ? readFileSync(log, "utf8") : ""
-    const calls = logged.split(`${end}\n`).filter((call) => call !== "").map((call) => call.trimEnd().split("\n"))
-    return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, calls }
+    const calls = () => {
+      const logged = existsSync(log) ? readFileSync(log, "utf8") : ""
+      return logged.split(`${end}\n`).filter((call) => call !== "").map((call) => call.trimEnd().split("\n"))
+    }
+    return {
+      args: [script, "image", pathOf("context"), "xrio:test", ...options],
+      env: {
+        ...process.env,
+        ...env,
+        LOG: log,
+        STATE: state,
+        TMPDIR: folder,
+        PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
+      },
+      calls
+    }
+  }
+  /** Runs image in `world` with `options`: its status, output, and each Docker call's words. */
+  const image = (world: World, options: ReadonlyArray<string> = [], env: Record<string, string> = {}) => {
+    const { args, calls, env: environment } = prepare(world, options, env)
+    const ran = spawnSync(realBash, args, { encoding: "utf8", env: environment })
+    return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, calls: calls() }
   }
 
   // A build of four stages: base, on the base image a; node, whose one step
@@ -316,9 +339,47 @@ describe("build.sh image, the steps it leaves", () => {
 
   it("says each removal's command, with the image's full ID, before it runs it", () => {
     const { stderr } = image(fourStages)
-    const said = `build.sh: docker image rm --no-prune ${full(e)}, a step of this build that xrio:test is not built on`
-    assert.include(stderr, said)
-    assert.isBelow(stderr.indexOf(said), stderr.indexOf(`build.sh: removed ${full(e)}`))
+    for (const step of [e, d]) {
+      const said = `build.sh: docker image rm --no-prune ${
+        full(step)
+      }, a step of this build that xrio:test is not built on`
+      // The stand-in says this as soon as Docker is asked to remove the step.
+      const started = `stand-in docker: removing ${full(step)}`
+      assert.include(stderr, said)
+      assert.include(stderr, started)
+      assert.isBelow(stderr.indexOf(said), stderr.indexOf(started))
+    }
+  })
+
+  it("refuses a second run while the first holds the lock, before the second asks Docker anything, and the first removes its own steps all the same", async () => {
+    const waiting = pathOf("waiting")
+    const goes = pathOf("goes")
+    const first = prepare(fourStages, [], { BUILD_WAITS: waiting, BUILD_GOES: goes })
+    const running = spawn(realBash, first.args, { env: first.env, stdio: ["ignore", "pipe", "pipe"] })
+    let stdout = ""
+    let stderr = ""
+    running.stdout.on("data", (chunk) => (stdout += String(chunk)))
+    running.stderr.on("data", (chunk) => (stderr += String(chunk)))
+    const ended = new Promise<number | null>((resolve) => running.on("close", (code) => resolve(code)))
+    try {
+      await waitFor(() => existsSync(waiting), "the first run's build did not start")
+      const second = image(fourStages)
+      assert.strictEqual(second.status, 1)
+      assert.include(
+        second.stderr,
+        `build.sh: another run of build.sh image or save holds ${
+          pathOf("xrio-image-build.lock")
+        }, so this one did not start`
+      )
+      assert.deepStrictEqual(second.calls, [])
+    } finally {
+      writeFileSync(goes, "")
+    }
+    assert.strictEqual(await ended, 0, stderr)
+    assert.strictEqual(stdout, `${full(f)}\n`)
+    assert.deepStrictEqual(removals(first.calls()), [full(e), full(d)])
+    // Once the first has ended, the lock is free again.
+    assert.strictEqual(image(fourStages).status, 0)
   })
 
   it("leaves a step another build tagged after every image was read", () => {
@@ -991,6 +1052,8 @@ describe("build.sh save", () => {
     LABEL: commit,
     ...env,
     LOG: pathOf("log"),
+    // So that the run's lock is the case's own.
+    TMPDIR: folder,
     PATH: `${pathOf("bin")}:${process.env.PATH ?? ""}`
   })
   /** Runs save under umask 027: its status, standard error, and each call logged, as its words. */
@@ -1086,6 +1149,28 @@ describe("build.sh save", () => {
     assert.strictEqual(orphan.status, 1)
     assert.include(orphan.stderr, "is not a folder")
     assert.deepStrictEqual(orphan.calls, [])
+  })
+
+  it("refuses to run while another run holds the lock, before it asks Docker anything or makes the folder", async () => {
+    const lock = pathOf("xrio-image-build.lock")
+    const held = pathOf("held")
+    // One process holds the lock, as another run of image or save does, until the test ends it.
+    writeFileSync(lock, "")
+    const holder = spawn(realBash, ["-c", "exec 9< \"$0\" && flock 9 && : > \"$1\" && exec sleep 30", lock, held], {
+      stdio: "ignore"
+    })
+    const ended = new Promise((resolve) => holder.on("close", resolve))
+    try {
+      await waitFor(() => existsSync(held), "flock did not take the lock")
+      const { calls, status, stderr } = save(pathOf("v0.1.0"))
+      assert.strictEqual(status, 1)
+      assert.include(stderr, `build.sh: another run of build.sh image or save holds ${lock}, so this one did not start`)
+      assert.deepStrictEqual(calls, [])
+      assert.isFalse(existsSync(pathOf("v0.1.0")))
+    } finally {
+      holder.kill("SIGTERM")
+      await ended
+    }
   })
 
   it("refuses an image Docker does not have, before it runs the check", () => {
