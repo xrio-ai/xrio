@@ -566,9 +566,10 @@ const itemsHeldBy = (root: Element, index: number): ReadonlySet<number> => {
  * other listing inside them; and `inner`, by their keys (`itemsMark`), the
  * items of listings inside the others it holds parts of, as a section's
  * stories given back whole without the section's own heading, which stands
- * outside them. Each part counts for the innermost item it stands in, so
- * that an item between the two, as a team inside an office around a board's
- * cards, is neither.
+ * outside them. Each part counts for the innermost items it stands in, each
+ * one no other of its items stands inside, as a card that two listings share
+ * is the item of both, so that an item between the two, as a team inside an
+ * office around a board's cards, is neither.
  */
 export const itemsHeldOf = (
   root: Element,
@@ -579,12 +580,13 @@ export const itemsHeldOf = (
   const own = new Set<number>()
   const inner = new Map<string, number>()
   for (const keys of partKeysIn(root)) {
-    // A part is the innermost item's it stands in: the one no other of its items stands inside.
-    const innermost = keys.find((key) => !keys.some((other) => marks.inside.get(other)?.has(key) === true))
+    // A part is each innermost item's it stands in: each no other of its items stands inside, as a card that two
+    // listings share is the item of both.
+    const innermost = keys.filter((key) => !keys.some((other) => marks.inside.get(other)?.has(key) === true))
     for (const key of keys.filter((each) => each.startsWith(prefix))) {
       const item = Number(key.slice(prefix.length))
-      if (innermost === key) own.add(item)
-      else if (innermost !== undefined && marks.inside.get(innermost)?.has(key) === true) inner.set(innermost, item)
+      if (innermost.includes(key)) own.add(item)
+      for (const each of innermost) if (marks.inside.get(each)?.has(key) === true) inner.set(each, item)
     }
   }
   return { items: own, inner: new Set([...inner].filter(([, item]) => !own.has(item)).map(([key]) => key)) }

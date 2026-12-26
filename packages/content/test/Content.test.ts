@@ -4162,14 +4162,24 @@ describe("Content.render, a board's listing beside one item opened", () => {
             mode,
             url: searchUrl
           }))[format] ?? ""
-          const pages: ReadonlyArray<readonly [string, string]> = [
-            ["a notice before the cards", notice],
-            ["a directory of offices", offices],
-            ["teams inside an office", teams],
-            ["a card named by its picture", picture]
+          const officePicture = (yield* render(Pages.jobBoard({ emptiedCards: "officesPicture" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
+          const batches = (yield* render(Pages.jobBoard({ emptiedCards: "twoBatches" }), [format], {
+            mode,
+            url: searchUrl
+          }))[format] ?? ""
+          const pages: ReadonlyArray<readonly [string, string, number]> = [
+            ["a notice before the cards", notice, 15],
+            ["a directory of offices", offices, 15],
+            ["teams inside an office", teams, 15],
+            ["a card named by its picture", picture, 15],
+            ["a card named by its picture inside an office", officePicture, 15],
+            ["cards two listings share", batches, 14]
           ]
-          for (const [label, given] of pages) {
-            for (let index = 0; index < 15; index++) {
+          for (const [label, given, count] of pages) {
+            for (let index = 0; index < count; index++) {
               const age = new RegExp(`(?<![0-9])${index + 1} days ago`, "g")
               assert.strictEqual(given.match(age)?.length, 1, `${label}, ${mode}, ${format}, job ${index}`)
             }
@@ -4190,11 +4200,13 @@ describe("Content.render, a board's listing beside one item opened", () => {
           for (let index = 0; index < 4; index++) {
             assert.strictEqual(teams.split(Pages.teamTitle(index)).length - 1, 1, `team ${index}, ${mode}, ${format}`)
           }
-          assert.strictEqual(
-            picture.match(/Deckhand No\. 1(?![0-9])/g)?.length,
-            1,
-            `the picture's name, ${mode}, ${format}`
-          )
+          for (const [label, given] of [["alone", picture], ["inside an office", officePicture]] as const) {
+            assert.strictEqual(
+              given.match(/Deckhand No\. 1(?![0-9])/g)?.length,
+              1,
+              `the picture's name ${label}, ${mode}, ${format}`
+            )
+          }
         }
       }
     }))

@@ -1857,9 +1857,18 @@ const listingAfterPick = (
   if (outside) named?.remove()
   const heading = title === undefined || outside || holdsHeadingOf(picked, title) ? undefined : named
   // The items the pick gives in the listing's place, as cards given back whole, are named with the listing's, as its
-  // copy's would be (`itemNamesOf`).
+  // copy's would be (`itemNamesOf`); and those it gives in the place of an item's inner items, each listing's apart,
+  // as `itemNamesIn` names a pick's.
   const heldKeys = new Set([...held.items].map((item) => `${listingIndex}.${item}`))
-  const itemNames = itemNamesOf([...given, ...itemElementsIn(picked, heldKeys)], pageUrl)
+  const innerKeys = new Map<string, Set<string>>()
+  for (const key of held.inner) {
+    const listing = key.split(".")[0] ?? ""
+    innerKeys.set(listing, (innerKeys.get(listing) ?? new Set()).add(key))
+  }
+  const itemNames = new Map([
+    ...itemNamesOf([...given, ...itemElementsIn(picked, heldKeys)], pageUrl),
+    ...[...innerKeys.values()].flatMap((keys) => [...itemNamesOf(itemElementsIn(picked, keys), pageUrl)])
+  ])
   for (const item of items) item?.replaceWith(...item.childNodes)
   unmarkItems(listed)
   const document = picked.ownerDocument
