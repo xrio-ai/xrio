@@ -198,17 +198,40 @@ describe("The DuckDuckGo backend", () => {
     assert.isTrue(assisted._tag === "Results" && assisted.extras.answerBox === undefined)
   })
 
-  it("gives the query a built page's spelling notice names in its first link, and none without the notice", () => {
+  it("gives the query a built page's spelling notice names in its first link, when it offers the query asked", () => {
     const results = [{ title: "Night trains", url: "https://example.org/" }]
-    const corrected = reading({ results, correction: { to: "night trains", asked: "nigth trains" } })
-    assert.strictEqual(corrected._tag === "Results" ? corrected.correctedQuery : "not results", "night trains")
-    const plain = reading({ results })
-    assert.isTrue(plain._tag === "Results" && plain.correctedQuery === undefined)
-    // A page that says it found nothing stays one, notice or not.
-    assert.strictEqual(
-      reading({ nothingFound: true, correction: { to: "night trains", asked: "nigth trains" } })._tag,
-      "NoResults"
-    )
+    const misspelled = new URL("https://duckduckgo.com/?q=nigth+trains&ia=web")
+    const correctedOf = (page: Page) => {
+      const read = duckDuckGo.read({
+        html: duckDuckGoPage({ results, ...page }),
+        url: misspelled,
+        scripting: true,
+        scripts: []
+      }, {
+        query: "nigth trains",
+        page: 0
+      })
+      if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
+      return read.success._tag === "Results" ? read.success.correctedQuery : read.success._tag
+    }
+    assert.strictEqual(correctedOf({ correction: { to: "night trains", offered: "nigth trains" } }), "night trains")
+    assert.isUndefined(correctedOf({}))
+    // No offer of the query asked, or an offer of another query: no correction of this one.
+    assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
+    assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+    // A page that says it found nothing reads as it does without the notice, whichever query its heading names.
+    for (const nothingFoundFor of ["nigth trains", "night trains"]) {
+      assert.strictEqual(
+        correctedOf({
+          results: [],
+          nothingFound: true,
+          nothingFoundFor,
+          correction: { to: "night trains", offered: "nigth trains" }
+        }),
+        correctedOf({ results: [], nothingFound: true, nothingFoundFor }),
+        nothingFoundFor
+      )
+    }
   })
 
   it("tells a page that says it found nothing from a page it cannot read", () => {

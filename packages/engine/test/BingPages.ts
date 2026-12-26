@@ -94,11 +94,11 @@ export interface Page {
   readonly echo?: string
   /**
    * The query a notice says the page also shows results for, as the engine
-   * names a corrected spelling, with an offer to search the query asked
-   * alone; written in made-up words, since the reader reads the notice's
-   * link alone.
+   * names a corrected spelling, and the query it offers to search alone, as
+   * the engine writes it with a `+`, if it offers one; written in made-up
+   * words, since the reader reads the notice's links alone.
    */
-  readonly correction?: { readonly to: string; readonly asked: string }
+  readonly correction?: { readonly to: string; readonly offered?: string }
 }
 
 const escaped = (text: string) =>
@@ -191,9 +191,12 @@ export const bingPage = (page: Page): string => {
     : `<li class="b_ans"><div class="b_promtxt sp_requery">Shown with <a target="_self" href="/search?q=${
       encodeURIComponent(page.correction.to)
     }&amp;FORM=AWRE"><strong>${escaped(page.correction.to)}</strong></a>.</div>`
-      + `<div class="b_promtxt sp_recourse">Only <a target="_self" href="/search?q=${
-        encodeURIComponent(`+${page.correction.asked}`)
-      }&amp;FORM=RCRE">${escaped(page.correction.asked)}</a>?</div></li>`
+      + (page.correction.offered === undefined
+        ? ""
+        : `<div class="b_promtxt sp_recourse">Only <a target="_self" href="/search?q=${
+          encodeURIComponent(`+${page.correction.offered}`)
+        }&amp;FORM=RCRE">${escaped(page.correction.offered)}</a>?</div>`)
+      + "</li>"
   const pager = page.next === true
     ? "<li class=\"b_pag\"><nav><ul class=\"sb_pagF\"><li><a class=\"sb_pagN sb_pagN_bp\" href=\"/search?q=the+query&amp;first=11\">Next</a></li></ul></nav></li>"
     : ""

@@ -2,7 +2,7 @@
 import { Result } from "effect"
 import { Base64Url } from "effect/encoding"
 import { answerKindOf } from "./Answers.ts"
-import { correctedQueryOf, linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
+import { correctedQueryOf, type CorrectionNotice, linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { ExitSettings, FetchedPage, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery, usesSyntax } from "./Topic.ts"
 
@@ -122,12 +122,11 @@ const answerBoxOf = (document: Document): string | undefined => {
 }
 
 /**
- * The link of a results page's notice that it includes results for a
- * corrected spelling of the query, to that query's results; beside it, the
- * page offers the query asked alone (`.sp_recourse`), and keeps it in its
- * search box.
+ * A results page's notice that it includes results for a corrected spelling
+ * of the query: its link to that query's results, and beside it the offer of
+ * the query asked alone, which the page also keeps in its search box.
  */
-const correctionLink = ".sp_requery a[href]"
+const correctionNotice: CorrectionNotice = { corrected: ".sp_requery a[href]", offers: ".sp_recourse a[href]" }
 
 /** The query a results page's search box shows it answered, if it has one. */
 const echoOf = (document: Document) => document.querySelector("#sb_form_q")?.getAttribute("value") ?? undefined
@@ -175,10 +174,11 @@ const showsQueryAsked = (echoed: string | undefined, { page, query }: PageQuery)
  * query that uses no search syntax, its search box shows another query
  * (`answersAnotherQuery`). A page that says it includes results for a
  * corrected spelling of the query gives the query it names
- * (`correctedQuery`), which the Searcher judges its results against when it
- * is a spelling of the query asked: as measured, such a page keeps the query
- * asked in its search box, and every one named the query a misspelled one
- * meant, as the server sent the page and as a browser built it.
+ * (`correctedQuery`), when the notice also offers the query asked alone
+ * (`correctedQueryOf`), which the Searcher judges its results against when
+ * it is a spelling of the query asked: as measured, such a page keeps the
+ * query asked in its search box, and every one named the query a misspelled
+ * one meant, as the server sent the page and as a browser built it.
  */
 const readDocument = (document: Document, { scripting, url }: FetchedPage, query: PageQuery): PageReading => {
   const redirected = url.searchParams.get("rdr") === "1"
@@ -195,7 +195,7 @@ const readDocument = (document: Document, { scripting, url }: FetchedPage, query
   if (first === undefined && document.querySelector("#b_results > li.b_no") === null) return { _tag: "Unrecognized" }
   if (!scripting && answersAnotherQuery(echoed, query)) return { _tag: "Degraded", reason: "otherQuery" }
   if (first === undefined) return { _tag: "NoResults", extras }
-  const correctedQuery = correctedQueryOf(document, correctionLink, url)
+  const correctedQuery = correctedQueryOf(document, correctionNotice, url, query.query)
   return {
     _tag: "Results",
     results: [first, ...rest],

@@ -295,6 +295,37 @@ describe("A corrected spelling of a query", () => {
     assert.isFalse(isSpellingOf("", ""))
   })
 
+  it("takes a word the correction splits in two or joins, with nothing else changed", () => {
+    assert.isTrue(isSpellingOf("nighttrains", "night trains"))
+    assert.isTrue(isSpellingOf("night trains to vien na", "night trains to vienna"))
+    assert.isFalse(isSpellingOf("nighttrians", "night trains"))
+    // A word dropped, or one added beside the split, is no slip.
+    assert.isFalse(isSpellingOf("nighttrains", "night"))
+    assert.isFalse(isSpellingOf("nighttrains", "night trains vienna"))
+  })
+
+  it("refuses a correction that changes a digit, as it names another thing", () => {
+    assert.isFalse(isSpellingOf("form 1040 instrucitons", "form 1041 instructions"))
+    assert.isFalse(isSpellingOf("rfc 9110", "rfc 9111"))
+    assert.isTrue(isSpellingOf("form 1040 instrucitons", "form 1040 instructions"))
+  })
+
+  it("keeps the words the correction did not change as the query asked wrote them", () => {
+    assert.strictEqual(queryAnswered("certfication IT", "certification it"), "certification IT")
+    // So the judgment of a page reached by a redirect still reads `IT` as an abbreviation only in capitals.
+    const nursing = Array.from({ length: 10 }, (_, index) => ({
+      title: `Nursing certification: is it worth it, part ${index + 1}`,
+      url: `https://example.org/nursing/${index + 1}`
+    }))
+    assert.isFalse(holds(nursing, queryAnswered("certfication IT", "certification it")))
+    assert.isTrue(
+      holds(
+        nursing.map((result) => ({ ...result, title: `IT certification, ${result.title}` })),
+        queryAnswered("certfication IT", "certification it")
+      )
+    )
+  })
+
   it("refuses a query that uses search syntax, on either side", () => {
     assert.isFalse(isSpellingOf("\"nigth trains\"", "\"night trains\""))
     assert.isFalse(isSpellingOf("nigth trains", "night trains site:example.com"))
@@ -302,7 +333,7 @@ describe("A corrected spelling of a query", () => {
   })
 
   it.prop(
-    "takes a query with two different letters side by side swapped in one of its words of three letters or more",
+    "takes a query with two letters side by side swapped in a word of three or more, unless the word holds a digit",
     [PlainWords, Place],
     ([letters, place]) => {
       const words = spelled(letters)
@@ -312,7 +343,7 @@ describe("A corrected spelling of a query", () => {
       if (word.length < 3 || swap === -1) return
       const slipped = [...word.slice(0, swap - 1), word[swap]!, word[swap - 1]!, ...word.slice(swap + 1)].join("")
       const asked = words.map((each, index) => index === at ? slipped : each).join(" ")
-      assert.isTrue(isSpellingOf(asked, words.join(" ")))
+      assert.strictEqual(isSpellingOf(asked, words.join(" ")), !word.some((letter) => /\d/.test(letter)))
       assert.isFalse(isSpellingOf(words.join(" "), words.join(" ")))
     }
   )

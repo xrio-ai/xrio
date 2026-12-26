@@ -59,17 +59,53 @@ export const linkOf = (element: Element | null | undefined): string | undefined 
   return href === null || href === undefined || href.trim() === "" ? undefined : href.trim()
 }
 
-/**
- * The query a results page's correction notice names, from the first link
- * `selector` selects, to the corrected query's own results page: that
- * link's `q`, its runs of white space made one and its ends trimmed, read
- * from the link, not the notice's words, so that a page in any language is
- * read alike. `undefined` when the page has no such link, or it carries no
- * query.
- */
-export const correctedQueryOf = (document: Document, selector: string, pageUrl: URL): string | undefined => {
-  const link = linkOf(document.querySelector(selector))
-  const target = link === undefined ? null : URL.parse(link, pageUrl)
-  const query = target?.searchParams.get("q")?.replace(/\s+/g, " ").trim()
+/** Where a backend's results page says it shows results for a corrected spelling of the query. */
+export interface CorrectionNotice {
+  /** The notice's link to the corrected query's results: the first the selector selects. */
+  readonly corrected: string
+  /** The notice's links that offer the query asked alone, as the engine writes it, among them. */
+  readonly offers: string
+}
+
+/** The query a link to a results page names: its `q`, its runs of white space made one and its ends trimmed. */
+const linkedQuery = (element: Element, pageUrl: URL): string | undefined => {
+  const link = linkOf(element)
+  const query = (link === undefined ? null : URL.parse(link, pageUrl))?.searchParams.get("q")?.replace(/\s+/g, " ")
+    .trim()
   return query === undefined || query === "" ? undefined : query
+}
+
+/**
+ * A query as an offer to search it alone compares: without the marks a
+ * search engine writes to keep a word as it is, `+` and quotes, normalized,
+ * with its runs of white space made one.
+ */
+const unmarked = (query: string) =>
+  query.normalize("NFKC").toLowerCase().replaceAll(/[+"\u201c\u201d]/gu, " ").replace(/\s+/g, " ").trim()
+
+/**
+ * The query a results page's correction notice (`notice`) says its results
+ * are for, read from the notice's link to it, not the notice's words, so
+ * that a page in any language is read alike: only when the notice also
+ * offers the query asked alone, `query`, by a link of its own that names it,
+ * as the engine writes it with its marks for a word kept as it is. That
+ * offer is what tells a notice of results shown for another spelling from a
+ * suggestion to try one, and ties it to the query asked: a notice beside
+ * another query's results offers that query, not this one. As measured on
+ * the daily search check's results pages, every notice that named a
+ * correction offered the query asked so. `undefined` otherwise.
+ */
+export const correctedQueryOf = (
+  document: Document,
+  notice: CorrectionNotice,
+  pageUrl: URL,
+  query: string
+): string | undefined => {
+  const link = document.querySelector(notice.corrected)
+  if (link === null) return undefined
+  const offered = [...document.querySelectorAll(notice.offers)].some((offer) => {
+    const named = offer === link ? undefined : linkedQuery(offer, pageUrl)
+    return named !== undefined && unmarked(named) === unmarked(query)
+  })
+  return offered ? linkedQuery(link, pageUrl) : undefined
 }

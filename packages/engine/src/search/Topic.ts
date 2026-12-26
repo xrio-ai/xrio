@@ -377,49 +377,99 @@ const editsApart = (from: string, to: string) => {
   return last[b.length]!
 }
 
+/** A digit, which a word of a corrected spelling keeps as the query asked wrote it. */
+const digit = /\p{Nd}/u
+
+/**
+ * Whether `asked` and `corrected`, two words, normalized, are one a slip of
+ * the other: no digit in either, since a changed digit names another thing,
+ * as `1041` does beside `1040`; at most two edits apart; and those edits at
+ * most a third of the longer word's letters, as `nueral` is from `neural`,
+ * but `plain` is not from `plane`.
+ */
+const isSlipOf = (asked: string, corrected: string) => {
+  if (digit.test(asked) || digit.test(corrected)) return false
+  const edits = editsApart(asked, corrected)
+  return edits <= mostSpellingEdits && edits * 3 <= Math.max(Array.from(asked).length, Array.from(corrected).length)
+}
+
+/** How two queries' words match from a place on: the words of the query answered, and whether a pair differed. */
+interface Matched {
+  readonly words: ReadonlyArray<string>
+  readonly changed: boolean
+}
+
+/**
+ * The query whose results a page that names `corrected` shows, when that is
+ * a spelling of `asked`: each word of `asked` as it wrote it, but those the
+ * correction changed, as `corrected` writes them; `undefined` when it is no
+ * spelling of it. It is one when neither uses search syntax (`usesSyntax`)
+ * and their words, by Unicode word segmentation, normalized, can be matched
+ * in order, each pair the same, a slip of the other (`isSlipOf`), or a word
+ * of one written as two of the other with nothing else changed, as
+ * `nighttrains` is `night trains`, at least one pair not the same. So a
+ * correction of a typing slip is one, while a query shortened, lengthened or
+ * rewritten into another, as a search engine answers for a degraded page, is
+ * not. A word kept as the query asked wrote it keeps its capitals, as `IT`
+ * in `certfication IT`, which the judgment of a page reached by a redirect
+ * reads as an abbreviation (`holdsQueryWords`).
+ */
+const spellingOf = (asked: string, corrected: string): string | undefined => {
+  if (usesSyntax(asked) || usesSyntax(corrected)) return undefined
+  const written = wordsOf(asked.normalize("NFKC"))
+  const from = written.map(normalized)
+  const to = wordsOf(normalized(corrected))
+  if (from.length === 0 || to.length === 0) return undefined
+  const known = new Map<number, Matched | undefined>()
+  // How `from` from `i` on and `to` from `j` on match, each place worked out once.
+  const match = (i: number, j: number): Matched | undefined => {
+    const word = from[i]
+    const other = to[j]
+    if (word === undefined || other === undefined) {
+      return word === undefined && other === undefined ? { words: [], changed: false } : undefined
+    }
+    const place = i * (to.length + 1) + j
+    if (known.has(place)) return known.get(place)
+    const ways: Array<Matched> = []
+    const then = (nextFrom: number, nextTo: number, words: ReadonlyArray<string>, changed: boolean) => {
+      const rest = match(nextFrom, nextTo)
+      if (rest !== undefined) ways.push({ words: [...words, ...rest.words], changed: changed || rest.changed })
+    }
+    const nextWord = from[i + 1]
+    const nextOther = to[j + 1]
+    if (word === other) then(i + 1, j + 1, [written[i] ?? word], false)
+    else if (isSlipOf(word, other)) then(i + 1, j + 1, [other], true)
+    if (nextOther !== undefined && word === other + nextOther) then(i + 1, j + 2, [other, nextOther], true)
+    if (nextWord !== undefined && word + nextWord === other) then(i + 2, j + 1, [other], true)
+    // A way with no change is the same query, which no other way can make a correction of.
+    const found = ways.find((way) => !way.changed) ?? ways[0]
+    known.set(place, found)
+    return found
+  }
+  const matched = match(0, 0)
+  return matched?.changed === true ? matched.words.join(" ") : undefined
+}
+
 /**
  * Whether `corrected`, a query a results page says it shows results for, is
- * a spelling of `asked`, the query asked: neither uses search syntax
- * (`usesSyntax`); both have as many words, by Unicode word segmentation,
- * normalized; each word of one is the same as the other's in its place, or
- * at most two edits from it and at most a third of the longer's letters, as
- * `nueral` is from `neural`; and at least one differs. So a correction of a
- * typing slip is one, while a query shortened, lengthened or rewritten into
- * another, as a search engine answers for a degraded page, is not, nor is a
- * word rewritten into another, as `train` into `plane`.
+ * a spelling of `asked`, the query asked (`spellingOf`).
  *
  * As measured on the daily search check's results pages, every correction a
  * notice named was the query a misspelled one meant, each word at most one
  * edit apart, and no page of a query spelled right named one.
  */
-export const isSpellingOf = (asked: string, corrected: string) => {
-  if (usesSyntax(asked) || usesSyntax(corrected)) return false
-  const askedWords = wordsOf(normalized(asked))
-  const correctedWords = wordsOf(normalized(corrected))
-  if (askedWords.length === 0 || askedWords.length !== correctedWords.length) return false
-  let differs = false
-  for (const [index, word] of askedWords.entries()) {
-    const other = correctedWords[index]!
-    if (word === other) continue
-    const edits = editsApart(word, other)
-    if (edits > mostSpellingEdits || edits * 3 > Math.max(Array.from(word).length, Array.from(other).length)) {
-      return false
-    }
-    differs = true
-  }
-  return differs
-}
+export const isSpellingOf = (asked: string, corrected: string) => spellingOf(asked, corrected) !== undefined
 
 /**
  * The query a results page's results are judged against: the one it says
- * they are for (`corrected`), when that is a spelling of `asked`
- * (`isSpellingOf`), as a search engine shows a misspelled query's results for
- * its corrected spelling, the way a person typing it sees them; `asked`
- * otherwise, so that a page that names another query is judged as if it
- * named none.
+ * they are for (`corrected`), when that is a spelling of `asked`, as a
+ * search engine shows a misspelled query's results for its corrected
+ * spelling, the way a person typing it sees them, with the words it did not
+ * change as `asked` wrote them (`spellingOf`); `asked` otherwise, so that a
+ * page that names another query is judged as if it named none.
  */
 export const queryAnswered = (asked: string, corrected: string | undefined) =>
-  corrected !== undefined && isSpellingOf(asked, corrected) ? corrected : asked
+  (corrected === undefined ? undefined : spellingOf(asked, corrected)) ?? asked
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search

@@ -3,7 +3,7 @@ import { Content } from "@xrio-ai/content"
 import { Schema } from "effect"
 import type { Action, CountryCode, SearchLanguage } from "xrio-contract"
 import { answerKindOf } from "./Answers.ts"
-import { correctedQueryOf, linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
+import { correctedQueryOf, type CorrectionNotice, linkOf, readHtmlWith, textOf, textsOf } from "./Reading.ts"
 import type { FetchedPage, PageExtras, PageQuery, PageReading, PageResult, SearchBackend } from "./SearchBackend.ts"
 import { sameQuery, usesSyntax } from "./Topic.ts"
 
@@ -506,10 +506,17 @@ const readForm = (document: Document, { query }: PageQuery): PageReading => {
  * (`readBuiltPage`).
  */
 const readDocument = (document: Document, page: FetchedPage, query: PageQuery): PageReading =>
-  page.url.hostname === formHost ? readForm(document, query) : readBuiltPage(document, page)
+  page.url.hostname === formHost ? readForm(document, query) : readBuiltPage(document, page, query)
 
-/** The first link of a built page's notice that it shows results for a corrected spelling of the query. */
-const correctionLink = "[data-testid=\"spelling-message\"] a[href]"
+/**
+ * A built page's notice that it shows results for a corrected spelling of
+ * the query: its first link, to that query's results, and the link after it
+ * that offers the query asked instead.
+ */
+const correctionNotice: CorrectionNotice = {
+  corrected: "[data-testid=\"spelling-message\"] a[href]",
+  offers: "[data-testid=\"spelling-message\"] a[href]"
+}
 
 /**
  * A results page a browser built: its organic results are the blocks of
@@ -521,10 +528,10 @@ const correctionLink = "[data-testid=\"spelling-message\"] a[href]"
  * saying why, and a page without organic results is one that found nothing
  * only as `saysNothingFound` says. A page that says it shows results for a
  * corrected spelling of the query gives the query it names
- * (`correctedQuery`), from the first link of its notice; the notice's other
- * link offers the query asked alone, which the page keeps in its search box.
+ * (`correctedQuery`), from the first link of its notice, when a later link
+ * of it offers the query asked instead (`correctedQueryOf`).
  */
-const readBuiltPage = (document: Document, { scripts, url }: FetchedPage): PageReading => {
+const readBuiltPage = (document: Document, { scripts, url }: FetchedPage, { query }: PageQuery): PageReading => {
   const stopped = scripts.find(isStopped)?.stopped
   if (stopped !== undefined) {
     return { _tag: "Unrecognized", reason: isStoppedReason(stopped) ? stoppedReasons[stopped] : unknownStop }
@@ -543,7 +550,7 @@ const readBuiltPage = (document: Document, { scripts, url }: FetchedPage): PageR
       _tag: "Unrecognized"
     }
   }
-  const correctedQuery = correctedQueryOf(document, correctionLink, url)
+  const correctedQuery = correctedQueryOf(document, correctionNotice, url, query)
   // Every result the page shows is read, as many as its actions asked for: no other page follows.
   return {
     _tag: "Results",

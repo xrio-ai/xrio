@@ -1637,7 +1637,7 @@ describe("Searcher's page read as the server sent it", () => {
     const corrected = (to: string) => ({
       results: aboutTrains(10),
       echo: misspelled,
-      correction: { to, asked: misspelled }
+      correction: { to, offered: misspelled }
     })
 
     it.effect("takes the page when the spelling its notice names is the query's, its results judged against it", () =>
@@ -1649,12 +1649,15 @@ describe("Searcher's page read as the server sent it", () => {
         assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
       }))
 
-    it.effect("asks a browser in place of one whose notice names no spelling of the query, or that has none", () =>
+    it.effect("asks a browser in place of one whose notice names no spelling of the query asked, or has none", () =>
       Effect.gen(function*() {
         const pages = [
           corrected("night"),
           corrected("night trains to vienna"),
           corrected("garden furniture"),
+          // A suggestion offers no search of the query asked; a notice beside another query's results offers that one.
+          { ...corrected("night trains"), correction: { to: "night trains" } },
+          { ...corrected("night trains"), correction: { to: "night trains", offered: "light trains" } },
           { results: aboutTrains(10), echo: misspelled }
         ]
         for (const sent of pages) {
@@ -4797,6 +4800,11 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       // As above, but the Search's query is misspelled, and the other's page shows results for the spelling it
       // names: about the query, judged against that spelling, so it answers.
       const misspelled = "nigth trains"
+      const correction = { to: "night trains", offered: misspelled }
+      const correctedPages: { readonly [Name in SearchBackendName]: string } = {
+        bing: bingPage({ results: aboutTrains(10, 201), next: true, echo: misspelled, correction }),
+        duckduckgo: duckDuckGoPage({ results: aboutTrains(10, 201), correction })
+      }
       const fetched: Array<FetchRequest> = []
       const searcher = searcherOver((request) =>
         Effect.suspend(() => {
@@ -4806,10 +4814,7 @@ describe("A Search that names no backend, asking the Engine's other backend besi
               Effect.sleep("6 seconds"),
               Effect.succeed(answered(request, pageWriters[first](resultsOn(first, 10))))
             )
-            : Effect.succeed(answered(
-              request,
-              duckDuckGoPage({ results: aboutTrains(10, 201), correction: { to: "night trains", asked: misspelled } })
-            ))
+            : Effect.succeed(answered(request, correctedPages[next]))
         })
       )
       const searching = yield* Effect.forkChild(
@@ -4821,7 +4826,6 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       yield* TestClock.adjust(10_000 * Searcher.nextBackendInFullShare)
       yield* TestClock.adjust("1 second")
       const { meta } = yield* Fiber.join(searching)
-      assert.strictEqual(next, "duckduckgo")
       assert.strictEqual(meta.backend, next)
     }))
 

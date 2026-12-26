@@ -282,29 +282,54 @@ describe("The Bing backend", () => {
   })
 
   describe("a page that shows results for a corrected spelling of the query", () => {
-    const correction = { to: "night trains", asked: "nigth trains" }
+    const asked = "nigth trains"
+    const correction = { to: "night trains", offered: asked }
+    /** The query `page`'s reading gives as the one its results are for, as a browser built it unless `served`. */
+    const correctedOf = (page: Page, served = false) => {
+      const read = readingOf({ ...onTopic(10), echo: asked, ...page }, { query: asked, served })
+      return read._tag === "Results" ? read.correctedQuery : read._tag
+    }
 
     it("gives the query its notice's link names, as the server sent it and as a browser built it", () => {
-      for (const served of [true, false]) {
-        const read = readingOf({ ...onTopic(10), echo: "nigth trains", correction }, { query: "nigth trains", served })
-        assert.strictEqual(read._tag, "Results")
-        assert.strictEqual(read._tag === "Results" ? read.correctedQuery : undefined, "night trains")
+      assert.strictEqual(correctedOf({ correction }, true), "night trains")
+      assert.strictEqual(correctedOf({ correction }), "night trains")
+    })
+
+    it("gives none without the notice, or where it does not offer the query asked alone", () => {
+      assert.isUndefined(correctedOf({}))
+      // A suggestion to try another spelling offers no search of the query asked: its results are not the other's.
+      assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
+      // A notice beside another query's results offers that query.
+      assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+    })
+
+    it.prop(
+      "reads the corrected query from its link, its white space made one, whatever it holds",
+      [Schema.String],
+      ([to]) => {
+        let encoded = true
+        try {
+          encodeURIComponent(to)
+        } catch {
+          encoded = false
+        }
+        if (!encoded) return
+        const written = to.replace(/\s+/g, " ").trim()
+        assert.strictEqual(correctedOf({ correction: { to, offered: asked } }), written === "" ? undefined : written)
       }
-    })
+    )
 
-    it("gives none for a page without the notice", () => {
-      const read = readingOf({ ...onTopic(10), echo: "nigth trains" }, { query: "nigth trains", served: true })
-      assert.isTrue(read._tag === "Results" && read.correctedQuery === undefined)
-    })
-
-    it("reads a page that says it found nothing, beside a notice, as one that found nothing", () => {
-      const read = readingOf({ nothingFound: true, correction }, { query: "nigth trains", served: false })
-      assert.strictEqual(read._tag, "NoResults")
+    it("reads a page that says it found nothing as it does without the notice", () => {
+      const nothing = { nothingFound: true, echo: asked }
+      assert.deepStrictEqual(
+        readingOf({ ...nothing, correction }, { query: asked, served: false }),
+        readingOf(nothing, { query: asked, served: false })
+      )
     })
 
     it("still reads a page as the server sent it whose search box shows another query as degraded", () => {
       assert.deepStrictEqual(
-        readingOf({ ...onTopic(10), echo: "night trains", correction }, { query: "nigth trains", served: true }),
+        readingOf({ ...onTopic(10), echo: "night trains", correction }, { query: asked, served: true }),
         { _tag: "Degraded", reason: "otherQuery" }
       )
     })
