@@ -433,8 +433,9 @@ const scenes = {
   // Within a unit of the listener, so the distance gain is 1, at an azimuth
   // whose arccosine Windows and glibc round apart.
   equalPowerNear: [2, (c) => equalPower(c, samples(c), false, [0.3, 0, -0.35])],
-  // A unit from the listener, pointing away from it at an angle whose
-  // arccosine Windows and glibc round apart.
+  // A unit from the listener, turned about 57 degrees off the direction to it,
+  // between the cone's half angles, at an angle whose arccosine Windows and
+  // glibc round apart.
   coneNear: [2, (c) => equalPower(c, samples(c), true, [1, 0, 0], [-0.647440612, 1, 0])],
   frequencyRamp: [1, (c) => {
     const node = c.createOscillator()
@@ -491,7 +492,7 @@ function wave(sampleRate) {
   return view.buffer
 }
 // The third downsamples at a ratio whose kernel holds a sine that Windows and
-// glibc round apart; an upsampling kernel reads alike on both.
+// glibc round apart; the first two, both upsampling, read alike on both.
 const decodings = {
   "22050to44100": [22050, 44100],
   "44100to48000": [44100, 48000],
