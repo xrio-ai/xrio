@@ -15,10 +15,12 @@ import { type MathRow, rowsOf } from "./WindowsMath.ts"
  * exp2f or powf call they set lies nearest a tie, and three arcs of one
  * cubic where its tanf call's input does, at radii and end points that make
  * the arc's own transforms exact. The paths' and the renders' values were
- * read in Chromium 159, on Linux and on Windows. The others are the C
- * libraries' results carried through the browser's own arithmetic after the
- * call: glibc's, the same in glibc 2.35, 2.39 and 2.43, and Windows' C
- * runtime's on x86 with FMA3.
+ * read in Chromium 159, on Linux and on Windows, but for the straight lines
+ * just above the largest float. The others are the C libraries' results
+ * carried through the browser's own arithmetic after the call: glibc's, the
+ * same in glibc 2.35, 2.39 and 2.43, and Windows' C runtime's on x86 with
+ * FMA3. glibc's `log2f` and `exp2f` give Windows' result for every float, so
+ * a row reading either of them alone reads alike on both systems.
  */
 export const windowsMathRows: ReadonlyArray<MathRow> = [
   ...rowsOf("cssLog", [
@@ -744,7 +746,17 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     [["hypotf"], ["3ff0000000000000", "3ff0000000000000"], "3ff6a09e60000000", "3ff6a09e60000000"],
     [["hypotf"], ["0000000000000000", "401c000000000000"], "401c000000000000", "401c000000000000"],
     [["hypotf"], ["416fffffe0000000", "3ff0000000000000"], "416fffffe0000000", "416fffffe0000000"],
-    [["hypotf"], ["c014000000000000", "4028000000000000"], "402a000000000000", "402a000000000000"]
+    [["hypotf"], ["c014000000000000", "4028000000000000"], "402a000000000000", "402a000000000000"],
+    // Just above the largest float, where Windows' C runtime gives infinity
+    // and glibc rounds to the largest float.
+    [["hypotf"], ["47e9c104a0000000", "47e2fe32c0000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["c7da5fa880000000", "c7ed281700000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["47cb4e1780000000", "c7ef437020000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["c7e69f78e0000000", "c7e6a1c3c0000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["47efffff40000000", "474962be40000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["c744217cc0000000", "c7efffff80000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["4753b460e0000000", "47effffe60000000"], "7ff0000000000000", "47efffffe0000000"],
+    [["hypotf"], ["c7efff20c0000000", "c78ddfff00000000"], "7ff0000000000000", "47efffffe0000000"]
   ]),
   ...rowsOf("linePointX", [
     [
