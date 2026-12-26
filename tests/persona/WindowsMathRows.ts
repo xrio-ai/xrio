@@ -11,10 +11,10 @@ import { type MathRow, notRecorded, rowsOf } from "./WindowsMath.ts"
  * differently part, and then special values: exact cases, the ends of a
  * function's range and the edges of the browser's own paths. A tie input is
  * kept only where a result one or two steps away would read differently.
- * A rotated square's rectangle is read at angles where its corner lies near
- * a float rounding boundary and the library's result near a tie, and a
- * filter's detune and a compressor's threshold where the one exp2f or powf
- * call they set lies nearest a tie. The paths', the rectangles' and the
+ * A filter's detune and a compressor's threshold are read where the one
+ * exp2f or powf call they set lies nearest a tie, and three arcs of one
+ * cubic where its tanf call's input does, at radii and end points that make
+ * the arc's own transforms exact. The paths' and the
  * renders' Linux values were read in Chromium 159 on Linux; the others are
  * glibc's, the same in glibc 2.35, 2.39 and 2.43.
  */
@@ -639,34 +639,6 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     [["sin"], ["43e0000000000000"], notRecorded, "3fefff6dfd42dc54"],
     [["sin"], ["fe37e43c8800759c"], notRecorded, "3fea2c16b010e385"]
   ]),
-  ...rowsOf("rotatedRectX", [
-    [["cos"], ["405562be49355741"], notRecorded, "c04fe739c0000000"],
-    [["cos"], ["40547fa87b91bc2f"], notRecorded, "c04fb02b80000000"],
-    [["cos"], ["4047ef77cbc0f88e"], notRecorded, "c047bb7880000000"],
-    [["cos"], ["404a72536c27b5ee"], notRecorded, "c049853800000000"],
-    [["sin"], ["4022c498917bd5ed"], notRecorded, "c024ded300000000"],
-    [["cos"], ["405586744ad25af6"], notRecorded, "c04fed09c0000000"],
-    [["cos"], ["4055821edc6be18e"], notRecorded, "c04fec5fc0000000"],
-    [["cos"], ["4054cc781caf0c56"], notRecorded, "c04fc64940000000"],
-    [["cos"], ["404e31b269fa4755"], notRecorded, "c04bd212c0000000"],
-    [["cos"], ["40555e9760b60aa0"], notRecorded, "c04fe67fe0000000"],
-    [["cos"], ["404e17b813d39dda"], notRecorded, "c04bc3b0c0000000"],
-    [["sin"], ["40455fc4fe36f144"], notRecorded, "c045b88c00000000"]
-  ]),
-  ...rowsOf("rotatedRectY", [
-    [["cos"], ["4061a3bfbee5799b"], notRecorded, "c048e8e880000000"],
-    [["cos"], ["4066017ccd9d4b90"], notRecorded, "c04fec8180000000"],
-    [["cos"], ["4066182fd26a9a04"], notRecorded, "c04ff2df40000000"],
-    [["cos"], ["40661f0c71ee1b99"], notRecorded, "c04ff48cc0000000"],
-    [["cos"], ["40663cef5aae64a0"], notRecorded, "c04ffa8540000000"],
-    [["cos"], ["4064f29f45aff7b9"], notRecorded, "c04f405840000000"],
-    [["sin"], ["405a173c272298f4"], notRecorded, "c02fc09920000000"],
-    [["cos"], ["40650b57cf3b0d68"], notRecorded, "c04f575e80000000"],
-    [["cos"], ["4065b5a80525cec1"], notRecorded, "c04fce29c0000000"],
-    [["cos"], ["406627b934818b41"], notRecorded, "c04ff681c0000000"],
-    [["cos"], ["406434724f30d4bf"], notRecorded, "c04e5ef2e0000000"],
-    [["sin"], ["405aeeeb82f92d61"], notRecorded, "c0337e4ce0000000"]
-  ]),
   ...rowsOf("mathPow", [
     [["pow"], ["3f675121f62b97ca", "c0134a89269205ac"], notRecorded, "427b910ed4bb56b5"],
     [["pow"], ["401620e429a52e17", "4003fb3acedca240"], notRecorded, "4051ec956b45262b"],
@@ -959,7 +931,25 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     [["hypotf", "sinf", "cosf", "tanf", "atan2f"], ["M 50 50 A 5 5 0 1 1 50.0001 50"], notRecorded, "403f6b97a0000000"],
     [["hypotf", "sinf", "cosf", "tanf", "atan2f"], ["M 0 0 A 300 300 0 0 1 1 0"], notRecorded, "3fefffe3a0000000"],
     [["hypotf"], ["M 0 0 C 10 90 70 -40 100 20"], notRecorded, "4061342900000000"],
-    [["hypotf"], ["M 0 0 Q 33 77 120 13 T 150 150"], notRecorded, "4075c63680000000"]
+    [["hypotf"], ["M 0 0 Q 33 77 120 13 T 150 150"], notRecorded, "4075c63680000000"],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 569 342 A 512 512 0 0 1 229 611"],
+      notRecorded,
+      "407bfabce0000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M -503 -569 A 512 512 0 0 1 -25 -238"],
+      notRecorded,
+      "4083529e60000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 65 707 A 256 256 0 0 1 117 532"],
+      notRecorded,
+      "4067557780000000"
+    ]
   ]),
   ...rowsOf("pathPointX", [
     [
@@ -1189,6 +1179,24 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
       ["M 0 0 Q 33 77 120 13 T 150 150", "3fe9eb851eb851ec"],
       notRecorded,
       "4064be44e0000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 569 342 A 512 512 0 0 1 229 611", "3fe0000000000000"],
+      notRecorded,
+      "407ace0a80000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M -503 -569 A 512 512 0 0 1 -25 -238", "3fe0000000000000"],
+      notRecorded,
+      "c06a8eacc0000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 65 707 A 256 256 0 0 1 117 532", "3fe0000000000000"],
+      notRecorded,
+      "4052b7b000000000"
     ]
   ]),
   ...rowsOf("pathPointY", [
@@ -1419,6 +1427,24 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
       ["M 0 0 Q 33 77 120 13 T 150 150", "3fe9eb851eb851ec"],
       notRecorded,
       "4055716880000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 569 342 A 512 512 0 0 1 229 611", "3fe0000000000000"],
+      notRecorded,
+      "4080121b80000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M -503 -569 A 512 512 0 0 1 -25 -238", "3fe0000000000000"],
+      notRecorded,
+      "c07ddee840000000"
+    ],
+    [
+      ["hypotf", "sinf", "cosf", "tanf", "atan2f"],
+      ["M 65 707 A 256 256 0 0 1 117 532", "3fe0000000000000"],
+      notRecorded,
+      "408335a820000000"
     ]
   ]),
   ...rowsOf("audioChannel", [

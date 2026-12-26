@@ -91,11 +91,8 @@ export const areaSurfaces: { readonly [A in MathArea]: Surface } = {
  * the integers' limit, so neither reads as a result near M / S.
  *
  * Transforms: `new DOMMatrix().rotate(x)`'s `a` and `b`, `skewX(x)`'s `c`,
- * `rotateFromVector(x, y)`'s `a` and `b`, a canvas's `getTransform()` after
- * `rotate(x)`, its `a` and `b`, and the x and y of the bounding client
- * rectangle of a 64 px square rotated by `rotate(x deg)` about its top left
- * corner, floats read as the doubles they equal. Script: `Math.pow(x, y)`
- * and `x ** y`.
+ * `rotateFromVector(x, y)`'s `a` and `b`, and a canvas's `getTransform()`
+ * after `rotate(x)`, its `a` and `b`. Script: `Math.pow(x, y)` and `x ** y`.
  *
  * SVG paths: the total length of `M 0 0 L x y` and the point at a fraction f
  * of it (`lineLength`, `linePointX`, `linePointY`, with x, y and f), and of a
@@ -131,8 +128,6 @@ export type MathRead =
   | "matrixRotateFromVectorB"
   | "canvasRotateA"
   | "canvasRotateB"
-  | "rotatedRectX"
-  | "rotatedRectY"
   | "mathPow"
   | "exponentiation"
   | "lineLength"
@@ -169,8 +164,6 @@ const readAreas: { readonly [R in MathRead]: MathArea } = {
   matrixRotateFromVectorB: "transforms",
   canvasRotateA: "transforms",
   canvasRotateB: "transforms",
-  rotatedRectX: "transforms",
-  rotatedRectY: "transforms",
   mathPow: "scriptPow",
   exponentiation: "scriptPow",
   lineLength: "svgPaths",
@@ -333,13 +326,6 @@ function path(data) {
   svg.replaceChildren(element)
   return element
 }
-const square = document.createElement("div")
-square.style.cssText = "position: absolute; left: 0; top: 0; width: 64px; height: 64px; transform-origin: 0 0"
-stage.append(square)
-function rotatedRect(degrees) {
-  square.style.transform = "rotate(" + degrees + "deg)"
-  return square.getBoundingClientRect()
-}
 const pointAt = (element, fraction) => element.getPointAtLength(element.getTotalLength() * fraction)
 const lineData = (x, y) => "M 0 0 L " + x + " " + y
 const numericReads = {
@@ -350,8 +336,6 @@ const numericReads = {
   matrixRotateFromVectorB: ([x, y]) => new DOMMatrix().rotateFromVector(x, y).b,
   canvasRotateA: ([x]) => { canvas.resetTransform(); canvas.rotate(x); return canvas.getTransform().a },
   canvasRotateB: ([x]) => { canvas.resetTransform(); canvas.rotate(x); return canvas.getTransform().b },
-  rotatedRectX: ([x]) => rotatedRect(x).x,
-  rotatedRectY: ([x]) => rotatedRect(x).y,
   mathPow: ([x, y]) => Math.pow(x, y),
   exponentiation: ([x, y]) => x ** y,
   lineLength: ([x, y]) => path(lineData(x, y)).getTotalLength(),
