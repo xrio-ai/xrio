@@ -4091,3 +4091,41 @@ export const laptopsWithSponsored = () => {
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`
 }
+
+/** What the box of `storiesInBoxes` says after its three stories. */
+export const boxNote = "Picked for the weekend by the night desk"
+
+/** The headline `storiesInBoxes` gives its story `number`. */
+export const boxedHeadline = (number: number) => `Headline of story number ${number}`
+
+/** A story of `storiesInBoxes`, its `<article>`. */
+const boxedStory = (number: number) =>
+  `<article class="entry"><figure><a href="/stories/${number}"><img alt="" src="/pictures/${number}.jpg"></a>` +
+  `</figure><h2 class="entry__title"><a href="/stories/${number}">${boxedHeadline(number)}</a></h2>` +
+  `<p>Story ${number}: the harbor office, the traders and the crews met on the quay this week to settle the ` +
+  `details, and the town council will read the plan again before the spring season starts.</p>` +
+  `<em class="entry__author">Writer ${number}</em></article>`
+
+/**
+ * A news front whose stories are `<article>`s of one template, each its
+ * picture's link, its headline's link in an `<h2>`, a summary and its
+ * writer: an opening module of eight, each in a `<div class="block__item">`
+ * of its own, a feed of eight, and between them a box, a `block__item` that
+ * holds stories 2, 3 and 4 and then `boxNote`, in a section whose class
+ * Readability takes for one of a part beside the content, so that it keeps
+ * nothing of it. The box is a card of the opening module's template, and each
+ * of its stories a card of the feed's.
+ */
+export const storiesInBoxes = () =>
+  `<!DOCTYPE html><html><head><title>News | Harbor Town Post</title></head><body><main><h1>News</h1>
+<div class="page">
+<section class="opening"><div class="block__items">${
+    [1, 5, 6, 7, 8, 9, 10, 11].map((number) => `<div class="block__item">${boxedStory(number)}</div>`).join("")
+  }</div></section>
+<section class="more extra-stories"><div class="block__item">${
+    [2, 3, 4].map(boxedStory).join("")
+  }<p class="box-note">${boxNote}</p></div></section>
+<section class="feed"><div class="feed-list">${
+    [12, 13, 14, 15, 16, 17, 18, 19].map(boxedStory).join("")
+  }</div></section>
+</div></main></body></html>`

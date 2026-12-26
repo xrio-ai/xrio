@@ -2830,6 +2830,23 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("keeps in a box's copy the stories whose own cards the box holds, in the box's order", () =>
+    Effect.gen(function*() {
+      // The box is a card of the opening module's template; each of its three stories is a card of the feed's.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInBoxes(), ["markdown"], { mode })
+        const at = [2, 3, 4].map((number) => markdown.indexOf(`[${Pages.boxedHeadline(number)}]`))
+        const note = markdown.indexOf(Pages.boxNote)
+        assert.isAbove(at[0] ?? -1, -1, `${mode}: ${markdown}`)
+        assert.isAbove(at[1] ?? -1, at[0] ?? Infinity, `${mode}: ${markdown}`)
+        assert.isAbove(at[2] ?? -1, at[1] ?? Infinity, `${mode}: ${markdown}`)
+        assert.isAbove(note, at[2] ?? Infinity, `${mode}: ${markdown}`)
+        for (const number of [2, 3, 4]) {
+          assert.strictEqual(occurrences(markdown, `${Pages.boxedHeadline(number)}]`), 1, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
   it.effect("tells apart cards whose links lead to parts of one page", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/archive#story-`)

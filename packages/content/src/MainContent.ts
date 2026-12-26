@@ -3074,17 +3074,18 @@ const leaveOutGiven = (copy: CardCopy, leavesOut: (destination: string) => boole
  * as a menu of the story's formats or a note a closed `<details>` folds,
  * the card's title before it, the rest kept as it is; else after the last
  * of what `content` holds that the page shows before the card, among the
- * heading it stands under, the listing's items, its other cards and the
- * blocks that keep their place from the page, as a box of the page's own
- * words, or before the first it holds that the page shows after it. A card
- * whose story `content` gives, read against `base` (`givenIn`), as a story
- * both in a lead box and in the feed, is given already, and is not added. A
- * card's copy leaves out each story another card added gives in its own
- * place, or `content` or a card added before it gives (`leaveOutGiven`), and
- * the stories left in it are given once the copy is added, not where only
- * its title is. A listing given in part is a pick's, not the listing a
- * reader came for, and gets none. The steps run in their order; none where
- * no card is added.
+ * heading it stands under, the listing's items, its other cards placed or
+ * kept, and the blocks that keep their place from the page, as a box of the
+ * page's own words, or before the first it holds that the page shows after
+ * it. A card whose story `content` gives, read against `base` (`givenIn`),
+ * as a story both in a lead box and in the feed, is given already, and is
+ * not added. A card's copy leaves out each story `content` or a card added
+ * before it gives, and each a card added outside it gives in its own place
+ * (`leaveOutGiven`), not one whose own card it holds, as a box of three
+ * stories, each a card of another template; the stories left in it are
+ * given once the copy is added, not where only its title is. A listing
+ * given in part is a pick's, not the listing a reader came for, and gets
+ * none. The steps run in their order; none where no card is added.
  */
 const cardsToAdd = (
   content: Element,
@@ -3110,18 +3111,18 @@ const cardsToAdd = (
     })
     return items.length === 0 || items.length * 2 < ofListing.items.length ? [] : [{ ofListing, items }]
   })
-  // Where each card added with its title leads, so that another card's copy leaves out a story that card gives itself,
-  // in its own place, as a story a digest card before it also names.
-  const ownStories = new Set(
-    listingsTaken.flatMap(({ ofListing }) =>
-      ofListing.cards.flatMap((index) => {
-        const copy = copies[index]
-        return copy === undefined || copy.title === undefined || copy.name === "" || given.has(copy.href)
-          ? []
-          : [copy.href]
-      })
-    )
-  )
+  // The slots of the cards added with their titles, by where each leads, so that another card's copy leaves out a story
+  // a card outside it gives itself, in its own place, as a story a digest card before it also names; not one whose own
+  // card it holds, as a box of three stories, each a card of another template.
+  const ownStories = new Map<string, Array<Element>>()
+  for (const { ofListing } of listingsTaken) {
+    for (const index of ofListing.cards) {
+      const copy = copies[index]
+      const slot = cards.cards[index]?.slot
+      if (copy === undefined || slot === undefined || copy.title === undefined || copy.name === "") continue
+      if (!given.has(copy.href)) ownStories.set(copy.href, [...(ownStories.get(copy.href) ?? []), slot])
+    }
+  }
   // Where each card stands in `content`, by its index, once placed or as `content` holds it: its first and last node.
   const placed = new Map<number, { readonly first: Node; readonly last: Node }>()
   for (const [key, parts] of cardsHeld) {
@@ -3146,7 +3147,12 @@ const cardsToAdd = (
       const card = cards.cards[index]
       const copy = copies[index]
       if (card === undefined || copy === undefined || given.has(copy.href) || copy.name === "") continue
-      leaveOutGiven(copy, (destination) => given.has(destination) || ownStories.has(destination))
+      leaveOutGiven(
+        copy,
+        (destination) =>
+          given.has(destination) ||
+          ownStories.get(destination)?.some((slot) => !card.slot.contains(slot)) === true
+      )
       given.add(copy.href)
       // The stories left in the copy are given only where the copy is.
       const claim = () => {
