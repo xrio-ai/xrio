@@ -306,23 +306,29 @@ const paginationSelector = "[class*=paginat i], [id*=paginat i], [aria-label*=pa
 /**
  * Whether `url` is another page of the page at `pageUrl`: of its origin, of
  * its path once the segments that number a page are left out, a number or
- * the word `page` before one, as `/page/2` or `/2` are, and of its query
- * once the keys that number a page are left out (`pageKey`), so that a link
- * to another article on the same page number is none; each read for the
- * address and for its hash route (`routeOf`); and not the page itself.
+ * the word `page` before one, as `/page/2` or `/2` are, and with the same
+ * value for each key of the query both hold but those that number a page
+ * (`pageKey`), so that a link to another article on the same page number is
+ * none, while one that leaves out a key of the page's own, as `?start=5`
+ * from `?context=main`, is another page; each read for the address and for
+ * its hash route (`routeOf`); and not the page itself.
  */
 const isAnotherPageOf = (url: URL, pageUrl: URL): boolean =>
   url.origin === pageUrl.origin && addressOf(url) !== addressOf(pageUrl) && sameButPage(url, pageUrl) &&
   sameButPage(routeOf(url), routeOf(pageUrl))
 
-/** Whether two addresses' paths and queries are the same once what numbers a page is left out (`isAnotherPageOf`). */
+/**
+ * Whether two addresses are the same but for what numbers a page
+ * (`isAnotherPageOf`): their paths once numbered segments are left out, and
+ * each key of the query both hold, but those that number a page, with the
+ * same values.
+ */
 const sameButPage = (one: URL, other: URL): boolean =>
-  unnumbered(one.pathname) === unnumbered(other.pathname) && unpaged(one) === unpaged(other)
-
-/** An address's query without the keys that number a page (`pageKey`), its pairs in order. */
-const unpaged = (url: URL): string =>
-  [...url.searchParams].filter(([key]) => !pageKey.test(key)).map(([key, value]) => `${key}=${value}`).toSorted()
-    .join("&")
+  unnumbered(one.pathname) === unnumbered(other.pathname) &&
+  [...new Set(one.searchParams.keys())].every((key) =>
+    pageKey.test(key) || !other.searchParams.has(key) ||
+    one.searchParams.getAll(key).join("&") === other.searchParams.getAll(key).join("&")
+  )
 
 /** A path without the segments that number a page (`isAnotherPageOf`). */
 const unnumbered = (path: string): string =>
