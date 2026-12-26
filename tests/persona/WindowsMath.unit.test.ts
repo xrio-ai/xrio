@@ -128,6 +128,28 @@ describe("cssDecode", () => {
   })
 })
 
+describe("cssLiteral", () => {
+  // The page's own writing of a number into CSS, run as the page runs it.
+  const page = createContext()
+  runInContext(mathEncoding, page)
+  const cssLiteral = (value: number) =>
+    Schema.decodeUnknownSync(Schema.String)(runInContext(`cssLiteral(${String(value)})`, page))
+  // Blink clamps a number written in CSS to the float range.
+  const floatMax = 3.4028234663852886e38
+
+  it("writes a number up to 2^100 as JavaScript writes it", () => {
+    for (const value of [0, 1.5, -8, 1e30, 2 ** 100, -(2 ** 100)]) assert.strictEqual(cssLiteral(value), String(value))
+  })
+
+  it("writes a larger number as an exact product of numbers inside the float range", () => {
+    for (const value of [2 ** 100 * 1.5, 3.7e38, 1e208, -1e300, 2 ** 716, Number.MAX_VALUE]) {
+      const factors = cssLiteral(value).replace(/^\(|\)$/g, "").split(" * ").map(Number)
+      for (const factor of factors) assert.isBelow(Math.abs(factor), floatMax, String(value))
+      assert.strictEqual(factors.reduce((product, factor) => product * factor), value)
+    }
+  })
+})
+
 describe("windowsMathRows", () => {
   const double = /^[0-9a-f]{16}$/
   const hash = /^[0-9a-f]{64}$/
