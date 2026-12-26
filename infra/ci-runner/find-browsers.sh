@@ -14,7 +14,9 @@
 #   not among, so a commit that changes only the library would otherwise run
 #   its suites with another. The browser finds its own files by its resolved
 #   path, which stays the stage's.
-# - Chrome for Testing of the same Chromium version, in the runner image,
+# - Chrome for Testing of the same Chromium version, or of the version
+#   packages/engine/tools/chrome-for-testing-references.txt gives in its
+#   place, as chrome-for-testing-version.sh there prints, in the runner image,
 #   which the parity harness compares Xrio Browser with, and which some
 #   integration tests start in its place.
 #
@@ -103,10 +105,13 @@ if [[ $variant == dcheck ]]; then
   exit 0
 fi
 
-version=$(cat browser/chromium_version.txt)
+if ! version=$(bash packages/engine/tools/chrome-for-testing-version.sh); then
+  echo "::error::packages/engine/tools/chrome-for-testing-version.sh could not name the reference's version."
+  exit 1
+fi
 reference=$references/$version/chrome-linux64/chrome
 if [[ ! -x $reference ]]; then
-  echo "::error::The runner image has no Chrome for Testing $version. Set NEXT_REFERENCE_VERSION and NEXT_REFERENCE_SHA256 in infra/ci-runner/Dockerfile on main and redeploy the runner; the pull request that moves to $version then puts them in REFERENCE_* and empties them."
+  echo "::error::The runner image has no Chrome for Testing $version, the reference for browser/chromium_version.txt. Set NEXT_REFERENCE_VERSION and NEXT_REFERENCE_SHA256 in infra/ci-runner/Dockerfile on main and redeploy the runner; the pull request that moves to $version then puts them in REFERENCE_* and empties them."
   exit 1
 fi
 if ! "$reference" --version | grep -F " $version"; then

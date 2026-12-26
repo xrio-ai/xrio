@@ -59,7 +59,11 @@ const serve = Effect.fn("FrameLayout.serve")(function*() {
 layer(NodeServices.layer, { excludeTestServices: true })("the probe's frames", (it) => {
   it.effect.each([
     { browser: "Xrio Browser", variable: "XRIO_BROWSER_PATH", what: "a build of Xrio Browser" },
-    { browser: "Chrome", variable: "XRIO_REFERENCE_PATH", what: "Chrome for Testing of the same version" }
+    {
+      browser: "Chrome",
+      variable: "XRIO_REFERENCE_PATH",
+      what: "Chrome for Testing of the reference's version (packages/engine/tools/chrome-for-testing-version.sh)"
+    }
   ])("send their size in their subresources' viewport hints, however busy the page, in $browser", ({
     variable,
     what

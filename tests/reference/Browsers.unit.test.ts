@@ -2,8 +2,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Effect, Exit, FileSystem } from "effect"
-import { checkRoute, type Reading, type Route, sameVersion, start } from "./Browsers.ts"
+import { checkRoute, comparableVersions, type Reading, type Route, start } from "./Browsers.ts"
 import type { From } from "./Fixture.ts"
+import { versionsFor } from "./ReferenceVersion.ts"
 
 /** A reading with one request and one TLS connection to the fixtures, from `from`, and `proxied` to the proxy. */
 const reading = (from: ReadonlyArray<From>, proxied: Reading["proxied"] = []): Reading => ({
@@ -73,14 +74,42 @@ describe("checkRoute", () => {
 
 const at = (version: string): Reading => ({ ...reading(["browser"]), version })
 
-describe("sameVersion", () => {
-  it.effect("passes browsers of one version, and fails naming the first of another", () =>
+describe("comparableVersions", () => {
+  it.effect("passes Xrio Browser and references of the pinned version, and fails naming each of another", () =>
     Effect.gen(function*() {
-      yield* sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")]])
+      const pinned = versionsFor(new Map(), "156.0.8078.80")
+      yield* comparableVersions([["xrio", at("156.0.8078.80")]], [["headful", at("156.0.8078.80")]], pinned)
       const error = yield* Effect.flip(
-        sameVersion([["xrio", at("156.0.8078.80")], ["headful", at("156.0.8078.80")], ["headless", at("155.0.1.2")]])
+        comparableVersions(
+          [["xrio", at("156.0.8078.80")]],
+          [["headful", at("156.0.8078.80")], ["headless", at("155.0.1.2")]],
+          pinned
+        )
       )
-      assert.include(error.message, "xrio is version 156.0.8078.80 and headless 155.0.1.2")
+      assert.include(error.message, "headless is version 155.0.1.2, not 156.0.8078.80")
+      assert.notInclude(error.message, "headful")
+    }))
+
+  it.effect("passes a reference of the version the record gives for the pinned one, and no other", () =>
+    Effect.gen(function*() {
+      const xrio = [["xrio", at("1.2.3.5")], ["xrio-proxied", at("1.2.3.5")]] as const
+      const references = [["headful", at("1.2.3.4")]] as const
+      yield* comparableVersions(xrio, references, versionsFor(new Map([["1.2.3.5", "1.2.3.4"]]), "1.2.3.5"))
+      for (const known of [new Map(), new Map([["1.2.3.6", "1.2.3.4"]]), new Map([["1.2.3.5", "1.2.3.3"]])]) {
+        const error = yield* Effect.flip(comparableVersions(xrio, references, versionsFor(known, "1.2.3.5")))
+        assert.include(error.message, "headful is version 1.2.3.4, not ")
+      }
+    }))
+
+  it.effect("fails a build of Xrio Browser of the reference's version, alone or beside one of the pinned", () =>
+    Effect.gen(function*() {
+      const recorded = versionsFor(new Map([["1.2.3.5", "1.2.3.4"]]), "1.2.3.5")
+      for (
+        const xrio of [[["xrio", at("1.2.3.4")]], [["xrio", at("1.2.3.5")], ["xrio-persona", at("1.2.3.4")]]] as const
+      ) {
+        const error = yield* Effect.flip(comparableVersions(xrio, [["headful", at("1.2.3.4")]], recorded))
+        assert.include(error.message, "is version 1.2.3.4, not 1.2.3.5, the version browser/chromium_version.txt pins")
+      }
     }))
 })
 

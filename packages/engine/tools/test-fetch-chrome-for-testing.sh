@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Checks fetch-chrome-for-testing.sh against archives made here, which a
+# Checks fetch-chrome-for-testing.sh, and chrome-for-testing-version.sh,
+# which names the version it installs, against archives made here, which a
 # stand-in curl serves in place of Google's storage, on platforms a stand-in
-# uname reports. Last, it checks the data the script reads and the runner image's
-# reference step: that the repository's checksums pin
-# browser/chromium_version.txt's version, with the same linux64 archive as
+# uname reports, and records of its own. Last, it checks the data the scripts
+# read and the runner image's reference step: that the repository's record
+# reads, that its checksums pin the reference's version for
+# browser/chromium_version.txt, with the same linux64 archive as
 # infra/ci-runner/Dockerfile, and that the step installs that version, and not
 # again as the next one, so that a Chromium version update that leaves them
 # behind fails here.
@@ -25,8 +27,12 @@ fail() {
 # The script in a copy of the repository's layout, at a version of its own.
 tools=$work/repo/packages/engine/tools
 mkdir -p "$tools" "$work/repo/browser" "$work/bin" "$work/storage"
-cp "$here/fetch-chrome-for-testing.sh" "$tools/"
+cp "$here/fetch-chrome-for-testing.sh" "$here/chrome-for-testing-version.sh" "$tools/"
 echo 1.2.3.4 >"$work/repo/browser/chromium_version.txt"
+# Writes the record of the references for versions Chrome for Testing has no
+# build of, one line for each argument.
+record() { printf '%s\n' "$@" >"$tools/chrome-for-testing-references.txt"; }
+record "# No lines"
 
 cat >"$work/bin/uname" <<'EOF'
 #!/usr/bin/env bash
@@ -179,9 +185,39 @@ refused Darwin x86_64 "a platform without a checksum" "pins Chrome for Testing 1
 echo 1.2.3.5 >"$work/repo/browser/chromium_version.txt"
 publish 1.2.3.5 linux64 chrome-linux64/chrome
 refused Linux x86_64 "a version without a checksum" \
-  "pins no Chrome for Testing 1.2.3.5, the version in browser/chromium_version.txt; add its checksums there"
+  "pins no Chrome for Testing 1.2.3.5, the reference for browser/chromium_version.txt; add its checksums there"
 [[ $(downloads) == 4 ]] || fail "the script downloaded an archive without a checksum"
 [[ ! -e $XDG_CACHE_HOME/xrio/chrome-for-testing/1.2.3.5 ]] || fail "a refused version got a directory"
+# A line of the record for another Chromium version gives 1.2.3.5 nothing.
+record "1.2.3.6 1.2.3.4"
+refused Linux x86_64 "a version the record names no reference for" "pins no Chrome for Testing 1.2.3.5"
+# Where the record gives Chrome for Testing 1.2.3.4 for Chromium 1.2.3.5,
+# that version is installed for it.
+record "# Chromium 1.2.3.5 is 1.2.3.4 with chrome/VERSION alone changed." "1.2.3.6 1.2.3.3" "1.2.3.5 1.2.3.4"
+XDG_CACHE_HOME=$work/cache-recorded fetch Linux x86_64 || fail "the reference the record gives was not installed"
+[[ $(<"$work/stdout") == "$work/cache-recorded/xrio/chrome-for-testing/1.2.3.4/chrome-linux64/chrome" ]] ||
+  fail "for the reference the record gives, the script printed $(<"$work/stdout")"
+[[ $(tail -n 1 "$XRIO_TEST_DOWNLOADS") == https://storage.googleapis.com/chrome-for-testing-public/1.2.3.4/linux64/chrome-linux64.zip ]] ||
+  fail "the script did not download the reference the record gives"
+# A line read as the parity harness reads it (tests/reference/ReferenceVersion.ts):
+# blanks around and between its versions, and a carriage return at its end,
+# are left out, and so is a comment after blanks.
+printf '  # Evidence\r\n\r\n\t1.2.3.5 \t 1.2.3.4  \r\n' >"$tools/chrome-for-testing-references.txt"
+[[ $(bash "$tools/chrome-for-testing-version.sh" 2>"$work/stderr") == 1.2.3.4 ]] ||
+  fail "a record line with blanks and a carriage return did not give its reference"
+# A malformed record installs nothing, whatever its other lines give.
+for malformed in "1.2.3.5" "1.2.3.5 1.2.3.4 1.2.3.3" "1.2.3.5 latest" "1.2.3.5 1.2.3.4 # a comment" \
+  "1.2.3.5 1.2.03.4" "1.2.3.5,1.2.3.4"; do
+  record "1.2.3.6 1.2.3.3" "$malformed"
+  refused Linux x86_64 "the record line '$malformed'" "line 2: write a Chromium version and a Chrome for Testing version"
+done
+record "1.2.3.5 1.2.3.5"
+refused Linux x86_64 "a record line for a version itself" "line 1: a version needs no line for itself"
+record "1.2.3.5 1.2.3.4" "1.2.3.5 1.2.3.3"
+refused Linux x86_64 "two record lines for one version" "line 2: a second line for 1.2.3.5"
+rm "$tools/chrome-for-testing-references.txt"
+refused Linux x86_64 "a missing record" "chrome-for-testing-references.txt is missing"
+record "# No lines"
 refused FreeBSD amd64 "a platform without archives" "Chrome for Testing has no archive for FreeBSD on amd64"
 XRIO_TEST_WINDOWS_TAR=$work/missing-tar refused MINGW64_NT-10.0-26100 x86_64 "Windows without its own tar" \
   "Windows' tar is missing at $work/missing-tar"
@@ -232,21 +268,22 @@ for cache_home in "" cache; do
     fail "with XDG_CACHE_HOME='$cache_home', the browser went to $(<"$work/stdout")"
 done
 
-# The repository's own checksums pin browser/chromium_version.txt's version for
-# the two platforms Xrio is developed on and for Windows, whose CI jobs start a
-# Session from it, and the same linux64 archive as the
-# CI runner image's reference, so that a Chromium version update that misses
-# either fails here rather than on a developer's machine.
+# The repository's own checksums pin the reference's version for
+# browser/chromium_version.txt for the two platforms Xrio is developed on and
+# for Windows, whose CI jobs start a Session from it, and the same linux64
+# archive as the CI runner image's reference, so that a Chromium version
+# update that misses either fails here rather than on a developer's machine.
 : >"$work/stderr"
 repository=$(cd "$here/../../.." && pwd)
-version=$(<"$repository/browser/chromium_version.txt")
+version=$(bash "$here/chrome-for-testing-version.sh" 2>"$work/stderr") ||
+  fail "chrome-for-testing-version.sh cannot read the repository's chrome-for-testing-references.txt"
 pinned() {
   awk -v version="$version" -v platform="$1" '$1 == version && $2 == platform { print $3 }' \
     "$here/chrome-for-testing-checksums.txt"
 }
 for platform in linux64 mac-arm64 win64; do
   [[ $(pinned "$platform") =~ ^[0-9a-f]{64}$ ]] ||
-    fail "chrome-for-testing-checksums.txt pins no $platform archive of Chrome for Testing $version, the version in browser/chromium_version.txt"
+    fail "chrome-for-testing-checksums.txt pins no $platform archive of Chrome for Testing $version, the reference for browser/chromium_version.txt"
 done
 dockerfile=$repository/infra/ci-runner/Dockerfile
 declared() { sed -n "s/^ARG $1=//p" "$dockerfile"; }
@@ -256,12 +293,12 @@ declared() { sed -n "s/^ARG $1=//p" "$dockerfile"; }
 # names, and not again as the next version: the step reads all four arguments,
 # so one left out or left stale fails only in the deployment after the merge.
 [[ $(declared REFERENCE_VERSION) == "$version" ]] ||
-  fail "REFERENCE_VERSION in infra/ci-runner/Dockerfile is not the version in browser/chromium_version.txt"
+  fail "REFERENCE_VERSION in infra/ci-runner/Dockerfile is not $version, the reference for browser/chromium_version.txt"
 for argument in NEXT_REFERENCE_VERSION NEXT_REFERENCE_SHA256; do
   grep -q "^ARG $argument=" "$dockerfile" ||
     fail "infra/ci-runner/Dockerfile declares no $argument: keep it, empty when no move is open"
 done
 [[ $(declared NEXT_REFERENCE_VERSION) != "$version" ]] ||
-  fail "NEXT_REFERENCE_VERSION in infra/ci-runner/Dockerfile is the version in browser/chromium_version.txt: empty it and NEXT_REFERENCE_SHA256"
+  fail "NEXT_REFERENCE_VERSION in infra/ci-runner/Dockerfile is $version, the reference for browser/chromium_version.txt: empty it and NEXT_REFERENCE_SHA256"
 
-echo "fetch-chrome-for-testing.sh: pinned archives install once per version and platform; unpinned, changed, cut-short and incomplete ones install nothing; the repository pins its Chromium version, and its runner image installs that reference"
+echo "fetch-chrome-for-testing.sh: pinned archives install once per version and platform, the record's reference in place of a version it gives one for; unpinned, changed, cut-short and incomplete ones install nothing, nor does a malformed record; the repository pins its reference, and its runner image installs it"

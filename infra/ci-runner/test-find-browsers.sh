@@ -5,7 +5,9 @@
 # the three, and with any one missing, a build not unpacked from its
 # archive, or a reference of another version, it fails and names none, so
 # that no part runs its suites with a browser missing, which would skip the
-# tests that need it. With --variant dcheck it names the DCHECK build alone,
+# tests that need it. A reference of another version is named only where the
+# record packages/engine/tools/chrome-for-testing-references.txt gives that
+# version for the pinned one. With --variant dcheck it names the DCHECK build alone,
 # held to the same checks. Either build is named in a folder of links to its
 # stage's files with this commit's Persona library beside them, in place of
 # the stage's own.
@@ -24,7 +26,9 @@ fail() { echo "FAIL: $*" >&2; cat "$work/find.log" >&2 2>/dev/null || true; exit
 
 inputs=$(cd "$repo" && infra/ci-runner/browser-inputs.sh .)
 dcheck_inputs=$(cd "$repo" && infra/ci-runner/browser-inputs.sh . dcheck)
-version=$(<"$repo/browser/chromium_version.txt")
+# The pinned Chromium version, and the reference's version for it.
+pinned=$(<"$repo/browser/chromium_version.txt")
+version=$(bash "$repo/packages/engine/tools/chrome-for-testing-version.sh")
 reference=$work/references/$version/chrome-linux64/chrome
 
 # A build of the variant $variant staged as staging stages one, with its
@@ -44,13 +48,14 @@ stage() {
   printf '#!/usr/bin/env bash\necho "Google Chrome for Testing %s"\n' "${1:-$version}" >"$reference"
   chmod +x "$reference"
 }
-# Run as CI's parts run it: with no variant for the release build, and with
-# --variant dcheck for the DCHECK one.
+# Run as CI's parts run it, from the checkout $checkout: with no variant for
+# the release build, and with --variant dcheck for the DCHECK one.
+checkout=$repo
 find_browsers() {
   local options=()
   if [[ $variant == dcheck ]]; then options=(--variant dcheck); fi
   : >"$work/env"
-  (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh "${options[@]}" \
+  (cd "$checkout" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh "${options[@]}" \
     "$work/builds" "$work/references") >"$work/find.log" 2>&1
 }
 fails() {
@@ -123,6 +128,46 @@ fails "no Chrome for Testing"
 stage 1.0.0.0
 fails "a Chrome for Testing of another version"
 
+# A checkout whose record gives Chrome for Testing 1.0.0.0 for the pinned
+# version: its browser inputs and library are the repository's, and the
+# record is its own. Only a reference of the version the record gives is
+# named; none is without a line for the pinned version, or with a line for
+# another, or with a malformed record.
+checkout=$work/recorded
+mkdir -p "$checkout/infra" "$checkout/packages/engine/tools"
+ln -s "$repo/browser" "$checkout/browser"
+ln -s "$repo/infra/ci-runner" "$checkout/infra/ci-runner"
+ln -s "$repo/packages/engine/personas" "$checkout/packages/engine/personas"
+cp "$repo/packages/engine/tools/chrome-for-testing-version.sh" "$checkout/packages/engine/tools/"
+record() { printf '%s\n' "$@" >"$checkout/packages/engine/tools/chrome-for-testing-references.txt"; }
+# The staged build, and in place of the reference of the pinned version, one
+# of 1.0.0.0, in its version's folder, as the runner image holds each.
+stage_recorded() {
+  stage
+  rm -r "$work/references"
+  mkdir -p "$work/references/1.0.0.0/chrome-linux64"
+  printf '#!/usr/bin/env bash\necho "Google Chrome for Testing 1.0.0.0"\n' >"$work/references/1.0.0.0/chrome-linux64/chrome"
+  chmod +x "$work/references/1.0.0.0/chrome-linux64/chrome"
+}
+stage_recorded
+record "# Chromium 1.2.3.4 is Chromium 1.0.0.0 with chrome/VERSION alone changed." "1.2.3.4 1.0.0.0" \
+  "$pinned 1.0.0.0"
+find_browsers || fail "find-browsers.sh failed with the reference the record gives"
+[[ $(<"$work/env") == "XRIO_BROWSER_PATH=$RUNNER_TEMP/xrio-browser-release/chrome
+XRIO_PERSONA_VALIDATOR_PATH=$build/xrio_persona_validator_fixture
+XRIO_REFERENCE_PATH=$work/references/1.0.0.0/chrome-linux64/chrome" ]] ||
+  fail "find-browsers.sh named $(<"$work/env") with the reference the record gives"
+record "# No line for the pinned version."
+fails "a Chrome for Testing of another version and no line for the pinned version"
+record "1.2.3.4 1.0.0.0"
+fails "a Chrome for Testing that the record gives for another Chromium version"
+record "$pinned 1.0.0.1"
+fails "a Chrome for Testing of another version than the record gives"
+record "$pinned 1.0.0.0 2.0.0.0"
+fails "a malformed record"
+grep -qF "could not name the reference's version" "$work/find.log" || fail "find-browsers.sh did not say why the record failed it"
+checkout=$repo
+
 # Without GITHUB_ENV it names nothing anywhere, and fails.
 stage
 if (cd "$repo" && env -u GITHUB_ENV bash infra/ci-runner/find-browsers.sh "$work/builds" "$work/references") \
@@ -165,4 +210,4 @@ if (cd "$repo" && GITHUB_ENV=$work/env bash infra/ci-runner/find-browsers.sh --v
 fi
 grep -qF "CI finds release and dcheck builds, not 'asan'" "$work/find.log" || fail "find-browsers.sh did not refuse --variant asan"
 
-echo "find-browsers.sh: both browsers named, each build in a folder of links with this commit's library, from a relative builds folder too, and each one missing, a build not unpacked from its archive, or a reference of another version, fails the step and names none; the DCHECK build named alone, and held to the same checks; any other variant refused"
+echo "find-browsers.sh: both browsers named, each build in a folder of links with this commit's library, from a relative builds folder too, and each one missing, a build not unpacked from its archive, or a reference of another version than the record gives, fails the step and names none; the DCHECK build named alone, and held to the same checks; any other variant refused"

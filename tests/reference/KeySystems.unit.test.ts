@@ -2,7 +2,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { runInNewContext } from "node:vm"
-import { answersFrom, report, sameVersion, widevine } from "./KeySystems.ts"
+import { answersFrom, comparableVersions, report, widevine } from "./KeySystems.ts"
+import { versionsFor } from "./ReferenceVersion.ts"
 import { ReferenceSetupError } from "./Setup.ts"
 
 /** A key system configuration, as a page asks for one and an access gives it. */
@@ -136,9 +137,30 @@ describe("KeySystems", () => {
 
   it.effect("passes launches all of the reference's version, and fails a Windows Persona launch at another", () =>
     Effect.gen(function*() {
-      yield* sameVersion(["156.0.8078.80", "156.0.8078.80"], "156.0.8078.80")
-      const error = yield* Effect.flip(sameVersion(["156.0.8078.80", "155.0.7999.1"], "156.0.8078.80"))
+      const pinned = versionsFor(new Map(), "156.0.8078.80")
+      yield* comparableVersions(["156.0.8078.80", "156.0.8078.80"], "156.0.8078.80", pinned)
+      const error = yield* Effect.flip(comparableVersions(["156.0.8078.80", "155.0.7999.1"], "156.0.8078.80", pinned))
       assert.instanceOf(error, ReferenceSetupError)
       assert.include(error.message, "155.0.7999.1")
+    }))
+
+  it.effect("passes a reference of the version the record gives for the pinned one, and no other", () =>
+    Effect.gen(function*() {
+      yield* comparableVersions(
+        ["1.2.3.5", "1.2.3.5"],
+        "1.2.3.4",
+        versionsFor(new Map([["1.2.3.5", "1.2.3.4"]]), "1.2.3.5")
+      )
+      for (const known of [new Map(), new Map([["1.2.3.6", "1.2.3.4"]]), new Map([["1.2.3.5", "1.2.3.3"]])]) {
+        const error = yield* Effect.flip(
+          comparableVersions(["1.2.3.5", "1.2.3.5"], "1.2.3.4", versionsFor(known, "1.2.3.5"))
+        )
+        assert.include(error.message, "Chrome for Testing 1.2.3.4")
+      }
+      // A launch of Xrio Browser at the reference's version is a build left from it, not one of the pinned.
+      const error = yield* Effect.flip(
+        comparableVersions(["1.2.3.5", "1.2.3.4"], "1.2.3.4", versionsFor(new Map([["1.2.3.5", "1.2.3.4"]]), "1.2.3.5"))
+      )
+      assert.include(error.message, "Xrio Browser is version 1.2.3.4")
     }))
 })

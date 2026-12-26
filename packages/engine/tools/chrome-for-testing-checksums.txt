@@ -5,15 +5,18 @@
 #
 # Google publishes each archive at
 # https://storage.googleapis.com/chrome-for-testing-public/<version>/<platform>/chrome-<platform>.zip
-# and never changes it. When browser/chromium_version.txt moves to a new
-# version, replace these lines with that version's: download each archive,
-# check it against the MD5 that the storage reports for it in its x-goog-hash
-# header, and write its SHA-256 here. Until then, the script refuses the new
-# version. The linux64 archive is also the parity harness's reference, which
-# REFERENCE_VERSION and REFERENCE_SHA256 in infra/ci-runner/Dockerfile pin;
-# test-fetch-chrome-for-testing.sh checks that both pins name the same archive,
-# and that this file pins browser/chromium_version.txt's version for linux64,
-# mac-arm64 and win64.
+# and never changes it. The version is the reference's that
+# chrome-for-testing-version.sh prints for browser/chromium_version.txt, which
+# a move of the pin leaves where chrome-for-testing-references.txt gives the
+# same reference. When the reference's version moves, replace these lines
+# with that version's: download each archive, check it against the MD5 that
+# the storage reports for it in its x-goog-hash header, and write its SHA-256
+# here. Until then, the
+# script refuses the new version. The linux64 archive is also the parity
+# harness's reference, which REFERENCE_VERSION and REFERENCE_SHA256 in
+# infra/ci-runner/Dockerfile pin; test-fetch-chrome-for-testing.sh checks that
+# both pins name the same archive, and that this file pins the reference's
+# version for linux64, mac-arm64 and win64.
 159.0.8154.112 linux64 6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
 159.0.8154.112 mac-arm64 5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743
 159.0.8154.112 win64 15213afbf51b58d415731ad42d53fac7e2151b534c4325c2b14c5899e9ca9f31

@@ -1,0 +1,26 @@
+# The Chrome for Testing versions that the checks take as the reference for a
+# Chromium version that Chrome for Testing publishes no build of, one line for
+# each such Chromium version:
+#
+#   <Chromium version> <Chrome for Testing version>
+#
+# A line is added only where Chromium's source at the first version is its
+# source at the second with chrome/VERSION alone changed: no other file, so
+# the same DEPS and every dependency it pins. The comment above each line says
+# where that was read. For browser/chromium_version.txt's version,
+# chrome-for-testing-version.sh, beside this file, prints the reference's
+# version: the one its line gives, or that version itself where it has none.
+# fetch-chrome-for-testing.sh installs that version, CI's runner image holds
+# it (infra/ci-runner/find-browsers.sh), and the parity harness compares Xrio
+# Browser with it as with Chrome of Xrio Browser's own version, reading the
+# reference's version number, wherever a page or a request shows it, as Xrio
+# Browser's.
+
+# 159.0.8154.113's tag is one commit after 159.0.8154.112's
+# (320e043c27115e490236803d38a3bac84239eff5): d5259508ce2741a8a95a777bc5322901f84ffbf2,
+# "Incrementing VERSION to 159.0.8154.113", which changes chrome/VERSION's
+# PATCH line alone, as
+# https://chromium.googlesource.com/chromium/src/+log/159.0.8154.112..159.0.8154.113
+# shows. DEPS has the SHA-256
+# 2a585ee0d898b23218933f253fcd25f1910466e1b53921ac36c695dfdf00db9e at both tags.
+159.0.8154.113 159.0.8154.112
