@@ -17,8 +17,8 @@
  * build arguments it cannot read, or the options --quiet and --iidfile,
  * before it runs Docker, and, against a stand-in for Docker's legacy builder,
  * removes the steps its build made that the image is not built on and the
- * image the tag named before, never a step with a tag or another image's
- * parent. `save`, against
+ * image the tag named before, never a step with a tag, or one tagged since
+ * Docker's images were read, or another image's parent. `save`, against
  * stand-ins for Docker and check-image.sh, saves an image only once the check
  * passed it, and leaves no folder when a signal ends it.
  */
@@ -162,6 +162,10 @@ interface World {
   readonly built: string
   readonly displaced?: string
   readonly refused?: ReadonlyArray<string>
+  /** Images `docker images` lists after the build but Docker no longer has when they are read, as another run removed them. */
+  readonly gone?: ReadonlyArray<string>
+  /** Images another build tags after the reading of every image, before their removal. */
+  readonly late?: ReadonlyArray<string>
 }
 
 // Every step of the stand-in, one word per line, so that a case asserts each call's exact words.
@@ -170,7 +174,7 @@ const standInDocker = (end: string) =>
     "#!/usr/bin/env bash",
     `printf '%s\\n' docker "$@" '${end}' >> "$LOG"`,
     "if [[ $* == 'images --all --quiet --no-trunc' ]]; then",
-    "  if [[ -e $STATE/built ]]; then cut -d ' ' -f 1 \"$STATE/after\"; else cat \"$STATE/before\"; fi; exit 0",
+    "  if [[ -e $STATE/built ]]; then cut -d '|' -f 1 \"$STATE/after\"; cat \"$STATE/gone\"; else cat \"$STATE/before\"; fi; exit 0",
     "fi",
     "if [[ $1 == build ]]; then",
     "  [[ $2 == --iidfile ]] || { echo 'stand-in docker: no --iidfile' >&2; exit 2; }",
@@ -183,10 +187,18 @@ const standInDocker = (end: string) =>
     "  if [[ $5 =~ ^[0-9a-f]{12}$ ]]; then printf 'sha256:%s%052d\\n' \"$5\" 0; exit 0; fi",
     "  echo \"Error: No such image: $5\" >&2; exit 1",
     "fi",
-    "if [[ $1 == image && $2 == inspect && $3 == --format && $4 == '{{.Id}} {{index . \"Parent\"}} {{len .RepoTags}}' ]]; then",
-    "  cat \"$STATE/after\"; exit 0",
+    "if [[ $1 == image && $2 == inspect && $3 == --format && $4 == '{{.Id}}|{{index . \"Parent\"}}|{{len .RepoTags}}' ]]; then",
+    "  shift 4; status=0",
+    "  for each in \"$@\"; do grep -- \"^$each|\" \"$STATE/after\" || status=1; done",
+    "  exit \"$status\"",
     "fi",
-    "if [[ $1 == history && $2 == --quiet && $3 == --no-trunc ]]; then cat \"$STATE/history/${4#sha256:}\"; exit 0; fi",
+    "if [[ $1 == image && $2 == inspect && $3 == --format && $4 == '{{len .RepoTags}}' ]]; then",
+    "  if grep -qxF -- \"$5\" \"$STATE/late\"; then echo 1; exit 0; fi",
+    "  grep -- \"^$5|\" \"$STATE/after\" | cut -d '|' -f 3 | grep . || exit 1; exit 0",
+    "fi",
+    "if [[ $1 == history && $2 == --quiet && $3 == --no-trunc ]]; then",
+    "  cat \"$STATE/history/${4#sha256:}\" 2> /dev/null || { echo \"Error: No such image: $4\" >&2; exit 1; }; exit 0",
+    "fi",
     "if [[ $1 == image && $2 == rm && $3 == --no-prune ]]; then",
     "  ! grep -qxF -- \"$4\" \"$STATE/refused\" || { echo \"Error: conflict: unable to delete $4\" >&2; exit 1; }",
     "  echo \"Deleted: $4\"; exit 0",
@@ -233,7 +245,7 @@ describe("build.sh image, the steps it leaves", () => {
     writeFileSync(
       join(state, "after"),
       world.images.map((each) =>
-        `${full(each.id)} ${each.parent === undefined ? "<no value>" : full(each.parent)} ${each.tags ?? 0}\n`
+        `${full(each.id)}|${each.parent === undefined ? "<no value>" : full(each.parent)}|${each.tags ?? 0}\n`
       ).join("")
     )
     writeFileSync(join(state, "before"), world.before.map((id) => `${full(id)}\n`).join(""))
@@ -241,6 +253,8 @@ describe("build.sh image, the steps it leaves", () => {
     writeFileSync(join(state, "id"), full(world.built))
     writeFileSync(join(state, "displaced"), world.displaced === undefined ? "" : `${full(world.displaced)}\n`)
     writeFileSync(join(state, "refused"), (world.refused ?? []).map((id) => `${full(id)}\n`).join(""))
+    writeFileSync(join(state, "gone"), (world.gone ?? []).map((id) => `${full(id)}\n`).join(""))
+    writeFileSync(join(state, "late"), (world.late ?? []).map((id) => `${full(id)}\n`).join(""))
     const log = join(state, "log")
     const ran = spawnSync(realBash, [script, "image", pathOf("context"), "xrio:test", ...options], {
       encoding: "utf8",
@@ -300,6 +314,26 @@ describe("build.sh image, the steps it leaves", () => {
     assert.include(stderr, `build.sh: removed ${full(d)}, a step of this build that xrio:test is not built on`)
   })
 
+  it("says each removal's command, with the image's full ID, before it runs it", () => {
+    const { stderr } = image(fourStages)
+    const said = `build.sh: docker image rm --no-prune ${full(e)}, a step of this build that xrio:test is not built on`
+    assert.include(stderr, said)
+    assert.isBelow(stderr.indexOf(said), stderr.indexOf(`build.sh: removed ${full(e)}`))
+  })
+
+  it("leaves a step another build tagged after every image was read", () => {
+    const { calls, status, stderr } = image({ ...fourStages, late: [e] })
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(removals(calls), [])
+  })
+
+  it("reads each image alone when one went between the listing and the reading, and goes on", () => {
+    const { calls, status, stderr, stdout } = image({ ...fourStages, gone: ["4".repeat(12)] })
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(stdout, `${full(f)}\n`)
+    assert.deepStrictEqual(removals(calls), [full(e), full(d)])
+  })
+
   it("reads the tag and lists Docker's images before it builds, and takes the image's ID from the build itself", () => {
     const { calls } = image(fourStages)
     assert.deepStrictEqual(calls.slice(0, 3).map((call) => call.slice(1, 3)), [
@@ -347,6 +381,26 @@ describe("build.sh image, the steps it leaves", () => {
     assert.include(stderr, `build.sh: removed ${full(x)}, the image xrio:test named before this build, or a step of it`)
   })
 
+  it("removes the image the tag named before when it has no parent, as one loaded from an archive", () => {
+    const x = "8".repeat(12)
+    const world: World = {
+      ...fourStages,
+      images: [...fourStages.images, { id: x }],
+      before: [...fourStages.before, x],
+      displaced: x
+    }
+    const { calls, status, stderr } = image(world)
+    assert.strictEqual(status, 0, stderr)
+    assert.deepStrictEqual(removals(calls), [full(e), full(d), full(x)])
+  })
+
+  it("leaves out the image the tag named before when Docker no longer has its history, and still succeeds", () => {
+    const { calls, status, stderr, stdout } = image({ ...fourStages, displaced: "8".repeat(12) })
+    assert.strictEqual(status, 0, stderr)
+    assert.strictEqual(stdout, `${full(f)}\n`)
+    assert.deepStrictEqual(removals(calls), [full(e), full(d)])
+  })
+
   it("leaves the image the tag named before when it has another tag", () => {
     const x = "8".repeat(12)
     const y = "6".repeat(12)
@@ -390,7 +444,7 @@ describe("build.sh image, the steps it leaves", () => {
   })
 
   it("refuses --quiet and --iidfile among Docker's options, before it runs Docker, since it reads both itself", () => {
-    for (const option of ["--quiet", "-q", "--quiet=true", "--iidfile=/tmp/id", "--iidfile"]) {
+    for (const option of ["--quiet", "-q", "-q=true", "--quiet=true", "--iidfile=/tmp/id", "--iidfile"]) {
       const { calls, status, stderr } = image(fourStages, [option])
       assert.strictEqual(status, 1, option)
       assert.include(stderr, `${option} is build.sh's own`, option)
