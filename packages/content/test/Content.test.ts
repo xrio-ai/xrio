@@ -2481,6 +2481,31 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("takes a card for given where the main content holds a link to it that shows its name", () =>
+    Effect.gen(function*() {
+      // Story 13's summary names story 5 by its headline, as a link to it.
+      const html = edited(
+        Pages.storiesInModules(),
+        "Story 13: the harbor office",
+        `Story 13: after <a href="/stories/5">${Pages.moduleStories[4]}</a>, the harbor office`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(occurrences(markdown, Pages.moduleStories[4] ?? ""), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card that leads to the page itself, nor a sign-up box, where the items are neither", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ sectionCard: true, signUpCard: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: "https://example.com/business" })
+        assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, `[${Pages.sectionCard}]`, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, Pages.signUpCard, `${mode}: ${markdown}`)
+      }
+    }))
+
   it.effect("tells apart cards whose links are routes of one page", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/reader#/stories/`)

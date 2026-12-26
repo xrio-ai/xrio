@@ -3865,7 +3865,17 @@ export interface StoriesInModulesOptions {
    * of a part beside the content, so that it keeps nothing of it.
    */
   readonly digestCard?: boolean
+  /** Above the cluster, a card of the template that leads to the section's own page (`sectionCard`), as its banner. */
+  readonly sectionCard?: boolean
+  /** After the feed, a card of the template that is a newsletter's sign-up box (`signUpCard`), with an email field. */
+  readonly signUpCard?: boolean
 }
+
+/** The headline of the card `storiesInModules` can draw of the section's own page (`StoriesInModulesOptions.sectionCard`). */
+export const sectionCard = "Business news from the harbor and the town"
+
+/** The headline of the sign-up box `storiesInModules` can draw (`StoriesInModulesOptions.signUpCard`). */
+export const signUpCard = "Get the morning business briefing by email"
 
 /** The headline of the digest card `storiesInModules` can draw (`StoriesInModulesOptions.digestCard`). */
 export const digestStory = "The week on the waterfront in four minutes"
@@ -3943,7 +3953,12 @@ export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
     : ""
   return `<!DOCTYPE html><html><head><title>Business | Harbor Town Post</title></head><body>
 <header><a href="/">Harbor Town Post</a></header>
-<main>${menu}<h1>Business</h1>
+<main>${menu}<h1>Business</h1>${
+    options.sectionCard === true
+      ? `<div class="story-card story-card--banner"><div class="headline"><a href="/business"><span>${sectionCard}` +
+        `</span></a></div><p>Markets, the port, the energy firms and the shops of the town, every day.</p></div>`
+      : ""
+  }
 <section class="cluster"><ul class="cluster-list">${
     [0, 1, 2, 3].map((index) => templateStory(index, index === 0 ? "hero" : "simple", false)).join("")
   }</ul></section>
@@ -3975,6 +3990,13 @@ ${
   }</ul></section>
 ${partners}
 ${recommended}
+${
+    options.signUpCard === true
+      ? `<section class="signup"><div class="story-card story-card--signup"><div class="headline"><a href="/newsletter">` +
+        `<span>${signUpCard}</span></a></div><form><label>Email <input type="email" name="email"></label>` +
+        `<button type="submit">Sign up</button></form></div></section>`
+      : ""
+  }
 ${
     options.digestCard === true
       ? `<section class="digest"><ul class="digest-list extra-stories"><li class="story-card story-card--digest">` +

@@ -1680,7 +1680,7 @@ const listingsIn = (
   )
   const listings = [...longEnough, ...shortOwns, ...underHeading]
   const drawn = drawing === undefined ? {} : { drawing }
-  const cards = cardsOf(listings, elements, shown, drawing, page.base)
+  const cards = cardsOf(listings, elements, shown, drawing, page.base, page.pageUrl)
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
       ? undefined
@@ -1722,7 +1722,10 @@ const listingsIn = (
  * recommended (`isRelatedCard`), nor cards that are together mostly
  * navigation; each leading, by its title link read against `base`, to the
  * Site most of its listing's items lead to, so that a partner site's
- * promotion drawn as a story is none; and only where the items and the cards
+ * promotion drawn as a story is none, but not to the page itself, at
+ * `pageUrl`, as a section's banner; none that holds a field a reader types
+ * into, as a newsletter's sign-up box, where none of the listing's items
+ * holds one (`holdsEntryField`); and only where the items and the cards
  * together show more than half of the text of the element that holds them
  * all, as a listing's widening asks (`widenedTo`), so that cards scattered
  * through a page of other content are none. A card's heading, and the
@@ -1736,10 +1739,12 @@ const cardsOf = (
   elements: ReadonlyArray<Element>,
   shown: Shown,
   drawing: CopyDrawing | undefined,
-  base: URL
+  base: URL,
+  pageUrl: URL
 ): TemplateCards | undefined => {
   const { lengthOf } = shown
   const templateCardsOf = templateCardsFinder(elements, shown)
+  const thisPage = destinationOf(pageUrl.href, base)
   const sites = new Map<Element, string | undefined>()
   const siteOfTitle = (element: Element): string | undefined => {
     if (!sites.has(element)) {
@@ -1754,7 +1759,8 @@ const cardsOf = (
     const known = kept.get(card)
     if (known !== undefined) return known
     const keeps = !isShortEntry(card, lengthOf(card), lengthOf) && !isFrameOrMenu(card) &&
-      !hasAncestor(card, isFrameOrMenu) && !hasAncestor(card, isNavigation) && drawing?.undrawn(card) !== true
+      !hasAncestor(card, isFrameOrMenu) && !hasAncestor(card, isNavigation) && drawing?.undrawn(card) !== true &&
+      destinationOf(titleLinkOf(card, shown)?.getAttribute("href"), base) !== thisPage
     kept.set(card, keeps)
     return keeps
   }
@@ -1770,7 +1776,10 @@ const cardsOf = (
       (most, each) => most === undefined || each[1] > most[1] ? each : most,
       undefined
     )?.[0]
-    const cards = templateCardsOf(listing).filter((card) => isKept(card) && siteOfTitle(card) === site)
+    const fields = listing.items.some(holdsEntryField)
+    const cards = templateCardsOf(listing).filter((card) =>
+      isKept(card) && siteOfTitle(card) === site && (fields || !holdsEntryField(card))
+    )
     if (cards.length > 0) found.set(listing, cards)
   }
   if (found.size === 0) return undefined
@@ -1864,6 +1873,16 @@ const cardsOf = (
     )
   }
 }
+
+// A field a reader types into, as a sign-up box's email or a search box's words.
+const entryFieldSelector = [
+  "textarea",
+  ...["text", "email", "search", "tel", "url", "password"].map((type) => `input[type="${type}" i]`),
+  "input:not([type])"
+].join(", ")
+
+/** Whether `element` holds a field a reader types into (`entryFieldSelector`). */
+const holdsEntryField = (element: Element): boolean => element.querySelector(entryFieldSelector) !== null
 
 /**
  * The slot of `card` (`TemplateCard.slot`): the outermost element around it,
@@ -2823,12 +2842,27 @@ const titleLinksIn = (root: Element, base: URL, wanted?: ReadonlySet<string>): R
 /**
  * The places where `content`, the main content taken, gives a card already,
  * of those that lead where a card or a story its copy holds does, `wanted`:
- * where its title links lead (`titleLinksIn`); and the names, without white
- * space, of its headings that hold no link, as a card whose headline the
- * main content keeps as a heading.
+ * where its title links lead (`titleLinksIn`), and where its links that show
+ * the name of a card that leads there lead, `names` giving each card's name
+ * by where it leads, as a summary that names a story by its headline's
+ * link; and the names, without white space, of its headings that hold no
+ * link, as a card whose headline the main content keeps as a heading.
  */
-const givenIn = (content: Element, base: URL, wanted: ReadonlySet<string>) => ({
-  destinations: new Set(titleLinksIn(content, base, wanted).map(({ destination }) => destination)),
+const givenIn = (
+  content: Element,
+  base: URL,
+  wanted: ReadonlySet<string>,
+  names: ReadonlyMap<string, ReadonlySet<string>>
+) => ({
+  destinations: new Set([
+    ...titleLinksIn(content, base, wanted).map(({ destination }) => destination),
+    ...[...content.querySelectorAll("a[href]")].flatMap((link) => {
+      const destination = destinationOf(link.getAttribute("href"), base)
+      return destination !== undefined && names.get(destination)?.has(withoutSpaces(link.textContent ?? "")) === true
+        ? [destination]
+        : []
+    })
+  ]),
   names: new Set(
     [...content.querySelectorAll("h1, h2, h3, h4, h5, h6")].filter((heading) =>
       heading.querySelector("a[href]") === null
@@ -2886,10 +2920,15 @@ const cardsToAdd = (
   copies: ReadonlyArray<CardCopy | undefined>,
   base: URL
 ): ReadonlyArray<() => void> => {
+  const names = new Map<string, Set<string>>()
+  for (const copy of copies) {
+    if (copy !== undefined) names.set(copy.href, (names.get(copy.href) ?? new Set()).add(copy.name))
+  }
   const given = givenIn(
     content,
     base,
-    new Set(copies.flatMap((copy) => copy?.stories.map(({ destination }) => destination) ?? []))
+    new Set(copies.flatMap((copy) => copy?.stories.map(({ destination }) => destination) ?? [])),
+    names
   )
   const itemsHeld = outermostByKey(content, cardItemsMark)
   const cardsHeld = outermostByKey(content, cardMark)
