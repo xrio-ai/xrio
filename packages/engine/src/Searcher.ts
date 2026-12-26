@@ -180,22 +180,15 @@ const inEnglish = (language: SearchLanguage | undefined) =>
 const minPageTimeMs = 1_000
 
 /**
- * The part of a Search's time kept back from the pages a browser builds once
- * a first page read as the server sent it is held to answer in their place
- * (`readPage`), so that when such a page runs out of its time, the held page
- * still answers within the Search's, which ends any Search at its end with
- * `Timeout`. After a page's time runs out, the Searcher asks the browser's
- * network service, which answers in a few milliseconds while the browser
- * works (`BrowserHealth.recheckNetworkService`); the Search's own steps after
- * its last page take less.
+ * How long before a Search's end a first page read as the server sent it,
+ * held to answer in place of the pages a browser builds (`readPage`), answers
+ * when they have not: the Search ends any answer it gives at its end or past
+ * it with `Timeout`, and its own steps after its last page take far less.
+ * The pages a browser builds keep the Search's whole time but this, and one
+ * still loading then is stopped, the network service of its browser not
+ * asked, which a Search that ends at its time asks.
  */
-const heldAnswerMs = 1_000
-
-/** `run` with the Search's time less `heldAnswerMs`, for the pages a browser builds once a page is held. */
-const keptBack = (run: SearchRun): SearchRun => ({
-  ...run,
-  time: { ...run.time, deadline: Monotonic.at(run.time.deadline - heldAnswerMs) }
-})
+const heldAnswerMs = 200
 
 /**
  * The `timeoutMs` of the Fetch of a page as the server sends it, asked for at
@@ -344,6 +337,13 @@ interface SearchRun {
   readonly beyondClient: Effect.Effect<boolean>
   /** Told once the client's request for the try's page has gone out to its site. */
   readonly clientSent: () => void
+  /**
+   * Whether the results of a page a browser built are judged as a page read
+   * as the server sent it is (`Topic.degradationOf`): for the later pages of
+   * a Search whose first page answered in place of the browser's, which
+   * failed, so that no page about another query joins its results.
+   */
+  readonly judgesBuiltPages?: boolean
 }
 
 /**
@@ -1109,7 +1109,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     url: HttpUrl,
     actions: ReadonlyArray<Action>,
     soFar: SoFar,
-    { firstPageOnly, requestId, spent, time }: SearchRun,
+    { firstPageOnly, judgesBuiltPages = false, requestId, spent, time }: SearchRun,
     ask: Exclude<Ask, "withoutBrowser">,
     sent?: { readonly until: Monotonic.Moment; readonly timeoutMs: number; readonly session?: PageSession }
   ) {
@@ -1236,7 +1236,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const keep = sent?.session !== undefined && sent.session.readied() === response.meta.session.id && !redirected
       ? sent.session.keep
       : Effect.void
-    return yield* readAnswered(backend, query, soFar, firstPageOnly, ask, {
+    return yield* readAnswered(backend, query, soFar, firstPageOnly, judgesBuiltPages, ask, {
       html: response.data.rawHtml,
       url: response.data.url,
       scripts: (response.data.scripts ?? []).map((script) => script.value),
@@ -1250,13 +1250,16 @@ export const make = Effect.fn("Searcher.make")(function*(
    * the results it adds to the Search as it stands at `soFar`, as degraded,
    * so that it is asked for once more, or, for a page a browser built, as no
    * results page, with `UnreadableResultsPage`. `keep` runs for a page read
-   * clean, as `fetchPage` says.
+   * clean, as `fetchPage` says. A page a browser built has its results
+   * judged as a page as sent has them when `judgesBuilt`
+   * (`SearchRun.judgesBuiltPages`).
    */
   const readAnswered = Effect.fn("Searcher.readAnswered")(function*(
     backend: SearchBackend,
     query: PageQuery,
     soFar: SoFar,
     firstPageOnly: boolean,
+    judgesBuilt: boolean,
     ask: Ask,
     answer: AnsweredPage,
     keep: Effect.Effect<void>
@@ -1335,7 +1338,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the words rule lets no more go missing than the query asked allows.
     const redirected = reading.redirected === true
     const answered = { ...query, query: Topic.queryAnswered(query.query, reading.correctedQuery) }
-    const degradation = (mode === "http" || redirected) && added.returned.length > 0
+    const degradation = (mode === "http" || redirected || judgesBuilt) && added.returned.length > 0
       ? Topic.degradationOf(answered, added.returned, soFar.wanted, {
         hasNextPage: reading.hasNextPage,
         relatedSearches: reading.extras.relatedSearches
@@ -1458,6 +1461,7 @@ export const make = Effect.fn("Searcher.make")(function*(
       query,
       soFar,
       run.firstPageOnly,
+      false,
       "withoutBrowser",
       {
         html: answer.success.html,
@@ -1582,6 +1586,20 @@ export const make = Effect.fn("Searcher.make")(function*(
    * browser builds it, held by the site's refusal of the client's request as
    * by a refusal of a page as sent.
    */
+  /**
+   * `page`, asked for once a first page of `run`'s Search is held to answer
+   * in place of the pages a browser builds (`readPage`), stopped
+   * `heldAnswerMs` before the Search's end with its `Timeout`, so that the
+   * held page answers in time; what it opened closes in the Searcher's scope.
+   */
+  const untilHeldAnswerDue = <A, E, R>(run: SearchRun, page: Effect.Effect<A, E, R>) =>
+    TimeLimit.until(
+      Monotonic.at(run.time.deadline - heldAnswerMs),
+      stoppedPages,
+      () => page,
+      () => Effect.fail(timedOut(run.time))
+    )
+
   const readPage = Effect.fn("Searcher.readPage")(function*(
     backend: SearchBackend,
     query: PageQuery,
@@ -1604,8 +1622,8 @@ export const make = Effect.fn("Searcher.make")(function*(
     // A page a browser builds has the Search's time left. The site's refusal
     // of it counts the attempts of the pages fetched for it before,
     // `earlier`.
-    const built = (earlier: number, within: SearchRun = run) =>
-      fetchPage(backend, query, url, actions, soFar, within, "built").pipe(
+    const built = (earlier: number) =>
+      fetchPage(backend, query, url, actions, soFar, run, "built").pipe(
         Effect.catchTag("Blocked", (refusal) => Effect.fail(afterEarlierPages(refusal, earlier)))
       )
     // The page as the server sends it, within its share of the Search's
@@ -1723,12 +1741,12 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the page a browser builds when that one fails: degraded, as one the
     // engine reached by a redirect whose results do not hold the query
     // plainly, refused, unreadable, not loaded, or out of time, held by its
-    // Site's limits or not; its time ends `heldAnswerMs` before the Search's,
-    // so that the held page answers in time. With an answer in hand, the page
-    // a browser builds is not asked for once more.
+    // Site's limits or not, or still loading `heldAnswerMs` before the
+    // Search's end (`untilHeldAnswerDue`). With an answer in hand, the page a
+    // browser builds is not asked for once more.
     const held = setAside !== undefined && "held" in setAside ? setAside.held : undefined
     if (held !== undefined) {
-      const inPlace = yield* built(setAsideAttempts, keptBack(run)).pipe(
+      const inPlace = yield* untilHeldAnswerDue(run, built(setAsideAttempts)).pipe(
         Effect.catchTag("PageHeld", (pageHeld) => Effect.fail(pageHeld.timeout)),
         Effect.catchIf(
           isSentPageError,
@@ -1789,18 +1807,27 @@ export const make = Effect.fn("Searcher.make")(function*(
     // the one a browser built, which failed (`readPage`): a later page that
     // fails then ends the Search with the results it holds, since the
     // browser's pages of its query are the ones that fail, and the first
-    // page's answer would be lost to them; each is given the Search's time
-    // less `heldAnswerMs`, so that one that runs out of it does too.
+    // page's answer would be lost to them. Each is stopped `heldAnswerMs`
+    // before the Search's end (`untilHeldAnswerDue`), and its results are
+    // judged as a page as sent's are (`SearchRun.judgesBuiltPages`).
     let inPlaceOfBuilt = false
     const limit = request.limit ?? searchLimitByDefault
     for (let page = 0; results.length < limit; page++) {
-      const asked = readPage(
-        backend,
-        { query: request.query, page, country: request.country, language: request.language },
-        { seen, count: results.length, wanted: limit - results.length },
-        inPlaceOfBuilt ? keptBack(run) : run
-      )
-      const read: Effect.Success<typeof asked> | undefined = inPlaceOfBuilt
+      const pageOf = (within: SearchRun): ReturnType<typeof readPage> =>
+        readPage(
+          backend,
+          { query: request.query, page, country: request.country, language: request.language },
+          { seen, count: results.length, wanted: limit - results.length },
+          within
+        )
+      const asked: Effect.Effect<
+        Effect.Success<ReturnType<typeof readPage>>,
+        Effect.Error<ReturnType<typeof readPage>> | Timeout,
+        Effect.Services<ReturnType<typeof readPage>>
+      > = inPlaceOfBuilt
+        ? untilHeldAnswerDue(run, pageOf({ ...run, judgesBuiltPages: true }))
+        : pageOf(run)
+      const read: Effect.Success<ReturnType<typeof readPage>> | undefined = inPlaceOfBuilt
         ? yield* asked.pipe(
           Effect.catchTag("PageHeld", (pageHeld) => Effect.fail(pageHeld.timeout)),
           Effect.catchIf(isSentPageError, (error) =>

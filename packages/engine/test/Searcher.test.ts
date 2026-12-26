@@ -1786,23 +1786,68 @@ describe("Searcher's page read as the server sent it", () => {
     it.effect("answers within the Search's time when the page a browser builds in its place, or a later page, never comes", () =>
       Effect.gen(function*() {
         // A Search of 10 seconds; the page a browser builds never comes, or the first does, redirected off topic,
-        // and the second never comes.
+        // and the second never comes. Its browser's network service takes 5 seconds to answer when asked.
         for (const builtFirst of ["never", "redirected"] as const) {
-          const searcher = searcherOver((request) => {
-            if (request.mode === "http") return Effect.succeed(answered(request, bingPage(sparse)))
-            if (pageOf(request) === 0 && builtFirst === "redirected") {
-              return Effect.succeed(
-                answered(request, bingPage(redirectedElsewhere), `${request.url}&rdr=1&rdrig=5D2F0A`)
-              )
-            }
-            return Effect.never
-          })
+          const requests: Array<FetchRequest> = []
+          const searcher = searcherOver(
+            (request) => {
+              requests.push(request)
+              if (request.mode === "http") return Effect.succeed(answered(request, bingPage(sparse)))
+              if (pageOf(request) === 0 && builtFirst === "redirected") {
+                return Effect.succeed(
+                  answered(request, bingPage(redirectedElsewhere), `${request.url}&rdr=1&rdrig=5D2F0A`)
+                )
+              }
+              return Effect.never
+            },
+            undefined,
+            () => Effect.as(Effect.sleep("5 seconds"), undefined)
+          )
           const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 10_000 })))
-          yield* TestClock.adjust("9 seconds")
+          // The page that never comes is asked for: the first a browser builds, or the second.
+          while (requests.length < (builtFirst === "never" ? 2 : 3)) yield* Effect.yieldNow
+          yield* TestClock.adjust("9800 millis")
           const { data, meta } = yield* Fiber.join(searching)
           assert.deepStrictEqual(titlesOf(data), sparseTitles, builtFirst)
           assert.isBelow(meta.timingsMs.total, 10_000)
         }
+      }))
+
+    it.effect("gives the browser's page in its place the Search's time, but for the moment the held page needs", () =>
+      Effect.gen(function*() {
+        // The page a browser builds comes clean 9.5 seconds into a Search of 10.
+        const requests: Array<FetchRequest> = []
+        const searcher = searcherOver((request) => {
+          requests.push(request)
+          return request.mode === "http"
+            ? Effect.succeed(answered(request, bingPage(sparse)))
+            : Effect.andThen(Effect.sleep("9500 millis"), Effect.succeed(answered(request, bingPage(builtPage))))
+        })
+        const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 10_000 })))
+        while (requests.length < 2) yield* Effect.yieldNow
+        yield* TestClock.adjust("9500 millis")
+        const { data } = yield* Fiber.join(searching)
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+      }))
+
+    it.effect("adds no later page about another query to the results the held page answered with", () =>
+      Effect.gen(function*() {
+        // The page a browser builds is redirected off topic; the second, which no redirect reached, is about
+        // something else.
+        const { requests, searcher } = searcherSendingAndBuilding(
+          sparse,
+          (page) => page === 0 ? redirectedElsewhere : { results: aboutGardens(5, 201) }
+        )
+        const { data } = yield* searcher.search(search({ limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        // The second page is asked for once more, as any degraded later page.
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
       }))
 
     it.effect("still ends blocked when the page read first was degraded for another reason", () =>
@@ -4917,15 +4962,18 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("takes a backend's full page of few results at once, while the other asked in full has not answered", () =>
     Effect.gen(function*() {
       // A Search in French, which neither backend's client reads. One backend's page shows three results about
-      // the query beside a link to its next page and related searches, 6 seconds in, after both are asked in full:
-      // the engine's full page, so about the query. The other's never comes.
+      // the query beside a link to its next page and related searches once the other is asked too, in full at half
+      // the Search's time whichever is first: the engine's full page, so about the query. The other's never comes.
       const fetched: Array<FetchRequest> = []
+      const bothAsked = Effect.gen(function*() {
+        while (!fetched.some((request) => backendOf(request) === "duckduckgo")) yield* Effect.sleep("100 millis")
+      })
       const searcher = searcherOver((request) =>
         Effect.suspend(() => {
           fetched.push(request)
           return backendOf(request) === "bing"
             ? Effect.andThen(
-              Effect.sleep("6 seconds"),
+              bothAsked,
               Effect.succeed(
                 answered(
                   request,
