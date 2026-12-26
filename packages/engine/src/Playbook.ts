@@ -60,10 +60,11 @@ const Characters = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 /**
  * How many of a Site's latest pages scored for an early answer its Playbook
- * keeps (`EarlyRead`), as many as it keeps attempts in a Mode: a Site that
- * changes what it serves is learned again within this many pages.
+ * keeps (`EarlyRead`), as many as `attemptsKept` keeps of its attempts in a
+ * Mode: a Site that changes what it serves is learned again within this many
+ * pages.
  */
-export const earlyReadsKept = attemptsKept
+export const earlyReadsKept = 20
 
 /**
  * The share of the browser's read an early read must hold for it to have
@@ -319,7 +320,7 @@ export class Playbooks extends Context.Service<Playbooks, {
   readonly record: (attempt: Attempt) => Effect.Effect<void, PlaybookFailed>
   /**
    * Learns how one page's early read held, forgetting its Site's pages
-   * beyond the latest `earlyReadsKept` by when each was scored, and keeps
+   * beyond the latest `earlyReadsKept` in the order they were scored, and keeps
    * the Site for another `forgetAfterMs` from now; unless this Engine has
    * reset the Site since the page was scored (`mark`), as while the reads
    * were rendered or set against each other, so that a page fetched before a
