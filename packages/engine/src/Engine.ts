@@ -735,11 +735,15 @@ interface CheckedReads extends CompleteReads {
  * the score has no body-end model or no threshold at its level, or when it
  * takes a second look after it and the score has no second look or none at
  * its level, so that the Engine never starts with a setting under which a
- * moment it decides at could return no page.
+ * moment it decides at could return no page; and, when `remembers`
+ * (`earlyReadMemory`) and the score has memory models, when those have no
+ * model or no threshold at the level for a moment the setting decides at,
+ * so that no page of a Site with memory is left undecided there.
  */
 const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   score: CheckedScore,
-  setting: Exclude<Fetcher.CompleteReadsInAuto, false>
+  setting: Exclude<Fetcher.CompleteReadsInAuto, false>,
+  remembers: boolean
 ) {
   if (setting === true) return score
   if (!score.models.some((model) => model.moment === "bodyEnd")) {
@@ -750,6 +754,20 @@ const scoreAtLevel = Effect.fn("Engine.scoreAtLevel")(function*(
   }
   if (setting.at === "bodyEndAndHalfSecond" && score.secondLook?.levels[setting.level] === undefined) {
     return yield* new UnreadableScore({ reason: `the score has no second look at the level ${setting.level}` })
+  }
+  const memory = remembers ? score.memory : undefined
+  if (memory !== undefined && memory.bodyEnd.levels[setting.level] === undefined) {
+    return yield* new UnreadableScore({
+      reason: `the score has no body-end model with memory at the level ${setting.level}`
+    })
+  }
+  if (
+    memory !== undefined && setting.at === "bodyEndAndHalfSecond" &&
+    memory.secondLook?.levels[setting.level] === undefined
+  ) {
+    return yield* new UnreadableScore({
+      reason: `the score has no second look with memory at the level ${setting.level}`
+    })
   }
   return score
 })
@@ -901,7 +919,7 @@ export const layer = (
               const given = options.completeReadScore
               return (given === undefined ? readScore(completeReadScoreFile) : checkScore(given, "completeReadScore"))
                 .pipe(
-                  Effect.flatMap((score) => scoreAtLevel(score, setting)),
+                  Effect.flatMap((score) => scoreAtLevel(score, setting, options.earlyReadMemory === true)),
                   Effect.map((score): CheckedReads => ({ setting, score, given: given !== undefined }))
                 )
             })

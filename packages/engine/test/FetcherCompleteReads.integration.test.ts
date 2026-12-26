@@ -813,6 +813,34 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
     )
 
     it.effect(
+      "with memory models, decides a page of a Site with a known early read by them, and the Site's first page without",
+      () =>
+        Effect.gen(function*() {
+          const leaf = { feature: [], threshold: [], defaultLeft: [], missing: [], left: [], right: [], leaf: [0.5] }
+          // The level's own threshold returns nothing; the body-end model with memory returns every page it decides.
+          const score = {
+            ...scoreReturningAt(),
+            levels: { strict: 1 },
+            memory: { inputs: [], bodyEnd: { trees: [leaf], levels: { strict: 0 } } }
+          }
+          const { engine, origin } = yield* engineBeside(atStrict, { score, earlyReadMemory: true })
+          const first = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([first.result.meta.mode, first.read?.["why"]], ["headless", "notConfident"])
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          let held = (yield* playbooks.show(siteOf(origin))).earlyReads
+          for (let tries = 0; held === undefined && tries < 100; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = (yield* playbooks.show(siteOf(origin))).earlyReads
+          }
+          assert.strictEqual(held?.known, 1)
+          const second = yield* fetchLogged(origin, "/complete").pipe(Effect.provide(engine))
+          assert.deepStrictEqual([second.result.meta.mode, second.read?.["returnedAt"]], ["http", "bodyEnd"])
+          assert.include(second.result.data.markdown ?? "", "old stone bridges")
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
       "at the body's end alone, reads nothing of the page after it, and leaves the page to the browser at once",
       () =>
         Effect.gen(function*() {
