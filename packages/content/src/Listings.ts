@@ -665,6 +665,33 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   return { besideTexts, titles }
 }
 
+/**
+ * The share of `root`'s text, each text node counted by its own length,
+ * white space collapsed, that stands in an item of the listing at `index`
+ * among those `markItems` marked, as `listingPickedFrom` counts it.
+ */
+export const shareOfPartsOf = (root: Element, index: number): number => {
+  let total = 0
+  let listed = 0
+  for (const node of descendantsOf(root)) {
+    if (!isText(node)) continue
+    const length = collapseWhiteSpace(node.data).length
+    total += length
+    const keys = node.parentElement?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? ""
+    if (keys.split(" ").some((key) => key.startsWith(`${index}.`))) listed += length
+  }
+  return total === 0 ? 0 : listed / total
+}
+
+/**
+ * Takes out of `root` every part of an item of the listing at `index` among
+ * those `markItems` marked: the outermost elements that hold one of its
+ * items' keys, as a card's paragraph Readability kept in its pick.
+ */
+export const leaveOutPartsOf = (root: Element, index: number): void => {
+  for (const parts of outermostMarked(root, itemsMark, `${index}.`).values()) for (const part of parts) part.remove()
+}
+
 /** Whether `element` is part of an item `markItems` marked, or inside one. */
 export const isInListedItem = (element: Element): boolean => element.closest(`[${itemsMark}]`) !== null
 
