@@ -22,10 +22,12 @@
 // A port of the double pow of Arm's optimized-routines (math/pow.c,
 // math/pow_log_data.c and math/exp_data.c), built as Chrome on Windows x64
 // computes it: the exp table of 256 entries with its wider polynomial, the
-// code written for a processor with fused multiply-add, and the result
-// scale * (1 + tmp) taken in one fused step. Each operation rounds as there,
-// so the result is the same double. Every fused multiply-add is a std::fma
-// call, and nothing else may be fused.
+// code written for a processor with fused multiply-add, and four more of its
+// multiply-adds fused: the logarithm's last term, the first step of its
+// polynomial, the second term of the exponential's, and the result
+// scale * (1 + tmp). Each operation rounds as there, so the result is the
+// same double. Every fused multiply-add is a std::fma call, and nothing else
+// may be fused.
 
 #include <array>
 #include <bit>
@@ -441,8 +443,8 @@ double Log(uint64_t x, double* tail) {
   double hi = t2 + ar2;
   double lo3 = std::fma(ar, r, -ar2);
   double lo4 = t2 - hi + ar2;
-  double p = ar3 * (kA1 + r * kA2 + ar2 * (kA3 + r * kA4 + ar2 * (kA5 + r * kA6)));
-  double lo = lo1 + lo2 + lo3 + lo4 + p;
+  double q = std::fma(r, kA2, kA1) + ar2 * (kA3 + r * kA4 + ar2 * (kA5 + r * kA6));
+  double lo = std::fma(ar3, q, lo1 + lo2 + lo3 + lo4);
   double y = hi + lo;
   *tail = hi - y + lo;
   return y;
@@ -501,7 +503,7 @@ double Exp(double x, double x_tail, uint32_t sign_bias) {
   double tail = Double(kExpTable[index]);
   uint64_t scale_bits = kExpTable[index + 1] + exponent;
   double r2 = r * r;
-  double tmp = tail + r + r2 * (kC2 + r * kC3) + r2 * r2 * (kC4 + r * kC5);
+  double tmp = std::fma(r2, kC2 + r * kC3, tail + r) + r2 * r2 * (kC4 + r * kC5);
   if (top == 0) {
     return SpecialCase(tmp, scale_bits, ki);
   }

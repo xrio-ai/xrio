@@ -43,6 +43,22 @@ TEST(WindowsMathPowTest, GivesChromeOnWindowsResults) {
             Bits(0x1.f64f0cd558380p-1));
 }
 
+// Results Chrome on Windows gives where whether one step is fused decides
+// the last bit: the logarithm's last term, the first step of its polynomial
+// and the second term of the exponential's, which are fused, and, near the
+// subnormal range, the sum before the last rounding, which is not. Each comes
+// out the other way with that one step done the other way.
+TEST(WindowsMathPowTest, GivesChromeOnWindowsResultsWhereFusedStepsDecide) {
+  EXPECT_EQ(Bits(WindowsPow(0x1.fda1dd944a5fbp-1, -0x1.2aa7c572a2a55p+17)),
+            Bits(0x1.7404b8ed7b77bp+1022));
+  EXPECT_EQ(Bits(WindowsPow(0x1.cf4e20c8affdbp-1, -0x1.cf583e773a92bp+11)),
+            Bits(0x1.5c3c8357865b6p+534));
+  EXPECT_EQ(Bits(WindowsPow(-0x1.235f62fd97b7cp+3, 0x1.98p+5)),
+            Bits(-0x1.6fcdc90bf5a06p+162));
+  EXPECT_EQ(Bits(WindowsPow(0x1.d4baab16570abp-6, 0x1.8be5e560888cdp+7)),
+            Bits(0x1.06e57e526f3f2p-1015));
+}
+
 TEST(WindowsMathPowTest, GivesExactPowersExactly) {
   EXPECT_EQ(WindowsPow(2.0, 10.0), 1024.0);
   EXPECT_EQ(WindowsPow(-2.0, 3.0), -8.0);
