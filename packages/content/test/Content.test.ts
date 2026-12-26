@@ -1279,32 +1279,74 @@ describe("Content.render, a listing's page", () => {
       assert.deepStrictEqual(givingCards, [])
     }))
 
-  it.effect("asks the browser what it drew where a listing read under the page's heading follows the pick, and leaves out cards it drew nothing of", () =>
-    Effect.gen(function*() {
-      // A stylesheet hides the panel of cards: the browser is asked, says it drew nothing of them, and they stay out,
-      // as before. Drawn, they are given after it is asked; a page with no such listing asks nothing.
-      const cases: ReadonlyArray<readonly [string, string, string | undefined, number, boolean]> = [
-        ["hidden cards", Pages.lampsAboveGuide("outside", { resultsHidden: true }), ".results", 1, false],
-        ["drawn cards", Pages.lampsAboveGuide("outside"), undefined, 1, true],
-        ["no heading of the page's own", Pages.lampsAboveGuide("other"), undefined, 0, false]
-      ]
-      for (const [label, html, undrawn, asks, givesCards] of cases) {
-        let asked = 0
-        const drawing: Content.Drawing = {
-          _tag: "Browser",
-          drawn: Effect.sync(() => {
-            asked++
-            return drawnAs(html, undrawn === undefined ? {} : { undrawn })
-          }),
-          msLeft: Effect.succeed(600_000)
+  it.effect(
+    "asks the browser what it drew where a listing read under the page's heading follows the pick, and leaves out cards it drew nothing of",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the panel of cards: the browser is asked, says it drew nothing of them, and they stay out,
+        // as before. Drawn, they are given after it is asked; a page with no such listing asks nothing; and on a page of
+        // more elements than the browser is asked of, which no ask can check, the cards stay out, as before.
+        const pastBound = Pages.lampsAboveGuide("outside", {
+          resultsHidden: true,
+          hiddenMenuLinks: mostElementsForDrawing
+        })
+        const cases: ReadonlyArray<readonly [string, string, string | undefined, number, boolean]> = [
+          ["hidden cards", Pages.lampsAboveGuide("outside", { resultsHidden: true }), ".results", 1, false],
+          ["hidden cards past the bound", pastBound, ".results", 0, false],
+          ["drawn cards", Pages.lampsAboveGuide("outside"), undefined, 1, true],
+          ["no heading of the page's own", Pages.lampsAboveGuide("other"), undefined, 0, false]
+        ]
+        for (const [label, html, undrawn, asks, givesCards] of cases) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return drawnAs(html, undrawn === undefined ? {} : { undrawn })
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing, lampsUrl)
+          assert.strictEqual(asked, asks, label)
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) {
+            assert.strictEqual(markdown.includes(lamp), givesCards, `${label}: ${lamp}`)
+          }
         }
-        const { markdown = "" } = yield* inspectedAs(html, drawing, lampsUrl)
-        assert.strictEqual(asked, asks, label)
-        assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
-        for (const lamp of Pages.guideLamps) {
-          assert.strictEqual(markdown.includes(lamp), givesCards, `${label}: ${lamp}`)
+      }),
+    60_000
+  )
+
+  it.effect("gives only the cards the page's heading leads, before the main region's end", () =>
+    Effect.gen(function*() {
+      // A second panel under a heading of its own, as recommendations, is not the page heading's, though its cards
+      // join the first panel's in one listing; nor are cards after the `<main>` in the same wrapper, though the wrapper
+      // holds the cards before it too. The first eight cards are given, each once, and none of the last eight.
+      const cases: ReadonlyArray<readonly [string, Pages.LampsPageOptions]> = [
+        ["recommendations in a second panel", { splitCards: true, secondPanelHeading: "Recommended products" }],
+        ["cards on both sides of the guide", { cardsAroundGuide: true }]
+      ]
+      for (const [shape, options] of cases) {
+        for (const mode of ["headless", "http"] as const) {
+          const label = `${shape}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAboveGuide("outside", options), ["markdown"], {
+            mode,
+            url: lampsUrl
+          })
+          assert.include(markdown, Pages.lampGuideParagraph(3), `${label}: ${markdown}`)
+          Pages.guideLamps.forEach((lamp, index) => {
+            assert.strictEqual(occurrences(markdown, lamp), index < 8 ? 1 : 0, `${label}: ${lamp}: ${markdown}`)
+          })
         }
       }
+      // Where the browser drew nothing of the first panel, the second panel's recommendations are not given either.
+      const html = Pages.lampsAboveGuide("outside", { splitCards: true, secondPanelHeading: "Recommended products" })
+      const { markdown = "" } = yield* render(html, ["markdown"], {
+        url: lampsUrl,
+        drawn: drawnAs(html, { undrawn: ".results:not(.second)" })
+      })
+      assert.include(markdown, Pages.lampGuideParagraph(3), markdown)
+      for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, markdown)
     }))
 
   it.effect("gives the whole page where Readability picks a card under the page's heading outside its main region", () =>

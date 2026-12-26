@@ -870,16 +870,21 @@ interface UnderHeading {
   /** Whether an element outside the main regions stands under the heading, before the end of the main region. */
   readonly holds: (element: Element) => boolean
   /**
-   * Whether the items of a listing that stands so are the heading's own: no
-   * other heading a reader sees stands between it and the first of them, in
-   * the page's order, as one over a box of recommendations or a section of
-   * its own would, however far from them.
+   * The items of a listing that stands so that are the heading's own, in
+   * the page's order: read batch by batch, a batch being the items of one
+   * parent, up to the first batch that another heading a reader sees stands
+   * before, between the previous batch's last item, or the heading for the
+   * first, and its own first item, inside no item, as one over a box of
+   * recommendations or a section of its own would, however far from them
+   * and however its cards are wrapped or joined to the heading's. A heading
+   * among the items of one batch, as a block of topics between the cards of
+   * one stack, ends nothing.
    */
-  readonly leads: (items: ReadonlyArray<Element>) => boolean
+  readonly ownItems: (items: ReadonlyArray<Element>) => ReadonlyArray<Element>
 }
 
 /** Nothing stands under a heading the page does not show (`underHeadingOf`). */
-const underNoHeading: UnderHeading = { holds: () => false, leads: () => false }
+const underNoHeading: UnderHeading = { holds: () => false, ownItems: () => [] }
 
 /**
  * Whether an element outside the page's main regions, `mains`, stands under
@@ -896,9 +901,9 @@ const underNoHeading: UnderHeading = { holds: () => false, leads: () => false }
  * its content, and the cards under its heading are as much the page's own as
  * the guide, while a column beside the main region, after it, as a rail of
  * markets, is not. No element is so where no such heading stands. A
- * listing's items that stand so are the heading's own only where no other
- * heading a reader sees, by the same reading, stands between it and them
- * (`UnderHeading.leads`).
+ * listing's items that stand so are the heading's own only up to where
+ * another heading a reader sees, by the same reading, stands before a batch
+ * of them (`UnderHeading.ownItems`).
  */
 const underHeadingOf = (
   document: Document,
@@ -928,22 +933,35 @@ const underHeadingOf = (
     // One at a time: spread into one call, a long list of elements overflows the stack.
     for (const element of [main, ...main.querySelectorAll("*")]) end = Math.max(end, order.get(element) ?? -1)
   }
-  // Where each other heading a reader sees stands, between the page's and the end; one inside the page's is its own.
+  // Each other heading a reader sees, where it stands, between the page's and the end; one inside the page's is its own.
   const others = [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].flatMap((other) => {
     const at = order.get(other)
     const seen = at !== undefined && at > from && at < end && !heading.contains(other) && isSeenBy(other, undrawn) &&
       !hasAncestor(other, isDialog) && shownTextOf(other, undrawn, dataOf) !== ""
-    return seen ? [at] : []
+    return seen ? [{ other, at }] : []
   })
   return {
     holds: (element) => {
       const at = order.get(element)
       return at !== undefined && at > from && at < end
     },
-    leads: (items) => {
-      // Before the first item, a heading is inside none of them.
-      const first = items.reduce((least, item) => Math.min(least, order.get(item) ?? Number.POSITIVE_INFINITY), end)
-      return !others.some((at) => at < first)
+    ownItems: (items) => {
+      const placed = items
+        .flatMap((item) => {
+          const at = order.get(item)
+          return at === undefined ? [] : [{ item, at }]
+        })
+        .toSorted((one, another) => one.at - another.at)
+      const inItem = (other: Element) => placed.some(({ item }) => item.contains(other))
+      const own: Array<Element> = []
+      for (const [index, { item, at }] of placed.entries()) {
+        const previous = placed[index - 1]
+        const after = previous?.at ?? from
+        const opensBatch = previous === undefined || previous.item.parentElement !== item.parentElement
+        if (opensBatch && others.some((each) => each.at > after && each.at < at && !inItem(each.other))) break
+        own.push(item)
+      }
+      return own
     }
   }
 }
@@ -959,9 +977,14 @@ const underHeadingOf = (
  * characters of text (`partLengthOf`). The main regions alone judge the
  * pick; the page's listings are read beside them too where its own heading,
  * as what the browser drew shows it where that is known (`drawing`), stands
- * outside them (`underHeadingOf`).
+ * outside them (`underHeadingOf`), unless `readsUnderHeading` is false.
  */
-const markParts = (document: Document, pageLength: number, drawing: CopyDrawing | undefined): Parts => {
+const markParts = (
+  document: Document,
+  pageLength: number,
+  drawing: CopyDrawing | undefined,
+  readsUnderHeading: boolean
+): Parts => {
   const elements = [...document.querySelectorAll("*")]
   const mains = mainRegionsOf(elements)
   markText(document, elements.filter((element) => isDialog(element) && isShownDialog(element)), dialogTextMark)
@@ -974,7 +997,7 @@ const markParts = (document: Document, pageLength: number, drawing: CopyDrawing 
     .filter((part, _, all) => !all.some((other) => other !== part && other.contains(part)))
     .reduce((sum, part) => sum + partLengthOf(part), 0)
   if (mains.length === 0) return { hasMain: false, frameLength, underHeading: underNoHeading }
-  const underHeading = underHeadingOf(document, mains, parts, drawing)
+  const underHeading = readsUnderHeading ? underHeadingOf(document, mains, parts, drawing) : underNoHeading
   const outside = elements.filter((element) => !mains.some((main) => main.contains(element) || element.contains(main)))
   markElements(document, outside, outsideMainMark, outsideMainTextMark)
   return { hasMain: true, frameLength, underHeading }
@@ -1510,9 +1533,10 @@ const unmarkOutsideMain = (root: Element): void => {
 /**
  * The listings of the page (`listingsOf`), as it shows them, but those in
  * its frame, footer, dialogs or outside the main regions it marks, as
- * `markParts` marked them, unless their items stand under the page's own
- * heading before the end of its main region, with no other heading a reader
- * sees before them (`page.underHeading`, `underHeadingOf`):
+ * `markParts` marked them, unless they stand under the page's own heading
+ * before the end of its main region, each item so, and are its own, with no
+ * other heading a reader sees before their batch (`page.underHeading`,
+ * `underHeadingOf`):
  * a menu is a list of links too, and no listing a reader came to the page
  * for. A listing read so is kept only as one of the page's own
  * (`ownListingsOf`), after its own listings inside the main regions, so that
@@ -1567,12 +1591,21 @@ const listingsIn = (
       isDrawn: (element: Element) => !drawing.undrawn(element)
     })
   }
-  const found = listingsOf(elements, shown)
-    .map(({ container, items }): Listing => {
-      const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
-      return { container, items: items.filter((item) => !holdsPageHeading(item, items, places, lengthOf)) }
-    })
-    .filter((listing) => !isOutsideMain(listing) || page.underHeading.leads(listing.items))
+  const found = listingsOf(elements, shown).flatMap(({ container, items }): ReadonlyArray<Listing> => {
+    const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
+    // An item outside the main regions is one only under the page's heading, as each element is: a container that
+    // holds a main region takes its children for items whatever stands where.
+    const listing = {
+      container,
+      items: items.filter((item) =>
+        !holdsPageHeading(item, items, places, lengthOf) &&
+        (item.closest(`[${outsideMainMark}]`) === null || page.underHeading.holds(item))
+      )
+    }
+    if (!isOutsideMain(listing)) return [listing]
+    const own = page.underHeading.ownItems(listing.items)
+    return own.length === 0 ? [] : [{ container, items: own }]
+  })
   // A listing read under the page's heading outside its main regions is the page's only as one of its own, and comes
   // after the page's own listings inside them; it is none of the others.
   const outside = new Set(found.filter(isOutsideMain))
@@ -2399,7 +2432,10 @@ const readyForReading = (root: Element): void => {
  * listing gets that listing after it, unless `options.declared` says the
  * page declares its content one work of its own (`declaredContentOf`);
  * where it declares a search's results or a collection, its own listing is
- * read so (`ownListingOf`); without, the pick is Readability's.
+ * read so (`ownListingOf`); without, the pick is Readability's. A listing
+ * under the page's own heading outside its main regions is read too
+ * (`underHeadingOf`) unless `options.underHeading` is false, as where what
+ * the browser drew of it cannot be checked.
  */
 export const mainContentOf = (
   document: Document,
@@ -2410,6 +2446,7 @@ export const mainContentOf = (
     readonly pageUrl: URL
     readonly declared: DeclaredContent
     readonly drawing?: CopyDrawing
+    readonly underHeading?: boolean
   }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
@@ -2420,7 +2457,12 @@ export const mainContentOf = (
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
-  const { hasMain, frameLength, underHeading } = markParts(document, pageLength, options.drawing)
+  const { hasMain, frameLength, underHeading } = markParts(
+    document,
+    pageLength,
+    options.drawing,
+    options.underHeading !== false
+  )
   const headings = headingsOf(document)
   const listings = options.listings
     ? listingsIn(document, pageLength, options.drawing, { ...options, base, underHeading })

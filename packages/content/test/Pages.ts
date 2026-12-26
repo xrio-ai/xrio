@@ -1203,6 +1203,12 @@ export interface LampsPageOptions {
   readonly carousel?: boolean
   /** The panel of cards carries the class `results`, which a stylesheet hides. */
   readonly resultsHidden?: boolean
+  /** A heading over the second panel of `splitCards`, as `Recommended products`. */
+  readonly secondPanelHeading?: string
+  /** The first eight cards, the guide and the last eight stand side by side in the panel, with no wrapper of their own. */
+  readonly cardsAroundGuide?: boolean
+  /** A menu of this many links, of the class `desktop-menu` a stylesheet hides, stands in the page's header. */
+  readonly hiddenMenuLinks?: number
 }
 
 /** A list of the cards `lampsAboveGuide` draws, in a stack of its own. */
@@ -1270,7 +1276,13 @@ export const lampsAboveGuide = (
     options.carousel === true
       ? `<div class="carousel"><div class="viewport">${lampListOf(first)}</div></div>`
       : lampListOf(first)
-  }</div>${second.length === 0 ? "" : `<div class="results">${lampListOf(second)}</div>`}`
+  }</div>${
+    second.length === 0
+      ? ""
+      : `<div class="results second">${
+        options.secondPanelHeading === undefined ? "" : `<h2>${options.secondPanelHeading}</h2>`
+      }${lampListOf(second)}</div>`
+  }`
   const dialogMain = options.dialogMainAfter === true
     ? `<dialog open><div role="main"><p>Filter by room, shade, bulb and price.</p></div></dialog>`
     : ""
@@ -1278,21 +1290,35 @@ export const lampsAboveGuide = (
     ? `<main class="narrow"><p>${lampGuideParagraph(0)}</p></main>`
     : ""
   const title = options.iconTitleOnly === true ? "" : `<title>${options.title ?? "Lamps | Harbor Furniture"}</title>`
-  const style = options.headingHidden === true || options.narrowMainAfter === true || options.resultsHidden === true
-    ? `<style>.wide-only, .narrow${options.resultsHidden === true ? ", .results" : ""} { display: none }</style>`
-    : ""
+  const hidden = [
+    ...(options.headingHidden === true || options.narrowMainAfter === true ? [".wide-only", ".narrow"] : []),
+    ...(options.resultsHidden === true ? [".results"] : []),
+    ...(options.hiddenMenuLinks === undefined ? [] : [".desktop-menu"])
+  ]
+  const style = hidden.length === 0 ? "" : `<style>${hidden.join(", ")} { display: none }</style>`
+  const menu = options.hiddenMenuLinks === undefined
+    ? ""
+    : `<nav class="desktop-menu">${
+      Array.from(
+        { length: options.hiddenMenuLinks },
+        (_, index) => `<a href="/lamps/style-${index}">Style ${index}</a>`
+      )
+        .join("")
+    }</nav>`
   const icon = options.iconTitleOnly === true
     ? `<svg viewBox="0 0 10 10"><title>Lamps</title><circle cx="5" cy="5" r="4"/></svg>`
     : ""
   return `<!DOCTYPE html><html><head>${title}${style}</head><body>
-<header>${icon}<nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav></header>
+<header>${icon}<nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav>${menu}</header>
 <div class="page">${heading === "inMain" ? "" : pageHeading}
-<div class="panel">${heading === "cardsAfter" ? "" : results}
+<div class="panel">${
+    options.cardsAroundGuide === true ? cards.slice(0, 8).join("") : heading === "cardsAfter" ? "" : results
+  }
 <div class="guide"><main>${heading === "inMain" ? pageHeading : ""}${
     options.mainHeading === undefined ? "" : `<h1>${options.mainHeading}</h1>`
   }<h2>How to choose a lamp</h2>` +
     `<div class="guide-body">${guideParagraphs}</div>${comparisons}${dialog}</main></div>${
-      heading === "cardsAfter" ? results : ""
+      options.cardsAroundGuide === true ? cards.slice(8).join("") : heading === "cardsAfter" ? results : ""
     }${narrowMain}${dialogMain}</div>
 </div>
 <footer>Copyright Harbor Furniture.</footer>
