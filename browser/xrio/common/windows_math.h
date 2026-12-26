@@ -6,9 +6,9 @@ namespace xrio {
 
 // The C runtime math functions a Session that presents Windows computes with.
 // Each is defined in a file of its own, windows_<name>.cc, which holds either
-// a port of the UCRT that Chrome on Windows x64 links, on its FMA3 path, the
-// one a processor with FMA3 takes, giving its results on every system Xrio
-// Browser builds for, or, until that port lands, a stub that returns the
+// code that gives the results of the UCRT that Chrome on Windows x64 links,
+// on its FMA3 path, the one a processor with FMA3 takes, on every system Xrio
+// Browser builds for, or, until that code lands, a stub that returns the
 // system's own result. Arguments are in the C library's order.
 double WindowsLog(double x);
 double WindowsLog2(double x);
