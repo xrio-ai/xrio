@@ -106,6 +106,9 @@ below the list, or at an address the entry gives.
 - browser/xrio/common/windows_pow.cc: a port of the double pow of Arm's
   optimized-routines, with its tables; Copyright 2018-2026 Arm Limited; MIT,
   of the two licenses it is offered under; its text in the file.
+- browser/xrio/common/windows_powf.cc: a port of AMD's powf, with its
+  tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
+  its text in the file.
 - browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
   ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
   BSD-3-Clause; its text in the file.
