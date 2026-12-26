@@ -14,7 +14,7 @@ import { checkScore, type CompleteReadScore, type ScoreMoment } from "../src/Com
 import * as Fetcher from "../src/Fetcher.ts"
 import { Playbooks, type PlaybookSettingsInput } from "../src/Playbook.ts"
 import * as Site from "../src/Site.ts"
-import { page } from "./BlockSite.ts"
+import { botSuspicionPage, page } from "./BlockSite.ts"
 import { headedOutOfSight } from "./Browsers.ts"
 import { browserReadingThrough, engineLayer, executablePath, fetcherOver, paragraph, request } from "./Fetchers.ts"
 import { listen } from "./Servers.ts"
@@ -191,7 +191,14 @@ const harbors = `<h1>Harbors of the North</h1>${
  * it is read, with `/moved`, the article again, which the site holds for
  * `movedMs`; `/moves-later`, the article with the picture the site holds,
  * whose script replaces the page with `/moved` 500 ms after it runs, once
- * its served document has been read; `/fetching`, `/short` whose script also fetches data the site
+ * its served document has been read; `/rewrites`, the article with the
+ * picture `/short` has, whose script renames its document `/rewritten`, by
+ * `history.replaceState`; `/challenged-once`, the article with the picture
+ * `/short` has, whose script, on the first visit alone, puts a refusal in
+ * its place once it has loaded; `/grows-large`, the article, whose script
+ * adds a paragraph of 2,500,000 words to it as it is parsed, so that a
+ * browser's read of it is about 12.5 million characters in each of its
+ * `rawHtml`, its text and its Markdown; `/fetching`, `/short` whose script also fetches data the site
  * holds for half as long again as its picture; `/landing`, `/short` whose
  * script moves the page to `/products/42/` within its document, by
  * `history.replaceState`, and adds a link to `details`, which leads from
@@ -223,6 +230,8 @@ const harbors = `<h1>Harbors of the North</h1>${
  */
 const completeSite = Effect.gen(function*() {
   let pictureEnded = false
+  // Whether `/challenged-once` has been visited.
+  let challenged = false
   const parsed = Promise.withResolvers<void>()
   const signalled = Promise.withResolvers<void>()
   const dataReleased = Promise.withResolvers<void>()
@@ -257,6 +266,30 @@ const completeSite = Effect.gen(function*() {
     } else if (pathname === "/moves") {
       answer(
         page(`<script>location.replace("/moved")</script>${article}`, "<title>Rivers of Europe</title>")
+      )
+    } else if (pathname === "/rewrites") {
+      answer(
+        page(
+          `${article}<img src="/briefly-held.png" alt=""><script>history.replaceState(null, "", "/rewritten")</script>`,
+          "<title>Rivers of Europe</title>"
+        )
+      )
+    } else if (pathname === "/challenged-once") {
+      const refusal = challenged
+        ? ""
+        : `<script>addEventListener("load", () => { document.title = "Closed for now"; document.body.innerHTML = ${
+          JSON.stringify(
+            botSuspicionPage.slice(botSuspicionPage.indexOf("<body>") + 6, botSuspicionPage.indexOf("</body>"))
+          )
+        } })</script>`
+      challenged = true
+      answer(page(`${article}<img src="/briefly-held.png" alt="">${refusal}`, "<title>Rivers of Europe</title>"))
+    } else if (pathname === "/grows-large") {
+      answer(
+        page(
+          `${article}<script>document.body.insertAdjacentHTML("beforeend", "<p>" + "word ".repeat(2_500_000) + "</p>")</script>`,
+          "<title>Rivers of Europe</title>"
+        )
       )
     } else if (pathname === "/moves-later") {
       answer(
@@ -951,6 +984,67 @@ describe.skipIf(executablePath === undefined)("Fetcher with a browser and comple
           })
         }),
       60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site the coverage of a page that renamed its document as it loaded",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { result } = yield* fetchLogged(origin, "/rewrites").pipe(Effect.provide(engine))
+          // The browser's read of the same document, under the address it gave itself.
+          assert.deepStrictEqual([result.data.url, result.meta.verdict], [`${origin}/rewritten`, "ok"])
+          assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, teaches the Site of each scored attempt once: one a retry follows, and the one that ends the Fetch",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { result } = yield* fetchLogged(origin, "/challenged-once").pipe(Effect.provide(engine))
+          // The first attempt's page put a refusal in its place, and the retry in a new Session read the article.
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict, result.meta.attempts], ["headless", "ok", 2])
+          // Both attempts were scored: the first learned as scored alone, the second with its coverage.
+          const playbooks = yield* Playbooks.pipe(Effect.provide(engine))
+          let held = yield* playbooks.earlyReads(siteOf(origin))
+          for (let tries = 0; (held?.scored ?? 0) < 2 && tries < 100; tries++) {
+            yield* Effect.sleep("50 millis")
+            held = yield* playbooks.earlyReads(siteOf(origin))
+          }
+          assert.deepStrictEqual(held, { scored: 2, known: 1, held: 1, coverage: { mean: 1, lowest: 1 } })
+        }),
+      60_000 * timeScale
+    )
+
+    it.effect(
+      "with memory, returns a page whose Formats fit though they would not with Markdown, and teaches its coverage apart",
+      () =>
+        Effect.gen(function*() {
+          const { engine, origin } = yield* engineBeside(atStrict, {
+            score: { ...scoreReturningAt(), levels: { strict: 1 } },
+            earlyReadMemory: true
+          })
+          const { result } = yield* fetchLogged(origin, "/grows-large", { formats: ["rawHtml", "text"] }).pipe(
+            Effect.provide(engine)
+          )
+          assert.deepStrictEqual([result.meta.mode, result.meta.verdict], ["headless", "ok"])
+          assert.isUndefined(result.data.markdown)
+          // Its Formats fit, and with its Markdown, of about as many characters as its text, they would not.
+          const length = (result.data.rawHtml?.length ?? 0) + (result.data.text?.length ?? 0)
+          assert.isBelow(length, maxFormatsLength)
+          assert.isAbove(length + (result.data.text?.length ?? 0), maxFormatsLength)
+          assert.strictEqual((yield* earlyReadsLearned(engine, origin))?.known, 1)
+        }),
+      120_000 * timeScale
     )
 
     it.effect(
