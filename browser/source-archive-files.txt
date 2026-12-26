@@ -179,6 +179,7 @@ browser/xrio/common/windows_math.h
 browser/xrio/common/windows_pow.cc
 browser/xrio/common/windows_pow_unittest.cc
 browser/xrio/common/windows_powf.cc
+browser/xrio/common/windows_powf_unittest.cc
 browser/xrio/common/windows_sin.cc
 browser/xrio/common/windows_sinf.cc
 browser/xrio/common/windows_tan.cc
