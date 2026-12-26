@@ -11,7 +11,6 @@ import {
   type MathFunction,
   type MathRead,
   type MathRow,
-  notRecorded,
   rowsOf,
   runsWith
 } from "./WindowsMath.ts"
@@ -38,8 +37,8 @@ describe("rowsOf", () => {
   it("gives each row its read's area, and the other areas it names", () => {
     assert.deepStrictEqual(
       rowsOf("pathLength", [
-        [["hypotf"], ["M 0 0 L 3 4"], notRecorded, "4014000000000000"],
-        [["sin", "hypotf"], ["M 0 0 A 3 5 10 0 1 7 7"], notRecorded, "4020000000000000", ["transforms"]]
+        [["hypotf"], ["M 0 0 L 3 4"], "4014000000000000", "4014000000000000"],
+        [["sin", "hypotf"], ["M 0 0 A 3 5 10 0 1 7 7"], "4020000000000000", "4020000000000000", ["transforms"]]
       ]).map(({ area, alsoThrough }) => ({ area, alsoThrough })),
       [{ area: "svgPaths", alsoThrough: [] }, { area: "svgPaths", alsoThrough: ["transforms"] }]
     )
@@ -68,19 +67,12 @@ describe("runsWith", () => {
     assert.isTrue(runs(["windowsMathSvgPaths", "windowsMathTransforms", "windowsMathSin"], arc))
   })
 
-  it("runs no row whose value for either system is not recorded, whatever is listed", () => {
-    assert.isTrue(runs(everySurface))
-    assert.isFalse(runs(everySurface, { windows: notRecorded }))
-    assert.isFalse(runs(everySurface, { linux: notRecorded }))
-  })
-
-  it("runs no row while no surface of its own is listed, and every recorded row once all are", () => {
+  it("runs no row while no surface of its own is listed, and every row once all are", () => {
     const fixture = rowsOf("cssLog", [
       [["log"], ["4000000000000000"], "3fe62e42fefa39ef", "3fe62e42fefa39ef"],
       [["log"], ["4024000000000000"], "40026bb1bbb55516", "40026bb1bbb55516"]
     ]).concat(rowsOf("audioChannel", [
-      [["log2f", "exp2f"], ["detune", "0"], "0".repeat(64), "1".repeat(64)],
-      [["acosf"], ["cone", "1"], "2".repeat(64), notRecorded]
+      [["log2f", "exp2f"], ["detune", "0"], "0".repeat(64), "1".repeat(64)]
     ]))
     assert.deepStrictEqual(fixture.filter(runsWith(new Set<Surface>(["audio", "graphics", "linuxAudio"]))), [])
     assert.deepStrictEqual(fixture.filter(runsWith(new Set(everySurface))).map(describeRow), [
@@ -153,9 +145,7 @@ describe("windowsMathRows", () => {
       const numbers = scenes.has(row.read) ? [] : row.read.startsWith("path") ? row.arguments.slice(1) : row.arguments
       for (const argument of numbers) assert.match(argument, double, describeRow(row))
       const form = hashed.has(row.read) ? hash : double
-      for (const value of [row.windows, row.linux] as const) {
-        if (value !== notRecorded) assert.match(value, form, describeRow(row))
-      }
+      for (const value of [row.windows, row.linux]) assert.match(value, form, describeRow(row))
     }
   })
 

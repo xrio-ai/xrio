@@ -180,15 +180,6 @@ const readAreas: { readonly [R in MathRead]: MathArea } = {
   compressorRender: "webAudio"
 }
 
-/**
- * A value no run has recorded yet. A row with one runs for no Session until
- * it is recorded, whatever surfaces are listed.
- */
-export const notRecorded: unique symbol = Symbol("not recorded")
-
-/** A value as the math page reports it, as `MathRead` says, or `notRecorded`. */
-type Recorded = string | typeof notRecorded
-
 /** One read of one or more functions, with the value each system's own library gives it. */
 export interface MathRow {
   readonly read: MathRead
@@ -199,15 +190,9 @@ export interface MathRow {
   /** Every function whose result the value depends on, but those exact everywhere, as `log2(2)`. */
   readonly functions: ReadonlyArray<MathFunction>
   readonly arguments: ReadonlyArray<string>
-  /** What Chrome on Windows reads: on x86 with FMA3, with Windows' C runtime. */
-  readonly windows: Recorded
-  /** What Chrome on Linux reads, with glibc. */
-  readonly linux: Recorded
-}
-
-/** A row whose values for both systems are recorded. */
-export interface RecordedRow extends MathRow {
+  /** What Chrome on Windows reads, as `MathRead` says: on x86 with FMA3, with Windows' C runtime. */
   readonly windows: string
+  /** What Chrome on Linux reads, as `MathRead` says, with glibc. */
   readonly linux: string
 }
 
@@ -215,8 +200,8 @@ export interface RecordedRow extends MathRow {
 type Entry = readonly [
   functions: ReadonlyArray<MathFunction>,
   arguments: ReadonlyArray<string>,
-  windows: Recorded,
-  linux: Recorded,
+  windows: string,
+  linux: string,
   alsoThrough?: ReadonlyArray<MathArea>
 ]
 
@@ -234,13 +219,11 @@ export const rowsOf = (read: MathRead, entries: ReadonlyArray<Entry>): ReadonlyA
 
 /**
  * Whether a row runs with these surfaces listed: its area's, every other
- * area's it passes through and every one of its functions', and both its
- * values recorded. So a function's rows in an area switch on once the
+ * area's it passes through and every one of its functions'. So a function's
+ * rows in an area switch on once the
  * function's port is in and the area's calls go to it.
  */
-export const runsWith = (surfaces: ReadonlySet<Surface>) => (row: MathRow): row is RecordedRow =>
-  row.windows !== notRecorded &&
-  row.linux !== notRecorded &&
+export const runsWith = (surfaces: ReadonlySet<Surface>) => (row: MathRow): boolean =>
   [row.area, ...row.alsoThrough].every((area) => surfaces.has(areaSurfaces[area])) &&
   row.functions.every((name) => surfaces.has(functionSurfaces[name]))
 

@@ -99,8 +99,8 @@ export type Surface =
  * functions (`Css`, `Transforms`, `SvgPaths`, `ScriptPow` for `Math.pow` and
  * `**`, `WebAudio` and `Resampling`), listed once that area's calls go to the
  * Session's library. A row of that test runs once its area's surface, each
- * of its functions' and any other area's it passes through are listed, and
- * its values on both systems are recorded: the pull request that routes an
+ * of its functions' and any other area's it passes through are listed: the
+ * pull request that routes an
  * area lists it with the functions already ported, and a port that lands
  * after an area's routing lists its function.
  */

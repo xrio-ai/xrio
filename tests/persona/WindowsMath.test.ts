@@ -9,7 +9,7 @@ import { skipAllWithoutPersonas } from "../PersonaSkips.ts"
 import { implemented } from "./implemented.ts"
 import { linuxSessionsFor, readEachSession, windowsSession } from "./Sessions.ts"
 import type { Site } from "./Site.ts"
-import { describeRow, type MathArea, type RecordedRow, runsWith } from "./WindowsMath.ts"
+import { describeRow, type MathArea, type MathRow, runsWith } from "./WindowsMath.ts"
 import { windowsMathRows } from "./WindowsMathRows.ts"
 
 /** The math page failed instead of reporting what each row read. */
@@ -18,7 +18,7 @@ class MathPageError extends Schema.TaggedError<MathPageError>()("MathPageError",
 }) {}
 
 /** Reads, in a Session's new BrowserContext, each row's value on the math page. */
-const readRows = (rows: ReadonlyArray<RecordedRow>) =>
+const readRows = (rows: ReadonlyArray<MathRow>) =>
   Effect.fn("WindowsMath.readRows")(function*(
     browser: Browser.Browser,
     site: Site,
