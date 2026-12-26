@@ -132,13 +132,18 @@ const sectionSelector = `nav, ${ownPartSelector}`
  * and no link, as a row of display buttons. Empty where another section
  * (`sectionSelector`) or a longer part stands first, as a pane of the item a
  * board opens, or a box of reading before the board, since a heading inside
- * it is that part's, not the listing's.
+ * it is that part's, not the listing's. An element `passes` says to pass is
+ * read past, as the cards of one box before a card.
  */
-const headingAbove = (listing: Listing, page: ReaderView): string => {
+const headingAbove = (
+  listing: Listing,
+  page: ReaderView,
+  passes: (element: Element) => boolean = () => false
+): string => {
   const limit = besideOf(listing.container)
   for (let node = listing.items[0]; node !== undefined && node !== limit; node = node.parentElement ?? undefined) {
     for (let before = node.previousElementSibling; before !== null; before = before.previousElementSibling) {
-      if (!page.isShown(before) || page.lengthOf(before) === 0) continue
+      if (!page.isShown(before) || page.lengthOf(before) === 0 || passes(before)) continue
       if (before.matches(headingSelector)) return page.textOf(before)
       const headings = [...before.querySelectorAll(headingSelector)].filter(page.isShown)
       const short = page.lengthOf(before) <= longestPartBeside
@@ -160,18 +165,17 @@ const headingAbove = (listing: Listing, page: ReaderView): string => {
 }
 
 /**
- * Whether `cards`, cards of a listing's template that stand together in one
- * element, the first of them in the page's order first, stand in a box under
- * a heading that names its items related or recommended (`relatedHeading`,
- * `headingAbove`), as recommended products beside a store's grid: such cards
- * are beside the page's content, not of it. English words only, as for a
- * listing of the page's own.
+ * Whether `card`, a card of a listing's template, stands under a heading
+ * that names its box's items related or recommended (`relatedHeading`,
+ * `headingAbove`), read past the elements `passes` says to pass, as the
+ * cards before it in its box, each in a wrapper of its own or not, as
+ * recommended products beside a store's grid: such cards are beside the
+ * page's content, not of it. English words only, as for a listing of the
+ * page's own.
  */
-export const isRelatedBox = (cards: ReadonlyArray<Element>, page: ReaderView): boolean => {
-  const [first] = cards
-  const container = first?.parentElement
-  return first !== undefined && container !== null && container !== undefined &&
-    relatedHeading.test(headingAbove({ container, items: [first] }, page))
+export const isRelatedCard = (card: Element, page: ReaderView, passes: (element: Element) => boolean): boolean => {
+  const container = card.parentElement
+  return container !== null && relatedHeading.test(headingAbove({ container, items: [card] }, page, passes))
 }
 
 /** Whether the first text a reader sees in `part` is `heading`'s. */

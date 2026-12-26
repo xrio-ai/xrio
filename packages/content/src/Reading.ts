@@ -544,8 +544,10 @@ const coverOf = (
  * may replace is not searched again: the pick is given, with `wantsDrawn`,
  * since the region would give text the browser may not show. Where what it
  * drew is known, a pick the page's largest listing was added to
- * (`MainContent.picked`) is searched again too, so that the places of the
- * copy's elements tell which listing the browser drew (`drawingByPlaces`);
+ * (`MainContent.picked`), or a content cards of a listing's template were
+ * added to (`MainContent.cardsAdded`), is searched again too, so that the
+ * places of the copy's elements tell which listing or cards the browser drew
+ * (`drawingByPlaces`);
  * where it is `unknown`, a pick a listing read under the page's heading
  * follows (`MainContent.underHeading`) is given with `wantsDrawn`, so that
  * what the browser drew of that listing is asked for.
@@ -606,8 +608,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * page to be taken (`isTooLittle`), which gives the whole page, on a page of
  * no more than `mostElements` elements, or, where what the browser drew is
  * known, a pick the page's largest listing was added to
- * (`MainContent.picked`), whose listing those places check against what it
- * drew; for a pick the region may replace on a page whose drawing is
+ * (`MainContent.picked`), or a content cards of a listing's template were
+ * added to (`MainContent.cardsAdded`), whose listing or cards those places
+ * check against what it drew; for a pick the region may replace on a page whose drawing is
  * `unknown`, or one a listing read under the page's heading follows
  * (`MainContent.underHeading`), whose items no main region vouches for, the
  * render with `wantsDrawn`; on a page a browser drew where no second search
@@ -638,8 +641,10 @@ const searchedWithoutPlaces = (
   const searchAgain = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
     !isTooLittle(main, page) && withinBound
   const mayTakeRegion = searchAgain && mayTakeHeadingRegion(main, page)
-  // What the browser drew is read for a listing added to the pick only through the places of a second search.
-  const listingToCheck = searchAgain && typeof drawn === "object" && main.picked !== undefined
+  // What the browser drew is read for a listing added to the pick, or for cards of a listing's template added to the
+  // content, only through the places of a second search.
+  const listingToCheck = searchAgain && typeof drawn === "object" &&
+    (main.picked !== undefined || main.cardsAdded === true)
   if (listingToCheck) return undefined
   // A listing read under the page's heading outside its main regions is given only once what the browser drew of it
   // is asked: no main region vouches for its items, which a stylesheet may hide.

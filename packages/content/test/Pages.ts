@@ -3848,7 +3848,21 @@ export interface StoriesInModulesOptions {
    * sections' headings.
    */
   readonly headlinesOnly?: boolean
+  /**
+   * With `headlinesOnly`, the Markets and Port sections are one: each heading followed by its two cards, every card
+   * of a class Readability takes for one of a part beside the content, so that it keeps the headings and none of
+   * the cards.
+   */
+  readonly interleavedTopics?: boolean
+  /**
+   * After the feed, two more cards of the template (`recommendedStories`) under a "Recommended stories" heading,
+   * each in a wrapper of its own, the first with a summary.
+   */
+  readonly recommendedInWrappers?: boolean
 }
+
+/** The headlines of the recommended stories `storiesInModules` can draw (`StoriesInModulesOptions.recommendedInWrappers`). */
+export const recommendedStories = ["Island bus route returns for the summer", "Coast path reopens past the old fort"]
 
 /** The headlines of the partner site's stories `storiesInModules` can draw (`StoriesInModulesOptions.partnerCards`). */
 export const partnerStories = ["Inland rail line adds a night train", "Valley farms report a record harvest"]
@@ -3859,9 +3873,12 @@ const storyCard = (headline: string, href: string, variant: string, summary: str
   `<span>${headline}</span></a></div>${summary === undefined ? "" : `<p class="summary">${summary}</p>`}` +
   `<time>December ${date}</time></li>`
 
-/** A card of `storiesInModules`'s template as a `<div>`, its headline's link and a short label (`StoriesInModulesOptions.headlinesOnly`). */
-const labeledStoryCard = (index: number) =>
-  `<div class="story-card story-card--simple"><div class="headline"><a href="/stories/${index + 1}">` +
+/**
+ * A card of `storiesInModules`'s template as a `<div>`, its headline's link and a short label
+ * (`StoriesInModulesOptions.headlinesOnly`), with the classes `more` names besides its own.
+ */
+const labeledStoryCard = (index: number, more = "") =>
+  `<div class="story-card story-card--simple${more}"><div class="headline"><a href="/stories/${index + 1}">` +
   `<span>${moduleStories[index] ?? ""}</span></a></div><span class="label">Business desk</span></div>`
 
 /** The story of `moduleStories` at `index` as a card of `storiesInModules`'s template (`storyCard`), with its summary where asked. */
@@ -3900,6 +3917,21 @@ export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
       ).join("")
     }</ul></section>`
     : ""
+  const recommended = options.recommendedInWrappers === true
+    ? `<section class="more"><h2>Recommended stories</h2>${
+      recommendedStories.map((headline, index) =>
+        `<div class="more-slot"><ul class="more-list">${
+          storyCard(
+            headline,
+            `/stories/${21 + index}`,
+            "more",
+            index === 0 ? moduleSummary(20) : undefined,
+            21 + index
+          )
+        }</ul></div>`
+      ).join("")
+    }</section>`
+    : ""
   return `<!DOCTYPE html><html><head><title>Business | Harbor Town Post</title></head><body>
 <header><a href="/">Harbor Town Post</a></header>
 <main>${menu}<h1>Business</h1>
@@ -3907,8 +3939,20 @@ export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
     [0, 1, 2, 3].map((index) => templateStory(index, index === 0 ? "hero" : "simple", false)).join("")
   }</ul></section>
 ${
+    options.headlinesOnly === true && options.interleavedTopics === true
+      ? `<section class="topic">${
+        topics.slice(0, 2).map((topic, topicIndex) =>
+          `<h2>${topic}</h2>${
+            [0, 1].map((each) => labeledStoryCard(4 + topicIndex * 2 + each, " extra-story")).join("")
+          }`
+        ).join("")
+      }</section>\n`
+      : ""
+  }${
     topics.map((topic, topicIndex) =>
-      options.headlinesOnly === true
+      options.headlinesOnly === true && options.interleavedTopics === true && topicIndex < 2
+        ? ""
+        : options.headlinesOnly === true
         ? `<section class="topic"><h2>${topic}</h2><div class="extra-stories">${
           [0, 1].map((each) => labeledStoryCard(4 + topicIndex * 2 + each)).join("")
         }</div></section>`
@@ -3921,6 +3965,7 @@ ${
     [12, 13, 14, 15, 16, 17, 18, 19].map((index) => templateStory(index, "feed", true)).join("")
   }</ul></section>
 ${partners}
+${recommended}
 </main>
 <footer><a href="/terms">Terms</a></footer>
 </body></html>`

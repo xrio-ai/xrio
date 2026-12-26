@@ -453,62 +453,82 @@ export const listingsOf = (elements: ReadonlyArray<Element>, shown: Shown): Read
 }
 
 /**
- * The other cards of `listing`'s template among `elements`, as `shown` shows
- * the page, in the page's order: each outermost element, of whatever tag,
- * that names a class at least half of the listing's items name and that
- * neither the listing's container nor any element around it names, since a
- * class every element of a part of the page names tells nothing of a
- * template; whose title link shows text and sits where one of the items
- * holds theirs (`titlePlaceOf`); and that is none of the items, inside none
- * and holds none. A page can draw the cards of one template in several
- * modules, as a front page's lead stories, its sections' pairs and its feed,
- * each module a listing of its own or none, or wrap a few of a grid's cards
- * in an element of another kind, as sponsored products, which are then none
- * of the grid's items (`listingsOf`). A title named only by a label says
- * less of a template than one a reader sees, and gives no card.
+ * A finder of the other cards of a listing's template among `elements`, as
+ * `shown` shows the page, each listing's in the page's order: each outermost
+ * element, of whatever tag, that names a class at least half of the
+ * listing's items name and that neither the listing's container nor any
+ * element around it names, since a class every element of a part of the
+ * page names tells nothing of a template; whose title link shows text and
+ * sits where one of the items holds theirs (`titlePlaceOf`); and that is
+ * none of the items, inside none and holds none. A page can draw the cards
+ * of one template in several modules, as a front page's lead stories, its
+ * sections' pairs and its feed, each module a listing of its own or none, or
+ * wrap a few of a grid's cards in an element of another kind, as sponsored
+ * products, which are then none of the grid's items (`listingsOf`). A title
+ * named only by a label says less of a template than one a reader sees, and
+ * gives no card. The finder reads the page once for each template, however
+ * many listings share it, as a front page's sections of one template each
+ * are, and each element's title place once.
  */
-export const templateCardsOf = (
-  listing: Listing,
+export const templateCardsFinder = (
   elements: ReadonlyArray<Element>,
   shown: Shown
-): ReadonlyArray<Element> => {
-  const counts = new Map<string, number>()
-  for (const item of listing.items) {
-    for (const name of new Set(classesOf(item))) counts.set(name, (counts.get(name) ?? 0) + 1)
-  }
-  const around = new Set<string>()
-  for (let node: Element | null = listing.container; node !== null; node = node.parentElement) {
-    for (const name of classesOf(node)) around.add(name)
-  }
-  const own = new Set(
-    [...counts].filter(([name, count]) => count * 2 >= listing.items.length && !around.has(name)).map(([name]) => name)
-  )
-  const places = new Set(listing.items.flatMap((item) => titlePlaceOf(item, shown) ?? []))
-  if (own.size === 0 || places.size === 0) return []
-  const items: ReadonlySet<Element> = new Set(listing.items)
-  const holdingItems = new Set<Element>()
-  for (const item of listing.items) {
-    for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
-      holdingItems.add(node)
+): (listing: Listing) => ReadonlyArray<Element> => {
+  const titlePlaces = new Map<Element, string | undefined>()
+  // Where an element's title link sits, for one whose title link shows text; undefined for any other.
+  const shownTitlePlaceOf = (element: Element): string | undefined => {
+    if (!titlePlaces.has(element)) {
+      const link = titleLinkOf(element, shown)
+      titlePlaces.set(
+        element,
+        link !== undefined && shown.lengthOf(link) > 0 ? titlePlaceOf(element, shown) : undefined
+      )
     }
+    return titlePlaces.get(element)
   }
-  const inItem = (element: Element): boolean => {
-    for (let node: Element | null = element; node !== null; node = node.parentElement) if (items.has(node)) return true
-    return false
+  const scans = new Map<string, ReadonlyArray<Element>>()
+  return (listing) => {
+    const counts = new Map<string, number>()
+    for (const item of listing.items) {
+      for (const name of new Set(classesOf(item))) counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+    const around = new Set<string>()
+    for (let node: Element | null = listing.container; node !== null; node = node.parentElement) {
+      for (const name of classesOf(node)) around.add(name)
+    }
+    const own = new Set(
+      [...counts].filter(([name, count]) => count * 2 >= listing.items.length && !around.has(name)).map(([name]) =>
+        name
+      )
+    )
+    const places = new Set(listing.items.flatMap((item) => titlePlaceOf(item, shown) ?? []))
+    if (own.size === 0 || places.size === 0) return []
+    const template = JSON.stringify([[...own].toSorted(), [...places].toSorted()])
+    const scanned = scans.get(template) ??
+      elements.filter((element) =>
+        classesOf(element).some((name) => own.has(name)) && places.has(shownTitlePlaceOf(element) ?? "")
+      )
+    scans.set(template, scanned)
+    const items: ReadonlySet<Element> = new Set(listing.items)
+    const holdingItems = new Set<Element>()
+    for (const item of listing.items) {
+      for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
+        holdingItems.add(node)
+      }
+    }
+    const inItem = (element: Element): boolean => {
+      for (let node: Element | null = element; node !== null; node = node.parentElement) {
+        if (items.has(node)) return true
+      }
+      return false
+    }
+    const cards = scanned.filter((element) => !inItem(element) && !holdingItems.has(element))
+    const found: ReadonlySet<Element> = new Set(cards)
+    return cards.filter((card) => {
+      for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
+      return true
+    })
   }
-  const showsTitle = (element: Element): boolean => {
-    const link = titleLinkOf(element, shown)
-    return link !== undefined && shown.lengthOf(link) > 0
-  }
-  const cards = elements.filter((element) =>
-    classesOf(element).some((name) => own.has(name)) && !inItem(element) && !holdingItems.has(element) &&
-    showsTitle(element) && places.has(titlePlaceOf(element, shown) ?? "")
-  )
-  const found: ReadonlySet<Element> = new Set(cards)
-  return cards.filter((card) => {
-    for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
-    return true
-  })
 }
 
 // Marks each element of each listed item with the item's key, `<listing>.<item>`,
@@ -537,17 +557,22 @@ const headingMark = "data-xrio-heading"
  * that shows text, where that text is all its last heading's that shows
  * text, as a section's
  * heading inside the listing's container above its first card, or in a
- * wrapper of its own above the grid of its cards. Undefined where text of
- * another kind comes first, or none does inside the section.
+ * wrapper of its own above the grid of its cards. An element `passes` says
+ * to pass is read past, as the cards of one box before a card. Undefined
+ * where text of another kind comes first, or none does inside the section.
  */
-export const headingBefore = (listing: Listing, lengthOf: (element: Element) => number): Element | undefined => {
+export const headingBefore = (
+  listing: Listing,
+  lengthOf: (element: Element) => number,
+  passes: (element: Element) => boolean = () => false
+): Element | undefined => {
   for (let node: Element | null = listing.items[0] ?? null; node !== null; node = node.parentElement) {
     for (let before = node.previousSibling; before !== null; before = before.previousSibling) {
       if (isText(before)) {
         if (before.data.trim() === "") continue
         return undefined
       }
-      if (!isElement(before) || lengthOf(before) === 0) continue
+      if (!isElement(before) || lengthOf(before) === 0 || passes(before)) continue
       // The last heading that shows text, not one kept hidden beside it for other screens.
       const heading = headingNames.has(before.localName)
         ? before
