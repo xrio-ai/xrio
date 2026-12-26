@@ -219,6 +219,14 @@ describe("The DuckDuckGo backend", () => {
     // No offer of the query asked, or an offer of another query: no correction of this one.
     assert.isUndefined(correctedOf({ correction: { to: "night trains" } }))
     assert.isUndefined(correctedOf({ correction: { to: "night trains", offered: "light trains" } }))
+    // A search box that shows another query ties the notice to that one; one that shows the query asked, to this one.
+    assert.isUndefined(
+      correctedOf({ box: "nigth trians", correction: { to: "night trains", offered: "nigth trains" } })
+    )
+    assert.strictEqual(
+      correctedOf({ box: "nigth trains", correction: { to: "night trains", offered: "nigth trains" } }),
+      "night trains"
+    )
     // A page that says it found nothing reads as it does without the notice, whichever query its heading names.
     for (const nothingFoundFor of ["nigth trains", "night trains"]) {
       assert.strictEqual(

@@ -436,7 +436,8 @@ interface Matched {
  * - their words, by Unicode word segmentation, normalized, can be matched in
  *   order, each pair the same, a slip of the other (`isSlipOf`), or a word of
  *   one written as two of the other with nothing else changed, as
- *   `nighttrains` is `night trains`;
+ *   `nighttrains` is `night trains`, when that word holds no digit, so that
+ *   `iPhone15` is never `iPhone 15`;
  * - at least one pair is not the same.
  *
  * So a correction of a typing slip is one, while a query shortened,
@@ -446,9 +447,10 @@ interface Matched {
  * The query given is `corrected` as written, its punctuation kept, but for
  * the words it kept as they were, which take the form `asked` gave them, so
  * that one in capitals stays an abbreviation for the judgment of a page
- * reached by a redirect (`holdsQueryWords`), as `IT` in `certfication IT`;
- * not from a query with no lowercase letter, whose capitals say nothing. A
- * query given so that would use search syntax is none either.
+ * reached by a redirect (`holdsQueryWords`), as `IT` in `certfication IT`.
+ * From a query with no lowercase letter, whose capitals say nothing, it is
+ * `corrected` in lowercase, so that no capital of a notice's makes a word an
+ * abbreviation. A query given so that would use search syntax is none either.
  */
 const spellingOf = (asked: string, corrected: string): string | undefined => {
   if (usesSyntax(asked) || usesSyntax(corrected) || besidesLetters(asked) !== besidesLetters(corrected)) {
@@ -483,8 +485,10 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
     const nextOther = to[j + 1]?.word
     if (word === other) then(i + 1, j + 1, [[j, i]], false)
     else if (isSlipOf(word, other)) then(i + 1, j + 1, [], true)
-    if (nextOther !== undefined && word === other + nextOther) then(i + 1, j + 2, [], true)
-    if (nextWord !== undefined && word + nextWord === other) then(i + 2, j + 1, [], true)
+    // A word holding a digit stays one word, as typed: split, `iPhone15` would leave `15` a word of its own,
+    // which the judgment of a page reached by a redirect may find missing, and so take `iPhone 14`'s results.
+    if (nextOther !== undefined && word === other + nextOther && !digit.test(word)) then(i + 1, j + 2, [], true)
+    if (nextWord !== undefined && word + nextWord === other && !digit.test(other)) then(i + 2, j + 1, [], true)
     // A way with no change is the same query, which no other way can make a correction of.
     const found = ways.find((way) => !way.changed) ?? ways[0]
     known.set(place, found)
@@ -492,15 +496,15 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
   }
   const matched = match(0, 0)
   if (matched?.changed !== true) return undefined
+  // Lowercase takes no search syntax away from a query that used none, nor gives it any.
+  if (!/\p{Ll}/u.test(askedText)) return correctedText.toLowerCase()
   let answered = correctedText
-  if (/\p{Ll}/u.test(askedText)) {
-    // From the last word back, so that each word's place in the text still holds.
-    for (const [shown, written] of matched.kept.toReversed()) {
-      const kept = to[shown]
-      const form = from[written]?.written
-      if (kept === undefined || form === undefined) continue
-      answered = answered.slice(0, kept.at) + form + answered.slice(kept.at + kept.written.length)
-    }
+  // From the last word back, so that each word's place in the text still holds.
+  for (const [shown, written] of matched.kept.toReversed()) {
+    const kept = to[shown]
+    const form = from[written]?.written
+    if (kept === undefined || form === undefined) continue
+    answered = answered.slice(0, kept.at) + form + answered.slice(kept.at + kept.written.length)
   }
   return usesSyntax(answered) ? undefined : answered
 }

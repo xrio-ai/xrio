@@ -51,6 +51,8 @@ export interface Page {
   readonly correction?: { readonly to: string; readonly offered?: string }
   /** The query a page that says it found nothing names, `the query` unless given. */
   readonly nothingFoundFor?: string
+  /** The value of the page's search box, if it holds one. */
+  readonly box?: string
 }
 
 const escaped = (text: string) =>
@@ -155,12 +157,13 @@ export const duckDuckGoPage = (page: Page): string => {
           encodeURIComponent(page.correction.offered.split(" ").map((word) => `"${word}"`).join(" "))
         }&amp;norw=1&amp;kl=us-en">${escaped(page.correction.offered)}</a></p>`
     }</div>`
+  const box = page.box === undefined ? "" : `<form><input name="q" value="${escaped(page.box)}"></form>`
   const more = page.more === true ? "<button type=\"button\" id=\"more-results\">More results</button>" : ""
   const column = page.noColumn === true
     ? `<div><ol>${blocks}</ol></div>`
     : `<section data-testid="mainline" data-area="mainline">${correction}${assistant}${nothingFound}<ol>${blocks}</ol>${more}</section>`
   return "<!doctype html><html lang=\"en-US\"><head><title>the query at DuckDuckGo</title></head><body>"
-    + `<div id="react-layout"><div><div>${column}</div></div></div></body></html>`
+    + `<div id="react-layout">${box}<div><div>${column}</div></div></div></body></html>`
 }
 
 /** What a hand-written page without scripts, the engine's `html` form, shows. */

@@ -304,6 +304,14 @@ describe("A corrected spelling of a query", () => {
     assert.isFalse(isSpellingOf("nighttrains", "night trains vienna"))
   })
 
+  it("splits or joins no word that holds a digit, which would make its number a word the judgment may miss", () => {
+    assert.isFalse(isSpellingOf("10W40 oil", "10W 40 oil"))
+    assert.isFalse(isSpellingOf("iPhone15 cases", "iPhone 15 cases"))
+    assert.isFalse(isSpellingOf("iPhone 15 cases", "iPhone15 cases"))
+    assert.isFalse(isSpellingOf("iPhone15 casse", "iPhone 15 cases"))
+    assert.isTrue(isSpellingOf("iPhone15 casse", "iPhone15 cases"))
+  })
+
   it("refuses a correction that changes a digit, as it names another thing", () => {
     assert.isFalse(isSpellingOf("form 1040 instrucitons", "form 1041 instructions"))
     assert.isFalse(isSpellingOf("rfc 9110", "rfc 9111"))
@@ -341,6 +349,9 @@ describe("A corrected spelling of a query", () => {
       url: `https://example.org/calibrate/${index + 1}`
     }))
     assert.isTrue(holds(calibrating, queryAnswered("HOW TO CALIBRTAE", "how to calibrate")))
+    // Nor the capitals of a notice that kept some of the query's, which would read as abbreviations.
+    assert.strictEqual(queryAnswered("HOW TO CALIBRTAE", "HOW TO calibrate"), "how to calibrate")
+    assert.isTrue(holds(calibrating, queryAnswered("HOW TO CALIBRTAE", "HOW TO calibrate")))
   })
 
   it("keeps the words the correction did not change as the query asked wrote them", () => {

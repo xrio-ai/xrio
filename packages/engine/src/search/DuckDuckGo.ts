@@ -511,11 +511,13 @@ const readDocument = (document: Document, page: FetchedPage, query: PageQuery): 
 /**
  * A built page's notice that it shows results for a corrected spelling of
  * the query: its first link, to that query's results, and the link after it
- * that offers the query asked instead.
+ * that offers the query asked instead; and the page's search box, which,
+ * where it holds a value, shows the query the page answered.
  */
 const correctionNotice: CorrectionNotice = {
   corrected: "[data-testid=\"spelling-message\"] a[href]",
-  offers: "[data-testid=\"spelling-message\"] a[href]"
+  offers: "[data-testid=\"spelling-message\"] a[href]",
+  box: "input[name=\"q\"]"
 }
 
 /**
@@ -529,7 +531,8 @@ const correctionNotice: CorrectionNotice = {
  * only as `saysNothingFound` says. A page that says it shows results for a
  * corrected spelling of the query gives the query it names
  * (`correctedQuery`), from the first link of its notice, when a later link
- * of it offers the query asked instead (`correctedQueryOf`).
+ * of it offers the query asked instead and its search box, where it holds a
+ * value, shows the query asked (`correctedQueryOf`).
  */
 const readBuiltPage = (document: Document, { scripts, url }: FetchedPage, { query }: PageQuery): PageReading => {
   const stopped = scripts.find(isStopped)?.stopped
