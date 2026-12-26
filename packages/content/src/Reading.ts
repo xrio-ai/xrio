@@ -30,7 +30,7 @@ import {
   unseenByReaderIn
 } from "./MainContent.ts"
 import { markdownFromHtml } from "./MarkdownSpacing.ts"
-import { type DeclaredContent, declaredContentOf, metadataOf } from "./Metadata.ts"
+import { type DeclaredContent, declaredContentOf, metadataOf, nothingDeclared } from "./Metadata.ts"
 import {
   baseOf,
   baseUrlOf,
@@ -745,7 +745,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // linked data.
   const declared = (wanted.has("markdown") || wanted.has("text")) && !options.fullPage
     ? yield* Effect.try({ try: () => declaredContentOf(document, pageUrl, base), catch: unreadable })
-    : undefined
+    : nothingDeclared
   // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
   // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
   // its pick is given alone.
@@ -1171,7 +1171,7 @@ const mainContentFoundIn = (document: Document, pageUrl: URL, mode: ResolvedMode
     removeFolded(page)
     removeTitles(page)
     // Readability's pick, before a listing takes its place: the Verdict asks of it whether it is a short notice.
-    const main = mainContentOf(copy, base, { scriptsRan, listings: false, pageUrl, declared: undefined })
+    const main = mainContentOf(copy, base, { scriptsRan, listings: false, pageUrl, declared: nothingDeclared })
     if (main === undefined) return undefined
     const notContent = notContentBecause(main)
     if (notContent !== undefined && notContent !== "frame") return undefined

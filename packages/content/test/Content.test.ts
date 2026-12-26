@@ -1560,7 +1560,7 @@ describe("Content.render, a listing's page", () => {
         scriptsRan: true,
         listings,
         pageUrl: new URL(pageUrl),
-        declared: undefined
+        declared: { ownWork: false, listing: false }
       })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)

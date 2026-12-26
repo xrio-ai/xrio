@@ -268,10 +268,17 @@ const pageItemsOf = (document: Document): { readonly items: ReadonlyArray<Elemen
 /**
  * What a page's markup declares its content to be (`declaredContentOf`): one
  * work of its own, as an article, a question with its answers, a forum's
- * post or a person's profile (`"ownContent"`); a list of others' works, as a
- * section's front or a search's results (`"listing"`); or neither.
+ * post or a person's profile (`ownWork`); a list of others' works, as a
+ * section's front or a search's results (`listing`); both, as an article
+ * that also calls itself a collection; or neither.
  */
-export type DeclaredContent = "ownContent" | "listing" | undefined
+export interface DeclaredContent {
+  readonly ownWork: boolean
+  readonly listing: boolean
+}
+
+/** A page whose markup declares nothing of its content (`DeclaredContent`). */
+export const nothingDeclared: DeclaredContent = { ownWork: false, listing: false }
 
 /**
  * What a page's markup declares its content to be (`DeclaredContent`): a
@@ -282,10 +289,9 @@ export type DeclaredContent = "ownContent" | "listing" | undefined
  * (`listingTypes`); one work of its own (`ownContentTypes`) where OpenGraph's
  * `og:type`, such a type of its linked data, or its microdata says so: the
  * type of one of those items where they name main entities, or else of the
- * one of them of such a type; neither where it says both, as an article
- * that also calls itself a collection. Read before cleaning, which takes out
- * the scripts that hold the linked data; a script that holds no JSON says
- * nothing.
+ * one of them of such a type; each whatever the other says. Read before
+ * cleaning, which takes out the scripts that hold the linked data; a script
+ * that holds no JSON says nothing.
  */
 export const declaredContentOf = (document: Document, page: URL, base: URL): DeclaredContent => {
   const nodes = [...document.querySelectorAll("script")]
@@ -301,7 +307,7 @@ export const declaredContentOf = (document: Document, page: URL, base: URL): Dec
   const itemTypes = items.map(itemTypesOf)
   const listing = [...linked, ...itemTypes.flat()].some((type) => listingTypes.has(type))
   const owned = itemTypes.filter((types) => types.some((type) => ownContentTypes.has(type))).length
-  const own = ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||
+  const ownWork = ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||
     linked.some((type) => ownContentTypes.has(type)) || (named ? owned > 0 : owned === 1)
-  return listing ? own ? undefined : "listing" : own ? "ownContent" : undefined
+  return { ownWork, listing }
 }

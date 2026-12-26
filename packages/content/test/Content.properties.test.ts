@@ -383,9 +383,9 @@ describe("Content's reading of what a page declares itself", () => {
         const ownPage = placement === "mainEntity" || placement === "mainEntityNamed" ||
           placement === "mainEntitySplit" || address === "none" || address === "page" || address === "ofPage" ||
           address === "relative" || address === "fragment" && ownPageTypes.has(own)
-        assert.strictEqual(
-          declaredContentOf(linkedDataPage(data), new URL(pageUrl), new URL(base)) === "ownContent",
-          !collection && ownPage,
+        assert.deepStrictEqual(
+          declaredContentOf(linkedDataPage(data), new URL(pageUrl), new URL(base)),
+          { ownWork: ownPage, listing: collection },
           JSON.stringify(data)
         )
       })
@@ -399,10 +399,9 @@ describe("Content's reading of what a page declares itself", () => {
         const { document } = parseHTML(
           `<!doctype html><html><head><script type="application/ld+json">${text}</script></head><body></body></html>`
         )
-        assert.include(
-          [undefined, "ownContent", "listing"],
-          declaredContentOf(document, new URL(declaredUrl), new URL(declaredUrl))
-        )
+        const { ownWork, listing } = declaredContentOf(document, new URL(declaredUrl), new URL(declaredUrl))
+        assert.isBoolean(ownWork)
+        assert.isBoolean(listing)
       })
   )
 })

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type Listing, sectionAround } from "./Listings.ts"
-import { collapseWhiteSpace, routeFragment } from "./Parsing.ts"
+import { collapseWhiteSpace, descendantsOf, isText, routeFragment } from "./Parsing.ts"
 
 /**
  * What `ownListingSign` reads of the page around a listing: its own address,
  * the address its links are read against, each item's title link, by the
  * item's index, undefined for an item with none, and the title it gives
  * (`titleOf`), whether the page declares itself a search's results or a
- * collection in its markup, and what a reader sees: which elements
+ * collection in its markup, the page's other listings that are not its
+ * navigation (`listings`), and what a reader sees: which elements
  * (`isShown`), how much text each shows (`lengthOf`) and the text itself
  * (`textOf`), each but for what the browser drew nothing of, where that is
  * known.
@@ -18,6 +19,7 @@ interface OwnListingPage {
   readonly titleLinks: ReadonlyArray<Element | undefined>
   readonly titleOf: (link: Element) => string
   readonly declaresListing: boolean
+  readonly listings: ReadonlyArray<Listing>
   readonly isShown: (element: Element) => boolean
   readonly lengthOf: (element: Element) => number
   readonly textOf: (element: Element) => string
@@ -40,7 +42,8 @@ interface OwnListingPage {
  * related or recommended (`relatedHeading`, `headingAbove`). The page's
  * signs are its markup declaring a search's results or a collection, its
  * address (`addressNamesCollection`), and page links or a count of results
- * beside the listing (`pageLinksBeside`, `resultCountBeside`). Every row of
+ * beside the listing (`pageLinksBeside`, `resultCountBeside`), none of them
+ * another listing's (`besideParts`). Every row of
  * link cards shares an address shape, a product's row of features and an
  * article's related stories among them, so the shape alone is no sign; with
  * a sign of the page, or the item opened, it marks a board.
@@ -53,7 +56,7 @@ export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" |
   if (relatedHeading.test(headingAbove(listing, page))) return undefined
   if (page.declaresListing || addressNamesCollection(page.pageUrl)) return "page"
   const besides = besideParts(listing, page)
-  return pageLinksBeside(besides, page) || resultCountBeside(besides, page) ? "page" : "openedItem"
+  return pageLinksBeside(besides, page) || resultCountBeside(listing, besides, page) ? "page" : "openedItem"
 }
 
 /**
@@ -70,6 +73,18 @@ export const openedItemTitlesOf = (titles: ReadonlyArray<string>): OpenedItemTit
 
 /** Whether `text`, a heading's or a title's, is one of `titles` (`OpenedItemTitles`). */
 export const namesOpenedItem = (text: string, titles: OpenedItemTitles): boolean => titles.has(openedTitleOf(text))
+
+/**
+ * Whether a page's title, `title`, names one of `titles` (`namesOpenedItem`):
+ * whole, or in one of its parts between the separators a title sets the
+ * site's name apart by, as `Deckhand No. 1 | Quayside Work` names
+ * `Deckhand No. 1`.
+ */
+export const titleNamesOpenedItem = (title: string, titles: OpenedItemTitles): boolean =>
+  [title, ...title.split(titleSeparator)].some((part) => namesOpenedItem(part, titles))
+
+// What sets a page's title apart from the site's name in it, as ` | `, ` - ` or `: `.
+const titleSeparator = /\s+[|\-\u2013\u2014\u00b7\u00bb]\s+|:\s+/u
 
 /** A title as compared with a heading (`OpenedItemTitles`): its runs of white space one space, letters lower case. */
 export const openedTitleOf = (title: string): string => collapseWhiteSpace(title).trim().toLowerCase()
@@ -99,12 +114,15 @@ const sectionSelector = "article, aside, nav, section, [role~=article i], [role~
 /**
  * The text of a listing's own heading as a reader sees it: walking back from
  * its first item, and up through the elements that hold it as far as the
- * part beside it (`besideOf`), the first heading met, or the last heading
- * of a short part (`longestPartBeside`), past short parts with no heading,
- * as a line that introduces a related box's cards; empty where a longer
- * part or a section (`sectionSelector`) stands first, as a pane of the item
- * a board opens or a box of reading before the board, since a heading
- * inside it is that part's, not the listing's.
+ * part beside it (`besideOf`), the first heading met; the heading of a
+ * heading's part, a `<header>` or a part that opens with its one heading,
+ * whatever the length of the introduction below it; or the last heading of
+ * a short part (`longestPartBeside`), past short parts with no heading, as
+ * a line that introduces a related box's cards. Empty where a section
+ * (`sectionSelector`) or another longer part stands first, as a pane of the
+ * item a board opens, which holds headings of its own, or a box of reading
+ * before the board, since a heading inside it is that part's, not the
+ * listing's.
  */
 const headingAbove = (listing: Listing, page: OwnListingPage): string => {
   const limit = besideOf(listing.container)
@@ -112,12 +130,26 @@ const headingAbove = (listing: Listing, page: OwnListingPage): string => {
     for (let before = node.previousElementSibling; before !== null; before = before.previousElementSibling) {
       if (!page.isShown(before) || page.lengthOf(before) === 0) continue
       if (before.matches(headingSelector)) return page.textOf(before)
-      if (page.lengthOf(before) > longestPartBeside || before.matches(sectionSelector)) return ""
-      const heading = [...before.querySelectorAll(headingSelector)].findLast((each) => page.isShown(each))
-      if (heading !== undefined) return page.textOf(heading)
+      if (before.matches(sectionSelector)) return ""
+      const headings = [...before.querySelectorAll(headingSelector)].filter(page.isShown)
+      const [first] = headings
+      const headingPart = before.localName === "header" ||
+        (headings.length === 1 && first !== undefined && opensWith(before, first, page))
+      if (headingPart && first !== undefined) return page.textOf(first)
+      if (page.lengthOf(before) > longestPartBeside) return ""
+      const last = headings.at(-1)
+      if (last !== undefined) return page.textOf(last)
     }
   }
   return ""
+}
+
+/** Whether the first text a reader sees in `part` is `heading`'s. */
+const opensWith = (part: Element, heading: Element, page: OwnListingPage): boolean => {
+  const first = descendantsOf(part).find((node) =>
+    isText(node) && node.data.trim() !== "" && node.parentElement !== null && page.isShown(node.parentElement)
+  )
+  return first !== undefined && heading.contains(first)
 }
 
 // Of the items that link anywhere, this share or more link to pages of one
@@ -139,33 +171,35 @@ const addressOf = (url: URL): string =>
 
 /**
  * What an address names, read as its path and query: its hash route's,
- * `#/search?q=harbor`, where it has one (`routeFragment`), else its own.
+ * `#/search?q=harbor`, read as a path on the address's origin, where it has
+ * one (`routeFragment`) that reads so, else its own.
  */
 const routeOf = (url: URL): URL =>
-  routeFragment.test(url.hash) ? new URL(url.hash.replace(routeFragment, "/"), url.origin) : url
+  (routeFragment.test(url.hash) ? URL.parse(`${url.origin}${url.hash.replace(routeFragment, "/")}`) : null) ?? url
 
 /**
  * Whether a listing's items, by their title links, `titleLinks`, link to
  * pages of their own of one address shape: at least `leastLinkedItems` of
- * them lead to a web page, and of those at least `leastShapeShare` lead to
- * distinct pages (`addressOf`), and as many to pages off this one
- * (`pageUrl`, links read against `base`) of one host, first path segment and
- * number of segments, as `/jobs/2041` and `/jobs/2042` are, or of one route,
- * as `#/jobs/2041`, read the same way (`routeOf`). Links that stay on the
- * page, as a table of contents' do, are of no shape.
+ * them lead to a web page off this one (`pageUrl`, links read against
+ * `base`), and of all that lead to a web page at least `leastShapeShare`
+ * lead to distinct pages (`addressOf`), and as many to pages off this one of
+ * one host, first path segment and number of segments, as `/jobs/2041` and
+ * `/jobs/2042` are, or of one route, as `#/jobs/2041`, read the same way
+ * (`routeOf`). Links that stay on the page, as a table of contents' do, or
+ * an empty address, which cleaning writes as the page's, are of no shape.
  */
 const linksToOneShape = (titleLinks: ReadonlyArray<Element | undefined>, pageUrl: URL, base: URL): boolean => {
   const targets = titleLinks.flatMap((link) => {
     const url = URL.parse(link?.getAttribute("href")?.trim() ?? "", base)
     return url !== null && (url.protocol === "https:" || url.protocol === "http:") ? [url] : []
   })
-  if (targets.length < leastLinkedItems) return false
+  const page = addressOf(pageUrl)
+  const offPage = targets.filter((url) => addressOf(url) !== page)
+  if (offPage.length < leastLinkedItems) return false
   const least = Math.ceil(targets.length * leastShapeShare)
   if (new Set(targets.map(addressOf)).size < least) return false
-  const page = addressOf(pageUrl)
   const shapes = new Map<string, number>()
-  for (const url of targets) {
-    if (addressOf(url) === page) continue
+  for (const url of offPage) {
     const segments = routeOf(url).pathname.split("/").filter((segment) => segment !== "")
     const shape = `${url.host}/${segments[0] ?? ""}/${segments.length}`
     shapes.set(shape, (shapes.get(shape) ?? 0) + 1)
@@ -224,7 +258,9 @@ const longestPartBeside = 200
  * `longestPartBeside` characters, as a summary line above a board's cards,
  * inside the element that holds them or outside it, or its page links below
  * them, with every element inside it; nothing of a longer part, as a block
- * of prose.
+ * of prose, nor of a part that holds another of the page's listings
+ * (`OwnListingPage.listings`) or stands inside one, since a count or page
+ * links there are that listing's.
  */
 const besideParts = (listing: Listing, page: OwnListingPage): ReadonlyArray<Element> => {
   const items = new Set(listing.items)
@@ -237,7 +273,11 @@ const besideParts = (listing: Listing, page: OwnListingPage): ReadonlyArray<Elem
   for (let node = listing.container; node !== limit && node.parentElement !== null; node = node.parentElement) {
     parts.push(...[...node.parentElement.children].filter((sibling) => sibling !== node))
   }
-  return parts.filter((part) => page.lengthOf(part) <= longestPartBeside).flatMap((part) =>
+  // The other listings, but those around this one, inside whose container every part of it stands.
+  const others = page.listings.filter((other) => other !== listing && !other.container.contains(listing.container))
+  const ofAnother = (part: Element) =>
+    others.some((other) => part.contains(other.container) || other.container.contains(part))
+  return parts.filter((part) => page.lengthOf(part) <= longestPartBeside && !ofAnother(part)).flatMap((part) =>
     [part, ...part.querySelectorAll("*")].filter(page.isShown)
   )
 }
@@ -258,16 +298,38 @@ const isAnotherPageOf = (url: URL, pageUrl: URL): boolean =>
 
 /** A path without the segments that number a page (`isAnotherPageOf`). */
 const unnumbered = (path: string): string =>
-  path.split("/").filter((segment) => segment !== "" && !/^\d+$/.test(segment) && !/^(page|p)$/i.test(segment))
+  path.split("/").filter((segment) => segment !== "" && !/^\d+$/.test(segment) && !pageWord.test(segment))
     .join("/")
+
+// A path segment that says the number after it is a page's, as `/page/2`.
+const pageWord = /^(page|p)$/i
+
+// A query's key whose number is a page's, or where a page starts, as `?page=2` or `?start=20`.
+const pageKey = /^(p|pg|pn|page|paged|pagenum|pagenumber|page_number|start|offset)$/i
+
+/**
+ * Whether a link reads as a page's number: it shows a number, as `2`, or its
+ * address, `url`, numbers a page, by a query's key (`pageKey`) or a path's
+ * segment before a number (`pageWord`), as a "Next" link to `?page=2` or
+ * `/page/2` does; a link to the next article, as `/lanterns/29` or
+ * `?article=wicks`, does not.
+ */
+const readsAsPageNumber = (link: Element, url: URL, page: OwnListingPage): boolean => {
+  if (/^\d+$/.test(page.textOf(link))) return true
+  if ([...url.searchParams].some(([key, value]) => pageKey.test(key) && /^\d+$/.test(value.trim()))) return true
+  const segments = url.pathname.split("/")
+  return segments.some((segment, at) => pageWord.test(segment) && /^\d+$/.test(segments[at + 1] ?? ""))
+}
 
 /**
  * Whether page links stand among `besides`, the elements a reader sees
  * beside a listing (`besideParts`): a part named a pagination, or a run of
  * three or more numbered elements, 2 and 3 among them, that holds a link a
- * reader sees to another page of this one (`isAnotherPageOf`), so that an
- * empty placeholder is none; a lone link to the next page, which an
- * article's link to the next article is too, is none either.
+ * reader sees to another page of this one (`isAnotherPageOf`) that reads as
+ * a page's number (`readsAsPageNumber`), so that an empty placeholder is
+ * none, and neither is a link to the next article in a part named an
+ * article's pagination; a lone link to the next page, which an article's
+ * link to the next article is too, is none either.
  */
 const pageLinksBeside = (besides: ReadonlyArray<Element>, page: OwnListingPage): boolean =>
   besides.some((element) => {
@@ -278,7 +340,7 @@ const pageLinksBeside = (besides: ReadonlyArray<Element>, page: OwnListingPage):
         const url = link.matches("a[href]") && page.isShown(link)
           ? URL.parse(link.getAttribute("href")?.trim() ?? "", page.base)
           : null
-        return url !== null && isAnotherPageOf(url, page.pageUrl)
+        return url !== null && isAnotherPageOf(url, page.pageUrl) && readsAsPageNumber(link, url, page)
       })
   })
 
@@ -289,9 +351,13 @@ const resultCount =
 
 /**
  * Whether a count of results stands among `besides`, the elements a reader
- * sees beside a listing (`besideParts`), read in the whole text a reader
+ * sees beside `listing` (`besideParts`), read in the whole text a reader
  * sees of an element, so that a number in an element of its own beside its
- * noun counts.
+ * noun counts; but for one in a section of its own (`sectionSelector`) that
+ * does not hold the listing, which counts that section's things.
  */
-const resultCountBeside = (besides: ReadonlyArray<Element>, page: OwnListingPage): boolean =>
-  besides.some((element) => resultCount.test(page.textOf(element)))
+const resultCountBeside = (listing: Listing, besides: ReadonlyArray<Element>, page: OwnListingPage): boolean =>
+  besides.some((element) => {
+    const section = element.closest(sectionSelector)
+    return (section === null || section.contains(listing.container)) && resultCount.test(page.textOf(element))
+  })
