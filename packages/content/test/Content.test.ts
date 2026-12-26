@@ -2522,6 +2522,28 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("keeps each added card's byline that links where another card's or item's byline does", () =>
+    Effect.gen(function*() {
+      // Every topic card's label, and the first feed story's byline, links to the desk's page.
+      const desk = `<a href="/desk/business">Business desk</a>`
+      const html = edited(
+        Pages.storiesInModules({ headlinesOnly: true }).replaceAll(
+          `<span class="label">Business desk</span>`,
+          `<span class="label">${desk}</span>`
+        ),
+        "Story 13: the harbor office",
+        `<span class="byline">${desk}</span> Story 13: the harbor office`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(
+          occurrences(markdown, "[Business desk](https://example.com/desk/business)"),
+          9,
+          `${mode}: ${markdown}`
+        )
+      }
+    }))
+
   it.effect("tells apart cards whose links are routes of one page", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/reader#/stories/`)

@@ -1326,11 +1326,14 @@ interface PagePlace {
  * cards among them and the places of its items in the page's order; and the
  * place in the page's order of each element a reader sees (`PagePlace`),
  * so that a card is given after what the main content holds that the page
- * shows before it.
+ * shows before it; and where the title links of those cards and listings'
+ * items lead (`destinationOf`), the stories a card's copy can hold that
+ * another card or the main content gives too.
  */
 interface TemplateCards {
   readonly cards: ReadonlyArray<TemplateCard>
   readonly places: ReadonlyMap<Element, PagePlace>
+  readonly stories: ReadonlySet<string>
   readonly ofListing: ReadonlyMap<
     Listing,
     { readonly cards: ReadonlyArray<number>; readonly items: ReadonlyArray<PagePlace> }
@@ -1878,8 +1881,13 @@ const cardsOf = (
   const index = new Map(cards.map((card, at) => [card, at]))
   const places = placesOf(elements)
   const placeOf = (element: Element): PagePlace => places.get(element) ?? { start: -1, end: -1 }
+  const titleDestinationOf = (element: Element) =>
+    destinationOf(titleLinkOf(element, shown)?.getAttribute("href"), base) ?? []
   return {
     places,
+    stories: new Set(
+      [...cards, ...[...ofListing.keys()].flatMap((listing) => listing.items)].flatMap(titleDestinationOf)
+    ),
     cards: cards.map((card): TemplateCard => {
       const heading = headingBefore({ container: card.parentElement ?? card, items: [card] }, reader.lengthOf, passes)
       return {
@@ -2947,14 +2955,16 @@ const givenIn = (
 
 /**
  * Takes out of `copy`, a card's copy, each story it holds (`CardCopy.stories`)
- * that leads where one of `given` does, but its own: the outermost element
+ * that leads where one of `given` does, but its own, of those that lead to a
+ * card's or a listed item's story, `stories`, not to its author's page, as a
+ * byline many cards share does: the outermost element
  * of the copy around the story's title link that holds no title link that
  * leads elsewhere, as one entry of a box of several whose story the main
  * content or another card gives already, so that no story is given twice.
  */
-const leaveOutGiven = (copy: CardCopy, given: ReadonlySet<string>): void => {
+const leaveOutGiven = (copy: CardCopy, given: ReadonlySet<string>, stories: ReadonlySet<string>): void => {
   for (const { link, destination } of copy.stories) {
-    if (destination === copy.href || !given.has(destination)) continue
+    if (destination === copy.href || !given.has(destination) || !stories.has(destination)) continue
     let part = link
     for (
       let parent = link.parentElement;
@@ -3046,7 +3056,7 @@ const cardsToAdd = (
       const copy = copies[index]
       if (card === undefined || copy === undefined) continue
       if (given.destinations.has(copy.href) || copy.name === "" || given.names.has(copy.name)) continue
-      leaveOutGiven(copy, given.destinations)
+      leaveOutGiven(copy, given.destinations, cards.stories)
       given.destinations.add(copy.href)
       for (const { destination } of copy.stories) given.destinations.add(destination)
       const shell = cardsHeld.get(String(index)) ?? []
