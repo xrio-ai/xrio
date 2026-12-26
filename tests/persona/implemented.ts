@@ -151,5 +151,13 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "windowsMathAsin",
   "windowsMathAcos",
   "windowsMathAtan",
-  "windowsMathAtan2"
+  "windowsMathAtan2",
+  "windowsMathTransforms",
+  "windowsMathSin",
+  "windowsMathCos",
+  "windowsMathSinf",
+  "windowsMathCosf",
+  "windowsMathTanf",
+  "windowsMathAtan2f",
+  "windowsMathHypotf"
 ])
