@@ -86,6 +86,9 @@ below the list, or at an address the entry gives.
 - browser/xrio/common/windows_hypot.cc: a port of AMD's Windows hypot;
   Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the
   file.
+- browser/xrio/common/windows_hypotf.cc: a port of AMD's Windows hypotf;
+  Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the
+  file.
 - browser/xrio/common/windows_log.cc: a port of AMD's Windows log, with its
   tables; Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in
   the file.
