@@ -16,7 +16,6 @@ import {
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
-  leaveOutPartsOf,
   linkLabelsShown,
   linkTitleOf,
   type Listing,
@@ -32,7 +31,6 @@ import {
   placeItemsBeside,
   pruneToItems,
   restoreItems,
-  shareOfPartsOf,
   type Shown,
   titleLinkOf,
   titlePlaceOf,
@@ -1638,15 +1636,12 @@ const listedOrPicked = (
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
-    // The page's own listing follows the pick whatever else of a listing the pick holds, as a box of related stories
-    // beside the item a board opens, and where the pick holds a little of its items, as a card's paragraph, those
-    // parts are taken out of it, so that each item is given once, after it. A pick mostly of its items keeps them, as
-    // before; and the page's largest listing, beside a pick that holds no listed part, goes first, as before.
+    // The page's own listing, of which the pick holds nothing, follows it whatever else of a listing the pick holds,
+    // as a box of related stories beside the item a board opens; a pick that holds some of its items keeps them, as
+    // before, and the page's largest listing, beside a pick that holds no listed part, goes first, as before.
     const own = page.owns?.find((each) => isOwnBeside(picked, each, title))
     const ownIndex = own === undefined ? -1 : page.listings.indexOf(own.listing)
-    const ownShare = ownIndex < 0 ? 0 : shareOfPartsOf(picked, ownIndex)
-    const ownAfter = ownIndex >= 0 && ownShare * 2 < 1 ? own : undefined
-    if (ownAfter !== undefined && ownShare > 0) leaveOutPartsOf(picked, ownIndex)
+    const ownAfter = ownIndex >= 0 && !holdsPartOf(picked, ownIndex) ? own : undefined
     const holdsListed = holdsListedPart(picked)
     if (holdsListed) titlesGivenBack(picked, page, copies, marks)
     const largest = holdsListed ? undefined : largestBeside(pickedLength, page)
