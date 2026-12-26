@@ -77,6 +77,30 @@ below the list, or at an address the entry gives.
 - browser/fonts/mint-22.3.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-24.04.fonts.conf: the same, for its font set.
 - browser/fonts/ubuntu-26.04.fonts.conf: the same, for its font set.
+- browser/xrio/common/windows_acos.cc: a port of AMD's Windows acos
+  (amd/win-libm acos.c); Copyright 2002-2019 Advanced Micro Devices, Inc.;
+  MIT; its text in the file.
+- browser/xrio/common/windows_acosf.cc: a port of AMD's Windows acosf
+  (amd/win-libm acosf.c); Copyright 2002-2019 Advanced Micro Devices, Inc.;
+  MIT; its text in the file.
+- browser/xrio/common/windows_asin.cc: a port of AMD's Windows asin
+  (amd/win-libm asin.c); Copyright 2002-2019 Advanced Micro Devices, Inc.;
+  MIT; its text in the file.
+- browser/xrio/common/windows_atan.cc: a port of AMD's Windows atan
+  (amd/win-libm atan.c), with its tables; Copyright 2002-2019 Advanced Micro
+  Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_atan2.cc: a port of AMD's Windows atan2
+  (amd/win-libm atan2.c), with its tables; Copyright 2002-2019 Advanced
+  Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_atan2f.cc: a port of AMD's Windows atan2f
+  (amd/win-libm atan2f.c), with its table; Copyright 2002-2019 Advanced
+  Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_cos.cc: a port of the FMA3 path of AMD's
+  Windows cos (amd/win-libm cos.asm), with its tables; Copyright 2002-2019
+  Advanced Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_cosf.cc: a port of the FMA3 path of AMD's
+  Windows cosf (amd/win-libm cosf.asm), with its coefficients; Copyright
+  2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the file.
 - browser/xrio/common/windows_exp.cc: a port of AMD's Windows exp, with its
   tables; Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in
   the file.
@@ -109,6 +133,28 @@ below the list, or at an address the entry gives.
 - browser/xrio/common/windows_powf.cc: a port of AMD's powf, with its
   tables; Copyright 2008-2022 Advanced Micro Devices, Inc.; BSD-3-Clause;
   its text in the file.
+- browser/xrio/common/windows_sin.cc: a port of the FMA3 path of AMD's
+  Windows sin (amd/win-libm sin.asm), with its tables; Copyright 2002-2019
+  Advanced Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_sin_reduction.cc: a port of the
+  reductions by pi/2 that AMD's Windows FMA3 sin, cos, tan and cosf call
+  (amd/win-libm remainder_piby2_forFMA3.asm), with the bits of 2/pi;
+  Copyright 2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the
+  file.
+- browser/xrio/common/windows_sinf.cc: a port of the FMA3 path of AMD's
+  Windows sinf (amd/win-libm sinf.asm), with its coefficients; Copyright
+  2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_sinf_reduction.cc: a port of what AMD's
+  Windows FMA3 sinf, cosf and tanf share (amd/win-libm sinf.asm, tanf.asm,
+  cosf.asm, Lsincosf_array.asm and sincos_special.c): the reductions by
+  pi/2, the sine polynomial and the special-value handler; Copyright
+  2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_tan.cc: a port of the FMA3 path of AMD's
+  Windows tan (amd/win-libm tan.asm), with its tables; Copyright 2002-2019
+  Advanced Micro Devices, Inc.; MIT; its text in the file.
+- browser/xrio/common/windows_tanf.cc: a port of the FMA3 path of AMD's
+  Windows tanf (amd/win-libm tanf.asm), with its coefficients; Copyright
+  2002-2019 Advanced Micro Devices, Inc.; MIT; its text in the file.
 - browser/xrio/gpu/direct3d11_link.cc: a port of the HLSL generation of
   ANGLE's Direct3D link step; Copyright 2018 The ANGLE Project Authors;
   BSD-3-Clause; its text in the file.

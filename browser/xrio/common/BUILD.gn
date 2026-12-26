@@ -215,17 +215,35 @@ source_set("windows_hypot") {
 
 source_set("windows_sin") {
   sources = [ "windows_sin.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sin_reduction",
+  ]
+}
+
+# The reductions by pi/2 of the FMA3 sin, cos and tan, with the bits of 2/pi,
+# which the FMA3 cosf and the float reductions use too.
+source_set("windows_sin_reduction") {
+  sources = [
+    "windows_sin_reduction.cc",
+    "windows_sin_reduction.h",
+  ]
 }
 
 source_set("windows_cos") {
   sources = [ "windows_cos.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sin_reduction",
+  ]
 }
 
 source_set("windows_tan") {
   sources = [ "windows_tan.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sin_reduction",
+  ]
 }
 
 source_set("windows_asin") {
@@ -270,17 +288,37 @@ source_set("windows_hypotf") {
 
 source_set("windows_sinf") {
   sources = [ "windows_sinf.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sinf_reduction",
+  ]
+}
+
+# What the FMA3 sinf, cosf and tanf share: the float reductions, the sine
+# polynomial and the special-value handler.
+source_set("windows_sinf_reduction") {
+  sources = [
+    "windows_sinf_reduction.cc",
+    "windows_sinf_reduction.h",
+  ]
+  deps = [ ":windows_sin_reduction" ]
 }
 
 source_set("windows_cosf") {
   sources = [ "windows_cosf.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sin_reduction",
+    ":windows_sinf_reduction",
+  ]
 }
 
 source_set("windows_tanf") {
   sources = [ "windows_tanf.cc" ]
-  deps = [ ":windows_math_interface" ]
+  deps = [
+    ":windows_math_interface",
+    ":windows_sinf_reduction",
+  ]
 }
 
 source_set("windows_acosf") {
@@ -299,6 +337,14 @@ source_set("windows_math_unittests") {
   testonly = true
   sources = [
     "session_math_unittest.cc",
+    "windows_acos_unittest.cc",
+    "windows_acosf_unittest.cc",
+    "windows_asin_unittest.cc",
+    "windows_atan2_unittest.cc",
+    "windows_atan2f_unittest.cc",
+    "windows_atan_unittest.cc",
+    "windows_cos_unittest.cc",
+    "windows_cosf_unittest.cc",
     "windows_exp2f_unittest.cc",
     "windows_exp_unittest.cc",
     "windows_hypot_unittest.cc",
@@ -308,6 +354,10 @@ source_set("windows_math_unittests") {
     "windows_log_unittest.cc",
     "windows_pow_unittest.cc",
     "windows_powf_unittest.cc",
+    "windows_sin_unittest.cc",
+    "windows_sinf_unittest.cc",
+    "windows_tan_unittest.cc",
+    "windows_tanf_unittest.cc",
   ]
   deps = [
     ":session_math",
