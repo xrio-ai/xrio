@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Result } from "effect"
 import { parseHTML } from "linkedom"
-import { getDomain } from "tldts"
 import {
   defaultTreeAdapter,
   type DefaultTreeAdapterMap,
@@ -10,6 +9,7 @@ import {
   Parser,
   type Token
 } from "parse5"
+import { getDomain } from "tldts"
 import { maxPageDepth, maxPageElements } from "xrio-contract"
 import { PageTooDeep, PageTooManyElements } from "./Errors.ts"
 

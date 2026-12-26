@@ -1654,8 +1654,8 @@ const listingsIn = (
   const listings = [...longEnough, ...shortOwns, ...underHeading]
   const drawn = drawing === undefined ? {} : { drawing }
   const cards = new Map(listings.flatMap((listing) => {
-    const found = cardsOf(listing, elements, shown, drawing, page.base)
-    return found.length === 0 ? [] : [[listing, found] as const]
+    const ofListing = cardsOf(listing, elements, shown, drawing, page.base)
+    return ofListing.length === 0 ? [] : [[listing, ofListing] as const]
   }))
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
@@ -2565,25 +2565,27 @@ const cardCopiesOf = (page: PageListings, base: URL): ReadonlyMap<number, Listin
   new Map(page.listings.flatMap((listing, index) => {
     const cards = page.cards?.get(listing)
     if (cards === undefined) return []
-    return [[index, {
-      items: listing.items.length,
-      copies: cards.flatMap(({ card, itemsBefore }): ReadonlyArray<CardCopy> => {
-        const link = titleLinkOf(card, page.shown)
-        const copy = card.cloneNode(true)
-        if (link === undefined || !isElement(copy)) return []
-        unmarkItems(copy)
-        const wrapper = wrapped(copy)
-        readyForReading(wrapper)
-        linkLabelsShown(wrapper)
-        if (page.drawing !== undefined) leaveOutUndrawn(wrapper, page.drawing)
-        return [{
-          copy: wrapper,
-          itemsBefore,
-          href: destinationOf(link.getAttribute("href"), base),
-          name: withoutSpaces(linkTitleOf(link))
-        }]
-      })
-    }] as const]
+    return [
+      [index, {
+        items: listing.items.length,
+        copies: cards.flatMap(({ card, itemsBefore }): ReadonlyArray<CardCopy> => {
+          const link = titleLinkOf(card, page.shown)
+          const copy = card.cloneNode(true)
+          if (link === undefined || !isElement(copy)) return []
+          unmarkItems(copy)
+          const wrapper = wrapped(copy)
+          readyForReading(wrapper)
+          linkLabelsShown(wrapper)
+          if (page.drawing !== undefined) leaveOutUndrawn(wrapper, page.drawing)
+          return [{
+            copy: wrapper,
+            itemsBefore,
+            href: destinationOf(link.getAttribute("href"), base),
+            name: withoutSpaces(linkTitleOf(link))
+          }]
+        })
+      }] as const
+    ]
   }))
 
 /**

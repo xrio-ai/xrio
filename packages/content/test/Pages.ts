@@ -3853,6 +3853,27 @@ export interface StoriesInModulesOptions {
 /** The headlines of the partner site's stories `storiesInModules` can draw (`StoriesInModulesOptions.partnerCards`). */
 export const partnerStories = ["Inland rail line adds a night train", "Valley farms report a record harvest"]
 
+/** A story's card of `storiesInModules`'s template, a list item, with a summary paragraph where one is given. */
+const storyCard = (headline: string, href: string, variant: string, summary: string | undefined, date: number) =>
+  `<li class="story-card story-card--${variant}"><div class="headline"><a href="${href}">` +
+  `<span>${headline}</span></a></div>${summary === undefined ? "" : `<p class="summary">${summary}</p>`}` +
+  `<time>December ${date}</time></li>`
+
+/** A card of `storiesInModules`'s template as a `<div>`, its headline's link and a short label (`StoriesInModulesOptions.headlinesOnly`). */
+const labeledStoryCard = (index: number) =>
+  `<div class="story-card story-card--simple"><div class="headline"><a href="/stories/${index + 1}">` +
+  `<span>${moduleStories[index] ?? ""}</span></a></div><span class="label">Business desk</span></div>`
+
+/** The story of `moduleStories` at `index` as a card of `storiesInModules`'s template (`storyCard`), with its summary where asked. */
+const templateStory = (index: number, variant: string, summary: boolean) =>
+  storyCard(
+    moduleStories[index] ?? "",
+    `/stories/${index + 1}`,
+    variant,
+    summary ? moduleSummary(index) : undefined,
+    index + 1
+  )
+
 /**
  * A business section's front page, whose stories share one card template
  * (`story-card`, its headline's link in a `div.headline`) across its
@@ -3864,21 +3885,6 @@ export const partnerStories = ["Inland rail line adds a night train", "Valley fa
  * `options` draws it otherwise (`StoriesInModulesOptions`).
  */
 export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
-  const card = (headline: string, href: string, variant: string, summary: string | undefined, date: number) =>
-    `<li class="story-card story-card--${variant}"><div class="headline"><a href="${href}">` +
-    `<span>${headline}</span></a></div>${summary === undefined ? "" : `<p class="summary">${summary}</p>`}` +
-    `<time>December ${date}</time></li>`
-  const labeledCard = (index: number) =>
-    `<div class="story-card story-card--simple"><div class="headline"><a href="/stories/${index + 1}">` +
-    `<span>${moduleStories[index] ?? ""}</span></a></div><span class="label">Business desk</span></div>`
-  const story = (index: number, variant: string, summary: boolean) =>
-    card(
-      moduleStories[index] ?? "",
-      `/stories/${index + 1}`,
-      variant,
-      summary ? moduleSummary(index) : undefined,
-      index + 1
-    )
   const topics = ["Markets", "Port", "Energy", "Towns"]
   const menu = options.menuOfTemplate === true
     ? `<ul class="sections">${
@@ -3890,7 +3896,7 @@ export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
   const partners = options.partnerCards === true
     ? `<section class="partners"><ul class="partner-list">${
       partnerStories.map((headline, index) =>
-        card(headline, `https://partner.example.net/stories/${index + 1}`, "partner", undefined, index + 1)
+        storyCard(headline, `https://partner.example.net/stories/${index + 1}`, "partner", undefined, index + 1)
       ).join("")
     }</ul></section>`
     : ""
@@ -3898,21 +3904,21 @@ export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
 <header><a href="/">Harbor Town Post</a></header>
 <main>${menu}<h1>Business</h1>
 <section class="cluster"><ul class="cluster-list">${
-    [0, 1, 2, 3].map((index) => story(index, index === 0 ? "hero" : "simple", false)).join("")
+    [0, 1, 2, 3].map((index) => templateStory(index, index === 0 ? "hero" : "simple", false)).join("")
   }</ul></section>
 ${
     topics.map((topic, topicIndex) =>
       options.headlinesOnly === true
         ? `<section class="topic"><h2>${topic}</h2><div class="extra-stories">${
-          [0, 1].map((each) => labeledCard(4 + topicIndex * 2 + each)).join("")
+          [0, 1].map((each) => labeledStoryCard(4 + topicIndex * 2 + each)).join("")
         }</div></section>`
         : `<section class="topic"><h2>${topic}</h2><ul class="pair">${
-          [0, 1].map((each) => story(4 + topicIndex * 2 + each, "simple", false)).join("")
+          [0, 1].map((each) => templateStory(4 + topicIndex * 2 + each, "simple", false)).join("")
         }</ul></section>`
     ).join("\n")
   }
 <section class="feed"><h2>Latest</h2><ul class="feed-list">${
-    [12, 13, 14, 15, 16, 17, 18, 19].map((index) => story(index, "feed", true)).join("")
+    [12, 13, 14, 15, 16, 17, 18, 19].map((index) => templateStory(index, "feed", true)).join("")
   }</ul></section>
 ${partners}
 </main>
