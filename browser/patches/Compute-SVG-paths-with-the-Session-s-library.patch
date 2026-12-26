@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:15 +0000
+Subject: Compute SVG paths with the Session's library
+
+SVG path lengths and points reach a page as exact floats, so their
+float hypotenuses, arctangents, sines, cosines and tangents compute
+with the functions the Session's renderer chose.
+
+Blink core's dependency on the switchboard, which svg_path_parser.cc
+relies on, is declared by "Compute CSS math with the Session's
+library", and Blink platform's and ui/gfx/geometry's, which
+path_traversal_state.cc and vector2d_f.cc rely on, by "Compute
+transforms with the Session's library", both earlier in the series.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, SVG path lengths and points read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ .../blink/renderer/core/svg/svg_path_parser.cc       | 12 +++++++-----
+ .../platform/graphics/path_traversal_state.cc        |  4 +++-
+ ui/gfx/geometry/vector2d_f.cc                        |  5 +++--
+ 3 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/third_party/blink/renderer/core/svg/svg_path_parser.cc b/third_party/blink/renderer/core/svg/svg_path_parser.cc
+index e26f155f4d0bc427da21111bc53d273f09abc269..0eef004cf5ead375ba92333285b7f05ebbe2d57c 100644
+--- a/third_party/blink/renderer/core/svg/svg_path_parser.cc
++++ b/third_party/blink/renderer/core/svg/svg_path_parser.cc
+@@ -27,6 +27,7 @@
+ #include "third_party/blink/renderer/core/svg/svg_path_consumer.h"
+ #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -249,13 +250,14 @@ bool SVGPathNormalizer::DecomposeArcToCubic(
+     float start_theta = theta1 + i * theta_arc / segments;
+     float end_theta = theta1 + (i + 1) * theta_arc / segments;
+ 
+-    float t = (8 / 6.f) * tanf(0.25f * (end_theta - start_theta));
++    float t =
++        (8 / 6.f) * xrio::SessionMath().tanf(0.25f * (end_theta - start_theta));
+     if (!std::isfinite(t))
+       return false;
+-    float sin_start_theta = sinf(start_theta);
+-    float cos_start_theta = cosf(start_theta);
+-    float sin_end_theta = sinf(end_theta);
+-    float cos_end_theta = cosf(end_theta);
++    float sin_start_theta = xrio::SessionMath().sinf(start_theta);
++    float cos_start_theta = xrio::SessionMath().cosf(start_theta);
++    float sin_end_theta = xrio::SessionMath().sinf(end_theta);
++    float cos_end_theta = xrio::SessionMath().cosf(end_theta);
+ 
+     point1 = gfx::PointF(cos_start_theta - t * sin_start_theta,
+                          sin_start_theta + t * cos_start_theta);
+diff --git a/third_party/blink/renderer/platform/graphics/path_traversal_state.cc b/third_party/blink/renderer/platform/graphics/path_traversal_state.cc
+index dac2aaa07ebc034741df3bd89513e7529e66c49a..9b8ba358ae8abe013b460d99b16251ace307cc9d 100644
+--- a/third_party/blink/renderer/platform/graphics/path_traversal_state.cc
++++ b/third_party/blink/renderer/platform/graphics/path_traversal_state.cc
+@@ -21,6 +21,7 @@
+ 
+ #include "base/numerics/angle_conversions.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -211,7 +212,8 @@ void PathTraversalState::ProcessSegment() {
+     float slope = (current_ - previous_).SlopeAngleRadians();
+     if (action_ == kTraversalPointAtLength) {
+       float offset = desired_length_ - total_length_;
+-      current_.Offset(offset * cosf(slope), offset * sinf(slope));
++      current_.Offset(offset * xrio::SessionMath().cosf(slope),
++                      offset * xrio::SessionMath().sinf(slope));
+     } else {
+       normal_angle_ = base::RadToDeg(slope);
+     }
+diff --git a/ui/gfx/geometry/vector2d_f.cc b/ui/gfx/geometry/vector2d_f.cc
+index 52081394b53db81b378307d7774c7c13bdc9e805..b44cb37c2cfa76c5cbdffefddaf0e2b0218660da 100644
+--- a/ui/gfx/geometry/vector2d_f.cc
++++ b/ui/gfx/geometry/vector2d_f.cc
+@@ -9,6 +9,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "build/build_config.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace gfx {
+ 
+@@ -41,7 +42,7 @@ double Vector2dF::LengthSquared() const {
+ }
+ 
+ float Vector2dF::Length() const {
+-  return hypotf(x_, y_);
++  return xrio::SessionMath().hypotf(x_, y_);
+ }
+ 
+ void Vector2dF::Scale(float x_scale, float y_scale) {
+@@ -77,7 +78,7 @@ float Vector2dF::SlopeAngleRadians() const {
+   return static_cast<float>(
+       atan2(static_cast<double>(y_), static_cast<double>(x_)));
+ #else
+-  return atan2f(y_, x_);
++  return xrio::SessionMath().atan2f(y_, x_);
+ #endif
+ }
+ 
