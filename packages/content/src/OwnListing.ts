@@ -3,31 +3,26 @@ import { type Listing, sectionAround } from "./Listings.ts"
 import { collapseWhiteSpace, descendantsOf, isText, routeFragment } from "./Parsing.ts"
 
 /**
- * What a reader sees of a page: which elements (`isShown`), how much text
- * each shows (`lengthOf`) and the text itself (`textOf`), each but for what
- * the browser drew nothing of, where that is known.
- */
-export interface ReaderView {
-  readonly isShown: (element: Element) => boolean
-  readonly lengthOf: (element: Element) => number
-  readonly textOf: (element: Element) => string
-}
-
-/**
  * What `ownListingSign` reads of the page around a listing: its own address,
  * the address its links are read against, each item's title link, by the
  * item's index, undefined for an item with none, and the title it gives
  * (`titleOf`), whether the page declares itself a search's results or a
  * collection in its markup, the page's other listings that are not its
- * navigation (`listings`), and what a reader sees (`ReaderView`).
+ * navigation (`listings`), and what a reader sees: which elements
+ * (`isShown`), how much text each shows (`lengthOf`) and the text itself
+ * (`textOf`), each but for what the browser drew nothing of, where that is
+ * known.
  */
-interface OwnListingPage extends ReaderView {
+interface OwnListingPage {
   readonly pageUrl: URL
   readonly base: URL
   readonly titleLinks: ReadonlyArray<Element | undefined>
   readonly titleOf: (link: Element) => string
   readonly declaresListing: boolean
   readonly listings: ReadonlyArray<Listing>
+  readonly isShown: (element: Element) => boolean
+  readonly lengthOf: (element: Element) => number
+  readonly textOf: (element: Element) => string
 }
 
 /**
@@ -132,18 +127,13 @@ const sectionSelector = `nav, ${ownPartSelector}`
  * and no link, as a row of display buttons. Empty where another section
  * (`sectionSelector`) or a longer part stands first, as a pane of the item a
  * board opens, or a box of reading before the board, since a heading inside
- * it is that part's, not the listing's. An element `passes` says to pass is
- * read past, as the cards of one box before a card.
+ * it is that part's, not the listing's.
  */
-const headingAbove = (
-  listing: Listing,
-  page: ReaderView,
-  passes: (element: Element) => boolean = () => false
-): string => {
+const headingAbove = (listing: Listing, page: OwnListingPage): string => {
   const limit = besideOf(listing.container)
   for (let node = listing.items[0]; node !== undefined && node !== limit; node = node.parentElement ?? undefined) {
     for (let before = node.previousElementSibling; before !== null; before = before.previousElementSibling) {
-      if (!page.isShown(before) || page.lengthOf(before) === 0 || passes(before)) continue
+      if (!page.isShown(before) || page.lengthOf(before) === 0) continue
       if (before.matches(headingSelector)) return page.textOf(before)
       const headings = [...before.querySelectorAll(headingSelector)].filter(page.isShown)
       const short = page.lengthOf(before) <= longestPartBeside
@@ -165,21 +155,14 @@ const headingAbove = (
 }
 
 /**
- * Whether `card`, a card of a listing's template, stands under a heading
- * that names its box's items related or recommended (`relatedHeading`,
- * `headingAbove`), read past the elements `passes` says to pass, as the
- * cards before it in its box, each in a wrapper of its own or not, as
- * recommended products beside a store's grid: such cards are beside the
- * page's content, not of it. English words only, as for a listing of the
- * page's own.
+ * Whether a heading's text names its box's items related or recommended
+ * (`relatedHeading`), as a box of cards beside the page's content, not of
+ * it. English words only, as for a listing of the page's own.
  */
-export const isRelatedCard = (card: Element, page: ReaderView, passes: (element: Element) => boolean): boolean => {
-  const container = card.parentElement
-  return container !== null && relatedHeading.test(headingAbove({ container, items: [card] }, page, passes))
-}
+export const namesRelated = (heading: string): boolean => relatedHeading.test(heading)
 
 /** Whether the first text a reader sees in `part` is `heading`'s. */
-const opensWith = (part: Element, heading: Element, page: ReaderView): boolean => {
+const opensWith = (part: Element, heading: Element, page: OwnListingPage): boolean => {
   const first = descendantsOf(part).find((node) =>
     isText(node) && node.data.trim() !== "" && node.parentElement !== null && page.isShown(node.parentElement)
   )

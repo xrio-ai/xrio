@@ -549,8 +549,9 @@ const coverOf = (
  * places of the copy's elements tell which listing or cards the browser drew
  * (`drawingByPlaces`);
  * where it is `unknown`, a pick a listing read under the page's heading
- * follows (`MainContent.underHeading`) is given with `wantsDrawn`, so that
- * what the browser drew of that listing is asked for.
+ * follows (`MainContent.underHeading`), or a content cards were added to, is
+ * given with `wantsDrawn`, so that what the browser drew of that listing or
+ * those cards is asked for.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -611,8 +612,9 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * (`MainContent.picked`), or a content cards of a listing's template were
  * added to (`MainContent.cardsAdded`), whose listing or cards those places
  * check against what it drew; for a pick the region may replace on a page whose drawing is
- * `unknown`, or one a listing read under the page's heading follows
- * (`MainContent.underHeading`), whose items no main region vouches for, the
+ * `unknown`, one a listing read under the page's heading follows
+ * (`MainContent.underHeading`), whose items no main region vouches for, or a
+ * content cards were added to, none of which Readability vouches for, the
  * render with `wantsDrawn`; on a page a browser drew where no second search
  * can read what it drew, such a listing is not read. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
@@ -646,9 +648,10 @@ const searchedWithoutPlaces = (
   const listingToCheck = searchAgain && typeof drawn === "object" &&
     (main.picked !== undefined || main.cardsAdded === true)
   if (listingToCheck) return undefined
-  // A listing read under the page's heading outside its main regions is given only once what the browser drew of it
-  // is asked: no main region vouches for its items, which a stylesheet may hide.
-  const listingToAsk = searchAgain && drawn === "unknown" && main.underHeading === true
+  // A listing read under the page's heading outside its main regions, or cards of a listing's template added to the
+  // content, are given only once what the browser drew of them is asked: no main region vouches for those items, and
+  // Readability for none of those cards, which a stylesheet may hide.
+  const listingToAsk = searchAgain && drawn === "unknown" && (main.underHeading === true || main.cardsAdded === true)
   if (!mayTakeRegion && !listingToAsk) return coverOf(main, page, [], base, undefined)
   return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
 }

@@ -3831,8 +3831,8 @@ export const moduleStories = [
   "Fish market moves its opening hour"
 ]
 
-// What a story's card in `storiesInModules`'s feed says below its headline, a paragraph Readability scores.
-const moduleSummary = (index: number) =>
+/** What a story's card in `storiesInModules`'s feed says below its headline, a paragraph Readability scores. */
+export const moduleSummary = (index: number) =>
   `Story ${index + 1}: the harbor office, the traders and the crews met on the quay this week to settle the ` +
   `details, and the town council will read the plan again before the spring season starts in earnest.`
 
