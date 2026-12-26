@@ -121,7 +121,13 @@ const SearchQuery = Schema.String.check(
  * Site's limits allow, as a site's `Retry-After` past the Search's time does
  * not, when that backend's try ends with that site's refusal, which ends a
  * Search that names its backend and sends one that names none from the
- * backend it started on to the other backend. After a page it reads that is no
+ * backend it started on to the other backend. But when a page it reads is
+ * clean and holds fewer results than the Search wants, and the page a
+ * browser then builds for it fails, as when it is about something else, the
+ * site refuses it, or the Site's limits hold it past the Search's time, the
+ * Search answers from the page it read; it then reads its later pages as
+ * after any first page, and one of them that fails ends it with the results
+ * it holds. After a page it reads that is no
  * results page, as a check the site asks a client to pass, every Search's
  * first page on that backend is asked for in a Session for ten minutes; after two in a row in
  * one language and country whose results are not about their queries, every
@@ -174,7 +180,11 @@ const SearchQuery = Schema.String.check(
  * builds it, in a new Session, where the site's limits and the Search's time
  * allow. One a browser built that the site refused ends the Search with
  * `Blocked`, but for a Search that names no backend, which may then end
- * otherwise on the other backend, as `backend` says.
+ * otherwise on the other backend, as `backend` says, and for one whose first
+ * page, read as the server sent it, was clean and held fewer results than
+ * `limit` asks, or, with no `limit`, was the search engine's full page with
+ * fewer than five results beside its own answers: that page's results
+ * answer in place of the refused one, and of any later page that fails.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
@@ -425,12 +435,13 @@ export const SearchMeta = Schema.Struct({
   /**
    * What the Search cost, as a Fetch's `cost` counts it, over the attempts
    * of every results page's Fetch, on each backend it tried, that had ended
-   * when it answered: a Fetch stopped as another backend answered counts
+   * when it answered: a Fetch stopped as another backend answered, or as a
+   * page read first answered in place of the page a browser builds, counts
    * nothing, its earlier attempts included.
    */
   cost: described(
     Cost,
-    "What the Search cost, the attempts of every results page's request on every backend it tried counted, but for a request stopped as another backend answered"
+    "What the Search cost, the attempts of every results page's request on every backend it tried counted, but for a request stopped as another backend answered or as a page read first answered in its place"
   )
 })
 export type SearchMeta = typeof SearchMeta.Type

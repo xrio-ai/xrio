@@ -21,18 +21,22 @@ const onTopic = (count: number) => ({
  * `page`, written by hand, as the backend reads it for the page of a search
  * for night trains numbered `at`, the first by default, from the results
  * page's URL `url`, once a browser has built it, unless `served`, as the
- * server sent it.
+ * server sent it, and held to a page as sent's checks when `judgedAsSent`.
  */
 const readingOf = (
   page: Page,
-  { page: at = 0, query = "night trains", served, url = pageUrl }: {
+  { judgedAsSent = false, page: at = 0, query = "night trains", served, url = pageUrl }: {
     readonly served: boolean
+    readonly judgedAsSent?: boolean
     readonly url?: URL
     readonly query?: string
     readonly page?: number
   }
 ) => {
-  const read = bing.read({ html: bingPage(page), url, scripting: !served, scripts: [] }, { query, page: at })
+  const read = bing.read({ html: bingPage(page), url, scripting: !served, judgedAsSent, scripts: [] }, {
+    query,
+    page: at
+  })
   if (Result.isFailure(read)) throw new Error("A hand-written page always parses")
   return read.success
 }
@@ -262,6 +266,15 @@ describe("The Bing backend", () => {
       assert.strictEqual(read._tag, "Results")
     })
 
+    it("reads so a page a browser built that is held to a page as sent's checks", () => {
+      const kits = { ...onTopic(10), echo: "night trains model kits" }
+      assert.strictEqual(readingOf(kits, { served: false, page: 1 })._tag, "Results")
+      assert.deepStrictEqual(readingOf(kits, { served: false, page: 1, judgedAsSent: true }), {
+        _tag: "Degraded",
+        reason: "otherQuery"
+      })
+    })
+
     it("never compares the query a page shows with one that uses search syntax", () => {
       // The engine may write the query back in its own form, a connector in another case.
       for (const [query, echo] of [["rail OR bus", "rail or bus"], ["\"night trains\"", "night trains"]] as const) {
@@ -395,7 +408,10 @@ const withoutBrowser = (() => {
 
 /** `html` as the backend reads it as the server sent it, for night trains. */
 const readHtml = (html: string) =>
-  bing.read({ html, url: pageUrl, scripting: false, scripts: [] }, { query: "night trains", page: 0 })
+  bing.read({ html, url: pageUrl, scripting: false, judgedAsSent: false, scripts: [] }, {
+    query: "night trains",
+    page: 0
+  })
 
 /** `html` cut where its reading may stop, read as the server sent it, beside the whole of it read so. */
 const cutAndWhole = (html: string) => {

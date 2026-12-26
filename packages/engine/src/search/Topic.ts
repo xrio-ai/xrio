@@ -15,7 +15,8 @@ import type { PageQuery } from "./SearchBackend.ts"
 /**
  * Why the results a page adds to a Search are degraded: the query has no
  * word to judge them by (`nothingToJudge`); a first page adds fewer than it
- * should (`thin`); most of their titles are in another script than the
+ * should, and lacks what the search engine's full page shows beside its
+ * results (`thin`); most of their titles are in another script than the
  * query and the language asked for (`decoys`); or under half of them hold a
  * word of the query, or together they hold half of the query's words or
  * fewer (`offTopic`). Neither `nothingToJudge` nor `offTopic` is ever given
@@ -30,6 +31,29 @@ export interface JudgedResult {
   readonly displayedUrl?: string | undefined
   readonly snippet?: string | undefined
 }
+
+/**
+ * What a results page shows beside its results that tells the search
+ * engine's full page from a smaller one: whether it links to a next page,
+ * and the searches it shows as related to the query; and what the signs do
+ * not tell: whether the engine reached it by redirecting its first load, and
+ * whether its notice says it shows results for a query other than the one
+ * asked or a spelling of it (`rewritten`, a `QuerySaid` of `Another`).
+ */
+export interface PageSigns {
+  readonly hasNextPage: boolean
+  readonly relatedSearches: ReadonlyArray<string>
+  readonly redirected: boolean
+  readonly rewritten: boolean
+}
+
+/**
+ * Whether a page that shows `signs` is the search engine's full page: it
+ * links to a next page and shows related searches, no redirect reached it,
+ * and it says it answers the query asked or a spelling of it.
+ */
+const isFullPage = ({ hasNextPage, redirected, relatedSearches, rewritten }: PageSigns) =>
+  hasNextPage && relatedSearches.length > 0 && !redirected && !rewritten
 
 /** Words that say nothing of what a query is about, left out of its words. */
 const stopWords: ReadonlySet<string> = new Set([
@@ -66,8 +90,25 @@ const shortEnding = /^\p{L}{1,2}$/u
  */
 const digitsOnly = /^\p{Nd}+$/u
 
-/** The fewest results a first page adds, or as many as the Search wants when that is fewer. */
+/**
+ * The fewest results a first page that is not the search engine's full page
+ * adds, or as many as the Search wants when that is fewer.
+ */
 const leastFirstPageResults = 5
+
+/** Whether a first page adds fewer results than a first page should, of the `wanted` a Search wants. */
+const isShort = (page: number, count: number, wanted: number) =>
+  page === 0 && count < Math.min(leastFirstPageResults, wanted)
+
+/**
+ * Whether a page of the `count` results a Search would return, of the
+ * `wanted` it wants, is a first page that adds fewer than a first page should
+ * and is judged by every other rule only because it is the search engine's
+ * full page (`isFullPage`): what a browser builds of the same query can hold
+ * more, so the Searcher asks for that page before it answers with this one.
+ */
+export const isShortFullPage = (page: number, count: number, wanted: number, signs: PageSigns) =>
+  isShort(page, count, wanted) && isFullPage(signs)
 
 const letterOrDigit = /[\p{L}\p{N}]/gu
 
@@ -559,22 +600,46 @@ const spellingOf = (asked: string, corrected: string): string | undefined => {
 export const isSpellingOf = (asked: string, corrected: string) => spellingOf(asked, corrected) !== undefined
 
 /**
+ * Which query a results page says its results are for, of a Search of
+ * `asked`, from the query its notice names (`named`), if any: the query
+ * asked, where it names none or that one; a spelling of it, with the words
+ * it did not change as `asked` wrote them (`spellingOf`); or another query,
+ * as a shortened one, as it names it. The one reading of it every place a
+ * page can answer a Search takes (the Searcher's `readAnswered`), so that a
+ * page that says it answers another query is told so wherever it comes.
+ */
+export type QuerySaid =
+  | { readonly _tag: "Asked"; readonly query: string }
+  | { readonly _tag: "Spelling"; readonly query: string }
+  | { readonly _tag: "Another"; readonly query: string }
+
+/** Which query a results page whose notice names `named` says it answers, of a Search of `asked` (`QuerySaid`). */
+export const querySaid = (asked: string, named: string | undefined): QuerySaid => {
+  if (named === undefined || sameQuery(asked, named)) return { _tag: "Asked", query: asked }
+  const spelling = spellingOf(asked, named)
+  return spelling === undefined ? { _tag: "Another", query: named } : { _tag: "Spelling", query: spelling }
+}
+
+/**
  * The query a results page's results are judged against: the one it says
  * they are for (`corrected`), when that is a spelling of `asked`, as a
  * search engine shows a misspelled query's results for its corrected
- * spelling, the way a person typing it sees them, with the words it did not
- * change as `asked` wrote them (`spellingOf`); `asked` otherwise, so that a
- * page that names another query is judged as if it named none.
+ * spelling, the way a person typing it sees them (`querySaid`); `asked`
+ * otherwise, so that a page that names another query is judged as if it
+ * named none, but for what `PageSigns.rewritten` says.
  */
-export const queryAnswered = (asked: string, corrected: string | undefined) =>
-  (corrected === undefined ? undefined : spellingOf(asked, corrected)) ?? asked
+export const queryAnswered = (asked: string, corrected: string | undefined) => {
+  const said = querySaid(asked, corrected)
+  return said._tag === "Spelling" ? said.query : asked
+}
 
 /**
  * Why `returned`, the results a results page of `query` adds that a Search
- * would return, at most the `wanted` it wants, are degraded, if they are.
- * The query has no word to judge
+ * would return, at most the `wanted` it wants, are degraded, if they are,
+ * on a page that shows `signs` beside them. The query has no word to judge
  * them by; a first page adds fewer than five, or than the Search wants when
- * that is fewer; more than half of their titles are mostly in another
+ * that is fewer, and is not the search engine's full page (`isFullPage`);
+ * more than half of their titles are mostly in another
  * script than the query and its language (`scriptsOf`); under half of them
  * hold a word of the query in their title, snippet, displayed URL or
  * destination; or together they hold half of the query's words or fewer.
@@ -609,16 +674,35 @@ export const queryAnswered = (asked: string, corrected: string | undefined) =>
  * referer, and none of 259 that a browser built, that another backend
  * served, or that another client read. A page of decoys titled them in
  * another script.
+ *
+ * A first page with few results that links to a next page and shows related
+ * searches is the search engine's full page, with its own answers, as a
+ * block of videos or a top answer, in the place of some results and the
+ * rest on the next page, as a person sees it: so it is judged by every
+ * other rule, and not thin. As measured on first pages read as the server
+ * sent them and as a browser built them, each of 63 with fewer than five
+ * results linked to a next page and showed related searches; where a
+ * browser built the same query's first page minutes later and the engine
+ * served it with no redirect, it held as few in 14 of 17. The smaller page
+ * the engine sends a client it doubts shows no related searches. A page the
+ * engine reached by a redirect is thin all the same: every page measured so
+ * came by no redirect, and the results of one that does may be about
+ * another query, as about another place, which the words rule, letting one
+ * word of the query go missing from such a page, would not refuse. So is a
+ * page whose notice says it shows results for another query, as a shortened
+ * one: its few results are that query's, which hold most of the asked
+ * query's words.
  */
 export const degradationOf = (
   { language, page, query }: PageQuery,
   returned: ReadonlyArray<JudgedResult>,
-  wanted: number
+  wanted: number,
+  signs: PageSigns
 ): ResultsDegradation | undefined => {
   const judgesWords = !usesSyntax(query)
   const words = queryWords(query)
   if (judgesWords && words.size === 0) return "nothingToJudge"
-  if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted)) return "thin"
+  if (isShort(page, returned.length, wanted) && !isFullPage(signs)) return "thin"
   const allowed = scriptsOf(query, language)
   if (
     allowed !== undefined &&

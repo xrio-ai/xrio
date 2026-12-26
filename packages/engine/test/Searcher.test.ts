@@ -268,6 +268,13 @@ const searcherServing = (shown: (asked: number) => Page) => {
 const aboutTrains = (count: number, from = 1) =>
   results(count, from).map((result) => ({ ...result, title: `Night trains, ${result.title}` }))
 
+/** `count` results about night trains to Vienna, numbered from `from`. */
+const toVienna = (count: number, from = 1) =>
+  aboutTrains(count, from).map((result) => ({
+    ...result,
+    title: result.title.replace("Night trains", "Night trains to Vienna")
+  }))
+
 /** `count` results about garden furniture, numbered from `from`. */
 const aboutGardens = (count: number, from = 1) =>
   results(count, from).map((result) => ({
@@ -1581,14 +1588,14 @@ type ModeAnswer = (Page & { readonly redirected?: boolean; readonly verdict?: Ve
 /**
  * A Searcher whose Fetch answers a results page asked for in `http` Mode
  * with `sent`, as the server sent it, and one asked for in a browser with
- * `built`, each written as the Bing backend's pages are, and keeps the
- * requests it was given.
+ * `built`, or `built` of its page, from 0, each written as the Bing
+ * backend's pages are, and keeps the requests it was given.
  */
-const searcherSendingAndBuilding = (sent: ModeAnswer, built: ModeAnswer) => {
+const searcherSendingAndBuilding = (sent: ModeAnswer, built: ModeAnswer | ((page: number) => ModeAnswer)) => {
   const requests: Array<FetchRequest> = []
   const searcher = searcherOver((request) => {
     requests.push(request)
-    const answer = request.mode === "http" ? sent : built
+    const answer = request.mode === "http" ? sent : typeof built === "function" ? built(pageOf(request)) : built
     if ("_tag" in answer) return Effect.fail(answer)
     const url = answer.redirected === true ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
     const response = answered(request, bingPage(answer), url)
@@ -1602,6 +1609,10 @@ const builtPage: ModeAnswer = { results: aboutTrains(10, 101) }
 
 /** The Mode each of `requests` asked for. */
 const modesOf = (requests: ReadonlyArray<FetchRequest>) => requests.map((request) => request.mode)
+
+/** The titles of the results of a Search's `data`, in order. */
+const titlesOf = (data: { readonly results: ReadonlyArray<{ readonly title: string }> }) =>
+  data.results.map((result) => result.title)
 
 describe("Searcher's page read as the server sent it", () => {
   for (
@@ -1710,6 +1721,334 @@ describe("Searcher's page read as the server sent it", () => {
         const error = yield* searcherSendingAndBuilding(sent, redirected).searcher.search(search({ query: asked }))
           .pipe(Effect.flip)
         assert.strictEqual(error._tag, "Blocked")
+      }))
+  })
+
+  describe("a first page with few results that is the engine's full page", () => {
+    // Three results about the query, with the full page's link to its next page and its related searches.
+    const sparse = { results: aboutTrains(3), next: true, relatedSearches: ["sleeper trains"] }
+    const sparseTitles = ["Night trains, Result 1", "Night trains, Result 2", "Night trains, Result 3"]
+    // A page the engine reached by a redirect, whose results do not hold the query: degraded.
+    const redirectedElsewhere = { results: aboutGardens(10, 101), redirected: true }
+
+    it.effect("gives a Search that reads its first page alone the page a browser builds in its place, when that page answers", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding(sparse, builtPage)
+        const { data, meta } = yield* searcher.search(search())
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+      }))
+
+    it.effect("answers a Search that reads its first page alone when the page a browser builds in its place fails", () =>
+      Effect.gen(function*() {
+        for (const built of [redirectedElsewhere, blocked]) {
+          const { requests, searcher } = searcherSendingAndBuilding(sparse, built)
+          const { data, meta } = yield* searcher.search(search())
+          // The page a browser built in its place is not asked for once more.
+          assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+          assert.deepStrictEqual(titlesOf(data), sparseTitles)
+          assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+        }
+      }))
+
+    it.effect("answers a Search that reads its first page alone from a page as sent of five results or more, as before", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding({ ...sparse, results: aboutTrains(7) }, builtPage)
+        const { data } = yield* searcher.search(search())
+        assert.deepStrictEqual(modesOf(requests), ["http"])
+        assert.strictEqual(data.results.length, 7)
+      }))
+
+    it.effect("is thin without a next page's link or without related searches, so a browser builds it", () =>
+      Effect.gen(function*() {
+        for (const sent of [{ ...sparse, next: false }, { ...sparse, relatedSearches: [] }]) {
+          const { requests, searcher } = searcherSendingAndBuilding(sent, builtPage)
+          const { data } = yield* searcher.search(search())
+          assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+          assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        }
+      }))
+
+    it.effect("gives a Search that wants more the page a browser builds in its place, when that page answers", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding(sparse, builtPage)
+        const { data, meta } = yield* searcher.search(search({ limit: 10 }))
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+      }))
+
+    it.effect("answers a Search that wants more when the page a browser builds in its place is degraded, and pages on", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding(
+          sparse,
+          (page) => page === 0 ? redirectedElsewhere : { results: aboutTrains(5, 201) }
+        )
+        const { data, meta } = yield* searcher.search(search({ limit: 10 }))
+        // The page a browser built in its place is not asked for once more.
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless", "headless"])
+        assert.deepStrictEqual(titlesOf(data), [
+          ...sparseTitles,
+          ...aboutTrains(5, 201).map((result) => result.title)
+        ])
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http", "headless"])
+      }))
+
+    it.effect("answers so when the page a browser builds is refused, cannot be read or loaded, or runs out of time, and so does a later page", () =>
+      Effect.gen(function*() {
+        const failures: ReadonlyArray<ModeAnswer> = [
+          redirectedElsewhere,
+          blocked,
+          { ...builtPage, verdict: "captcha" },
+          new NavigationFailed({ message: "The page could not be loaded", reason: "ERR_CONNECTION_RESET" }),
+          new Timeout({ message: "The page ran out of time", timeoutMs: 1_000 })
+        ]
+        for (const built of failures) {
+          const { data } = yield* searcherSendingAndBuilding(sparse, built).searcher.search(search({ limit: 10 }))
+          assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        }
+      }))
+
+    it.effect("answers within the Search's time when the page a browser builds in its place, or a later page, never comes", () =>
+      Effect.gen(function*() {
+        // A Search of 10 seconds; the page a browser builds never comes, or the first does, redirected off topic,
+        // and the second never comes. Its browser's network service takes 5 seconds to answer when asked.
+        for (const builtFirst of ["never", "redirected"] as const) {
+          const requests: Array<FetchRequest> = []
+          const searcher = searcherOver(
+            (request) => {
+              requests.push(request)
+              if (request.mode === "http") return Effect.succeed(answered(request, bingPage(sparse)))
+              if (pageOf(request) === 0 && builtFirst === "redirected") {
+                return Effect.succeed(
+                  answered(request, bingPage(redirectedElsewhere), `${request.url}&rdr=1&rdrig=5D2F0A`)
+                )
+              }
+              return Effect.never
+            },
+            undefined,
+            () => Effect.as(Effect.sleep("5 seconds"), undefined)
+          )
+          const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 10_000 })))
+          // The page that never comes is asked for: the first a browser builds, or the second.
+          while (requests.length < (builtFirst === "never" ? 2 : 3)) yield* Effect.yieldNow
+          yield* TestClock.adjust("9800 millis")
+          const { data, meta } = yield* Fiber.join(searching)
+          assert.deepStrictEqual(titlesOf(data), sparseTitles, builtFirst)
+          assert.isBelow(meta.timingsMs.total, 10_000)
+        }
+      }))
+
+    it.effect("gives the browser's page in its place the Search's time, but for the moment the held page needs", () =>
+      Effect.gen(function*() {
+        // The page a browser builds comes clean 9.5 seconds into a Search of 10.
+        const requests: Array<FetchRequest> = []
+        const searcher = searcherOver((request) => {
+          requests.push(request)
+          return request.mode === "http"
+            ? Effect.succeed(answered(request, bingPage(sparse)))
+            : Effect.andThen(Effect.sleep("9500 millis"), Effect.succeed(answered(request, bingPage(builtPage))))
+        })
+        const searching = yield* Effect.forkChild(searcher.search(search({ limit: 10, timeoutMs: 10_000 })))
+        while (requests.length < 2) yield* Effect.yieldNow
+        yield* TestClock.adjust("9500 millis")
+        const { data } = yield* Fiber.join(searching)
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+      }))
+
+    it.effect("adds no later page about another query to the results the held page answered with", () =>
+      Effect.gen(function*() {
+        // The page a browser builds is redirected off topic; the second, which no redirect reached, is about
+        // something else.
+        const { requests, searcher } = searcherSendingAndBuilding(
+          sparse,
+          (page) => page === 0 ? redirectedElsewhere : { results: aboutGardens(5, 201) }
+        )
+        const { data } = yield* searcher.search(search({ limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        // The second page is asked for once more, as any degraded later page.
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
+      }))
+
+    it.effect("adds no later page whose search box shows another query to the results the held page answered with", () =>
+      Effect.gen(function*() {
+        // The second page a browser builds holds results that hold the query's words, for another query.
+        const kits = { results: aboutTrains(5, 201), echo: "night trains model kits" }
+        const { requests, searcher } = searcherSendingAndBuilding(
+          sparse,
+          (page) => page === 0 ? redirectedElsewhere : kits
+        )
+        const { data } = yield* searcher.search(search({ limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
+      }))
+
+    it.effect("judges the later pages after a held page that named a spelling of the query against that spelling", () =>
+      Effect.gen(function*() {
+        const misspelled = "nigth trains"
+        const corrected = { ...sparse, echo: misspelled, correction: { to: "night trains", offered: misspelled } }
+        // The second page a browser builds shows the query asked in its search box, and no notice.
+        const later = { results: aboutTrains(5, 201), echo: misspelled }
+        const { searcher } = searcherSendingAndBuilding(
+          corrected,
+          (page) => page === 0 ? redirectedElsewhere : later
+        )
+        const { data } = yield* searcher.search(search({ query: misspelled, limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), [...sparseTitles, ...titlesOf({ results: later.results })])
+      }))
+
+    it.effect("adds no later page whose notice names another spelling than the held page's", () =>
+      Effect.gen(function*() {
+        const misspelled = "nigth trains boton"
+        const corrected = {
+          ...sparse,
+          echo: misspelled,
+          correction: { to: "night trains boston", offered: misspelled }
+        }
+        // The second page a browser builds names another spelling, whose results share the query's words.
+        const later = {
+          results: aboutTrains(5, 201).map((result) => ({
+            ...result,
+            title: result.title.replace("Night trains", "Night trains to Bolton")
+          })),
+          echo: misspelled,
+          correction: { to: "night trains bolton", offered: misspelled }
+        }
+        const { requests, searcher } = searcherSendingAndBuilding(
+          corrected,
+          (page) => page === 0 ? redirectedElsewhere : later
+        )
+        const { data } = yield* searcher.search(search({ query: misspelled, limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
+      }))
+
+    it.effect("is thin when the engine reached it by a redirect, as its few results may be another query's", () =>
+      Effect.gen(function*() {
+        // Three results about night trains to Berlin, on a page reached by a redirect that shows the query asked
+        // in its search box, from whose results the words rule lets one word of the query go missing.
+        const query = "night trains vienna"
+        const toBerlin = aboutTrains(3).map((result) => ({
+          ...result,
+          title: result.title.replace("Night trains", "Night trains to Berlin")
+        }))
+        const redirected = { ...sparse, results: toBerlin, echo: query, redirected: true }
+        const { requests, searcher } = searcherSendingAndBuilding(redirected, builtPage)
+        const { data } = yield* searcher.search(search({ query }))
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+      }))
+
+    describe("which query a page says it answers, at each place a page can answer", () => {
+      // What a page's notice and search box say of the query its results are for, for a Search of `asked`: the query
+      // asked itself (no notice), a spelling of it, a shortened query and another query. Each page's results are
+      // about night trains to Vienna, so the words judge never refuses them on their own.
+      const asked = "night trains vienna"
+      const says = {
+        same: { echo: asked },
+        spelling: { echo: "nigth trains vienna", correction: { to: asked, offered: "nigth trains vienna" } },
+        shortened: { echo: asked, correction: { to: "night trains", offered: asked } },
+        another: { echo: asked, correction: { to: "night trains berlin", offered: asked } }
+      } as const
+      type Says = keyof typeof says
+      const kinds: ReadonlyArray<Says> = ["same", "spelling", "shortened", "another"]
+      // The query each case's Search asks: the misspelled one for a spelling, so that its notice names a spelling.
+      const queryOf = (kind: Says) => kind === "spelling" ? "nigth trains vienna" : asked
+      const short = (kind: Says) => ({ ...sparse, results: toVienna(3), ...says[kind] })
+      const heldTitles = toVienna(3).map((result) => result.title)
+      // A clean short full page as sent whose search box shows the query its Search asks, and no notice.
+      const heldOf = (kind: Says) => ({ ...sparse, results: toVienna(3), echo: queryOf(kind) })
+
+      // Where the page answers, how the stand-in engine answers each page, and what the Search returns for each kind.
+      const places: ReadonlyArray<{
+        readonly place: string
+        readonly limit?: number
+        readonly sent: (kind: Says) => ModeAnswer
+        readonly built: (kind: Says) => ModeAnswer | ((page: number) => ModeAnswer)
+        readonly outcome: Record<Says, "held" | "built" | "held and later" | "Blocked">
+      }> = [
+        {
+          // A short full page as sent, whose browser's page in its place fails: it answers only for what it says
+          // answers the query asked, or a spelling of it.
+          place: "the first page as sent, held, when the browser's page fails",
+          sent: short,
+          built: () => redirectedElsewhere,
+          outcome: { same: "held", spelling: "held", shortened: "Blocked", another: "Blocked" }
+        },
+        {
+          // A clean short full page as sent of the query its Search asks, then the browser's page in its place, which says
+          // `kind`: that page answers only when it says what the held page answered.
+          place: "the browser's page in place of a held page",
+          sent: (kind) => heldOf(kind),
+          built: (kind) => ({ results: toVienna(10, 101), ...says[kind] }),
+          outcome: { same: "built", spelling: "held", shortened: "held", another: "held" }
+        },
+        {
+          // A clean short full page as sent of the query its Search asks, the browser's page in its place redirected off topic,
+          // then a later page that says `kind`, for a Search that wants ten.
+          place: "a later page after a held page",
+          limit: 10,
+          sent: (kind) => heldOf(kind),
+          built: (kind) => (page) => page === 0 ? redirectedElsewhere : { results: toVienna(5, 201), ...says[kind] },
+          outcome: { same: "held and later", spelling: "held", shortened: "held", another: "held" }
+        }
+      ]
+
+      for (const { built, limit, outcome, place, sent } of places) {
+        for (const kind of kinds) {
+          it.effect(`${place}: a page that says ${{ same: "the query asked", spelling: "a spelling of it", shortened: "a shortened query", another: "another query" }[kind]} gives ${outcome[kind]}`, () =>
+            Effect.gen(function*() {
+              const { searcher } = searcherSendingAndBuilding(sent(kind), built(kind))
+              const searched = yield* searcher.search(
+                search({ query: queryOf(kind), ...(limit === undefined ? {} : { limit }) })
+              ).pipe(Effect.result)
+              if (outcome[kind] === "Blocked") {
+                assert.isTrue(Result.isFailure(searched) && searched.failure._tag === "Blocked", kind)
+                return
+              }
+              assert.isTrue(Result.isSuccess(searched), kind)
+              if (!Result.isSuccess(searched)) return
+              const titles = titlesOf(searched.success.data)
+              const expected = {
+                held: heldTitles,
+                "held and later": [...heldTitles, ...toVienna(5, 201).map((result) => result.title)],
+                built: toVienna(10, 101).map((result) => result.title)
+              }[outcome[kind]]
+              assert.deepStrictEqual(titles, expected, kind)
+            }))
+        }
+      }
+    })
+
+    it.effect("still ends blocked when the page read first was degraded for another reason", () =>
+      Effect.gen(function*() {
+        const offTopic = { ...sparse, results: aboutGardens(3) }
+        const thin = { results: aboutTrains(3) }
+        for (const sent of [offTopic, thin]) {
+          const error = yield* searcherSendingAndBuilding(sent, redirectedElsewhere).searcher.search(
+            search({ limit: 10 })
+          ).pipe(Effect.flip)
+          assert.strictEqual(error._tag, "Blocked")
+        }
       }))
   })
 
@@ -1984,9 +2323,9 @@ describe("Searcher's page read as the server sent it", () => {
 
   it.effect("counts every earlier page's attempts in the site's refusal of the page a browser builds, keeping its verdict, status, page and meta", () =>
     Effect.gen(function*() {
-      // The site refuses the page a browser builds, after the page as the server sent it holds 8 results, or is
-      // redirected, or after it holds 8 and the first page a browser built is redirected too. Each page that is not
-      // refused took 2 attempts, and the refusal 3.
+      // The site refuses the page a browser builds, after the page as the server sent it is redirected. That page
+      // took 2 attempts, and the refusal 3. A page as the server sent it that held fewer results than wanted would
+      // answer in place of the refused one.
       const page = { url: "https://www.bing.com/search?q=night+trains", rawHtml: "<html></html>" }
       const refused = new Blocked({
         message: "The site refused the page",
@@ -1996,25 +2335,9 @@ describe("Searcher's page read as the server sent it", () => {
         page,
         meta: refusedPageMeta
       })
-      for (
-        const [sent, builtRedirected, attempts] of [
-          [{ results: aboutTrains(8), next: true }, 0, 5],
-          [{ results: aboutTrains(10), redirected: true }, 0, 5],
-          [{ results: aboutTrains(8), next: true }, 1, 7]
-        ] as const
-      ) {
-        const requests: Array<FetchRequest> = []
-        const searcher = searcherOver((request) => {
-          const built = requests.filter((earlier) => earlier.mode !== "http").length
-          requests.push(request)
-          if (request.mode !== "http" && built >= builtRedirected) return Effect.fail(refused)
-          const shown: ModeAnswer = request.mode === "http" ? sent : { results: aboutTrains(10), redirected: true }
-          const url = "redirected" in shown && shown.redirected ? `${request.url}&rdr=1&rdrig=5D2F0A` : request.url
-          return Effect.succeed(answered(request, bingPage(shown), url))
-        })
-        const error = yield* searcher.search(search({ limit: 10 })).pipe(Effect.flip)
-        assert.deepStrictEqual(error, new Blocked({ ...blockedFields(refused), attempts }), `${attempts} attempts`)
-      }
+      const { searcher } = searcherSendingAndBuilding({ results: aboutTrains(10), redirected: true }, refused)
+      const error = yield* searcher.search(search({ limit: 10 })).pipe(Effect.flip)
+      assert.deepStrictEqual(error, new Blocked({ ...blockedFields(refused), attempts: 5 }))
     }))
 
   it.effect("still asks for a degraded first page once more when the request gives no limit", () =>
@@ -2030,17 +2353,22 @@ describe("Searcher's page read as the server sent it", () => {
       assert.strictEqual(data.results.length, 7)
     }))
 
-  it.effect("counts every page's attempts in Blocked, a page as the server sent it that does not fill the Search among them", () =>
+  it.effect("answers with a page as the server sent it that does not fill the Search when every page a browser builds is degraded, asking for a later page as often as before", () =>
     Effect.gen(function*() {
-      // As the server sends it, the first page holds 8 results; as a browser builds it, it is redirected every time.
+      // As the server sends it, the first page holds 8 results; as a browser builds it, every page is redirected.
       const { requests, searcher } = searcherSendingAndBuilding(
         { results: aboutTrains(8), next: true },
         { results: aboutTrains(10), redirected: true }
       )
-      const error = yield* searcher.search(search({ limit: 10 })).pipe(Effect.flip)
-      assert.deepStrictEqual(modesOf(requests), ["http", "headless", "headless"])
-      // Each page's Fetch made 2 attempts.
-      assert.deepInclude(error, { _tag: "Blocked", verdict: "blocked", status: 200, attempts: 6 })
+      const { data } = yield* searcher.search(search({ limit: 10 }))
+      assert.strictEqual(data.results.length, 8)
+      // The first page a browser built is not asked for once more; the second is, as any degraded later page.
+      assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+        [0, "http"],
+        [0, "headless"],
+        [1, "headless"],
+        [1, "headless"]
+      ])
     }))
 
   it.effect("asks for no page as the server sent it of a Search that wants more results than that page holds", () =>
@@ -3669,21 +3997,25 @@ describe("A Search's first page read without a browser", () => {
   it.live("ends with no refusal of the page without a browser once a later page got an answer", () =>
     Effect.scoped(Effect.gen(function*() {
       const site = yield* directSite(() => ({ status: 403, body: "Forbidden" }))
-      // The page in a Session answers, with nine of the ten results wanted; the Site's limits then hold the page a
-      // browser builds past the Search's time.
-      const searcher = searcherOver(
-        (request, options) =>
-          request.mode === "http"
-            ? Effect.succeed(answered(request, bingPage({ results: results(9) })))
-            : heldBy(options, new Timeout({ message: "No turn in time", timeoutMs: request.timeoutMs })),
-        undefined,
-        undefined,
-        undefined,
-        site.withoutBrowser
-      )
-      const error = yield* Effect.flip(searcher.search(search({ limit: 10 })))
+      // The page in a Session answers, with results about something else, or with nine of the ten results wanted;
+      // the Site's limits then hold the page a browser builds past the Search's time. The page that holds nine
+      // answers in its place.
+      const searcherWith = (inSession: Page) =>
+        searcherOver(
+          (request, options) =>
+            request.mode === "http"
+              ? Effect.succeed(answered(request, bingPage(inSession)))
+              : heldBy(options, new Timeout({ message: "No turn in time", timeoutMs: request.timeoutMs })),
+          undefined,
+          undefined,
+          undefined,
+          site.withoutBrowser
+        )
+      const error = yield* Effect.flip(searcherWith({ results: aboutGardens(10) }).search(search({ limit: 10 })))
       assert.strictEqual(site.asked.length, 1)
       assert.strictEqual(error._tag, "Timeout")
+      const { data } = yield* searcherWith({ results: results(9) }).search(search({ limit: 10 }))
+      assert.strictEqual(data.results.length, 9)
     })))
 
   it.live("ends with the site's 429 when its Retry-After holds the page in a Session past the Search's time", () =>
@@ -4814,6 +5146,41 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       yield* TestClock.adjust("1 second")
       const { meta } = yield* Fiber.join(searching)
       assert.strictEqual(meta.backend, first)
+    }))
+
+  it.effect("takes a backend's full page of few results at once, while the other asked in full has not answered", () =>
+    Effect.gen(function*() {
+      // A Search in French, which neither backend's client reads. One backend's page shows three results about
+      // the query beside a link to its next page and related searches once the other is asked too, in full at half
+      // the Search's time whichever is first: the engine's full page, so about the query. The other's never comes.
+      const fetched: Array<FetchRequest> = []
+      const bothAsked = Effect.gen(function*() {
+        while (!fetched.some((request) => backendOf(request) === "duckduckgo")) yield* Effect.sleep("100 millis")
+      })
+      const searcher = searcherOver((request) =>
+        Effect.suspend(() => {
+          fetched.push(request)
+          return backendOf(request) === "bing"
+            ? Effect.andThen(
+              bothAsked,
+              Effect.succeed(
+                answered(
+                  request,
+                  bingPage({ results: aboutTrains(3), next: true, relatedSearches: ["sleeper trains"] })
+                )
+              )
+            )
+            : Effect.never
+        })
+      )
+      const searching = yield* Effect.forkChild(
+        searcher.search(searchNamingNone({ language: Schema.decodeSync(SearchLanguage)("fr"), timeoutMs: 10_000 }))
+      )
+      yield* firstPageAsked(fetched)
+      yield* TestClock.adjust("6 seconds")
+      const { data, meta } = yield* Fiber.join(searching)
+      assert.strictEqual(meta.backend, "bing")
+      assert.strictEqual(data.results.length, 3)
     }))
 
   it.effect("takes the other backend's page of a corrected spelling, asked in full while the first's still loads", () =>
