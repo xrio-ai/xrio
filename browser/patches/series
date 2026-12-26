@@ -103,3 +103,4 @@ Register-the-direct-launch-scheme-a-Session-claims.patch
 Link-the-Session-math-switchboard-s-tests.patch
 Choose-a-Session-s-math-library-at-start.patch
 Compute-CSS-math-with-the-Session-s-library.patch
+Compute-transforms-with-the-Session-s-library.patch

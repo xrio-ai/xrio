@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:13 +0000
+Subject: Compute transforms with the Session's library
+
+DOMMatrix, Typed OM matrices, canvas getTransform() and SVGMatrix give a
+page their matrices' doubles exactly, and CSS sin() and cos() their
+results, so their sines, cosines, tangents and arctangents compute
+with the functions the Session's renderer chose.
+
+Blink core's dependency on the switchboard, which css_skew.cc and
+dom_matrix.cc rely on, is declared by "Compute CSS math with the
+Session's library", earlier in the series.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, transforms read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ .../blink/renderer/core/css/cssom/css_skew.cc      |  5 +++--
+ .../blink/renderer/core/geometry/dom_matrix.cc     |  3 ++-
+ third_party/blink/renderer/platform/BUILD.gn       |  1 +
+ .../platform/transforms/affine_transform.cc        | 14 ++++++++------
+ .../platform/transforms/affine_transform.h         |  7 +++++--
+ ui/gfx/geometry/BUILD.gn                           |  1 +
+ ui/gfx/geometry/sin_cos_degrees.h                  |  7 ++++---
+ ui/gfx/geometry/transform.cc                       |  3 ++-
+ 8 files changed, 26 insertions(+), 15 deletions(-)
+
+diff --git a/third_party/blink/renderer/core/css/cssom/css_skew.cc b/third_party/blink/renderer/core/css/cssom/css_skew.cc
+index aa02470307355aa3becf236d50da4c4a940b0de3..68261a965664727d84e5edf8863d99a8278217f7 100644
+--- a/third_party/blink/renderer/core/css/cssom/css_skew.cc
++++ b/third_party/blink/renderer/core/css/cssom/css_skew.cc
+@@ -11,6 +11,7 @@
+ #include "third_party/blink/renderer/core/css/cssom/css_unit_value.h"
+ #include "third_party/blink/renderer/core/geometry/dom_matrix.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -71,8 +72,8 @@ DOMMatrix* CSSSkew::toMatrix(ExceptionState&) const {
+   DCHECK(ax);
+   DCHECK(ay);
+   DOMMatrix* result = DOMMatrix::Create();
+-  result->setM12(std::tan(ay->value()));
+-  result->setM21(std::tan(ax->value()));
++  result->setM12(xrio::SessionMath().tan(ay->value()));
++  result->setM21(xrio::SessionMath().tan(ax->value()));
+   return result;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/geometry/dom_matrix.cc b/third_party/blink/renderer/core/geometry/dom_matrix.cc
+index ae3a5a54619cf796269db2a6e8342cdd51f08e7e..035cacaec1192452cb96ade58887c3733618d918 100644
+--- a/third_party/blink/renderer/core/geometry/dom_matrix.cc
++++ b/third_party/blink/renderer/core/geometry/dom_matrix.cc
+@@ -8,6 +8,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_dom_matrix_init.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_string_unrestricteddoublesequence.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -242,7 +243,7 @@ DOMMatrix* DOMMatrix::rotateSelf(double rot_x, double rot_y, double rot_z) {
+ }
+ 
+ DOMMatrix* DOMMatrix::rotateFromVectorSelf(double x, double y) {
+-  matrix_.Rotate(base::RadToDeg(atan2(y, x)));
++  matrix_.Rotate(base::RadToDeg(xrio::SessionMath().atan2(y, x)));
+   return this;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index d162ac63c53f8885fa862e27b750b12b81bdf328..dd928ac81b025dcd6b9aef7b42e8bdff5d60e607 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1921,6 +1921,7 @@ component("platform") {
+     "//v8/src/inspector:inspector_headers",
+     "//xrio/common:session_audio",
+     "//xrio/common:session_fonts",
++    "//xrio/common:session_math",
+     "//xrio/common:session_math_if_double",
+     "//xrio/renderer:session_local_fonts",
+     "//xrio/renderer:webgpu_canvas_readback",
+diff --git a/third_party/blink/renderer/platform/transforms/affine_transform.cc b/third_party/blink/renderer/platform/transforms/affine_transform.cc
+index e4550b66ca97fe4d1fae89692dda4d674b9a566b..a3a12a4188e47b716a093daa1abefb1160376a97 100644
+--- a/third_party/blink/renderer/platform/transforms/affine_transform.cc
++++ b/third_party/blink/renderer/platform/transforms/affine_transform.cc
+@@ -43,6 +43,7 @@
+ #include "ui/gfx/geometry/rect_conversions.h"
+ #include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/transform.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -130,8 +131,8 @@ AffineTransform& AffineTransform::Rotate(double a) {
+ }
+ 
+ AffineTransform& AffineTransform::RotateRadians(double a) {
+-  double cos_angle = cos(a);
+-  double sin_angle = sin(a);
++  double cos_angle = xrio::SessionMath().cos(a);
++  double sin_angle = xrio::SessionMath().sin(a);
+   AffineTransform rot(cos_angle, sin_angle, -sin_angle, cos_angle, 0, 0);
+ 
+   PreConcat(rot);
+@@ -162,7 +163,7 @@ AffineTransform& AffineTransform::ScaleNonUniform(double sx, double sy) {
+ }
+ 
+ AffineTransform& AffineTransform::RotateFromVector(double x, double y) {
+-  return RotateRadians(atan2(y, x));
++  return RotateRadians(xrio::SessionMath().atan2(y, x));
+ }
+ 
+ AffineTransform& AffineTransform::FlipX() {
+@@ -186,15 +187,16 @@ AffineTransform& AffineTransform::Shear(double sx, double sy) {
+ }
+ 
+ AffineTransform& AffineTransform::Skew(double angle_x, double angle_y) {
+-  return Shear(tan(base::DegToRad(angle_x)), tan(base::DegToRad(angle_y)));
++  return Shear(xrio::SessionMath().tan(base::DegToRad(angle_x)),
++               xrio::SessionMath().tan(base::DegToRad(angle_y)));
+ }
+ 
+ AffineTransform& AffineTransform::SkewX(double angle) {
+-  return Shear(tan(base::DegToRad(angle)), 0);
++  return Shear(xrio::SessionMath().tan(base::DegToRad(angle)), 0);
+ }
+ 
+ AffineTransform& AffineTransform::SkewY(double angle) {
+-  return Shear(0, tan(base::DegToRad(angle)));
++  return Shear(0, xrio::SessionMath().tan(base::DegToRad(angle)));
+ }
+ 
+ gfx::PointF AffineTransform::MapPoint(const gfx::PointF& point) const {
+diff --git a/third_party/blink/renderer/platform/transforms/affine_transform.h b/third_party/blink/renderer/platform/transforms/affine_transform.h
+index 87a77b65a474f6d07a6036672d996c273a8a8a05..bb466dade74cb82d85a6446b6e37bf5704c742d0 100644
+--- a/third_party/blink/renderer/platform/transforms/affine_transform.h
++++ b/third_party/blink/renderer/platform/transforms/affine_transform.h
+@@ -35,6 +35,7 @@
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ #include "ui/gfx/geometry/double4.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace gfx {
+ class PointF;
+@@ -160,10 +161,12 @@ class PLATFORM_EXPORT AffineTransform {
+   }
+ 
+   [[nodiscard]] static constexpr AffineTransform MakeSkewX(double angle) {
+-    return AffineTransform(1, 0, std::tan(base::DegToRad(angle)), 1, 0, 0);
++    return AffineTransform(1, 0, xrio::SessionMath().tan(base::DegToRad(angle)),
++                           1, 0, 0);
+   }
+   [[nodiscard]] static constexpr AffineTransform MakeSkewY(double angle) {
+-    return AffineTransform(1, std::tan(base::DegToRad(angle)), 0, 1, 0, 0);
++    return AffineTransform(1, xrio::SessionMath().tan(base::DegToRad(angle)), 0,
++                           1, 0, 0);
+   }
+   [[nodiscard]] static constexpr AffineTransform Translation(double x,
+                                                              double y) {
+diff --git a/ui/gfx/geometry/BUILD.gn b/ui/gfx/geometry/BUILD.gn
+index 74811b41e937d19b06a700e91d1216af5493e319..059708b1c10ebbf4e433d3c011151a952b050957 100644
+--- a/ui/gfx/geometry/BUILD.gn
++++ b/ui/gfx/geometry/BUILD.gn
+@@ -82,6 +82,7 @@ component("geometry") {
+     configs -= [ "//build/config/compiler:default_optimization" ]
+     configs += [ "//build/config/compiler:optimize_max" ]
+   }
++  public_deps = [ "//xrio/common:session_math" ]
+ }
+ 
+ component("geometry_skia") {
+diff --git a/ui/gfx/geometry/sin_cos_degrees.h b/ui/gfx/geometry/sin_cos_degrees.h
+index 4f41ed4907aac57f00aa2238220eabb32dc50980..82ea62fe7678dfddc800d4dc5ee9d32af466734d 100644
+--- a/ui/gfx/geometry/sin_cos_degrees.h
++++ b/ui/gfx/geometry/sin_cos_degrees.h
+@@ -13,6 +13,7 @@
+ #include <utility>
+ 
+ #include "base/numerics/angle_conversions.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace gfx {
+ 
+@@ -77,8 +78,8 @@ inline SinCos SinCosDegrees(double degrees) {
+     }
+ 
+     double rad = base::DegToRad(degrees);
+-    double s = std::sin(rad);
+-    double c = std::cos(rad);
++    double s = xrio::SessionMath().sin(rad);
++    double c = xrio::SessionMath().cos(rad);
+ 
+     // 45..135 and -135..-45 can be moved into the opposite areas
+     // simply by flipping the x and y axis (in conjunction with
+@@ -106,7 +107,7 @@ inline SinCos SinCosDegrees(double degrees) {
+   // Slow path for extreme cases.
+   degrees = std::fmod(degrees, 360.0);
+   double rad = base::DegToRad(degrees);
+-  return SinCos{std::sin(rad), std::cos(rad)};
++  return SinCos{xrio::SessionMath().sin(rad), xrio::SessionMath().cos(rad)};
+ }
+ 
+ }  // namespace gfx
+diff --git a/ui/gfx/geometry/transform.cc b/ui/gfx/geometry/transform.cc
+index 6c0f8d9141ff9ba92dc66e606cbedad7bc7dc35f..29bd54730e950162af62b9ef67a3f5f92a4c5a69 100644
+--- a/ui/gfx/geometry/transform.cc
++++ b/ui/gfx/geometry/transform.cc
+@@ -27,6 +27,7 @@
+ #include "ui/gfx/geometry/sin_cos_degrees.h"
+ #include "ui/gfx/geometry/transform_util.h"
+ #include "ui/gfx/geometry/vector3d_f.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace gfx {
+ 
+@@ -35,7 +36,7 @@ namespace {
+ const double kEpsilon = std::numeric_limits<float>::epsilon();
+ 
+ double TanDegrees(double degrees) {
+-  return std::tan(base::DegToRad(degrees));
++  return xrio::SessionMath().tan(base::DegToRad(degrees));
+ }
+ 
+ inline bool ApproximatelyZero(double x, double tolerance) {
