@@ -184,11 +184,20 @@ const isButtonLink = (link: Element, shown: Shown): boolean => {
  * before it, as one to save the item, is not the title. Undefined when the
  * item holds none.
  */
-const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
+export const titleLinkOf = (item: Element, shown: Shown): Element | undefined => {
   const links = titleLinksOf(item, shown)
   if (links.length < 2) return links[0]
   const showsText = (element: Element) => shown.lengthOf(element) > 0
   return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
+}
+
+/**
+ * The title a title link gives: its text, as `readText` reads it (its whole
+ * text unless given), or its `aria-label` where it shows none.
+ */
+export const linkTitleOf = (link: Element, readText: (element: Element) => string = wholeTextOf): string => {
+  const text = readText(link)
+  return text !== "" ? text : labelOf(link)
 }
 
 /** Whether an element is, or holds, a title's link (`titleLinksOf`). */
@@ -286,7 +295,7 @@ export const isBesideContent = (element: Element): boolean =>
   rolesOf(element).some((role) => role === "complementary" || role === "navigation")
 
 /** The innermost section (`isSection`) that holds `element`, or the page's root. */
-const sectionAround = (element: Element): Element => {
+export const sectionAround = (element: Element): Element => {
   let node: Element = element
   for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
     node = parent
@@ -658,6 +667,9 @@ export const markItems = (listings: ReadonlyArray<Listing>, shown: Shown): ItemM
   })
   return { besideTexts, titles }
 }
+
+/** Whether `element` is part of an item `markItems` marked, or inside one. */
+export const isInListedItem = (element: Element): boolean => element.closest(`[${itemsMark}]`) !== null
 
 /** Whether `root`, or an element inside it, is part of an item `markItems` marked. */
 export const holdsListedPart = (root: Element): boolean =>
