@@ -473,7 +473,8 @@ export class Searcher extends Context.Service<Searcher, {
    * sends it once more, in a new Session, when the site refused it, its
    * Fetch could not load it or ran out of its own time, it is no results
    * page, it holds fewer results than a Search that may read later pages
-   * wants, or it is degraded,
+   * wants, or than a first page should while it is the search engine's full
+   * page (`Topic.isShortFullPage`), or it is degraded,
    * as one that did not answer the query asked, or answered it with results
    * for another. A page a browser built that is degraded is fetched once
    * more so, in a new Session, unless it was itself the page asked for once
@@ -485,7 +486,8 @@ export class Searcher extends Context.Service<Searcher, {
    * refused ends the Search with the Fetch's `Blocked`, its attempts those
    * of every page fetched for it too. But a first page asked for as the
    * server sends it that was clean, and held fewer results than a Search
-   * that may read later pages wants, answers in place of the page a browser
+   * that may read later pages wants, or than a first page should while it
+   * was the search engine's full page, answers in place of the page a browser
    * builds after it when that one is degraded, refused, cannot be read or
    * loaded, or runs out of time, which is then not fetched once more; the
    * Search then reads its later pages as after any first page, and a later
@@ -1095,7 +1097,8 @@ export const make = Effect.fn("Searcher.make")(function*(
    * is not `ok` is no results page. A page read as the server sent it is
    * also degraded when it says the search found nothing, which only a page a
    * browser built may say, when it holds fewer results than a Search that
-   * may read later pages wants, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
+   * may read later pages wants, or than a first page should while it is the
+   * search engine's full page, or when the results it adds are (`Topic.degradationOf`): judged on those the Search would return only,
    * so that a result the Search leaves out, or one past what it wants, never
    * stands for one it returns, and never on whether they are about a query
    * that uses search syntax (`Topic.usesSyntax`). A page the search engine
@@ -1386,8 +1389,15 @@ export const make = Effect.fn("Searcher.make")(function*(
     // or no link to a next page, and every later page is one a browser
     // builds: read after it, those would skip the results between the two,
     // or end the Search short. A Search that reads its first page alone
-    // returns what that page shows, as a request with no `limit` asks.
-    if (asSent && !firstPageOnly && added.returned.length < soFar.wanted) {
+    // returns what that page shows, as a request with no `limit` asks, but
+    // for the search engine's full page with fewer results than a first page
+    // should hold (`Topic.isShortFullPage`), whose query's page a browser
+    // builds can hold more, as measured through the proxy's exits: it is set
+    // aside as clean, and answers only when that page fails (`readPage`).
+    if (
+      asSent && added.returned.length < soFar.wanted &&
+      (!firstPageOnly || Topic.isShortFullPage(query.page, added.returned.length, soFar.wanted, signsOf(reading)))
+    ) {
       yield* keep
       return yield* escalated("unfilled", { _tag: "Read", reading, page, added })
     }

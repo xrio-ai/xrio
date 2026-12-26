@@ -6,6 +6,7 @@ import {
   degradationOf,
   holdsQueryWords,
   inOtherScripts,
+  isShortFullPage,
   isSpellingOf,
   type JudgedResult,
   normalized,
@@ -453,6 +454,15 @@ describe("Judging the results a page adds", () => {
     assert.strictEqual(judged(elsewhere(3), "night trains", { signs: fullPage }), "offTopic")
     assert.strictEqual(judged([...decoys(2), ...onTopic(1)], "night trains", { signs: fullPage }), "decoys")
     assert.strictEqual(judged(onTopic(2), "how to", { signs: fullPage }), "nothingToJudge")
+  })
+
+  it("tells a first page short of results that only its full page's signs keep from thin", () => {
+    assert.isTrue(isShortFullPage(0, 2, 10, fullPage))
+    assert.isFalse(isShortFullPage(0, 5, 10, fullPage))
+    assert.isFalse(isShortFullPage(0, 3, 3, fullPage))
+    assert.isFalse(isShortFullPage(1, 2, 10, fullPage))
+    assert.isFalse(isShortFullPage(0, 2, 10, { ...fullPage, redirected: true }))
+    assert.isFalse(isShortFullPage(0, 2, 10, { ...fullPage, relatedSearches: [] }))
   })
 
   it("finds results whose titles are mostly in another script than the query and its language decoys", () => {

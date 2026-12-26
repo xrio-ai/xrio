@@ -93,6 +93,20 @@ const digitsOnly = /^\p{Nd}+$/u
  */
 const leastFirstPageResults = 5
 
+/** Whether a first page adds fewer results than a first page should, of the `wanted` a Search wants. */
+const isShort = (page: number, count: number, wanted: number) =>
+  page === 0 && count < Math.min(leastFirstPageResults, wanted)
+
+/**
+ * Whether a page of the `count` results a Search would return, of the
+ * `wanted` it wants, is a first page that adds fewer than a first page should
+ * and is judged by every other rule only because it is the search engine's
+ * full page (`isFullPage`): what a browser builds of the same query can hold
+ * more, so the Searcher asks for that page before it answers with this one.
+ */
+export const isShortFullPage = (page: number, count: number, wanted: number, signs: PageSigns) =>
+  isShort(page, count, wanted) && isFullPage(signs)
+
 const letterOrDigit = /[\p{L}\p{N}]/gu
 
 /**
@@ -659,7 +673,7 @@ export const degradationOf = (
   const judgesWords = !usesSyntax(query)
   const words = queryWords(query)
   if (judgesWords && words.size === 0) return "nothingToJudge"
-  if (page === 0 && returned.length < Math.min(leastFirstPageResults, wanted) && !isFullPage(signs)) return "thin"
+  if (isShort(page, returned.length, wanted) && !isFullPage(signs)) return "thin"
   const allowed = scriptsOf(query, language)
   if (
     allowed !== undefined &&

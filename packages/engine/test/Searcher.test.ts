@@ -1724,12 +1724,34 @@ describe("Searcher's page read as the server sent it", () => {
     // A page the engine reached by a redirect, whose results do not hold the query: degraded.
     const redirectedElsewhere = { results: aboutGardens(10, 101), redirected: true }
 
-    it.effect("answers a Search that reads its first page alone", () =>
+    it.effect("gives a Search that reads its first page alone the page a browser builds in its place, when that page answers", () =>
       Effect.gen(function*() {
         const { requests, searcher } = searcherSendingAndBuilding(sparse, builtPage)
+        const { data, meta } = yield* searcher.search(search())
+        assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+        assert.strictEqual(data.results.length, 10)
+        assert.strictEqual(data.results[0]?.title, "Night trains, Result 101")
+        assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["headless"])
+      }))
+
+    it.effect("answers a Search that reads its first page alone when the page a browser builds in its place fails", () =>
+      Effect.gen(function*() {
+        for (const built of [redirectedElsewhere, blocked]) {
+          const { requests, searcher } = searcherSendingAndBuilding(sparse, built)
+          const { data, meta } = yield* searcher.search(search())
+          // The page a browser built in its place is not asked for once more.
+          assert.deepStrictEqual(modesOf(requests), ["http", "headless"])
+          assert.deepStrictEqual(titlesOf(data), sparseTitles)
+          assert.deepStrictEqual(meta.pages.map((page) => page.mode), ["http"])
+        }
+      }))
+
+    it.effect("answers a Search that reads its first page alone from a page as sent of five results or more, as before", () =>
+      Effect.gen(function*() {
+        const { requests, searcher } = searcherSendingAndBuilding({ ...sparse, results: aboutTrains(7) }, builtPage)
         const { data } = yield* searcher.search(search())
         assert.deepStrictEqual(modesOf(requests), ["http"])
-        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        assert.strictEqual(data.results.length, 7)
       }))
 
     it.effect("is thin without a next page's link or without related searches, so a browser builds it", () =>

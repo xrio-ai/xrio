@@ -182,8 +182,9 @@ const SearchQuery = Schema.String.check(
  * `Blocked`, but for a Search that names no backend, which may then end
  * otherwise on the other backend, as `backend` says, and for one whose first
  * page, read as the server sent it, was clean and held fewer results than
- * `limit` asks: that page's results answer in place of the refused one, and
- * of any later page that fails.
+ * `limit` asks, or, with no `limit`, was the search engine's full page with
+ * fewer than five results beside its own answers: that page's results
+ * answer in place of the refused one, and of any later page that fails.
  *
  * Decoding this schema leaves out any other field a request names, so an
  * interface decodes a request with `decodeSearchRequest`, which refuses it.
