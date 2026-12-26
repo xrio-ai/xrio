@@ -1822,8 +1822,7 @@ export const make = Effect.fn("Searcher.make")(function*(
         )
       const asked: Effect.Effect<
         Effect.Success<ReturnType<typeof readPage>>,
-        Effect.Error<ReturnType<typeof readPage>> | Timeout,
-        Effect.Services<ReturnType<typeof readPage>>
+        Effect.Error<ReturnType<typeof readPage>> | Timeout
       > = inPlaceOfBuilt
         ? untilHeldAnswerDue(run, pageOf({ ...run, judgesBuiltPages: true }))
         : pageOf(run)
