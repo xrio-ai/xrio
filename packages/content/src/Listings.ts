@@ -528,13 +528,23 @@ export const headingsIn = (root: Element): ReadonlyMap<number, Element> => {
  * picture inside one, as `titlesLeftOut` counts parts; an item Readability
  * emptied, its element left, holds none.
  */
-export const holdsPartOf = (root: Element, index: number): boolean => {
-  const isItems = (element: Element | null): boolean =>
-    (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ").some((key) =>
-      key.startsWith(`${index}.`)
-    )
-  return descendantsOf(root).some((node) => isText(node) && node.data.trim() !== "" && isItems(node.parentElement)) ||
-    [...root.querySelectorAll("a[href], img")].some(isItems)
+export const holdsPartOf = (root: Element, index: number): boolean => itemsHeldBy(root, index).size > 0
+
+/**
+ * The items of the listing at `index` among those `markItems` marked that
+ * `root` holds any part of (`holdsPartOf`), by their index among its items.
+ */
+export const itemsHeldBy = (root: Element, index: number): ReadonlySet<number> => {
+  const prefix = `${index}.`
+  const held = new Set<number>()
+  const add = (element: Element | null): void => {
+    for (const key of (element?.closest(`[${itemsMark}]`)?.getAttribute(itemsMark) ?? "").split(" ")) {
+      if (key.startsWith(prefix)) held.add(Number(key.slice(prefix.length)))
+    }
+  }
+  for (const node of descendantsOf(root)) if (isText(node) && node.data.trim() !== "") add(node.parentElement)
+  for (const element of root.querySelectorAll("a[href], img")) add(element)
+  return held
 }
 
 /**

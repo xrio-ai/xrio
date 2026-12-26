@@ -16,6 +16,7 @@ import {
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
+  itemsHeldBy,
   linkLabelsShown,
   linkTitleOf,
   type Listing,
@@ -1793,10 +1794,12 @@ const mostPickShareBesideListing = 0.4
  * that stands in the listing's container beside its items, as an
  * introduction inside the element that holds them, gets the items where the
  * page shows them instead (`placeItemsBeside`), since the listing's copy
- * holds that text too. Undefined, for the pick alone, where the pick is
- * mostly what stands aside of the page's content (`isMostlyAside`), which
- * gives the whole page as it is, or where the listing's copy made ready is
- * so.
+ * holds that text too. An item the pick already holds a part of
+ * (`itemsHeldBy`), as one given back in it whole for its title
+ * (`titlesGivenBack`), is not given again. Undefined, for the pick alone,
+ * where the pick is mostly what stands aside of the page's content
+ * (`isMostlyAside`), which gives the whole page as it is, where the
+ * listing's copy made ready is so, or where the pick holds every item.
  */
 const listingAfterPick = (
   picked: Element,
@@ -1813,9 +1816,16 @@ const listingAfterPick = (
   const ready = readyItemsOf(copy)
   const { listed } = ready
   if (isMostlyAside(sharesIn(listed))) return undefined
-  // Nothing the browser drew nothing of, nor the site's navigation or a side panel that stands beside the items, as a
-  // menu in an entry of its own among them; a card that is an `<aside>`, or holds one, stays.
-  const items = drawnItemsOf(ready, copy, page.drawing)
+  // Nothing the browser drew nothing of, nor an item the pick holds already, as one whose element Readability emptied
+  // and the titles' restore gave back whole, nor the site's navigation or a side panel that stands beside the items, as
+  // a menu in an entry of its own among them; a card that is an `<aside>`, or holds one, stays.
+  const held = itemsHeldBy(picked, page.listings.indexOf(largest.listing))
+  const items = drawnItemsOf(ready, copy, page.drawing).map((item, index) => {
+    if (item === undefined || !held.has(index)) return item
+    item.remove()
+    return undefined
+  })
+  if (items.every((item) => item === undefined)) return undefined
   const given = ready.given.filter((item) => items.includes(item))
   for (const part of listed.querySelectorAll("nav, aside, [role]")) {
     const holdsOrInItem = items.some((item) => item !== undefined && (item.contains(part) || part.contains(item)))

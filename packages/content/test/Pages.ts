@@ -3105,6 +3105,12 @@ export interface JobBoardOptions {
   readonly narrowTitleCopies?: boolean
   /** The first card's link with a fragment that names no route, `#//`. */
   readonly fragmentWithoutRoute?: boolean
+  /**
+   * The cards inside the job opened, after its description, each card's
+   * content in a block of its own, a logo, a heading and the employer's link,
+   * which Readability takes out of the card and leaves its element.
+   */
+  readonly emptiedCards?: boolean
 }
 
 // The employers of `jobBoard`'s employer row, with `employerRow`.
@@ -3189,6 +3195,19 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
     const narrow = options.narrowTitleCopies === true
       ? `<a class="narrow" href="${path}">${jobTitle(index, options.repeatedTitles)}</a> `
       : ""
+    if (options.emptiedCards === true) {
+      return `<li class="job-card">
+  <div class="card-body"><a class="card-link" href="${path}"><span class="label">${
+        jobTitle(index, options.repeatedTitles)
+      }</span></a><div class="logo"><img src="/logos/${index + 1}.png" alt=""></div><div class="info"><h3>${
+        jobTitle(index, options.repeatedTitles)
+      }</h3><h4><a href="/firm/${index % jobEmployers.length}">${
+        jobEmployers[index % jobEmployers.length]
+      }</a></h4><div class="meta"><span class="town">${townName(index)}</span> <span class="age">${
+        index + 1
+      } days ago</span></div></div></div>
+</li>`
+    }
     return `<${tag} class="job-card">${save}${narrow}<a href="${path}">${
       jobTitle(index, options.repeatedTitles)
     }</a> <span class="employer">${jobEmployers[index % jobEmployers.length]}</span> <span class="town">${
@@ -3229,9 +3248,11 @@ export const jobBoard = (options: JobBoardOptions = {}) => {
   const opened = `<div class="opened">${heading}
 ${descriptionParagraphs}${
     options.openedFirst === true ? `<h3>Recommended qualifications</h3><p>A first aid certificate.</p>` : ""
-  }
+  }${options.emptiedCards === true ? list : ""}
 </div>`
-  const results = options.cardsBesideOpened === true
+  const results = options.emptiedCards === true
+    ? `<div class="results">${count}${pages}</div>`
+    : options.cardsBesideOpened === true
     ? `${count}${cards.join("\n")}${pages}`
     : `<div class="results">
 ${count}

@@ -4118,7 +4118,8 @@ describe("Content.render, a board's listing beside one item opened", () => {
           "the page's title names the job opened, then the site",
           { titleIsOpened: "withSite", openedTitle: "h1" },
           plainUrl
-        ]
+        ],
+        ["the cards inside the job opened, each emptied by Readability", { emptiedCards: true }, searchUrl]
       ]
       for (const mode of ["http", "headless"] as const) {
         for (const [label, options, url] of pages) {
