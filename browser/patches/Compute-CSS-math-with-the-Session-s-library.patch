@@ -12,11 +12,24 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 License: AGPL-3.0-only
 Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, CSS math functions read as on Windows to the last bit, and in a Linux Session as on Linux"
 ---
+ third_party/blink/renderer/core/BUILD.gn      |  1 +
  .../core/css/css_math_expression_node.cc      |  5 +++--
  third_party/blink/renderer/platform/BUILD.gn  |  1 +
  .../platform/geometry/math_functions.h        | 20 ++++++++++---------
- 3 files changed, 15 insertions(+), 11 deletions(-)
+ 4 files changed, 16 insertions(+), 11 deletions(-)
 
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index b1aaed2fe1db519ef55fe2277a8e20842077d0cf..7216d038b24eb832911d1175151fcac50b5d66ca 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -448,6 +448,7 @@ component("core") {
+     "//ui/strings",
+     "//xrio/common:session_fonts",
+     "//xrio/common:session_hardware",
++    "//xrio/common:session_math",
+     "//xrio/common:session_platform",
+     "//xrio/common:session_timezone",
+   ]
 diff --git a/third_party/blink/renderer/core/css/css_math_expression_node.cc b/third_party/blink/renderer/core/css/css_math_expression_node.cc
 index 6582ea9d5a63156de36ff360415f87ad0e03d787..3f6dc9272b79e40293c2fc1d425b78c2c7787e69 100644
 --- a/third_party/blink/renderer/core/css/css_math_expression_node.cc
@@ -48,13 +61,13 @@ index 6582ea9d5a63156de36ff360415f87ad0e03d787..3f6dc9272b79e40293c2fc1d425b78c2
      case CSSMathOperator::kLog: {
        DCHECK_GE(operands.size(), 1u);
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 12b8d459596ab0e942253510d266415730027b2c..dd928ac81b025dcd6b9aef7b42e8bdff5d60e607 100644
+index 0ebbce711f789c8d2321919d49c4a49c307c83d2..d162ac63c53f8885fa862e27b750b12b81bdf328 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1922,6 +1922,7 @@ component("platform") {
+@@ -1921,6 +1921,7 @@ component("platform") {
+     "//v8/src/inspector:inspector_headers",
      "//xrio/common:session_audio",
      "//xrio/common:session_fonts",
-     "//xrio/common:session_math",
 +    "//xrio/common:session_math_if_double",
      "//xrio/renderer:session_local_fonts",
      "//xrio/renderer:webgpu_canvas_readback",
