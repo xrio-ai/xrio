@@ -526,6 +526,19 @@ export const migrations: ReadonlyArray<Migration> = [
     ) STRICT`
     yield* sql`ALTER TABLE release_checks DROP COLUMN security_versions`
     yield* sql`ALTER TABLE release_checks DROP COLUMN found_by_platform`
+  }),
+  // 20. How a Site's early reads held (`Playbook`): one row per page an early answer was scored for, numbered in the
+  // order they were recorded, with how much of the browser's read of the page the early read held, or none when the
+  // Engine never had both. A Site from before this step has none, and is decided as one never scored.
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`CREATE TABLE playbook_early_reads (
+      sequence INTEGER PRIMARY KEY,
+      site TEXT NOT NULL,
+      coverage REAL CHECK (coverage >= 0 AND coverage <= 1)
+    ) STRICT`
+    // A Site's rows in order, for reading and forgetting them.
+    yield* sql`CREATE INDEX playbook_early_reads_site ON playbook_early_reads (site, sequence)`
   })
 ]
 
