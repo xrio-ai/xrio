@@ -2857,6 +2857,71 @@ describe("Content.render, the cards of a listing's template", () => {
         )
       }
     }))
+
+  it.effect(
+    "adds no card where a browser drew the page and what it drew cannot be had",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the lead card. The browser cannot say what it drew; and on a page of more elements than
+        // the browser is asked of, it is not asked. Either way no card is added, as with no cards to add, and the feed
+        // is given.
+        const hidden = edited(
+          Pages.storiesInModules(),
+          "</title></head>",
+          "</title><style>.cluster-list > li:first-child { display: none }</style></head>"
+        )
+        const pastBound = edited(
+          hidden,
+          "</footer>",
+          `</footer><div hidden>${"<i></i>".repeat(mostElementsForDrawing)}</div>`
+        )
+        const cases = [["no answer", hidden, 1], ["past the bound", pastBound, 0]] as const
+        for (const [label, html, asks] of cases) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return undefined
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing)
+          assert.strictEqual(asked, asks, label)
+          assert.notInclude(markdown, Pages.moduleStories[0] ?? "", `${label}: ${markdown}`)
+          for (const [index, story] of Pages.moduleStories.entries()) {
+            if (index >= 12) assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, label)
+          }
+        }
+      }),
+    60_000
+  )
+
+  it.effect("warns of a small share of the page where the browser cannot say what it drew of the cards", () =>
+    Effect.gen(function*() {
+      // A long section of readers' comments after the `<main>`, which the main content leaves out.
+      const comments = Array.from(
+        { length: 60 },
+        (_, index) =>
+          `<div class="comment"><p>Reader ${index + 1}: the harbor office kept the minutes of every meeting on ` +
+          `the quay, from the price of berths to the hours of the fish market, and I read the old plans every week.` +
+          `</p></div>`
+      ).join("")
+      const html = edited(Pages.storiesInModules(), "</main>", `</main><section class="comments">${comments}</section>`)
+      const warningsOf = (drawing: Content.Drawing) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+          return (yield* inspected.render(
+            { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+            drawing
+          ))
+            .warnings
+        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+      assert.include(yield* warningsOf({ _tag: "NoBrowser" }), "smallShareOfPage")
+      assert.include(yield* warningsOf(browserGiving(undefined)), "smallShareOfPage")
+      assert.include(yield* warningsOf(browserGiving(drawnAs(html, {}))), "smallShareOfPage")
+    }))
 })
 
 describe("Content.render, a main content that is not what the page shows", () => {

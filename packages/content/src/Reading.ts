@@ -175,7 +175,9 @@ export const RenderedPage = Schema.Struct({
   /**
    * How many milliseconds of the render that check took, where it was made,
    * so that the render's span records it apart from what the render itself
-   * took. A render that wants what the browser drew makes no check.
+   * took. A render that wants what the browser drew makes no check, but for
+   * one that wants it only for cards of a listing's template, which it
+   * leaves out, as a render with none to add does.
    */
   warningsMs: Schema.optionalKey(Schema.Number)
 })
@@ -544,14 +546,15 @@ const coverOf = (
  * may replace is not searched again: the pick is given, with `wantsDrawn`,
  * since the region would give text the browser may not show. Where what it
  * drew is known, a pick the page's largest listing was added to
- * (`MainContent.picked`), or a content cards of a listing's template were
- * added to (`MainContent.cardsAdded`), is searched again too, so that the
- * places of the copy's elements tell which listing or cards the browser drew
- * (`drawingByPlaces`);
+ * (`MainContent.picked`), or a content the first search left cards of a
+ * listing's template out of (`MainContent.cardsLeftOut`), is searched again
+ * too, so that the places of the copy's elements tell which listing or cards
+ * the browser drew (`drawingByPlaces`), and those it drew are added;
  * where it is `unknown`, a pick a listing read under the page's heading
- * follows (`MainContent.underHeading`), or a content cards were added to, is
- * given with `wantsDrawn`, so that what the browser drew of that listing or
- * those cards is asked for.
+ * follows (`MainContent.underHeading`), or a content cards were left out of,
+ * is given with `wantsDrawn`, so that what the browser drew of that listing
+ * or those cards is asked for. Where a browser drew the page and no search
+ * reads what it drew, no card is added, as without them.
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: () => Document | undefined,
@@ -610,13 +613,15 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
  * no more than `mostElements` elements, or, where what the browser drew is
  * known, a pick the page's largest listing was added to
  * (`MainContent.picked`), or a content cards of a listing's template were
- * added to (`MainContent.cardsAdded`), whose listing or cards those places
- * check against what it drew; for a pick the region may replace on a page whose drawing is
- * `unknown`, one a listing read under the page's heading follows
- * (`MainContent.underHeading`), whose items no main region vouches for, or a
- * content cards were added to, none of which Readability vouches for, the
- * render with `wantsDrawn`; on a page a browser drew where no second search
- * can read what it drew, such a listing is not read. A function of its own, so
+ * left out of (`MainContent.cardsLeftOut`), whose listing or cards those
+ * places check against what it drew; for a pick the region may replace on a
+ * page whose drawing is `unknown`, one a listing read under the page's
+ * heading follows (`MainContent.underHeading`), whose items no main region
+ * vouches for, or a content cards were left out of, none of which
+ * Readability vouches for, the render with `wantsDrawn`, which says too
+ * whether it wants it for those cards alone (`forCardsAlone`); on a page a
+ * browser drew where no second search can read what it drew, such a listing
+ * is not read, nor such cards added. A function of its own, so
  * that nothing holds the pick, or the copy it was taken from, once it is done.
  * `pageUrl` is the page's own address, and `declared` what its markup
  * declares its content to be.
@@ -637,23 +642,41 @@ const searchedWithoutPlaces = (
   // it drew of that listing is read in a second search, which a page past the bound, or with no copy to search
   // again, never has: no main region vouches for its items, which a stylesheet may hide.
   const underHeading = drawn === undefined || (withPlaces && withinBound)
+  // Cards of a listing's template are added here only where no browser drew the page: where one did, they are added
+  // only by a second search that reads what it drew, since Readability vouches for none of them, which a stylesheet
+  // may hide.
   const main = copy === undefined
     ? undefined
-    : mainContentOf(copy, base, { scriptsRan, listings: true, pageUrl, declared, underHeading })
+    : mainContentOf(copy, base, {
+      scriptsRan,
+      listings: true,
+      pageUrl,
+      declared,
+      underHeading,
+      addsCards: drawn === undefined
+    })
   const searchAgain = withPlaces && main !== undefined && notContentBecause(main) === undefined &&
     !isTooLittle(main, page) && withinBound
   const mayTakeRegion = searchAgain && mayTakeHeadingRegion(main, page)
-  // What the browser drew is read for a listing added to the pick, or for cards of a listing's template added to the
-  // content, only through the places of a second search.
+  // What the browser drew is read for a listing added to the pick, or for cards of a listing's template left out of
+  // the content, only through the places of a second search.
   const listingToCheck = searchAgain && typeof drawn === "object" &&
-    (main.picked !== undefined || main.cardsAdded === true)
+    (main.picked !== undefined || main.cardsLeftOut === true)
   if (listingToCheck) return undefined
-  // A listing read under the page's heading outside its main regions, or cards of a listing's template added to the
+  // A listing read under the page's heading outside its main regions, or cards of a listing's template left out of the
   // content, are given only once what the browser drew of them is asked: no main region vouches for those items, and
   // Readability for none of those cards, which a stylesheet may hide.
-  const listingToAsk = searchAgain && drawn === "unknown" && (main.underHeading === true || main.cardsAdded === true)
+  const listingToAsk = searchAgain && drawn === "unknown" &&
+    (main.underHeading === true || main.cardsLeftOut === true)
   if (!mayTakeRegion && !listingToAsk) return coverOf(main, page, [], base, undefined)
-  return drawn === "unknown" ? { ...coverOf(main, page, [], base, undefined), wantsDrawn: true as const } : undefined
+  if (drawn !== "unknown") return undefined
+  // Wanted for the cards alone, the render gives what a render with no cards to add gives.
+  const forCardsAlone = !mayTakeRegion && main.underHeading !== true
+  return {
+    ...coverOf(main, page, [], base, undefined),
+    wantsDrawn: true as const,
+    ...(forCardsAlone ? { forCardsAlone } : {})
+  }
 }
 
 /**
@@ -770,7 +793,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     : nothingDeclared
   // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
   // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
-  // its pick is given alone.
+  // its pick is given alone, with no card of a listing's template (`MainContent.cardsLeftOut`).
   const tooLargeToAsk = drawn === "unknown" && holdsMoreElementsThan(document, mostElementsForDrawing)
   // The text cleaning puts in place of an element the browser drew nothing of is not drawn either.
   const standIn = typeof drawn === "object"
@@ -855,7 +878,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // the heading that names the page by it.
   const title = titles[0] === undefined ? undefined : collapseWhiteSpace(titles[0].element.textContent ?? "").trim()
 
-  const { outcome, wantsDrawn } = yield* coveredFormats(
+  const { outcome, wantsDrawn, forCardsAlone } = yield* coveredFormats(
     {
       document,
       base,
@@ -877,21 +900,24 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   )
   // Read once Markdown and text are made, and the main content found for them let go: the page may be searched again.
   // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
-  // render given, after the time for asking the browser, so that it spends none of that time.
+  // render given, after the time for asking the browser, so that it spends none of that time. But for one that wants
+  // it only for cards of a listing's template, which it leaves out: it gives what a render with none to add gives, and
+  // makes the check such a render makes, which it gives where the browser cannot say what it drew.
   const warnedOf = options.warningsFor?.includes("markdown") === true
     ? "markdown"
     : options.warningsFor?.includes("text") === true
     ? "text"
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
-  const checked = !wantsDrawn && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+  const checked =
+    (!wantsDrawn || forCardsAlone) && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
       outcome.outcome === "found"
-    ? yield* Effect.timed(warningsOf(
-      { format: warnedOf, made: given },
-      document,
-      { base, pageUrl, declared, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
-    ))
-    : undefined
+      ? yield* Effect.timed(warningsOf(
+        { format: warnedOf, made: given },
+        document,
+        { base, pageUrl, declared, scriptsRan, shownScriptsRan, unshownFallbacks, lost, mostElements, title }
+      ))
+      : undefined
   const result = page(parsedHere, outcome, checked?.[1] ?? [])
   return {
     ...result,
@@ -930,8 +956,11 @@ interface Covering {
 /**
  * Markdown and text of a cleaned page, as `covering` says, its main content
  * or the whole page, each counted against `budget` as it is made, and put in
- * `rendered`, in that order, how its main content was found, and whether the
- * render wants what the browser drew (`RenderedPage.wantsDrawn`). A function
+ * `rendered`, in that order, how its main content was found, whether the
+ * render wants what the browser drew (`RenderedPage.wantsDrawn`), and whether
+ * it wants it only for cards of a listing's template it left out
+ * (`MainContent.cardsLeftOut`), so that it gives what a render with no cards
+ * to add gives. A function
  * of its own, so that nothing holds the main content found, or the copy it
  * was found in, once they are made.
  */
@@ -1036,7 +1065,7 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
     yield* budget.take("text", jsonLength(text))
     rendered.text = text
   }
-  return { outcome: found.outcome, wantsDrawn: "wantsDrawn" in found }
+  return { outcome: found.outcome, wantsDrawn: "wantsDrawn" in found, forCardsAlone: "forCardsAlone" in found }
 })
 
 /** What `warningsOf` reads a cleaned page with, beside the page itself. */

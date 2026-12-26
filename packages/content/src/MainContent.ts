@@ -98,12 +98,14 @@ export interface MainContent {
    */
   readonly underHeading?: true
   /**
-   * Whether cards of a listing's template were added to the content
-   * (`TemplateCards`), which `pick` and `picked` do not hold: where a browser
-   * drew the page and what it drew is known, the content is read again with
-   * it, so that a card a stylesheet hides is left out.
+   * Whether cards of a listing's template would be added to the content
+   * (`TemplateCards`) but were left out, as asked where a browser drew the
+   * page and this search does not read what it drew: Readability vouches for
+   * none of them, and a stylesheet may hide one, so they are added only by a
+   * search that reads what the browser drew, and none where that cannot be
+   * had, as without them.
    */
-  readonly cardsAdded?: true
+  readonly cardsLeftOut?: true
   readonly title: string | undefined
   /**
    * Whether most of its text is a dialog's, shown over the page, such as the
@@ -3320,7 +3322,11 @@ const readyForReading = (root: Element): void => {
  * read so (`ownListingOf`); without, the pick is Readability's. A listing
  * under the page's own heading outside its main regions is read too
  * (`underHeadingOf`) unless `options.underHeading` is false, as where what
- * the browser drew of it cannot be checked.
+ * the browser drew of it cannot be checked. The other cards of the listings'
+ * templates the page shows are added where it shows them (`cardsToAdd`),
+ * unless `options.addsCards` is false, as where a browser drew the page and
+ * what it drew is not read in this search: then none is, and
+ * `MainContent.cardsLeftOut` says whether some would be.
  */
 export const mainContentOf = (
   document: Document,
@@ -3332,6 +3338,7 @@ export const mainContentOf = (
     readonly declared: DeclaredContent
     readonly drawing?: CopyDrawing
     readonly underHeading?: boolean
+    readonly addsCards?: boolean
   }
 ): MainContent | undefined => {
   if (!options.scriptsRan) unwrapNoscript(document, isSingleImage)
@@ -3375,9 +3382,11 @@ export const mainContentOf = (
   )
   const { content, shares, itemNames, underHeading: listedUnderHeading } = taken
   // A main content too short to be taken gives the whole page, as before, which holds the cards.
-  const steps = cards === undefined || !isLongEnough(partLengthOf(content), pageLength)
+  const found = cards === undefined || !isLongEnough(partLengthOf(content), pageLength)
     ? []
     : cardsToAdd(content, listings, cards, cardCopies, base)
+  const cardsLeftOut = options.addsCards === false && found.length > 0
+  const steps = cardsLeftOut ? [] : found
   // The pick, and the pick as Readability gave it, stay as they were without the cards, which tell nothing of the page's
   // heading or of a dialog: copies of them where the content holds them.
   const { pick, picked: asPicked } = steps.length === 0 ? taken : withoutCards(taken)
@@ -3398,7 +3407,7 @@ export const mainContentOf = (
     pick,
     ...(asPicked === undefined ? {} : { picked: asPicked }),
     ...(listedUnderHeading === undefined ? {} : { underHeading: listedUnderHeading }),
-    ...(steps.length === 0 ? {} : { cardsAdded: true as const }),
+    ...(cardsLeftOut ? { cardsLeftOut } : {}),
     title,
     fromDialog,
     fromFooter: mostlyFooter,
