@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs"
 
 /**
  * Open-source fingerprinting libraries the harness runs in both browsers, so
- * that each one reads Xrio Browser as it reads Chrome of the same version.
+ * that each one reads Xrio Browser as it reads Chrome for Testing of the
+ * reference's version.
  * They are pinned and served by the fixture, without a network; see
  * `detectors/manifest.json` for their sources, licenses and the one change.
  */

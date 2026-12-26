@@ -50,8 +50,8 @@ const readXrio = Effect.fn("Widevine.readXrio")(function*(
 }, Effect.scoped)
 
 /**
- * What the key systems page was answered in Chrome for Testing of the same
- * version, which carries Google's module beside it as Google Chrome installs
+ * What the key systems page was answered in Chrome for Testing of the
+ * reference's version, which carries Google's module beside it as Google Chrome installs
  * it: headful on an X server of its own, as a person runs Chrome, with
  * Chromium's feature defaults and the field-trial state the harness gives the
  * reference (`FieldTrials.ts`), its page opened by its address alone; with
