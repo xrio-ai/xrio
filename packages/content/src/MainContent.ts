@@ -39,7 +39,13 @@ import {
   unwrapCardLinks
 } from "./Listings.ts"
 import type { DeclaredContent } from "./Metadata.ts"
-import { namesOpenedItem, type OpenedItemTitles, openedItemTitlesOf, ownListingSign } from "./OwnListing.ts"
+import {
+  namesOpenedItem,
+  type OpenedItemTitles,
+  openedItemTitlesOf,
+  openedTitleOf,
+  ownListingSign
+} from "./OwnListing.ts"
 import {
   appendAll,
   childrenOf,
@@ -1480,12 +1486,14 @@ const ownListingsOf = (
     textOf: (element: Element) => collapseWhiteSpace(shownTextOf(element, unseen)).trim()
   }
   const body = document.querySelector("body") ?? document.documentElement
-  let headings: ReadonlyArray<Element> | undefined
-  // Read once, and only for a listing no sign of the page makes its own.
+  let headings: ReadonlyArray<readonly [Element, string]> | undefined
+  // Read once, and only for a listing no sign of the page makes its own, each heading with its text as a title.
   const headingsShown = () =>
-    headings ??= [...body.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].filter((heading) =>
-      isShown(heading) && heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog)
-    )
+    headings ??= [...body.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")]
+      .filter((heading) =>
+        isShown(heading) && heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog)
+      )
+      .map((heading) => [heading, openedTitleOf(heading.textContent ?? "")] as const)
   const owns: Array<Omit<OwnLargestListing, "headingsOutside">> = []
   for (const largest of ranked) {
     const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, shown))
@@ -1493,8 +1501,8 @@ const ownListingsOf = (
     if (by === undefined) continue
     const titles = openedItemTitlesOf(titleLinks.flatMap((link) => link === undefined ? [] : [linkTitleOf(link)]))
     if (by === "page") return [...owns, { ...largest, by, titles }]
-    const opened = headingsShown().some((heading) =>
-      !largest.listing.container.contains(heading) && namesOpenedItem(heading.textContent ?? "", titles)
+    const opened = headingsShown().some(([heading, text]) =>
+      titles.has(text) && !largest.listing.container.contains(heading)
     )
     if (opened) owns.push({ ...largest, by, titles })
   }

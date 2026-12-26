@@ -48,7 +48,7 @@ interface OwnListingPage {
 export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" | "openedItem" | undefined => {
   const titleLinks = page.titleLinks.map((link) => link !== undefined && page.isShown(link) ? link : undefined)
   if (!linksToOneShape(titleLinks, page.pageUrl, page.base)) return undefined
-  const titles = titleLinks.flatMap((link) => link === undefined ? [] : [normalTitleOf(page.titleOf(link))])
+  const titles = titleLinks.flatMap((link) => link === undefined ? [] : [openedTitleOf(page.titleOf(link))])
   if (mostSharedCount(titles) * 2 >= listing.items.length) return undefined
   if (relatedHeading.test(headingAbove(listing, page))) return undefined
   if (page.declaresListing || addressNamesCollection(page.pageUrl)) return "page"
@@ -58,7 +58,7 @@ export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" |
 
 /**
  * The titles of a listing's items, as compared with a heading
- * (`normalTitleOf`), but those too short to name one (`leastTitleLength`):
+ * (`openedTitleOf`), but those too short to name one (`leastTitleLength`):
  * a heading of the main content that is one of them is the item the page
  * opens beside its listing.
  */
@@ -66,13 +66,13 @@ export type OpenedItemTitles = ReadonlySet<string>
 
 /** The titles of a listing's items that a heading of the item opened would give (`OpenedItemTitles`). */
 export const openedItemTitlesOf = (titles: ReadonlyArray<string>): OpenedItemTitles =>
-  new Set(titles.map(normalTitleOf).filter((title) => title.length >= leastTitleLength))
+  new Set(titles.map(openedTitleOf).filter((title) => title.length >= leastTitleLength))
 
 /** Whether `text`, a heading's or a title's, is one of `titles` (`OpenedItemTitles`). */
-export const namesOpenedItem = (text: string, titles: OpenedItemTitles): boolean => titles.has(normalTitleOf(text))
+export const namesOpenedItem = (text: string, titles: OpenedItemTitles): boolean => titles.has(openedTitleOf(text))
 
-/** A title as compared with a heading: its runs of white space one space, letters lower case. */
-const normalTitleOf = (title: string): string => collapseWhiteSpace(title).trim().toLowerCase()
+/** A title as compared with a heading (`OpenedItemTitles`): its runs of white space one space, letters lower case. */
+export const openedTitleOf = (title: string): string => collapseWhiteSpace(title).trim().toLowerCase()
 
 // A heading's text that names an item's title has at least this many
 // characters: shorter ones, as a number or an initial, are no title.
@@ -218,22 +218,26 @@ const longestPartBeside = 200
 
 /**
  * The elements a reader sees beside a listing (`besideOf`), in its short
- * parts: each outermost element that neither holds nor is one of its items,
- * below those that hold them, its container among them, that shows no more
- * than `longestPartBeside` characters, as a summary line above a board's
- * cards, inside the element that holds them or outside it, or its page
- * links below them, and every element inside it; nothing of a longer part,
- * as a block of prose.
+ * parts: inside its container, each outermost element that neither holds
+ * nor is one of its items; above it, the siblings of the container and of
+ * each element around it up to that part; each that shows no more than
+ * `longestPartBeside` characters, as a summary line above a board's cards,
+ * inside the element that holds them or outside it, or its page links below
+ * them, with every element inside it; nothing of a longer part, as a block
+ * of prose.
  */
 const besideParts = (listing: Listing, page: OwnListingPage): ReadonlyArray<Element> => {
   const items = new Set(listing.items)
-  const holdsItem = (element: Element) => listing.items.some((item) => element.contains(item))
-  const partsUnder = (element: Element): ReadonlyArray<Element> => {
-    if (items.has(element)) return []
-    if (!holdsItem(element)) return page.lengthOf(element) <= longestPartBeside ? [element] : []
-    return [...element.children].flatMap(partsUnder)
+  const inside = (element: Element): ReadonlyArray<Element> =>
+    [...element.children].flatMap((child) =>
+      items.has(child) ? [] : listing.items.some((item) => child.contains(item)) ? inside(child) : [child]
+    )
+  const parts = [...inside(listing.container)]
+  const limit = besideOf(listing.container)
+  for (let node = listing.container; node !== limit && node.parentElement !== null; node = node.parentElement) {
+    parts.push(...[...node.parentElement.children].filter((sibling) => sibling !== node))
   }
-  return partsUnder(besideOf(listing.container)).flatMap((part) =>
+  return parts.filter((part) => page.lengthOf(part) <= longestPartBeside).flatMap((part) =>
     [part, ...part.querySelectorAll("*")].filter(page.isShown)
   )
 }
