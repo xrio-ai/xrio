@@ -1560,7 +1560,7 @@ describe("Content.render, a listing's page", () => {
         scriptsRan: true,
         listings,
         pageUrl: new URL(pageUrl),
-        ownContent: false
+        declared: { ownWork: false, listing: false }
       })
       const text = main?.element.textContent ?? ""
       assert.include(text, "I logged the north jetty's gauge", `listings: ${listings}`)
@@ -4061,6 +4061,309 @@ const secondSearches = (html: string) =>
     spansOf(inspectThenRender(html, ["markdown"])),
     ({ spans }) => spans.filter((span) => span.name === "Content.searchUnderHeading").length
   )
+
+describe("Content.render, a board's listing beside one item opened", () => {
+  // The board's address, a search's, whatever page the job is.
+  const searchUrl = "https://example.com/jobs?q=harbor"
+  const plainUrl = "https://example.com/harbor-work"
+
+  it.effect("gives the job opened and then every card, where a sign says the page is a board", () =>
+    Effect.gen(function*() {
+      const pages: ReadonlyArray<readonly [string, Pages.JobBoardOptions, string]> = [
+        ["its address names a search", {}, searchUrl],
+        ["a result count beside the cards", { count: "plain" }, plainUrl],
+        ["a result count with its number in bold", { count: "bold" }, plainUrl],
+        ["page links after the cards", { pageLinks: "numbered" }, plainUrl],
+        ["a next page link alone, its number under the list's own key", { pageLinks: "nextByListKey" }, plainUrl],
+        ["a count of results beside a pagination of one page", { count: "inPageLinks" }, plainUrl],
+        [
+          "a next page link in a hash route",
+          { pageLinks: "hashRoute" },
+          "https://example.com/portal#/harbor-work?page=1"
+        ],
+        [
+          "numbered page links that leave out the page's own query",
+          { pageLinks: "numbered" },
+          `${plainUrl}?context=main`
+        ],
+        ["the job opened first, headed only by its qualifications", { openedFirst: "recommendedOnly" }, searchUrl],
+        ["the job opened is titled as a card is", { openedTitle: "h2" }, plainUrl],
+        ["the job opened is the page's h1, titled as a card is", { openedTitle: "h1" }, plainUrl],
+        ["its linked data says it is a search's results", { declaresResults: true }, plainUrl],
+        ["three jobs share each title", { repeatedTitles: true }, searchUrl],
+        ["a card holds a paragraph Readability keeps", { paragraphInCard: true }, searchUrl],
+        ["a link to save each job before its title", { saveLinks: true }, searchUrl],
+        ["each job's link a hash route", { hashRoutes: true }, searchUrl],
+        ["a longer section of related stories after the job", { relatedStories: true }, searchUrl],
+        [
+          "a card's long paragraph, the cards beside the job",
+          { paragraphInCard: true, cardsBesideOpened: true },
+          searchUrl
+        ],
+        ["a result count, its number and its noun apart", { count: "spans" }, plainUrl],
+        ["a result count inside the element that holds the cards", { count: "inGrid" }, plainUrl],
+        ["the job opened first, a heading above its requirements", { openedFirst: true }, searchUrl],
+        ["a section of recommended reading before the board", { readingBefore: true }, searchUrl],
+        [
+          "a larger employer row, and a sidebar naming one employer",
+          { employerRow: true, openedTitle: "h2" },
+          plainUrl
+        ],
+        ["the page's title names the job opened", { titleIsOpened: "alone", openedTitle: "h1" }, plainUrl],
+        ["its address names a search in a hash route", {}, "https://example.com/portal#/jobs?q=harbor"],
+        ["its address names a search, with a fragment that names no route", {}, `${searchUrl}#//`],
+        ["a card's link with a fragment that names no route", { fragmentWithoutRoute: true }, searchUrl],
+        ["a larger directory of firms first, one firm's paragraph in the pick", { employerDirectory: true }, searchUrl],
+        [
+          "the page's title names the job opened, then the site",
+          { titleIsOpened: "withSite", openedTitle: "h1" },
+          plainUrl
+        ]
+      ]
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, options, url] of pages) {
+          for (const format of ["markdown", "text"] as const) {
+            const { [format]: given = "" } = yield* render(Pages.jobBoard(options), [format], { mode, url })
+            const at = `${label}, ${mode}, ${format}`
+            assert.include(given, Pages.jobDescriptionLine, at)
+            for (let index = 0; index < 15; index++) {
+              const age = new RegExp(`(?<![0-9])${index + 1} days ago`, "g")
+              assert.strictEqual(given.match(age)?.length, 1, `${at}, job ${index}`)
+              assert.include(given, Pages.jobTitle(index, options.repeatedTitles), `${at}, job ${index}`)
+            }
+            // The job opened first, as the pick, and the cards after it, but where they stand in one element with the
+            // job, where the page shows them.
+            if (options.cardsBesideOpened !== true) {
+              assert.isBelow(given.indexOf(Pages.jobDescriptionLine), given.indexOf(" 2 days ago"), at)
+            }
+            assert.notInclude(given, "Employers", at)
+          }
+        }
+      }
+    }))
+
+  it.effect("gives the job opened alone where nothing says the page is a board, or it declares an article", () =>
+    Effect.gen(function*() {
+      const pages = [
+        ["no sign", Pages.jobBoard(), plainUrl],
+        ["an article", Pages.jobBoard({ declaresArticle: true, count: "plain" }), searchUrl]
+      ] as const
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, url] of pages) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
+          assert.include(markdown, Pages.jobDescriptionLine, `${label}, ${mode}`)
+          assert.notInclude(markdown, " 2 days ago", `${label}, ${mode}`)
+        }
+      }
+    }))
+
+  it.effect("leaves out a row of cards beside the prose that no sign makes the page's own", () =>
+    Effect.gen(function*() {
+      const plain = "https://example.com/harbor-lantern"
+      const pages: ReadonlyArray<readonly [string, string, string, string]> = [
+        [
+          "button cards",
+          Pages.proseBesideCardRow("button"),
+          "https://example.com/shop/harbor-lantern",
+          Pages.cardRowText("button")
+        ],
+        [
+          "a related box",
+          Pages.proseBesideCardRow("related"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("related")
+        ],
+        [
+          "a related box with a line below its heading",
+          Pages.proseBesideCardRow("relatedWithIntroduction"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedWithIntroduction")
+        ],
+        [
+          "a heading elsewhere naming a card",
+          Pages.proseBesideCardRow("headingElsewhere"),
+          plain,
+          Pages.cardRowText("headingElsewhere")
+        ],
+        ["a count in the prose", Pages.proseBesideCardRow("countInProse"), plain, Pages.cardRowText("countInProse")],
+        [
+          "an empty pagination",
+          Pages.proseBesideCardRow("emptyPagination"),
+          plain,
+          Pages.cardRowText("emptyPagination")
+        ],
+        [
+          "a link to the next article",
+          Pages.proseBesideCardRow("nextArticle"),
+          plain,
+          Pages.cardRowText("nextArticle")
+        ],
+        [
+          "a link to the next article, numbered one on",
+          Pages.proseBesideCardRow("nextNumberedArticle"),
+          "https://example.com/lanterns/28",
+          Pages.cardRowText("nextNumberedArticle")
+        ],
+        [
+          "an article that also declares a collection",
+          Pages.proseBesideCardRow("articleDeclaringCollection"),
+          plain,
+          Pages.cardRowText("articleDeclaringCollection")
+        ],
+        [
+          "an article that also declares a collection, at a collection's address",
+          Pages.proseBesideCardRow("articleDeclaringCollection"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("articleDeclaringCollection")
+        ],
+        [
+          "a related box whose heading stands in a header with a long introduction",
+          Pages.proseBesideCardRow("relatedInHeader"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedInHeader")
+        ],
+        [
+          "four cards, one title link with an empty address",
+          Pages.proseBesideCardRow("emptyLink"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("emptyLink")
+        ],
+        [
+          "a pagination of the next article, numbered one on",
+          Pages.proseBesideCardRow("articlePagination"),
+          "https://example.com/lanterns/28",
+          Pages.cardRowText("articlePagination")
+        ],
+        [
+          "a pagination of the next article, by its query",
+          Pages.proseBesideCardRow("articlePagination"),
+          "https://example.com/lanterns?article=brass",
+          Pages.cardRowText("articlePagination")
+        ],
+        [
+          "a count in a section of its own",
+          Pages.proseBesideCardRow("countInOwnSection"),
+          plain,
+          Pages.cardRowText("countInOwnSection")
+        ],
+        [
+          "a count in a section of its own inside a plain wrapper",
+          Pages.proseBesideCardRow("countInWrappedSection"),
+          plain,
+          Pages.cardRowText("countInWrappedSection")
+        ],
+        [
+          "a pagination of another article on the same numbered page",
+          Pages.proseBesideCardRow("articleOnSamePage"),
+          "https://example.com/lanterns?article=brass&page=2",
+          Pages.cardRowText("articleOnSamePage")
+        ],
+        [
+          "four cards, one title link with an empty address, beside a base of the stories' folder",
+          Pages.proseBesideCardRow("emptyLinkBesideBase"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("emptyLinkBesideBase")
+        ],
+        [
+          "a related box with display buttons below its heading",
+          Pages.proseBesideCardRow("relatedWithControls"),
+          "https://example.com/topics/harbor/lantern",
+          Pages.cardRowText("relatedWithControls")
+        ],
+        ["a help menu", Pages.helpAnswerBesideMenu, "https://example.com/help/search?q=refund", Pages.helpTopic]
+      ]
+      for (const mode of ["http", "headless"] as const) {
+        for (const [label, page, url, left] of pages) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode, url })
+          assert.include(markdown, Pages.jobDescriptionLine, `${label}, ${mode}`)
+          assert.notInclude(markdown, left, `${label}, ${mode}`)
+        }
+      }
+    }))
+
+  it.effect("gives back the cards under a heading the pick holds where the page's own listing follows it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const html = Pages.guidesHub({ section: "section", divCards: true, jobsSection: true })
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        for (const [, title] of Pages.guideBasics) {
+          assert.strictEqual(occurrences(markdown, title), 1, `${mode}: ${title}`)
+        }
+      }
+    }))
+
+  it.effect("reads no count, page link or heading the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      const url = "https://example.com/harbor-lantern"
+      const rows: ReadonlyArray<
+        readonly [Pages.CardRow, { readonly undrawn?: string; readonly undrawnText?: string }]
+      > = [
+        ["hiddenCount", { undrawn: ".count" }],
+        ["hiddenCountInLabel", { undrawn: ".count" }],
+        ["hiddenPageLink", { undrawn: ".later" }],
+        ["hiddenCountRun", { undrawnText: ".count" }],
+        ["buttonHiddenSuffix", { undrawn: ".suffix" }],
+        ["headingPartlyHidden", { undrawnText: ".partly" }]
+      ]
+      for (const [row, undrawn] of rows) {
+        const html = Pages.proseBesideCardRow(row)
+        const at = row === "buttonHiddenSuffix" ? "https://example.com/shop/harbor-lantern" : url
+        const { markdown = "" } = yield* render(html, ["markdown"], { url: at, drawn: drawnAs(html, undrawn) })
+        assert.include(markdown, Pages.jobDescriptionLine, row)
+        assert.notInclude(markdown, Pages.cardRowText(row), row)
+      }
+    }))
+
+  it.effect("gives every card where the browser drew nothing of a copy of each title link before it", () =>
+    Effect.gen(function*() {
+      const html = Pages.jobBoard({ narrowTitleCopies: true })
+      const { markdown = "" } = yield* render(html, ["markdown"], {
+        url: searchUrl,
+        drawn: drawnAs(html, { undrawn: ".narrow" })
+      })
+      assert.include(markdown, Pages.jobDescriptionLine)
+      for (let index = 0; index < 15; index++) {
+        assert.strictEqual(occurrences(markdown, `[${Pages.jobTitle(index)}]`), 1, `job ${index}`)
+      }
+    }))
+
+  it.effect("gives the module of the story a front opens, past larger modules whose stories other headings name", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.storyModules(), ["markdown"], {
+          mode,
+          url: "https://example.com/front"
+        })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (let index = 1; index < 5; index++) {
+          assert.include(markdown, Pages.moduleStory(3, index), `${mode}, ${index}`)
+        }
+      }
+    }))
+
+  it.effect("gives a short listing beside its own count, not a larger row that reads that count", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(Pages.proseBesideCardRow("jobsBesideArchive"), ["markdown"], {
+          mode,
+          url: "https://example.com/harbor-lantern"
+        })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (const role of Pages.quayRoles) assert.include(markdown, role, mode)
+        assert.notInclude(markdown, Pages.cardRowText("jobsBesideArchive"), mode)
+      }
+    }))
+
+  it.effect("still gives the page's largest listing where the pick holds a card of a short listing of the page's own", () =>
+    Effect.gen(function*() {
+      const html = Pages.jobBoard({ paragraphInCard: "duties", cardsBesideOpened: true, relatedVessels: true })
+      for (const mode of ["http", "headless"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: searchUrl })
+        assert.include(markdown, Pages.jobDescriptionLine, mode)
+        for (let index = 0; index < 23; index++) assert.include(markdown, Pages.vesselTitle(index), `${mode}, ${index}`)
+      }
+    }))
+})
 
 describe("Content.render, a block picked beside a listing", () => {
   it.effect("gives a store's introduction and then every product, whatever its heading, in http and headless Mode", () =>

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "xrio/common/session_math.h"
+
+#include <cmath>
+
+#include "xrio/common/windows_math.h"
+
+namespace xrio {
+namespace {
+
+// Each calls the C library's overload for its type, as a call site that asks
+// the switchboard would without it.
+constexpr SessionMathFunctions kSystemFunctions = {
+    .log = [](double x) { return std::log(x); },
+    .log2 = [](double x) { return std::log2(x); },
+    .exp = [](double x) { return std::exp(x); },
+    .pow = [](double base,
+              double exponent) { return std::pow(base, exponent); },
+    .hypot = [](double x, double y) { return std::hypot(x, y); },
+    .sin = [](double x) { return std::sin(x); },
+    .cos = [](double x) { return std::cos(x); },
+    .tan = [](double x) { return std::tan(x); },
+    .asin = [](double x) { return std::asin(x); },
+    .acos = [](double x) { return std::acos(x); },
+    .atan = [](double x) { return std::atan(x); },
+    .atan2 = [](double y, double x) { return std::atan2(y, x); },
+    .log2f = [](float x) { return std::log2(x); },
+    .exp2f = [](float x) { return std::exp2(x); },
+    .powf = [](float base, float exponent) { return std::pow(base, exponent); },
+    .hypotf = [](float x, float y) { return std::hypot(x, y); },
+    .sinf = [](float x) { return std::sin(x); },
+    .cosf = [](float x) { return std::cos(x); },
+    .tanf = [](float x) { return std::tan(x); },
+    .acosf = [](float x) { return std::acos(x); },
+    .atan2f = [](float y, float x) { return std::atan2(y, x); },
+};
+
+constexpr SessionMathFunctions kWindowsFunctions = {
+    .log = &WindowsLog,
+    .log2 = &WindowsLog2,
+    .exp = &WindowsExp,
+    .pow = &WindowsPow,
+    .hypot = &WindowsHypot,
+    .sin = &WindowsSin,
+    .cos = &WindowsCos,
+    .tan = &WindowsTan,
+    .asin = &WindowsAsin,
+    .acos = &WindowsAcos,
+    .atan = &WindowsAtan,
+    .atan2 = &WindowsAtan2,
+    .log2f = &WindowsLog2f,
+    .exp2f = &WindowsExp2f,
+    .powf = &WindowsPowf,
+    .hypotf = &WindowsHypotf,
+    .sinf = &WindowsSinf,
+    .cosf = &WindowsCosf,
+    .tanf = &WindowsTanf,
+    .acosf = &WindowsAcosf,
+    .atan2f = &WindowsAtan2f,
+};
+
+}  // namespace
+
+const SessionMathFunctions& SessionMathFunctionsOf(SessionMathLibrary library) {
+  return library == SessionMathLibrary::kWindows ? kWindowsFunctions
+                                                 : kSystemFunctions;
+}
+
+const SessionMathFunctions& SessionMath() {
+  return kSystemFunctions;
+}
+
+}  // namespace xrio

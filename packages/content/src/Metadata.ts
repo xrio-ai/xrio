@@ -266,19 +266,34 @@ const pageItemsOf = (document: Document): { readonly items: ReadonlyArray<Elemen
 }
 
 /**
- * Whether a page's markup says its content is one work of its own, not a
- * list of others: an article, a question with its answers, a forum's post
- * or a person's profile (`ownContentTypes`), by OpenGraph's `og:type`, by a
- * type its linked data (`application/ld+json`) gives the page at `page` or
- * its main entity (`pageTypesOf`), its addresses read against `base`, or by
- * its microdata's items that may say what the page is (`pageItemsOf`): the
- * type of one of them where they name main entities, or else of the one
- * of them of such a type; and no type its linked data or those items give
- * the page says it lists others' works (`listingTypes`). Read
- * before cleaning, which takes out the scripts that hold the linked data; a
- * script that holds no JSON says nothing.
+ * What a page's markup declares its content to be (`declaredContentOf`): one
+ * work of its own, as an article, a question with its answers, a forum's
+ * post or a person's profile (`ownWork`); a list of others' works, as a
+ * section's front or a search's results (`listing`); both, as an article
+ * that also calls itself a collection; or neither.
  */
-export const declaresOwnContent = (document: Document, page: URL, base: URL): boolean => {
+export interface DeclaredContent {
+  readonly ownWork: boolean
+  readonly listing: boolean
+}
+
+/** A page whose markup declares nothing of its content (`DeclaredContent`). */
+export const nothingDeclared: DeclaredContent = { ownWork: false, listing: false }
+
+/**
+ * What a page's markup declares its content to be (`DeclaredContent`): a
+ * list of others' works where a type its linked data
+ * (`application/ld+json`) gives the page at `page` or its main entity
+ * (`pageTypesOf`), its addresses read against `base`, or one of its
+ * microdata's items that may say what the page is (`pageItemsOf`), says so
+ * (`listingTypes`); one work of its own (`ownContentTypes`) where OpenGraph's
+ * `og:type`, such a type of its linked data, or its microdata says so: the
+ * type of one of those items where they name main entities, or else of the
+ * one of them of such a type; each whatever the other says. Read before
+ * cleaning, which takes out the scripts that hold the linked data; a script
+ * that holds no JSON says nothing.
+ */
+export const declaredContentOf = (document: Document, page: URL, base: URL): DeclaredContent => {
   const nodes = [...document.querySelectorAll("script")]
     .filter((script) => (script.getAttribute("type") ?? "").trim().toLowerCase() === "application/ld+json")
     .flatMap((script) =>
@@ -290,8 +305,9 @@ export const declaresOwnContent = (document: Document, page: URL, base: URL): bo
   const linked = pageTypesOf(nodes, page, base)
   const { items, named } = pageItemsOf(document)
   const itemTypes = items.map(itemTypesOf)
-  if ([...linked, ...itemTypes.flat()].some((type) => listingTypes.has(type))) return false
+  const listing = [...linked, ...itemTypes.flat()].some((type) => listingTypes.has(type))
   const owned = itemTypes.filter((types) => types.some((type) => ownContentTypes.has(type))).length
-  return ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||
+  const ownWork = ownContentOpenGraphTypes.has(metaContent(document, "og:type")?.toLowerCase() ?? "") ||
     linked.some((type) => ownContentTypes.has(type)) || (named ? owned > 0 : owned === 1)
+  return { ownWork, listing }
 }

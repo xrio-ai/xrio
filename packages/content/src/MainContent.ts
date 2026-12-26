@@ -11,11 +11,13 @@ import {
   holdsListedPart,
   holdsPartOf,
   isBesideContent,
+  isInListedItem,
   type ItemMarks,
   type ItemNames,
   itemNamesIn,
   itemNamesOf,
   linkLabelsShown,
+  linkTitleOf,
   type Listing,
   type ListingCopy,
   listingPickedFrom,
@@ -30,11 +32,21 @@ import {
   pruneToItems,
   restoreItems,
   type Shown,
+  titleLinkOf,
   titlePlaceOf,
   titlesLeftOut,
   unmarkItems,
   unwrapCardLinks
 } from "./Listings.ts"
+import type { DeclaredContent } from "./Metadata.ts"
+import {
+  namesOpenedItem,
+  type OpenedItemTitles,
+  openedItemTitlesOf,
+  openedTitleOf,
+  ownListingSign,
+  titleNamesOpenedItem
+} from "./OwnListing.ts"
 import {
   appendAll,
   childrenOf,
@@ -1115,6 +1127,20 @@ interface PageListings {
   readonly pageLength: number
   /** The largest listing that is not the site's navigation, if any (`LargestListing`). */
   readonly largest?: LargestListing
+  /**
+   * The page's own listings (`OwnLargestListing`), from the largest down
+   * (`ownListingsOf`): those a sign of the page makes its own, and those that
+   * may be the board of an item the page opens; the first of them that is so
+   * beside the pick, and of which the pick holds no part, follows it
+   * (`isOwnBeside`).
+   */
+  readonly owns?: ReadonlyArray<OwnLargestListing>
+  /**
+   * The page's own listings (`owns`) among `listings` that show too little
+   * text to be among them otherwise (`leastPickLength`): a part of one in the
+   * pick is no listed part to the rules that read only the others.
+   */
+  readonly shortOwns?: ReadonlySet<Listing>
   /** What the browser drew of the page, where it is known (`CopyDrawing`). */
   readonly drawing?: CopyDrawing
   /** The heading of each listing that is not the site's navigation and has one (`headingBefore`). */
@@ -1136,6 +1162,19 @@ interface LargestListing {
    * (`namesThePage`), read before Readability takes any out.
    */
   readonly headingsOutside: ReadonlyArray<string>
+}
+
+/**
+ * The largest of a page's listings that is its own (`ownListingSign`), as a
+ * board's cards beside the one job it opens, short ones among them, with
+ * why, and the titles of its items that a heading of the item opened would
+ * give (`OpenedItemTitles`): it follows the pick whatever either's length
+ * (`listingAfterPick`), where the page shows a sign of a board, or where
+ * the pick holds such a heading (`isOwnBeside`).
+ */
+interface OwnLargestListing extends LargestListing {
+  readonly by: "page" | "openedItem"
+  readonly titles: OpenedItemTitles
 }
 
 // Roles of a site's menus beside those of its frame (`frameRoles`): a menu
@@ -1223,27 +1262,28 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
 }
 
 /**
- * Of `listings`, the one whose items show the most text, by `lengthOf`, of
- * those that are not the site's navigation: not mostly navigation
+ * Of `listings`, those that are not the site's navigation, from the one
+ * whose items show the most text, by `lengthOf`, down, the first of equals
+ * first: not mostly navigation
  * themselves (`isNavigationListing`), nor showing more than half of their
  * items' text inside items of a listing of `found`, every listing the page
  * holds, short ones among them, that is: a table of contents' sections, each
  * holding its short list of pages, are part of it, while a list of stories,
  * each with a small menu of its topics, is not. So a larger menu beside a
  * listing is passed over for that listing, and nothing of a menu is given
- * (`LargestListing`); the first of equals. Where what the browser drew is
+ * (`LargestListing`). Where what the browser drew is
  * known (`drawing`), every length is of what it drew (`drawnLengthOf`), so
  * that a copy for narrow screens that a stylesheet hides is passed over, a
  * listing of which it hides a part, whole items or text inside them, counts
  * for what it shows, and an entry that shows only its links is short though
  * hidden text stands beside them.
  */
-const largestOf = (
+const rankedOf = (
   listings: ReadonlyArray<Listing>,
   found: ReadonlyArray<Listing>,
   shownLengthOf: (element: Element) => number,
   drawing: CopyDrawing | undefined
-): Omit<LargestListing, "headingsOutside"> | undefined => {
+): ReadonlyArray<Omit<LargestListing, "headingsOutside">> => {
   const drawnLengths = new Map<Element, number>()
   const lengthOf = drawing === undefined ? shownLengthOf : (element: Element): number => {
     const known = drawnLengths.get(element)
@@ -1277,7 +1317,6 @@ const largestOf = (
     .filter(({ length, navigationLength }) => length > 0 && navigationLength * 2 <= length)
     .toSorted((one, other) => other.length - one.length)
     .map(({ listing, length }) => ({ listing, length }))
-    .at(0)
 }
 
 /**
@@ -1356,13 +1395,21 @@ const undrawnIn = (root: Element, undrawn: (element: Element) => boolean): Reado
  * and marking and copying the many such lists a page holds, as an article
  * whose every paragraph holds a link, costs memory for nothing. With them,
  * the largest that is not the site's navigation, nor what the browser drew
- * nothing of (`drawing`, `largestOf`), and what the page's headings outside
+ * nothing of (`drawing`, `rankedOf`), and what the page's headings outside
  * it say (`LargestListing.headingsOutside`).
+ *
+ * With them too, the page's own listings among every listing found, short
+ * ones among them (`ownListingsOf`), as a board's cards beside the one job
+ * it opens, each a listing however little text its items show; never on a
+ * page whose markup declares its content one work of its own (`declared`),
+ * whatever else it declares. `pageUrl` is the page's own address, and
+ * `base` the one its links are read against.
  */
 const listingsIn = (
   document: Document,
   pageLength: number,
-  drawing: CopyDrawing | undefined
+  drawing: CopyDrawing | undefined,
+  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
 ): PageListings => {
   const body = document.querySelector("body") ?? document.documentElement
   const lengths = shownLengthsOf(body)
@@ -1385,9 +1432,13 @@ const listingsIn = (
     const places = new Map(items.map((item) => [item, titlePlaceOf(item, shown)]))
     return { container, items: items.filter((item) => !holdsPageHeading(item, items, places, lengthOf)) }
   })
-  const listings = found.filter((listing) =>
+  const longEnough = found.filter((listing) =>
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
+  const ranked = rankedOf(found, found, lengthOf, drawing)
+  const owns = page.declared.ownWork ? [] : ownListingsOf(document, ranked, shown, drawing, page)
+  const shortOwns = new Set(owns.map((own) => own.listing).filter((listing) => !longEnough.includes(listing)))
+  const listings = [...longEnough, ...shortOwns]
   const drawn = drawing === undefined ? {} : { drawing }
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
@@ -1395,15 +1446,124 @@ const listingsIn = (
       : headingBefore(listing, shown.drawnLengthOf ?? lengthOf)
     return heading === undefined ? [] : [[listing, heading] as const]
   }))
-  const largest = largestOf(listings, found, lengthOf, drawing)
-  if (largest === undefined) return { listings, shown, pageLength, headings, ...drawn }
-  const headingsOutside = [...body.querySelectorAll("h1")]
-    .filter((heading) =>
-      lengths.has(heading) && drawing?.undrawn(heading) !== true && !largest.listing.container.contains(heading) &&
-      !hasAncestor(heading, isDialog)
-    )
-    .map((heading) => shownTextOf(heading))
-  return { listings, shown, pageLength, headings, largest: { ...largest, headingsOutside }, ...drawn }
+  // The largest of the listings kept is the first of them the ranking of every listing found holds.
+  const largest = ranked.find((each) => longEnough.includes(each.listing))
+  // What each `<h1>` a reader sees outside a listing's container says (`LargestListing.headingsOutside`).
+  const headingsOutside = (listing: Listing) =>
+    [...body.querySelectorAll("h1")]
+      .filter((heading) =>
+        lengths.has(heading) && drawing?.undrawn(heading) !== true && !listing.container.contains(heading) &&
+        !hasAncestor(heading, isDialog)
+      )
+      .map((heading) => shownTextOf(heading))
+  return {
+    listings,
+    shown,
+    pageLength,
+    headings,
+    ...(largest === undefined ? {} : { largest: { ...largest, headingsOutside: headingsOutside(largest.listing) } }),
+    owns: owns.map((own) => ({ ...own, headingsOutside: headingsOutside(own.listing) })),
+    shortOwns,
+    ...drawn
+  }
+}
+
+// The listings a sign of the page makes its own that are read, from the largest down: the pick may hold part of the
+// largest, as of a directory of firms beside a search's jobs, and the next is then read; a few, as each costs a reading
+// of its parts.
+const mostPageListings = 3
+
+/**
+ * The page's own listings (`ownListingSign`) among its listings, `ranked`
+ * from the largest down (`rankedOf`), short ones among them, with why
+ * (`OwnLargestListing`): the first `mostPageListings` that a sign of the
+ * page makes its own, and before the last of them each that may be the
+ * board of an item the page opens, where a heading a reader sees outside
+ * it, its frame, its footer and its dialogs is one of its items' titles,
+ * which the pick must then hold (`isOwnBeside`). Each read as the browser drew the page where
+ * that is known (`drawing`), so that what a stylesheet hides says nothing,
+ * neither an element nor a run of text it left undrawn inside one it drew
+ * (`drawnTextOf`), and each item's title link the first a reader sees
+ * (`titleLinkOf`).
+ */
+const ownListingsOf = (
+  document: Document,
+  ranked: ReadonlyArray<Omit<LargestListing, "headingsOutside">>,
+  shown: Shown,
+  drawing: CopyDrawing | undefined,
+  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
+): ReadonlyArray<Omit<OwnLargestListing, "headingsOutside">> => {
+  const isShown = (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true
+  const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
+  const textOf = readerTextOf(drawing)
+  const titleOf = (link: Element) => linkTitleOf(link, textOf)
+  const reading = {
+    pageUrl: page.pageUrl,
+    base: page.base,
+    titleOf,
+    declaresListing: page.declared.listing,
+    listings: ranked.map(({ listing }) => listing),
+    isShown,
+    lengthOf,
+    textOf
+  }
+  const seen = { ...shown, isShown, lengthOf }
+  const body = document.querySelector("body") ?? document.documentElement
+  let headings: ReadonlyArray<readonly [Element, string]> | undefined
+  // Read once, and only for a listing no sign of the page makes its own, each heading with its text as a title.
+  const headingsShown = () =>
+    headings ??= [...body.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")]
+      .filter((heading) =>
+        isShown(heading) && heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog)
+      )
+      .map((heading) => [heading, openedTitleOf(textOf(heading))] as const)
+  const owns: Array<Omit<OwnLargestListing, "headingsOutside">> = []
+  for (const largest of ranked) {
+    if (owns.filter((own) => own.by === "page").length === mostPageListings) break
+    const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, seen))
+    const by = ownListingSign(largest.listing, { ...reading, titleLinks })
+    if (by === undefined) continue
+    const titles = openedItemTitlesOf(titleLinks.flatMap((link) => link === undefined ? [] : [titleOf(link)]))
+    const opened = by === "page" ||
+      headingsShown().some(([heading, text]) => titles.has(text) && !largest.listing.container.contains(heading))
+    if (opened) owns.push({ ...largest, by, titles })
+  }
+  return owns
+}
+
+/**
+ * The text a reader sees of an element (`shownTextOf`), as the browser drew
+ * it where that is known (`drawing`): nothing of an element it drew nothing
+ * of, and no run of text it left undrawn inside one it drew
+ * (`drawnTextOf`); its white space collapsed and trimmed.
+ */
+const readerTextOf = (drawing: CopyDrawing | undefined): (element: Element) => string => {
+  const unseen = (node: Node) => isHidden(node) || (isElement(node) && drawing?.undrawn(node) === true)
+  const dataOf = drawing === undefined ? undefined : drawnTextOf(drawing)
+  return (element) => collapseWhiteSpace(shownTextOf(element, unseen, dataOf)).trim()
+}
+
+/**
+ * The text of each text node as the browser drew it (`CopyDrawing.runsOf`),
+ * the runs it left undrawn cut out, as the number of a count whose own
+ * text a stylesheet hides beside a child it shows; a text whose runs no
+ * longer spell it, as `leaveOutUndrawn` leaves them, whole. Each element's
+ * runs placed once.
+ */
+const drawnTextOf = (drawing: CopyDrawing): (text: Text) => string => {
+  const placed = new Map<Element, ReadonlyArray<UndrawnRun>>()
+  return (text) => {
+    const parent = text.parentElement
+    const runs = parent === null ? undefined : drawing.runsOf(parent)
+    if (parent === null || runs === undefined) return text.data
+    let cuts = placed.get(parent)
+    if (cuts === undefined) {
+      cuts = undrawnRunsIn(parent, runs) ?? []
+      placed.set(parent, cuts)
+    }
+    return cuts.filter((cut) => cut.text === text).toSorted((one, other) => other.at - one.at)
+      .reduce((data, { at, length }) => data.slice(0, at) + data.slice(at + length), text.data)
+  }
 }
 
 /**
@@ -1541,14 +1701,32 @@ const listedOrPicked = (
   const taken = pickedLength >= leastMainContentCharacters || pickedLength >= leastMainContentShare * page.pageLength
   if (found === undefined) {
     if (!taken || ownContent) return unmarkedPick(picked, pageUrl)
-    if (!holdsListedPart(picked)) {
-      const after = listingAfterPick(picked, pickedLength, page, copies, marks, pageUrl, title)
-      if (after !== undefined) return after
-    } else {
-      titlesGivenBack(picked, page, copies, marks)
-    }
-    itemsUnderHeadings(picked, page, copies, marks)
-    return unmarkedPick(picked, pageUrl)
+    // The page's own listing, of which the pick holds nothing, follows it whatever else of a listing the pick holds,
+    // as a box of related stories beside the item a board opens; one of which the pick holds some items keeps them, as
+    // before, and the next is read. The page's largest listing, beside a pick that holds no part of a listing but a
+    // short one of the page's own, goes first, as before.
+    const ownIndexOf = (each: OwnLargestListing) => page.listings.indexOf(each.listing)
+    const headingTextOf = readerTextOf(page.drawing)
+    const ownAfter = page.owns?.find((each) =>
+      isOwnBeside(picked, each, title, headingTextOf) && !holdsPartOf(picked, ownIndexOf(each))
+    )
+    const ownIndex = ownAfter === undefined ? -1 : ownIndexOf(ownAfter)
+    const holdsListed = holdsListedPart(picked)
+    if (holdsListed) titlesGivenBack(picked, page, copies, marks)
+    const shortOwns = page.shortOwns ?? new Set()
+    const holdsLongListed = holdsListed &&
+      (shortOwns.size === 0 ||
+        page.listings.some((listing, index) => !shortOwns.has(listing) && holdsPartOf(picked, index)))
+    const largest = holdsLongListed ? undefined : largestBeside(pickedLength, page)
+    const afterLargest = largest === undefined
+      ? undefined
+      : listingAfterPick(picked, largest, page, copies, marks, pageUrl, title)
+    if (afterLargest !== undefined) return afterLargest
+    const given = itemsUnderHeadings(picked, page, copies, marks)
+    const afterOwn = ownAfter === undefined || given.has(ownIndex)
+      ? undefined
+      : listingAfterPick(picked, ownAfter, page, copies, marks, pageUrl, title)
+    return afterOwn ?? unmarkedPick(picked, pageUrl)
   }
   const copy = taken ? copies.get(found) : undefined
   if (copy === undefined) return unmarkedPick(picked, pageUrl)
@@ -1595,13 +1773,14 @@ interface Taken {
 const mostPickShareBesideListing = 0.4
 
 /**
- * The pick and, after it, the page's largest listing that is not the site's
- * navigation (`LargestListing`), given a pick that holds no part of any
- * listed item, where Readability picked a block beside that listing: the
- * pick, long enough to be taken, shows less than
- * `mostPickShareBesideListing` of the page's text, and the listing's items
- * show more than the pick, as a store's introduction above a grid of
- * products whose cards hold no paragraph Readability would score. The pick
+ * The pick and, after it, `largest`, a listing that is not the site's
+ * navigation (`LargestListing`) beside which Readability picked a block
+ * that holds none of its items: the page's largest, beside a pick of no
+ * listed item (`largestBeside`), as a store's introduction above a grid of
+ * products; or else the page's own listing (`OwnLargestListing`) where it
+ * is so beside the pick (`isOwnBeside`), whatever either's length and
+ * whatever else of a listing the pick holds, as a board's short cards
+ * beside the long description of the one job it opens. The pick
  * stays whole and first, and the listing follows it, its copy made ready
  * (`readyItemsOf`), rather than the whole page, which would add every other
  * part of the page too, and without what the browser drew nothing of
@@ -1621,18 +1800,14 @@ const mostPickShareBesideListing = 0.4
  */
 const listingAfterPick = (
   picked: Element,
-  pickedLength: number,
+  largest: LargestListing,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks,
   pageUrl: URL,
   title: string | undefined
 ): Taken | undefined => {
-  const largest = page.largest
-  if (largest === undefined || largest.length <= pickedLength) return undefined
-  if (pickedLength >= mostPickShareBesideListing * page.pageLength || isMostlyAside(sharesIn(picked))) {
-    return undefined
-  }
+  if (isMostlyAside(sharesIn(picked))) return undefined
   const copy = copies.get(largest.listing)
   if (copy === undefined) return undefined
   const ready = readyItemsOf(copy)
@@ -1674,6 +1849,40 @@ const listingAfterPick = (
   content.append(pick, listed)
   return { content, shares: sharesOf(content), itemNames, pick, picked }
 }
+
+/**
+ * The page's largest listing (`PageListings.largest`) where Readability
+ * picked a block beside it, a pick of `pickedLength` characters: one that
+ * shows less than `mostPickShareBesideListing` of the page's text, beside a
+ * listing whose items show more than it, as a store's introduction above a
+ * grid of products whose cards hold no paragraph Readability would score.
+ */
+const largestBeside = (pickedLength: number, page: PageListings): LargestListing | undefined =>
+  page.largest !== undefined && page.largest.length > pickedLength &&
+    pickedLength < mostPickShareBesideListing * page.pageLength
+    ? page.largest
+    : undefined
+
+/**
+ * Whether a listing is the page's own beside `picked` (`OwnLargestListing`):
+ * where the page shows a sign of a board, a search or a collection; or
+ * where the pick holds a heading, outside every listed item, that is one of
+ * the listing's items' titles, by its text as `textOf` reads it, a reader's,
+ * the item the page opens beside its board, of
+ * whatever level, the page's `<h1>` among them, or the title Readability
+ * gives the pick, `title`, names one (`titleNamesOpenedItem`), as where it
+ * took out an `<h1>` that repeats the page's `<title>`.
+ */
+const isOwnBeside = (
+  picked: Element,
+  own: OwnLargestListing,
+  title: string | undefined,
+  textOf: (element: Element) => string
+): boolean =>
+  own.by === "page" || (title !== undefined && titleNamesOpenedItem(title, own.titles)) ||
+  [...picked.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].some((heading) =>
+    !isInListedItem(heading) && namesOpenedItem(textOf(heading), own.titles)
+  )
 
 /**
  * A listing's copy with only its items and the headings around them
@@ -1767,14 +1976,16 @@ const titlesGivenBack = (
  * navigation has no heading marked
  * (`PageListings.headings`). A listing inside one given so, or around it, is
  * not given too. Each is made ready on a copy of its own (`ownCopyOf`).
+ * The indexes of the listings given, in `page.listings`.
  */
 const itemsUnderHeadings = (
   picked: Element,
   page: PageListings,
   copies: ReadonlyMap<Listing, ListingCopy>,
   marks: ItemMarks
-): void => {
+): ReadonlySet<number> => {
   const given: Array<Element> = []
+  const indexes = new Set<number>()
   for (const [index, heading] of headingsIn(picked)) {
     const listing = page.listings[index]
     const shared = listing === undefined ? undefined : copies.get(listing)
@@ -1789,6 +2000,7 @@ const itemsUnderHeadings = (
     headingsIn(listed).get(index)?.remove()
     if (items.every((item) => item === undefined) || isMostlyAside(sharesOf(listed))) continue
     given.push(shared.container)
+    indexes.add(index)
     // Where Readability kept the items' elements and emptied them, each item goes back in its place, so that what the
     // pick kept beside them, as a note after the cards, stays where the page shows it and is given once.
     if (restoreItems(picked, page.listings, listing, items, marks.besideTexts)) continue
@@ -1801,6 +2013,7 @@ const itemsUnderHeadings = (
     leaveOutKeptBeside(picked, anchor, besideItemsIn(listed, items))
     anchor.after(listed)
   }
+  return indexes
 }
 
 /**
@@ -1991,9 +2204,10 @@ const readyForReading = (root: Element): void => {
  * only a picture link's label names them (`MainContent.itemNames`), as read
  * on the page at `options.pageUrl`, a pick that left out most of its
  * items' titles gets them whole, and a pick beside the page's largest
- * listing gets that listing after it, unless `options.ownContent` says the
- * page declares its content one work of its own (`declaresOwnContent`);
- * without, the pick is Readability's.
+ * listing gets that listing after it, unless `options.declared` says the
+ * page declares its content one work of its own (`declaredContentOf`);
+ * where it declares a search's results or a collection, its own listing is
+ * read so (`ownListingOf`); without, the pick is Readability's.
  */
 export const mainContentOf = (
   document: Document,
@@ -2002,7 +2216,7 @@ export const mainContentOf = (
     readonly scriptsRan: boolean
     readonly listings: boolean
     readonly pageUrl: URL
-    readonly ownContent: boolean
+    readonly declared: DeclaredContent
     readonly drawing?: CopyDrawing
   }
 ): MainContent | undefined => {
@@ -2017,7 +2231,7 @@ export const mainContentOf = (
   const { hasMain, frameLength } = markParts(document, pageLength)
   const headings = headingsOf(document)
   const listings = options.listings
-    ? listingsIn(document, pageLength, options.drawing)
+    ? listingsIn(document, pageLength, options.drawing, { ...options, base })
     : { listings: [], shown: { lengthOf: () => 0, isShown: () => false }, pageLength }
   const marks = markItems(listings.listings, listings.shown)
   markHeadings(listings.listings, (listing) => listings.headings?.get(listing))
@@ -2033,7 +2247,8 @@ export const mainContentOf = (
     listingCopies,
     marks,
     options.pageUrl,
-    options.ownContent,
+    // A page that also declares itself a list of others' works is read as one, as its listings are.
+    options.declared.ownWork && !options.declared.listing,
     title
   )
   const { mostlyDialog, mostlyFooter, mostlyFrame, mostlyOutsideMain, outsideFrameLength } = shares
@@ -2415,20 +2630,25 @@ const partsWords: ReadonlySet<string> = new Set(["br", "div", "p", "li", "sectio
 
 /**
  * The text a reader sees of `node`, outside what a reader does not see, as
- * `unseen` reads it (`isHidden` unless given), as a reader reads it: inline text joined as it is, so that a
+ * `unseen` reads it (`isHidden` unless given), each text's as `dataOf` reads
+ * it (its own unless given), as a reader reads it: inline text joined as it is, so that a
  * word in two elements, as `<strong>Harbor</strong>Fest`, or with a place to
  * break it, as `Har<wbr>bor`, stays one word, and a space where a line break
  * or a block stands, so that the words on either side stay two; its white
  * space collapsed. Walked without recursion, as `descendantsOf` walks.
  */
-const shownTextOf = (element: Element, unseen: (node: Node) => boolean = isHidden): string => {
+const shownTextOf = (
+  element: Element,
+  unseen: (node: Node) => boolean = isHidden,
+  dataOf: (text: Text) => string = (text) => text.data
+): string => {
   const pieces: Array<string> = []
   // Nodes still to read, and the space owed where a block that parts words ends.
   const pending: Array<Node | " "> = [element]
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (next === " ") pieces.push(next)
     else if (unseen(next)) continue
-    else if (isText(next)) pieces.push(next.data)
+    else if (isText(next)) pieces.push(dataOf(next))
     else if (isElement(next)) {
       if (partsWords.has(next.localName)) {
         pieces.push(" ")
