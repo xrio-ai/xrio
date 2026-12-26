@@ -1610,15 +1610,15 @@ export const windowsMathRows: ReadonlyArray<MathRow> = [
     ],
     [
       ["acosf"],
-      ["coneTilted", "0"],
-      "7fdd57a7de4db7046c5aa5e9b5b10ca667caa059cf64bd3966fe0c26da206afa",
-      "7fdd57a7de4db7046c5aa5e9b5b10ca667caa059cf64bd3966fe0c26da206afa"
+      ["coneNear", "0"],
+      "dac735a549c9d47d80f70bada06a080dd36d0ee9bdbfadad43edf599088a128f",
+      "2a998cb32b3cacdba2af7db695179c0442054a5db16c3c3f2f3a1616bc2f4b3a"
     ],
     [
       ["acosf"],
-      ["coneTilted", "1"],
-      "6da81eb2c526b69d0a792badc1c0f1714718ee7d8ded9f7b5d3a26bc67b0138c",
-      "6da81eb2c526b69d0a792badc1c0f1714718ee7d8ded9f7b5d3a26bc67b0138c"
+      ["coneNear", "1"],
+      "090214c32cb8bb521b0d7a20f75e23417715b1e2c623bea234810e8b838f2e98",
+      "15ed5c7058afc7532d61a06deb42a98ae9713ffd75ceae9c5dd5acd044bccc97"
     ],
     [
       ["log2f"],

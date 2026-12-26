@@ -433,9 +433,9 @@ const scenes = {
   // Within a unit of the listener, so the distance gain is 1, at an azimuth
   // whose arccosine Windows and glibc round apart.
   equalPowerNear: [2, (c) => equalPower(c, samples(c), false, [0.3, 0, -0.35])],
-  // About 57 degrees away from the listener, where the cone's arccosine
-  // rounds apart.
-  coneTilted: [2, (c) => equalPower(c, samples(c), true, [1.3, 0.4, -2.1], [-0.6, -0.2, 0])],
+  // A unit from the listener, pointing away from it at an angle whose
+  // arccosine Windows and glibc round apart.
+  coneNear: [2, (c) => equalPower(c, samples(c), true, [1, 0, 0], [-0.647440612, 1, 0])],
   frequencyRamp: [1, (c) => {
     const node = c.createOscillator()
     node.frequency.setValueAtTime(200, 0)
