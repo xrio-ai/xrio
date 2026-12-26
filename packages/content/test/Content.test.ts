@@ -4200,6 +4200,17 @@ describe("Content.render, a board's listing beside one item opened", () => {
       }
     }))
 
+  it.effect("gives back the cards under a heading the pick holds where the page's own listing follows it", () =>
+    Effect.gen(function*() {
+      for (const mode of ["http", "headless"] as const) {
+        const html = Pages.guidesHub({ section: "section", divCards: true, jobsSection: true })
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        for (const [, title] of Pages.guideBasics) {
+          assert.strictEqual(occurrences(markdown, title), 1, `${mode}: ${title}`)
+        }
+      }
+    }))
+
   it.effect("reads no count, page link or heading the browser drew nothing of", () =>
     Effect.gen(function*() {
       const url = "https://example.com/harbor-lantern"

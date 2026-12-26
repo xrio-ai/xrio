@@ -2902,6 +2902,8 @@ export interface GuidesHubOptions {
   readonly besideHeading?: "badge" | "help"
   readonly divCards?: boolean
   readonly hiddenHeading?: boolean
+  /** A section of its own after the guides, of four open roles with a count of them. */
+  readonly jobsSection?: boolean
 }
 
 /** The note `guidesHub` can show among the second section's cards (`GuidesHubOptions.note`). */
@@ -3005,6 +3007,15 @@ ${
       options,
       "basics"
     )
+  }
+${
+    options.jobsSection === true
+      ? `<section class="roles"><h2>Work in the garden</h2><p>4 jobs</p><div class="role-list">${
+        ["Bed keeper", "Seed clerk", "Path mender", "Glasshouse hand"].map((role, index) =>
+          `<div class="role"><a href="/roles/${index + 1}">${role}</a> <span>Harbor Garden, part time</span></div>`
+        ).join("")
+      }</div></section>`
+      : ""
   }
 </main>
 <footer><p>Copyright Harbor Garden.</p></footer>
