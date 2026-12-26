@@ -1494,18 +1494,18 @@ const ownListingsOf = (
   page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
 ): ReadonlyArray<Omit<OwnLargestListing, "headingsOutside">> => {
   const isShown = (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true
-  const unseen = (node: Node) => isHidden(node) || (isElement(node) && drawing?.undrawn(node) === true)
   const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
-  const dataOf = drawing === undefined ? undefined : drawnTextOf(drawing)
+  const textOf = readerTextOf(drawing)
+  const titleOf = (link: Element) => linkTitleOf(link, textOf)
   const reading = {
     pageUrl: page.pageUrl,
     base: page.base,
-    titleOf: linkTitleOf,
+    titleOf,
     declaresListing: page.declared.listing,
     listings: ranked.map(({ listing }) => listing),
     isShown,
     lengthOf,
-    textOf: (element: Element) => collapseWhiteSpace(shownTextOf(element, unseen, dataOf)).trim()
+    textOf
   }
   const seen = { ...shown, isShown, lengthOf }
   const body = document.querySelector("body") ?? document.documentElement
@@ -1516,19 +1516,31 @@ const ownListingsOf = (
       .filter((heading) =>
         isShown(heading) && heading.closest(`[${frameMark}], footer`) === null && !hasAncestor(heading, isDialog)
       )
-      .map((heading) => [heading, openedTitleOf(heading.textContent ?? "")] as const)
+      .map((heading) => [heading, openedTitleOf(textOf(heading))] as const)
   const owns: Array<Omit<OwnLargestListing, "headingsOutside">> = []
   for (const largest of ranked) {
     if (owns.filter((own) => own.by === "page").length === mostPageListings) break
     const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, seen))
     const by = ownListingSign(largest.listing, { ...reading, titleLinks })
     if (by === undefined) continue
-    const titles = openedItemTitlesOf(titleLinks.flatMap((link) => link === undefined ? [] : [linkTitleOf(link)]))
+    const titles = openedItemTitlesOf(titleLinks.flatMap((link) => link === undefined ? [] : [titleOf(link)]))
     const opened = by === "page" ||
       headingsShown().some(([heading, text]) => titles.has(text) && !largest.listing.container.contains(heading))
     if (opened) owns.push({ ...largest, by, titles })
   }
   return owns
+}
+
+/**
+ * The text a reader sees of an element (`shownTextOf`), as the browser drew
+ * it where that is known (`drawing`): nothing of an element it drew nothing
+ * of, and no run of text it left undrawn inside one it drew
+ * (`drawnTextOf`); its white space collapsed and trimmed.
+ */
+const readerTextOf = (drawing: CopyDrawing | undefined): (element: Element) => string => {
+  const unseen = (node: Node) => isHidden(node) || (isElement(node) && drawing?.undrawn(node) === true)
+  const dataOf = drawing === undefined ? undefined : drawnTextOf(drawing)
+  return (element) => collapseWhiteSpace(shownTextOf(element, unseen, dataOf)).trim()
 }
 
 /**
@@ -1694,8 +1706,9 @@ const listedOrPicked = (
     // before, and the next is read. The page's largest listing, beside a pick that holds no part of a listing but a
     // short one of the page's own, goes first, as before.
     const ownIndexOf = (each: OwnLargestListing) => page.listings.indexOf(each.listing)
+    const headingTextOf = readerTextOf(page.drawing)
     const ownAfter = page.owns?.find((each) =>
-      isOwnBeside(picked, each, title) && !holdsPartOf(picked, ownIndexOf(each))
+      isOwnBeside(picked, each, title, headingTextOf) && !holdsPartOf(picked, ownIndexOf(each))
     )
     const ownIndex = ownAfter === undefined ? -1 : ownIndexOf(ownAfter)
     const holdsListed = holdsListedPart(picked)
@@ -1854,15 +1867,21 @@ const largestBeside = (pickedLength: number, page: PageListings): LargestListing
  * Whether a listing is the page's own beside `picked` (`OwnLargestListing`):
  * where the page shows a sign of a board, a search or a collection; or
  * where the pick holds a heading, outside every listed item, that is one of
- * the listing's items' titles, the item the page opens beside its board, of
+ * the listing's items' titles, by its text as `textOf` reads it, a reader's,
+ * the item the page opens beside its board, of
  * whatever level, the page's `<h1>` among them, or the title Readability
  * gives the pick, `title`, names one (`titleNamesOpenedItem`), as where it
  * took out an `<h1>` that repeats the page's `<title>`.
  */
-const isOwnBeside = (picked: Element, own: OwnLargestListing, title: string | undefined): boolean =>
+const isOwnBeside = (
+  picked: Element,
+  own: OwnLargestListing,
+  title: string | undefined,
+  textOf: (element: Element) => string
+): boolean =>
   own.by === "page" || (title !== undefined && titleNamesOpenedItem(title, own.titles)) ||
   [...picked.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].some((heading) =>
-    !isInListedItem(heading) && namesOpenedItem(heading.textContent ?? "", own.titles)
+    !isInListedItem(heading) && namesOpenedItem(textOf(heading), own.titles)
   )
 
 /**

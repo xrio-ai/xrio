@@ -191,9 +191,12 @@ export const titleLinkOf = (item: Element, shown: Shown): Element | undefined =>
   return links.find((link) => labelShownIn(item, labelOf(link), showsText) !== undefined) ?? links[0]
 }
 
-/** The title a title link gives: its text, or its `aria-label` where it shows none. */
-export const linkTitleOf = (link: Element): string => {
-  const text = wholeTextOf(link)
+/**
+ * The title a title link gives: its text, as `readText` reads it (its whole
+ * text unless given), or its `aria-label` where it shows none.
+ */
+export const linkTitleOf = (link: Element, readText: (element: Element) => string = wholeTextOf): string => {
+  const text = readText(link)
   return text !== "" ? text : labelOf(link)
 }
 
