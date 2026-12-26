@@ -298,6 +298,7 @@ source_set("windows_math_unittests") {
     "windows_exp2f_unittest.cc",
     "windows_exp_unittest.cc",
     "windows_hypot_unittest.cc",
+    "windows_hypotf_unittest.cc",
     "windows_log2f_unittest.cc",
     "windows_log_unittest.cc",
     "windows_pow_unittest.cc",

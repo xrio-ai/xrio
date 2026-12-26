@@ -14,4 +14,5 @@ marks; the repository has no license file of its own.
 Ported from it:
 - xrio/common/windows_exp.cc: exp.asm (its FMA3 body) and exp_special.c.
 - xrio/common/windows_hypot.cc: hypot.c, as the library builds it.
+- xrio/common/windows_hypotf.cc: hypotf.c.
 - xrio/common/windows_log.cc: log.asm (its FMA3 body) and log_special.c.
