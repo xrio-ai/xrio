@@ -62,7 +62,7 @@ describe("where the cases ask", () => {
     const files = readdirSync(join(import.meta.dirname, "persona")).filter((file) =>
       file.endsWith(".test.ts") && !file.endsWith(".unit.test.ts") && !withoutPersonas.has(file)
     )
-    assert.lengthOf(files, 18)
+    assert.lengthOf(files, 19)
     for (const file of files) {
       assert.match(
         source("persona", file),
