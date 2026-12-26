@@ -105,3 +105,5 @@ Choose-a-Session-s-math-library-at-start.patch
 Compute-CSS-math-with-the-Session-s-library.patch
 Compute-transforms-with-the-Session-s-library.patch
 Compute-SVG-paths-with-the-Session-s-library.patch
+Compute-Web-Audio-with-the-Session-s-library.patch
+Resample-audio-with-the-Session-s-library.patch

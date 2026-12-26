@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:33 +0000
+Subject: Resample audio with the Session's library
+
+Audio decoded at another sample rate reaches a page exactly, so the
+resampler's kernel computes with the functions the Session's renderer
+chose.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, audio decoded at another sample rate read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ media/base/BUILD.gn          |  1 +
+ media/base/sinc_resampler.cc | 19 ++++++++++++-------
+ 2 files changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/media/base/BUILD.gn b/media/base/BUILD.gn
+index 64956f9fe488bb7d2415468f5119b2b906fc6f84..e9b4bbda879cea3bcb2adf413e33b6b726f24edb 100644
+--- a/media/base/BUILD.gn
++++ b/media/base/BUILD.gn
+@@ -433,6 +433,7 @@ source_set("base") {
+     "//ui/events:events_base",
+     "//ui/events:keyboard_hook",
+     "//url",
++    "//xrio/common:session_math",
+   ]
+ 
+   libs = []
+diff --git a/media/base/sinc_resampler.cc b/media/base/sinc_resampler.cc
+index b7ffb2a6cca74555d9fdb45134398ace527742b9..aff3c61280d5d5d89ddeb3eb103db8384ad55d03 100644
+--- a/media/base/sinc_resampler.cc
++++ b/media/base/sinc_resampler.cc
+@@ -88,6 +88,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "cc/base/math_util.h"
++#include "xrio/common/session_math.h"
+ 
+ #if defined(ARCH_CPU_X86_FAMILY)
+ #include <immintrin.h>
+@@ -232,16 +233,18 @@ void SincResampler::InitializeKernel() {
+ 
+       // Compute Blackman window, matching the offset of the sinc().
+       const float x = (i - subsample_offset) / signed_kernel_size;
+-      const float window =
+-          static_cast<float>(kA0 - kA1 * cos(2.0 * std::numbers::pi * x) +
+-                             kA2 * cos(4.0 * std::numbers::pi * x));
++      const float window = static_cast<float>(
++          kA0 - kA1 * xrio::SessionMath().cos(2.0 * std::numbers::pi * x) +
++          kA2 * xrio::SessionMath().cos(4.0 * std::numbers::pi * x));
+       kernel_window_storage_[idx] = window;
+ 
+       // Compute the sinc with offset, then window the sinc() function and store
+       // at the correct offset.
+       kernel_storage_[idx] = static_cast<float>(
+-          window * (pre_sinc ? sin(sinc_scale_factor * pre_sinc) / pre_sinc
+-                             : sinc_scale_factor));
++          window *
++          (pre_sinc ? xrio::SessionMath().sin(sinc_scale_factor * pre_sinc) /
++                          pre_sinc
++                    : sinc_scale_factor));
+     }
+   }
+ }
+@@ -266,8 +269,10 @@ void SincResampler::SetRatio(double io_sample_rate_ratio) {
+       const float pre_sinc = kernel_pre_sinc_storage_[idx];
+ 
+       kernel_storage_[idx] = static_cast<float>(
+-          window * (pre_sinc ? sin(sinc_scale_factor * pre_sinc) / pre_sinc
+-                             : sinc_scale_factor));
++          window *
++          (pre_sinc ? xrio::SessionMath().sin(sinc_scale_factor * pre_sinc) /
++                          pre_sinc
++                    : sinc_scale_factor));
+     }
+   }
+ }

@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:42:32 +0000
+Subject: Compute Web Audio with the Session's library
+
+Web Audio's rendered samples reach a page exactly, so the oscillators',
+detunes', compressor's, analyser's and panner's math library calls
+compute with the functions the Session's renderer chose.
+
+Blink platform's and ui/gfx/geometry's dependencies on the switchboard,
+which audio_utilities.cc, dynamics_compressor.cc and vector3d_f.cc rely
+on, are declared by "Compute transforms with the Session's library",
+earlier in the series.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: tests/persona/WindowsMath.test.ts, "in a Windows Session, Web Audio renders read as on Windows to the last bit, and in a Linux Session as on Linux"
+---
+ .../blink/renderer/modules/webaudio/BUILD.gn     |  1 +
+ .../modules/webaudio/biquad_filter_handler.cc    |  6 ++++--
+ .../modules/webaudio/oscillator_handler.cc       |  5 +++--
+ .../renderer/modules/webaudio/panner_handler.cc  |  3 ++-
+ .../modules/webaudio/periodic_wave_handler.cc    | 16 +++++++++++-----
+ .../modules/webaudio/realtime_analyser.cc        | 11 +++++++----
+ .../renderer/platform/audio/audio_utilities.cc   |  3 ++-
+ .../platform/audio/dynamics_compressor.cc        | 13 ++++++++-----
+ ui/gfx/geometry/vector3d_f.cc                    |  3 ++-
+ 9 files changed, 40 insertions(+), 21 deletions(-)
+
+diff --git a/third_party/blink/renderer/modules/webaudio/BUILD.gn b/third_party/blink/renderer/modules/webaudio/BUILD.gn
+index 170ae8040cd8f324be428c96b389e11e2b6f307a..e086ed7632a5ad1a46924ca190a71d94bcf0c3ef 100644
+--- a/third_party/blink/renderer/modules/webaudio/BUILD.gn
++++ b/third_party/blink/renderer/modules/webaudio/BUILD.gn
+@@ -199,5 +199,6 @@ blink_modules_sources("webaudio") {
+     "//third_party/blink/renderer/modules/permissions",
+     "//third_party/blink/renderer/modules/webrtc",
+     "//third_party/fdlibm",
++    "//xrio/common:session_math",
+   ]
+ }
+diff --git a/third_party/blink/renderer/modules/webaudio/biquad_filter_handler.cc b/third_party/blink/renderer/modules/webaudio/biquad_filter_handler.cc
+index 06c630b23be2d0307d3c68c1ccb3341e7037bbfa..cccb52d7e292d0a1f7964a7f22d90998f21c1eff 100644
+--- a/third_party/blink/renderer/modules/webaudio/biquad_filter_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/biquad_filter_handler.cc
+@@ -20,6 +20,7 @@
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -37,8 +38,9 @@ constexpr double kMaxTailTime = 30.0;
+ double NormalizeFrequency(float frequency, double nyquist, float detune) {
+   const double normalized_frequency = frequency / nyquist;
+   // Detune in Cents multiplies the frequency by 2^(detune / 1200).
+-  return detune ? normalized_frequency * exp2(detune / 1200)
+-                : normalized_frequency;
++  return detune
++             ? normalized_frequency * xrio::SessionMath().exp2f(detune / 1200)
++             : normalized_frequency;
+ }
+ 
+ // Configure the biquad with the new filter parameters for the appropriate type
+diff --git a/third_party/blink/renderer/modules/webaudio/oscillator_handler.cc b/third_party/blink/renderer/modules/webaudio/oscillator_handler.cc
+index 626773b0a4fd9cd362f38197283111528780ab97..58b1f48ab3eb0b075c0aff8f95b1d2cb04188336 100644
+--- a/third_party/blink/renderer/modules/webaudio/oscillator_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/oscillator_handler.cc
+@@ -24,6 +24,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -35,7 +36,7 @@ constexpr unsigned kNumberOfOutputChannels = 1;
+ // Convert the detune value (in cents) to a frequency scale multiplier:
+ // 2^(d/1200)
+ float DetuneToFrequencyMultiplier(float detune_value) {
+-  return std::exp2(detune_value / 1200);
++  return xrio::SessionMath().exp2f(detune_value / 1200);
+ }
+ 
+ // Clamp the frequency value to lie with Nyquist frequency. For NaN, arbitrarily
+@@ -326,7 +327,7 @@ bool OscillatorHandler::CalculateSampleAccuratePhaseIncrements(
+     float k = 1.0 / 1200;
+     vector_math::Vsmul(detune_values, k, detune_values);
+     for (unsigned i = 0; i < frames_to_process; ++i) {
+-      detune_values[i] = std::exp2(detune_values[i]);
++      detune_values[i] = xrio::SessionMath().exp2f(detune_values[i]);
+     }
+ 
+     if (has_frequency_changes) {
+diff --git a/third_party/blink/renderer/modules/webaudio/panner_handler.cc b/third_party/blink/renderer/modules/webaudio/panner_handler.cc
+index 1c46560af72fb8bc1f3a5f3948e0a47963b85eac..c78dadd4bb421b3ff34fc2cfeaef75f1d6bb7939 100644
+--- a/third_party/blink/renderer/modules/webaudio/panner_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/panner_handler.cc
+@@ -20,6 +20,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -599,7 +600,7 @@ void PannerHandler::CalculateAzimuthElevation(
+   // value when one of the vectors has zero length.  We know here that
+   // `projected_source` and `listener_right` are "normalized", so the dot
+   // product is good enough.
+-  double azimuth = base::RadToDeg(acos(
++  double azimuth = base::RadToDeg(xrio::SessionMath().acosf(
+       ClampTo(gfx::DotProduct(projected_source, listener_right), -1.0f, 1.0f)));
+   azimuth = EnsureFinite(azimuth);  // avoid illegal values
+ 
+diff --git a/third_party/blink/renderer/modules/webaudio/periodic_wave_handler.cc b/third_party/blink/renderer/modules/webaudio/periodic_wave_handler.cc
+index 841acdc2fe8884e868838f3ac70f8b5191b6362c..75b740bb2f149f42307ea07ea2d76dd88ecc18f9 100644
+--- a/third_party/blink/renderer/modules/webaudio/periodic_wave_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/periodic_wave_handler.cc
+@@ -17,6 +17,7 @@
+ #include "third_party/blink/renderer/modules/webaudio/oscillator_handler.h"
+ #include "third_party/blink/renderer/platform/audio/fft_frame.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
++#include "xrio/common/session_math.h"
+ 
+ #if defined(ARCH_CPU_X86_FAMILY)
+ #include <xmmintrin.h>
+@@ -82,7 +83,8 @@ PeriodicWaveHandler::PeriodicWaveHandler(float sample_rate)
+       // Compute the number of ranges needed to cover the entire frequency
+       // range, assuming kNumberOfOctaveBands per octave.
+       number_of_ranges_(static_cast<unsigned>(
+-          std::lround(kNumberOfOctaveBands * log2f(periodic_wave_size_)))),
++          std::lround(kNumberOfOctaveBands *
++                      xrio::SessionMath().log2f(periodic_wave_size_)))),
+       lowest_fundamental_frequency_(sample_rate / periodic_wave_size_),
+       rate_scale_(periodic_wave_size_ / sample_rate) {}
+ 
+@@ -100,7 +102,8 @@ void PeriodicWaveHandler::WaveDataForFundamentalFrequency(
+       fundamental_frequency > 0
+           ? fundamental_frequency / lowest_fundamental_frequency_
+           : 0.5f;
+-  const float cents_above_lowest_frequency = log2f(ratio) * kCentsPerOctave;
++  const float cents_above_lowest_frequency =
++      xrio::SessionMath().log2f(ratio) * kCentsPerOctave;
+ 
+   // Add one to round-up to the next range just in time to truncate partials
+   // before aliasing occurs.
+@@ -156,7 +159,8 @@ void PeriodicWaveHandler::WaveDataForFundamentalFrequency(
+   alignas(16) std::array<float, 4> cents_above_lowest_frequency;
+ 
+   for (int k = 0; k < 4; ++k) {
+-    cents_above_lowest_frequency[k] = log2f(ratio[k]) * kCentsPerOctave;
++    cents_above_lowest_frequency[k] =
++        xrio::SessionMath().log2f(ratio[k]) * kCentsPerOctave;
+   }
+ 
+   __m128 v_pitch_range =
+@@ -229,7 +233,8 @@ void PeriodicWaveHandler::WaveDataForFundamentalFrequency(
+   alignas(16) std::array<float, 4> cents_above_lowest_frequency;
+ 
+   for (int k = 0; k < 4; ++k) {
+-    cents_above_lowest_frequency[k] = log2f(ratio[k]) * kCentsPerOctave;
++    cents_above_lowest_frequency[k] =
++        xrio::SessionMath().log2f(ratio[k]) * kCentsPerOctave;
+   }
+ 
+   float32x4_t v_pitch_range =
+@@ -320,7 +325,8 @@ bool PeriodicWaveHandler::CreateBandLimitedTables(
+     const float cents_to_cull = range_index * kCentsPerRange;
+ 
+     // A value from 0 -> 1 representing what fraction of the partials to keep.
+-    const float culling_scale = pow(2, -cents_to_cull / kCentsPerOctave);
++    const float culling_scale =
++        xrio::SessionMath().pow(2, -cents_to_cull / kCentsPerOctave);
+ 
+     // The very top range will have all the partials culled.
+     const unsigned number_of_partials = culling_scale * max_number_of_partials;
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index 3a6e46a39f4a5687fa7a781d96433251f9dda581..26299327cbd4558263356e9f7946c90002d6eb7b 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -37,6 +37,7 @@
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -57,8 +58,8 @@ void ApplyWindow(base::span<float> p) {
+   const size_t n = p.size();
+   for (unsigned i = 0; i < n; ++i) {
+     const double x = static_cast<double>(i) / static_cast<double>(n);
+-    const double window =
+-        a0 - a1 * cos(kTwoPiDouble * x) + a2 * cos(kTwoPiDouble * 2.0 * x);
++    const double window = a0 - a1 * xrio::SessionMath().cos(kTwoPiDouble * x) +
++                          a2 * xrio::SessionMath().cos(kTwoPiDouble * 2.0 * x);
+     p[i] *= static_cast<float>(window);
+   }
+ }
+@@ -316,8 +317,10 @@ void RealtimeAnalyser::DoFFTAnalysis() {
+   DCHECK_GE(real.size(), n);
+   DCHECK_GE(imag.size(), n);
+   for (size_t i = 0; i < n; ++i) {
+-    std::complex<double> c(real[i], imag[i]);
+-    double scalar_magnitude = abs(c) * magnitude_scale;
++    // The magnitude of a complex number is the hypotenuse of its parts,
++    // as std::abs computes it.
++    double scalar_magnitude =
++        xrio::SessionMath().hypot(real[i], imag[i]) * magnitude_scale;
+     destination[i] = EnsureFinite(
+         static_cast<float>(k * destination[i] + (1 - k) * scalar_magnitude), 0);
+   }
+diff --git a/third_party/blink/renderer/platform/audio/audio_utilities.cc b/third_party/blink/renderer/platform/audio/audio_utilities.cc
+index 1a4e2e021f6b1186cc3fa5fdc97c4244d6d408a0..06f8ab7577546ddc6c41f02a224d036c2a3d84a9 100644
+--- a/third_party/blink/renderer/platform/audio/audio_utilities.cc
++++ b/third_party/blink/renderer/platform/audio/audio_utilities.cc
+@@ -35,6 +35,7 @@
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/fdlibm/ieee754.h"
+ #include "xrio/common/session_audio.h"
++#include "xrio/common/session_math.h"
+ 
+ #if defined(ARCH_CPU_X86_FAMILY)
+ #include <xmmintrin.h>
+@@ -45,7 +46,7 @@
+ namespace blink::audio_utilities {
+ 
+ float DecibelsToLinear(float decibels) {
+-  return powf(10, 0.05f * decibels);
++  return xrio::SessionMath().powf(10, 0.05f * decibels);
+ }
+ 
+ float LinearToDecibels(float linear) {
+diff --git a/third_party/blink/renderer/platform/audio/dynamics_compressor.cc b/third_party/blink/renderer/platform/audio/dynamics_compressor.cc
+index 8831f4f8b27e7004deb20f611e2e884e580d6ddf..53efe49fe3682c44a0ff41da95d6e648e950d9c1 100644
+--- a/third_party/blink/renderer/platform/audio/dynamics_compressor.cc
++++ b/third_party/blink/renderer/platform/audio/dynamics_compressor.cc
+@@ -40,6 +40,7 @@
+ #include "third_party/blink/renderer/platform/audio/denormal_disabler.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/fdlibm/ieee754.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace blink {
+ 
+@@ -327,8 +328,9 @@ void DynamicsCompressor::Process(const AudioBus* source_bus,
+ 
+       // Warp pre-compression gain to smooth out sharp exponential transition
+       // points.
+-      const float post_warp_compressor_gain = static_cast<float>(
+-          sin(static_cast<double>(kPiOverTwoFloat * compressor_gain)));
++      const float post_warp_compressor_gain =
++          static_cast<float>(xrio::SessionMath().sin(
++              static_cast<double>(kPiOverTwoFloat * compressor_gain)));
+ 
+       // Calculate total gain using the linear post-gain.
+       const float total_gain = linear_post_gain * post_warp_compressor_gain;
+@@ -464,9 +466,10 @@ float DynamicsCompressor::KneeCurve(float x, float k) const {
+     return x;
+   }
+ 
+-  return linear_threshold_ + (1 - static_cast<float>(exp(static_cast<double>(
+-                                      -k * (x - linear_threshold_))))) /
+-                                 k;
++  return linear_threshold_ +
++         (1 - static_cast<float>(xrio::SessionMath().exp(
++                  static_cast<double>(-k * (x - linear_threshold_))))) /
++             k;
+ }
+ 
+ // Full compression curve with constant ratio after knee.
+diff --git a/ui/gfx/geometry/vector3d_f.cc b/ui/gfx/geometry/vector3d_f.cc
+index cc4ae3a4ff2d60e65c873398774894dcc1559183..8b43f78a181a3f006defa65caa05dac539ec46d7 100644
+--- a/ui/gfx/geometry/vector3d_f.cc
++++ b/ui/gfx/geometry/vector3d_f.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/numerics/angle_conversions.h"
+ #include "base/strings/stringprintf.h"
++#include "xrio/common/session_math.h"
+ 
+ namespace {
+ const double kEpsilon = 1.0e-6;
+@@ -96,7 +97,7 @@ float AngleBetweenVectorsInDegrees(const gfx::Vector3dF& base,
+                                    const gfx::Vector3dF& other) {
+   // Clamp the resulting value to prevent potential NANs from floating point
+   // precision issues.
+-  return base::RadToDeg(std::acos(fmax(
++  return base::RadToDeg(xrio::SessionMath().acosf(fmax(
+       fmin(gfx::DotProduct(base, other) / base.Length() / other.Length(), 1.f),
+       -1.f)));
+ }
