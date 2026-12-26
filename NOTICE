@@ -101,8 +101,9 @@ below the list, or at an address the entry gives.
   the file.
 - browser/xrio/notices/optimized-routines/LICENSE: the MIT part of the
   LICENSE file of ARM-software/optimized-routines at 4be260a5, the library
-  the pow port follows, for Xrio Browser's credits; Copyright 1999-2022 Arm
-  Limited; MIT, its text in the file.
+  the Windows math ports follow, with the copyright lines of the files they
+  port, for Xrio Browser's credits; Copyright 1999-2026 Arm Limited; MIT, its
+  text in the file.
 - browser/xrio/notices/tslib/LICENSE: the license from microsoft/tslib
   v2.6.2 for the TypeScript helpers in the DevTools Lighthouse worker;
   Copyright Microsoft Corporation; 0BSD, its text in the file.
