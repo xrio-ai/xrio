@@ -304,15 +304,30 @@ describe("Playbooks", () => {
       const service = yield* openPlaybooks(storage)
       // As a Fetch reads the count as its attempt ends, and records once Content has set the two reads against
       // each other, by which time the Site was reset.
-      const before = service.resetsOf(acme)
+      const before = service.resetCount()
       assert.strictEqual(yield* service.reset(acme), 0)
       yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, before)
       assert.deepStrictEqual(yield* everythingKeptOf(storage, acme), { attempts: 0, earlyReads: 0, sites: 0 })
       // Another Site's count is its own.
-      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, service.resetsOf(news))
+      yield* service.recordEarlyRead({ site: news, coverage: 0.7 }, service.resetCount())
       assert.strictEqual((yield* service.show(news)).earlyReads?.known, 1)
-      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, service.resetsOf(acme))
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, service.resetCount())
       assert.deepStrictEqual(yield* service.earlyReads(acme), (yield* service.show(acme)).earlyReads)
+      assert.strictEqual((yield* service.earlyReads(acme))?.known, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps a Site's latest reset for an hour, for the early reads read before it", () =>
+    Effect.gen(function*() {
+      const storage = yield* memoryStorage
+      const service = yield* openPlaybooks(storage)
+      const before = service.resetCount()
+      yield* service.reset(acme)
+      yield* later("59 minutes")
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, before)
+      assert.isUndefined(yield* service.earlyReads(acme))
+      // Past the hour, no recording begun before the reset can still come: the reset is no longer kept.
+      yield* later("2 minutes")
+      yield* service.recordEarlyRead({ site: acme, coverage: 0.7 }, before)
       assert.strictEqual((yield* service.earlyReads(acme))?.known, 1)
     }).pipe(Effect.scoped))
 

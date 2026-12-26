@@ -306,13 +306,13 @@ export class Playbooks extends Context.Service<Playbooks, {
    * Learns how one page's early read held, forgetting its Site's pages
    * beyond the latest `earlyReadsKept`, and keeps the Site for another
    * `forgetAfterMs` from now; unless this Engine has reset the Site since
-   * `resets` was read of it (`resetsOf`), as while the reads were set against
+   * `resets` was read (`resetCount`), as while the reads were set against
    * each other, so that a page fetched before a reset never teaches the Site
    * after it.
    */
   readonly recordEarlyRead: (read: EarlyRead, resets: number) => Effect.Effect<void, PlaybookFailed>
-  /** How many times this Engine has reset a Site (`reset`), for `recordEarlyRead`. */
-  readonly resetsOf: (site: Site.Site) => number
+  /** How many resets of any Site this Engine has made so far (`reset`), for `recordEarlyRead`. */
+  readonly resetCount: () => number
   /** A Site's Playbook; one that has no attempts yet has no Modes. */
   readonly show: (site: Site.Site) => Effect.Effect<Playbook, PlaybookFailed>
   /** How a Site's early reads held (`Playbook.earlyReads`), read alone. */
@@ -378,6 +378,11 @@ const failed = (error: { readonly message: string }) =>
 
 // How often the Playbooks look for Sites to forget, from their start.
 const forgetEvery = Duration.minutes(1)
+
+// How long a Site's latest reset is kept for its early reads' recordings (`Playbooks.recordEarlyRead`): an hour, far
+// past the longest a recording begun before it can wait, a Fetch's time (at most 290 s), the late recording's few
+// seconds after it, and Content's reading of two pages, so that the resets of a long-running Engine are not all kept.
+const resetsKeptMs = Duration.toMillis(Duration.hours(1))
 
 // How many Sites one transaction forgets: 5, so that it removes at most 300
 // attempts, `attemptsKept` in each of the three Modes for each Site, and 100
@@ -500,10 +505,12 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     }))
   }, Effect.mapError(failed))
 
-  // How many times this Engine has reset each Site it has reset, counted before the reset's transaction begins, so that
-  // a recording whose transaction reads the count runs wholly before the reset's deletion or sees the new count.
-  const resets = new Map<Site.Site, number>()
-  const resetsOf = (site: Site.Site): number => resets.get(site) ?? 0
+  // The resets this Engine has made, numbered from 1, each counted before its transaction begins, so that a recording
+  // whose transaction reads them runs wholly before the reset's deletion or sees it; and each Site's latest reset, with
+  // when it was, kept only for `resetsKeptMs`, past which no recording begun before it can still land.
+  let resetsMade = 0
+  const latestResets = new Map<Site.Site, { readonly number: number; readonly at: number }>()
+  const resetCount = (): number => resetsMade
 
   const recordEarlyRead = Effect.fn("Playbooks.recordEarlyRead")(function*(read: EarlyRead, since: number) {
     const { coverage, site } = yield* Schema.decodeEffect(EarlyRead)(read)
@@ -511,7 +518,7 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
     if (Buffer.byteLength(site) > Site.maxSiteBytes) return
     const now = yield* Clock.currentTimeMillis
     yield* sql.withTransaction(Effect.gen(function*() {
-      if (resetsOf(site) !== since) return
+      if ((latestResets.get(site)?.number ?? 0) > since) return
       yield* sql`INSERT INTO playbook_early_reads (site, coverage) VALUES (${site}, ${coverage ?? null})`
       yield* sql`INSERT INTO playbook_sites (site, last_attempt_at) VALUES (${site}, ${now})
         ON CONFLICT (site) DO UPDATE SET last_attempt_at = max(last_attempt_at, excluded.last_attempt_at)`
@@ -552,7 +559,8 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   })
 
   const reset = Effect.fn("Playbooks.reset")(function*(site: Site.Site) {
-    resets.set(site, resetsOf(site) + 1)
+    resetsMade += 1
+    latestResets.set(site, { number: resetsMade, at: yield* Clock.currentTimeMillis })
     const forgotten = yield* sql.withTransaction(Effect.gen(function*() {
       yield* sql`DELETE FROM playbook_sites WHERE site = ${site}`
       yield* sql`DELETE FROM playbook_early_reads WHERE site = ${site}`
@@ -626,7 +634,9 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   // forgetting never fails one. Only how many Sites were forgotten is
   // logged, never which.
   const forget = Effect.gen(function*() {
-    const cutoff = (yield* Clock.currentTimeMillis) - forgetAfterMs
+    const now = yield* Clock.currentTimeMillis
+    for (const [site, { at }] of latestResets) if (at <= now - resetsKeptMs) latestResets.delete(site)
+    const cutoff = now - forgetAfterMs
     let forgotten = 0
     let heldNow = false
     while (true) {
@@ -663,7 +673,7 @@ export const make = Effect.fn("Playbooks.make")(function*(input: PlaybookSetting
   return Playbooks.of({
     record,
     recordEarlyRead,
-    resetsOf,
+    resetCount,
     show,
     earlyReads,
     startingMode: chooseStartingMode,
