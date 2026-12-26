@@ -1882,6 +1882,37 @@ describe("Searcher's page read as the server sent it", () => {
         assert.deepStrictEqual(titlesOf(data), [...sparseTitles, ...titlesOf({ results: later.results })])
       }))
 
+    it.effect("adds no later page whose notice names another spelling than the held page's", () =>
+      Effect.gen(function*() {
+        const misspelled = "nigth trains boton"
+        const corrected = {
+          ...sparse,
+          echo: misspelled,
+          correction: { to: "night trains boston", offered: misspelled }
+        }
+        // The second page a browser builds names another spelling, whose results share the query's words.
+        const later = {
+          results: aboutTrains(5, 201).map((result) => ({
+            ...result,
+            title: result.title.replace("Night trains", "Night trains to Bolton")
+          })),
+          echo: misspelled,
+          correction: { to: "night trains bolton", offered: misspelled }
+        }
+        const { requests, searcher } = searcherSendingAndBuilding(
+          corrected,
+          (page) => page === 0 ? redirectedElsewhere : later
+        )
+        const { data } = yield* searcher.search(search({ query: misspelled, limit: 10 }))
+        assert.deepStrictEqual(titlesOf(data), sparseTitles)
+        assert.deepStrictEqual(requests.map((request) => [pageOf(request), request.mode]), [
+          [0, "http"],
+          [0, "headless"],
+          [1, "headless"],
+          [1, "headless"]
+        ])
+      }))
+
     it.effect("is thin when the engine reached it by a redirect, as its few results may be another query's", () =>
       Effect.gen(function*() {
         // Three results about night trains to Berlin, on a page reached by a redirect that shows the query asked

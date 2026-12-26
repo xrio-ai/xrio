@@ -1355,7 +1355,16 @@ export const make = Effect.fn("Searcher.make")(function*(
     // repeat; the words rule lets no more go missing than the query asked
     // allows.
     const redirected = reading.redirected === true
-    const answered = { ...query, query: judgedAgainst ?? Topic.queryAnswered(query.query, reading.correctedQuery) }
+    const answeredHere = Topic.queryAnswered(query.query, reading.correctedQuery)
+    // A later page held to the checks of a page as sent whose own notice
+    // names another query than the first page answered answers that one.
+    if (
+      judgedAgainst !== undefined && reading.correctedQuery !== undefined &&
+      !Topic.sameQuery(judgedAgainst, answeredHere)
+    ) {
+      return yield* escalated("otherQuery")
+    }
+    const answered = { ...query, query: judgedAgainst ?? answeredHere }
     const degradation = (mode === "http" || redirected || judgedAsSent) && added.returned.length > 0
       ? Topic.degradationOf(answered, added.returned, soFar.wanted, signsOf(reading))
       : undefined
