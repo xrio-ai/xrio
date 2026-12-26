@@ -43,6 +43,33 @@ export type Surface =
   | "linuxAudio"
   | "linuxSpeech"
   | "linuxMedia"
+  | "windowsMathLog"
+  | "windowsMathLog2"
+  | "windowsMathExp"
+  | "windowsMathPow"
+  | "windowsMathHypot"
+  | "windowsMathSin"
+  | "windowsMathCos"
+  | "windowsMathTan"
+  | "windowsMathAsin"
+  | "windowsMathAcos"
+  | "windowsMathAtan"
+  | "windowsMathAtan2"
+  | "windowsMathLog2f"
+  | "windowsMathExp2f"
+  | "windowsMathPowf"
+  | "windowsMathHypotf"
+  | "windowsMathSinf"
+  | "windowsMathCosf"
+  | "windowsMathTanf"
+  | "windowsMathAcosf"
+  | "windowsMathAtan2f"
+  | "windowsMathCss"
+  | "windowsMathTransforms"
+  | "windowsMathSvgPaths"
+  | "windowsMathScriptPow"
+  | "windowsMathWebAudio"
+  | "windowsMathResampling"
 
 /**
  * The surfaces Xrio Browser applies. A surface's acceptance tests run only
@@ -65,6 +92,17 @@ export type Surface =
  * 24.04's, Linux Mint 22.3's and Debian 13's font sets to every Linux case;
  * other distributions' sets come with gates of their own. `linuxMaximizedWindow`
  * adds the laptop and those four desktops with their windows maximized.
+ * A Windows Session's math functions give Windows' results by two kinds of
+ * surface (`WindowsMath.test.ts`): `windowsMath<Function>`, one per C library
+ * function, listed once the browser has Windows' own port of it, and
+ * `windowsMath<Area>`, one per area of browser code that reaches those
+ * functions (`Css`, `Transforms`, `SvgPaths`, `ScriptPow` for `Math.pow` and
+ * `**`, `WebAudio` and `Resampling`), listed once that area's calls go to the
+ * Session's library. A row of that test runs once its area's surface, each
+ * of its functions' and any other area's it passes through are listed: the
+ * pull request that routes an
+ * area lists it with the functions already ported, and a port that lands
+ * after an area's routing lists its function.
  */
 export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "sessionContext",
