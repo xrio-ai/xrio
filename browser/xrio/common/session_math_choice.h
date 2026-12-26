@@ -8,10 +8,11 @@
 
 namespace xrio {
 
-// A renderer of a Session that presents Windows computes what a page can read
-// exactly with Chrome on Windows' math library. On Windows the system's is
-// that library already, and a Session there presents the machine. Called at
-// the renderer's start, before any page code runs.
+// A renderer of a Session that presents Windows selects Xrio's Windows math
+// table, the ports of the functions Chrome on Windows computes with, so the
+// calls routed through that table give a page Windows' results. On Windows
+// the system's library gives them already, and a Session there presents the
+// machine. Called at the renderer's start, before any page code runs.
 inline void ChooseSessionMathLibrary() {
 #if !BUILDFLAG(IS_WIN)
   if (IsWindowsSessionRenderer()) {
