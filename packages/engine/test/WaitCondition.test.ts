@@ -74,6 +74,66 @@ const waitForLate = (
     return { held: yield* Fiber.join(waiting), began }
   }).pipe(Effect.provide(Content.layer))
 
+/**
+ * A wait until `deadlineMs` for `#late` to be visible, on a page of a
+ * stand-in browser that replaces each check's first match before its box is
+ * read, the one in its place staying hidden: so each check is made again
+ * once, at once, and the box read in the try made again takes
+ * `madeAgainTakesMs`. Whether the wait held, how many matches the page
+ * replaced, and what the wait then says the page took away.
+ */
+const waitOnReplacingPage = (madeAgainTakesMs: number, deadlineMs: number) =>
+  Effect.gen(function*() {
+    const content = yield* Content.Content
+    let next = 2
+    let waiting = false
+    const replaced = new Set<unknown>()
+    const gone = new Refusal("Could not find node with given id")
+    const { page } = yield* makeStandIn(({ method, params }) =>
+      Effect.gen(function*() {
+        const nodeId = typeof params === "object" && params !== null && "nodeId" in params ? params.nodeId : 0
+        switch (method) {
+          case "DOM.getDocument":
+            return { root: { nodeId: 1 } }
+          case "DOM.querySelector":
+            return { nodeId: next++ }
+          case "DOM.getBoxModel":
+            if (typeof nodeId === "number" && nodeId % 2 === 0) {
+              replaced.add(nodeId)
+              return gone
+            }
+            // The watch's own check, which no clock moves on for, takes no time.
+            if (waiting) yield* Effect.sleep(madeAgainTakesMs)
+            return { model: { width: 0, height: 0 } }
+          case "DOM.describeNode":
+            return replaced.has(nodeId) ? gone : { node: {} }
+          case "DOM.getNodesForSubtreeByStyle":
+            return { nodeIds: [] }
+          default:
+            return {}
+        }
+      })
+    )
+    const watched = yield* WaitCondition.watch(
+      page,
+      { type: "selector", selector: "#late", visible: true },
+      "https://a.test/",
+      content,
+      Page.BodyBytes.make(100 * 1024 * 1024)
+    )
+    waiting = true
+    // Begun as the clock moves on, so that the clock waits for each check's commands, which pass through the
+    // connection's fibers, before it moves on again, rather than moving past them and cutting the check short.
+    const wait = yield* Effect.sleep(1).pipe(
+      Effect.andThen(Monotonic.now),
+      Effect.flatMap((startedAt) => watched.until(Monotonic.after(startedAt, deadlineMs))),
+      Effect.forkChild
+    )
+    yield* TestClock.adjust(1 + deadlineMs)
+    const held = yield* Fiber.join(wait)
+    return { held, replaced: replaced.size, taken: watched.taken() }
+  }).pipe(Effect.provide(Content.layer))
+
 describe("WaitCondition", () => {
   it.effect("checks again soon after a check the page held for less than a command's limit, not as long after", () =>
     Effect.gen(function*() {
@@ -175,47 +235,21 @@ describe("WaitCondition", () => {
       assert.deepStrictEqual(error, new Page.HtmlTooLarge({ maxBytes: 64 * 1024 }))
     }).pipe(Effect.provide(Content.layer)))
 
-  // Live, as each check passes through the connection's fibers, which a test clock moved past them would cut short.
-  it.live("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
+  it.effect("gives no reason of what the page took away when each check, made again for it, ended before the wait did", () =>
     Effect.gen(function*() {
-      const content = yield* Content.Content
-      // Each check's first match the page replaces before its box is read, and the one in its place stays hidden: so
-      // each check is made again once, at once, and ends, false, well before the next.
-      let next = 2
-      const replaced = new Set<unknown>()
-      const gone = new Refusal("Could not find node with given id")
-      const { page } = yield* makeStandIn(({ method, params }) =>
-        Effect.sync(() => {
-          const nodeId = typeof params === "object" && params !== null && "nodeId" in params ? params.nodeId : 0
-          switch (method) {
-            case "DOM.getDocument":
-              return { root: { nodeId: 1 } }
-            case "DOM.querySelector":
-              return { nodeId: next++ }
-            case "DOM.getBoxModel":
-              if (typeof nodeId === "number" && nodeId % 2 === 0) {
-                replaced.add(nodeId)
-                return gone
-              }
-              return { model: { width: 0, height: 0 } }
-            case "DOM.describeNode":
-              return replaced.has(nodeId) ? gone : { node: {} }
-            case "DOM.getNodesForSubtreeByStyle":
-              return { nodeIds: [] }
-            default:
-              return {}
-          }
-        })
-      )
-      const watched = yield* WaitCondition.watch(
-        page,
-        { type: "selector", selector: "#late", visible: true },
-        "https://a.test/",
-        content,
-        Page.BodyBytes.make(100 * 1024 * 1024)
-      )
-      assert.isFalse(yield* watched.until(Monotonic.after(yield* Monotonic.now, 1_000)))
-      assert.isAbove(replaced.size, 5)
-      assert.isUndefined(watched.taken())
-    }).pipe(Effect.provide(Content.layer)))
+      // Each check takes no time on the test clock, so the deadline falls between two checks, never inside one.
+      const { held, replaced, taken } = yield* waitOnReplacingPage(0, 1_000)
+      assert.isFalse(held)
+      assert.isAbove(replaced, 5)
+      assert.isUndefined(taken)
+    }))
+
+  it.effect("gives what the page took away from the check made again for it that the deadline cut short", () =>
+    Effect.gen(function*() {
+      // Checks begin 150 ms apart, at 0 to 900; the one at 900 is made again at once, and the deadline cuts it short.
+      const { held, replaced, taken } = yield* waitOnReplacingPage(50, 920)
+      assert.isFalse(held)
+      assert.isAbove(replaced, 5)
+      assert.strictEqual(taken, "element")
+    }))
 })
