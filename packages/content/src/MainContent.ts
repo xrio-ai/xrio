@@ -861,43 +861,48 @@ const underNoHeading = (): boolean => false
 
 /**
  * Whether an element outside the page's main regions, `mains`, stands under
- * its own heading, where its listings are read too: after that heading, a
- * shown `<h1>` that names the page by the title in its `<head>`
- * (`namesThePage`), outside every main region, its frame (`frameParts`), its
- * footer and its dialogs, and before the end of a main region that heading
- * stands before, in the page's order, `elements`'. A page whose `<main>`
- * holds its heading holds its content there; one that shows its heading
- * above a panel of cards and keeps only a guide below them in its `<main>`
- * marks a part of its content, and the cards under its heading are as much
- * the page's own as the guide, while a column beside the main region, after
- * it, as a rail of markets, is not. No element is so where no such heading
- * stands.
+ * its own heading, where its listings are read too: after that heading and
+ * before the end of the last main region the browser drew after it
+ * (`drawing`, where that is known), in the page's order. The heading is the
+ * page's own as `pageHeadingOf` reads it, by the page's title
+ * (`titlesOf`), of what a reader sees and the browser drew, where it stands
+ * outside every main region, the page's frame (`frameParts`), its footer,
+ * by its tag or its role, and its dialogs. A page whose `<main>` holds its
+ * heading holds its content there; one that shows its heading above a panel
+ * of cards and keeps only a guide below them in its `<main>` marks a part of
+ * its content, and the cards under its heading are as much the page's own as
+ * the guide, while a column beside the main region, after it, as a rail of
+ * markets, is not. No element is so where no such heading stands.
  */
 const underHeadingOf = (
   document: Document,
-  elements: ReadonlyArray<Element>,
   mains: ReadonlyArray<Element>,
-  frameParts: ReadonlyArray<Element>
+  frameParts: ReadonlyArray<Element>,
+  drawing: CopyDrawing | undefined
 ): (element: Element) => boolean => {
-  const title = collapseWhiteSpace(document.querySelector("title")?.textContent ?? "").trim()
+  const title = collapseWhiteSpace(titlesOf(document)[0]?.textContent ?? "")
   if (title === "") return underNoHeading
-  const heading = elements.findIndex((element) =>
-    element.localName === "h1" && isShownElement(element) && !mains.some((main) => main.contains(element)) &&
-    !frameParts.some((part) => part.contains(element)) && element.closest("footer") === null &&
-    !hasAncestor(element, isDialog) && namesThePage(title, shownTextOf(element))
-  )
-  if (heading < 0) return underNoHeading
-  const order = new Map(elements.map((element, index) => [element, index]))
-  // The last element of each main region after the heading: what stands before it and after the heading is under it.
-  const ends = mains.flatMap((main) => {
-    const at = order.get(main) ?? -1
-    return at > heading ? [at + main.querySelectorAll("*").length] : []
-  })
-  if (ends.length === 0) return underNoHeading
-  const end = Math.max(...ends)
+  const undrawn = (node: Node) => isHidden(node) || (isElement(node) && drawing?.undrawn(node) === true)
+  const heading = pageHeadingOf(document, title, undrawn)
+  if (
+    heading === undefined || mains.some((main) => main.contains(heading)) ||
+    frameParts.some((part) => part.contains(heading)) || heading.closest(`footer, [role~="contentinfo" i]`) !== null
+  ) {
+    return underNoHeading
+  }
+  // Read in one snapshot of the page as it now stands: an element marking makes later, as a span around a dialog's
+  // text, is in none of it, and stands where its parent does.
+  const order = new Map([...document.querySelectorAll("*")].map((element, index) => [element, index]))
+  const from = order.get(heading) ?? Number.POSITIVE_INFINITY
+  let end = -1
+  for (const main of mains) {
+    if (drawing?.undrawn(main) === true || (order.get(main) ?? -1) <= from) continue
+    // One at a time: spread into one call, a long list of elements overflows the stack.
+    for (const element of [main, ...main.querySelectorAll("*")]) end = Math.max(end, order.get(element) ?? -1)
+  }
   return (element) => {
     const at = order.get(element)
-    return at !== undefined && at > heading && at < end
+    return at !== undefined && at > from && at < end
   }
 }
 
@@ -910,10 +915,11 @@ const underHeadingOf = (
  * holds itself with `frameTextMark` or `outsideMainTextMark`
  * (`markElements`), each read as the page is now, which shows `pageLength`
  * characters of text (`partLengthOf`). The main regions alone judge the
- * pick; the page's listings are read beside them too where its own heading
- * stands outside them (`underHeadingOf`).
+ * pick; the page's listings are read beside them too where its own heading,
+ * as what the browser drew shows it where that is known (`drawing`), stands
+ * outside them (`underHeadingOf`).
  */
-const markParts = (document: Document, pageLength: number): Parts => {
+const markParts = (document: Document, pageLength: number, drawing: CopyDrawing | undefined): Parts => {
   const elements = [...document.querySelectorAll("*")]
   const mains = mainRegionsOf(elements)
   markText(document, elements.filter((element) => isDialog(element) && isShownDialog(element)), dialogTextMark)
@@ -926,7 +932,7 @@ const markParts = (document: Document, pageLength: number): Parts => {
     .filter((part, _, all) => !all.some((other) => other !== part && other.contains(part)))
     .reduce((sum, part) => sum + partLengthOf(part), 0)
   if (mains.length === 0) return { hasMain: false, frameLength, underHeading: underNoHeading }
-  const underHeading = underHeadingOf(document, elements, mains, parts)
+  const underHeading = underHeadingOf(document, mains, parts, drawing)
   const outside = elements.filter((element) => !mains.some((main) => main.contains(element) || element.contains(main)))
   markElements(document, outside, outsideMainMark, outsideMainTextMark)
   return { hasMain: true, frameLength, underHeading }
@@ -1198,6 +1204,8 @@ interface PageListings {
   readonly drawing?: CopyDrawing
   /** The heading of each listing that is not the site's navigation and has one (`headingBefore`). */
   readonly headings?: ReadonlyMap<Listing, Element>
+  /** The listings read under the page's own heading outside its main regions (`underHeadingOf`). */
+  readonly underHeading?: ReadonlySet<Listing>
 }
 
 /**
@@ -1434,19 +1442,13 @@ const undrawnIn = (root: Element, undrawn: (element: Element) => boolean): Reado
   [...root.children].flatMap((child) => undrawn(child) ? [child] : undrawnIn(child, undrawn))
 
 /**
- * Whether `element` stands outside the page's main regions, as `markParts`
- * marked it, under the page's own heading (`underHeading`, `underHeadingOf`).
- */
-const isOutsideMainUnderHeading = (element: Element, underHeading: (element: Element) => boolean): boolean =>
-  element.closest(`[${outsideMainMark}]`) !== null && underHeading(element)
-
-/**
- * Takes the marks of text outside the main regions off a listing's copy
- * (`copiesOf`) that stands under the page's own heading outside its main
- * regions (`isOutsideMainUnderHeading`): its items are the page's content, so the
- * main content they are given in is not mostly outside its main regions
- * (`isMostlyAside`) for them, while Readability's pick, read on the page,
- * keeps its marks.
+ * Takes the marks of text outside the main regions off `root`, the copy
+ * made ready of a listing read under the page's own heading outside them
+ * (`PageListings.underHeading`), that follows the pick
+ * (`listingAfterPick`): its items are the page's content, so the main
+ * content they follow the pick in is not mostly outside its main regions
+ * (`isMostlyAside`) for them. A pick drawn from such a listing, or mostly
+ * outside the main regions, keeps them, and gives the whole page as before.
  */
 const unmarkOutsideMain = (root: Element): void => {
   for (const element of [root, ...root.querySelectorAll(`[${outsideMainMark}], [${outsideMainTextMark}]`)]) {
@@ -1459,8 +1461,11 @@ const unmarkOutsideMain = (root: Element): void => {
  * The listings of the page (`listingsOf`), as it shows them, but those in
  * its frame, footer, dialogs or outside the main regions it marks, as
  * `markParts` marked them, unless they stand under the page's own heading
- * before the end of its main region (`page.underHeading`, `underHeadingOf`): a menu is a list of links too, and no listing a
- * reader came to the page for. The page's body can be one, as a feed whose
+ * before the end of its main region (`page.underHeading`, `underHeadingOf`):
+ * a menu is a list of links too, and no listing a reader came to the page
+ * for. A listing read so ranks after those inside the main regions, so that
+ * it never takes the place of one the page gives already, and is known
+ * (`PageListings.underHeading`). The page's body can be one, as a feed whose
  * posts are its children. An item that holds the page's own content
  * (`holdsPageHeading`) is none of a listing's items. A listing whose items
  * together show no more than the text a pick needs to be taken for the main
@@ -1499,7 +1504,7 @@ const listingsIn = (
   const elements = [body, ...body.querySelectorAll("*")].filter((element) =>
     lengthOf(element) > 0 &&
     element.closest(`[${frameMark}], footer, [role~="contentinfo" i]`) === null &&
-    (element.closest(`[${outsideMainMark}]`) === null || isOutsideMainUnderHeading(element, page.underHeading)) &&
+    (element.closest(`[${outsideMainMark}]`) === null || page.underHeading(element)) &&
     !hasAncestor(element, isDialog)
   )
   const shown = {
@@ -1517,7 +1522,14 @@ const listingsIn = (
   const longEnough = found.filter((listing) =>
     listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
-  const ranked = rankedOf(found, found, lengthOf, drawing)
+  // Listings read under the page's heading outside its main regions come after those inside them, each part from
+  // the largest down.
+  const underHeading = new Set(found.filter((listing) => listing.container.closest(`[${outsideMainMark}]`) !== null))
+  const rankedAll = rankedOf(found, found, lengthOf, drawing)
+  const ranked = [
+    ...rankedAll.filter(({ listing }) => !underHeading.has(listing)),
+    ...rankedAll.filter(({ listing }) => underHeading.has(listing))
+  ]
   const owns = page.declared.ownWork ? [] : ownListingsOf(document, ranked, shown, drawing, page)
   const shortOwns = new Set(owns.map((own) => own.listing).filter((listing) => !longEnough.includes(listing)))
   const listings = [...longEnough, ...shortOwns]
@@ -1546,6 +1558,7 @@ const listingsIn = (
     ...(largest === undefined ? {} : { largest: { ...largest, headingsOutside: headingsOutside(largest.listing) } }),
     owns: owns.map((own) => ({ ...own, headingsOutside: headingsOutside(own.listing) })),
     shortOwns,
+    underHeading,
     ...drawn
   }
 }
@@ -1899,6 +1912,7 @@ const listingAfterPick = (
   if (copy === undefined) return undefined
   const ready = readyItemsOf(copy)
   const { listed } = ready
+  if (page.underHeading?.has(largest.listing) === true) unmarkOutsideMain(listed)
   if (isMostlyAside(sharesIn(listed))) return undefined
   // Nothing the browser drew nothing of, nor what the pick holds already, as an item whose element Readability emptied
   // and the titles' restore gave back whole, or the items of a listing inside an item, given back so, the item's own
@@ -2336,7 +2350,7 @@ export const mainContentOf = (
   const modalLength = removeModals(document)
   removeUnseenToReadability(document)
   const pageLength = partLengthOf(document.querySelector("body") ?? document.documentElement)
-  const { hasMain, frameLength, underHeading } = markParts(document, pageLength)
+  const { hasMain, frameLength, underHeading } = markParts(document, pageLength, options.drawing)
   const headings = headingsOf(document)
   const listings = options.listings
     ? listingsIn(document, pageLength, options.drawing, { ...options, base, underHeading })
@@ -2344,9 +2358,6 @@ export const mainContentOf = (
   const marks = markItems(listings.listings, listings.shown)
   markHeadings(listings.listings, (listing) => listings.headings?.get(listing))
   const listingCopies = copiesOf(listings.listings)
-  for (const [listing, copy] of listingCopies) {
-    if (isOutsideMainUnderHeading(listing.container, underHeading)) unmarkOutsideMain(copy.container)
-  }
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
