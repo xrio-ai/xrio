@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abed Elez <107770894+AbedElez@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:57:48 +0000
+Subject: Link the Session math switchboard's tests
+
+content_unittests links the tests of the switchboard that gives a
+Session the math results of the system it presents, and every port's
+tests beside them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+License: AGPL-3.0-only
+Verified-By: content_unittests --gtest_filter=WindowsMathSwitchboardTest.*
+---
+ content/test/BUILD.gn | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index db172736cbe01ba091f8338f53db37185f9990ee..8e6d740962f42e24d573d53628beba481c7161cb 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3544,6 +3544,7 @@ test("content_unittests") {
+     "//xrio/common:session_media_devices",
+     "//xrio/common:session_platform",
+     "//xrio/common:windows_log10f",
++    "//xrio/common:windows_math_unittests",
+     "//xrio/gpu:angle_on_swiftshader",
+     "//xrio/gpu:cache_partition",
+     "//xrio/gpu:pipeline_partitions",
