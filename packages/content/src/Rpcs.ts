@@ -5,6 +5,8 @@ import { Transferable } from "effect/workers"
 import { ResolvedMode } from "xrio-contract"
 import { CheckedFormats, Completeness, MeasuredRead } from "./Completeness.ts"
 import {
+  CoverageAsked,
+  CoverageRead,
   DocumentBody,
   DocumentInputsRead,
   LookInputsAsked,
@@ -68,6 +70,11 @@ export class ContentRpcs extends RpcGroup.make(
   Rpc.make("ReadLookInputs", {
     payload: { asked: LookInputsAsked },
     success: LookInputsRead,
+    error: ReadFailure
+  }),
+  Rpc.make("ReadCoverage", {
+    payload: { asked: CoverageAsked },
+    success: CoverageRead,
     error: ReadFailure
   }),
   // As bytes: `Schema.Uint8Array` would cross as base64, a third longer, and as
