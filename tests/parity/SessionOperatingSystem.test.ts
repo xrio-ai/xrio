@@ -246,8 +246,9 @@ const chromeBrands = (version: string) => [
 ]
 /** Another version of `version`'s build: the patch before, or the patch after where the patch is 0. */
 const otherPatch = (version: string) => {
-  const [major, minor, build, patch] = version.split(".").map(Number)
-  return [major, minor, build, patch! > 0 ? patch! - 1 : patch! + 1].join(".")
+  const numbers = version.split(".").map(Number)
+  const patch = numbers[3]!
+  return [...numbers.slice(0, 3), patch > 0 ? patch - 1 : patch + 1].join(".")
 }
 
 /** Brands as the `Sec-CH-UA` headers send them. */
