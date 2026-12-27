@@ -128,6 +128,10 @@ export interface Formatted {
  */
 const secondRenderTimes = 4
 
+/** Whether a render's Formats ask what they warn of, as `renderPage` checks it (`FormatOptions.warningsFor`). */
+const warnsOf = (formats: FormatOptions): boolean =>
+  formats.warningsFor?.includes("markdown") === true || formats.warningsFor?.includes("text") === true
+
 /**
  * Renders a page with `renderWith`, told what the browser drew of it as
  * `drawing` says: with nothing for HTML no browser drew; for one a browser
@@ -139,10 +143,14 @@ const secondRenderTimes = 4
  * `drawing.msLeft` once it has, and where that time runs out first, which
  * stops the ask and a render in a worker. A first render that wants what the
  * browser drew makes no check for what its Formats warn of, so that the
- * check spends none of that time: the render with what the browser drew
- * makes it, and a first render given in its place warns of nothing; but one
- * that wants it only for cards of a listing's template, which it leaves out,
- * gives what a render with no cards to add gives, and makes its check. Each ask
+ * check, itself a search of the page, spends none of that time: the render
+ * with what the browser drew makes it; but one that wants it only for cards
+ * of a listing's template, which it leaves out, gives what a render with no
+ * cards to add gives, and makes its check. Where the browser gives no answer
+ * and the Formats' warnings are asked for (`warns`), the first render is made
+ * again, the one given in its place (`RenderOptions.givenInPlace`), which
+ * makes the check, where it made none and the time left allows a render
+ * again, as for the render with what the browser drew. Each ask
  * is logged, and each page whose region is then not given, with why, so that
  * how often each happens can be read. A page of any number of elements is
  * asked about: the time left bounds the ask and the render again, as above;
@@ -154,7 +162,8 @@ const secondRenderTimes = 4
  */
 const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (told: DrawnOptions) => Effect.Effect<RenderedPage, ReadFailure>,
-  drawing: Drawing
+  drawing: Drawing,
+  warns: boolean
 ) {
   if (drawing._tag === "NoBrowser") return yield* renderWith({})
   const startedAt = yield* Clock.currentTimeMillis
@@ -167,7 +176,18 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const again = Effect.gen(function*() {
     const drawn = yield* drawing.drawn
     if (drawn === undefined) {
-      return yield* notGiven("The browser was not asked, as too little time was left, or could not say what it drew")
+      const unanswered = notGiven(
+        "The browser was not asked, as too little time was left, or could not say what it drew"
+      )
+      if (!warns || first.warningsMs !== undefined || (yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
+        return yield* unanswered
+      }
+      // The render given in place of the one with what the browser drew makes the check for its warnings; it gives the
+      // first's Formats, and the first where it fails.
+      const given = yield* renderWith({ drawn: "unknown", givenInPlace: true }).pipe(
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+      return given ?? (yield* unanswered)
     }
     if ((yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
       return yield* notGiven("Too little time is left to render the page again with what the browser drew")
@@ -426,7 +446,8 @@ const inTheCallingProcess = {
         const held = heldInThisProcess(source, { mode, scriptsRan }, inspected)
         return {
           signals: held.signals,
-          render: (formats, drawing) => formattedBy(renderedAsDrawn((told) => held.render(formats, told), drawing))
+          render: (formats, drawing) =>
+            formattedBy(renderedAsDrawn((told) => held.render(formats, told), drawing, warnsOf(formats)))
         }
       }),
       Effect.withSpan("Content.inspect")
@@ -593,7 +614,8 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,
-            render: (formats, drawing) => formattedBy(renderedAsDrawn((told) => render(formats, told), drawing))
+            render: (formats, drawing) =>
+              formattedBy(renderedAsDrawn((told) => render(formats, told), drawing, warnsOf(formats)))
           })),
           Effect.withSpan("Content.inspect")
         )

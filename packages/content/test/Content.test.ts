@@ -4436,6 +4436,30 @@ describe("Content.render, the region of the page's own heading", () => {
       )
     }))
 
+  it.effect("warns of what the pick leaves out where the browser gives no answer, on a page of any size", () =>
+    Effect.gen(function*() {
+      // The render given in place of the one with what the browser drew, where it gives no answer, makes the check for
+      // what its Formats warn of, as a render that asks nothing does: the pick leaves out what stands under the
+      // page's heading, on the page and on one made up past 20,000 elements.
+      for (
+        const [label, html] of [["a page", eventWithHeldNotice], [
+          "a large page",
+          eventWithHeldNoticeOf(20_000)
+        ]] as const
+      ) {
+        const { rendered, warnings } = yield* Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+          return yield* inspected.render(
+            { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+            browserGiving(undefined)
+          )
+        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+        assert.deepStrictEqual(warnings, ["headingContentLeftOut"], label)
+        assert.notInclude(rendered.markdown, "12 Pier Street, Fernvale", label)
+      }
+    }))
+
   it.effect("asks the browser what it drew only of a page whose region around its heading may be given", () =>
     Effect.gen(function*() {
       let asked = 0
@@ -6030,7 +6054,7 @@ describe("Content.render, a main content that holds a small share of the page", 
       }
     }))
 
-  it.effect("spends no time before the browser is asked what it drew, so a first render given in the drawn one's place warns of nothing", () =>
+  it.effect("spends no time before the browser is asked what it drew, and warns as a render that asks nothing where no answer comes", () =>
     Effect.gen(function*() {
       // The event's page with a shorter seat map note, so that the block taken holds under 30% of what the page shows,
       // and is still not too little to be taken.
@@ -6051,16 +6075,16 @@ describe("Content.render, a main content that holds a small share of the page", 
           const inspected = yield* content.inspect({ html: page, url: pageUrl }, { mode: "headless" })
           return yield* inspected.render({ formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] }, drawing)
         }).pipe(Effect.scoped, Effect.provide(Content.layer))
-      // The first render wants what the browser drew; a browser that cannot say gives that first render, which carries
-      // no warning, as for a left-out heading's content, though it holds under 30% of the page.
+      // The first render wants what the browser drew; a browser that gives no answer gives that first render's Markdown,
+      // made again to check what it warns of: a left-out heading's content, and a small share of the page.
       const first = yield* formattedAs(browserGiving(undefined))
       assert.notInclude(first.rendered.markdown, "12 Pier Street, Fernvale")
       assert.strictEqual(first.rendered.markdown, unknown.rendered.markdown)
-      assert.deepStrictEqual(first.warnings, [])
-      // Read in http Mode, which asks the browser nothing, the same Markdown carries both.
+      assert.deepStrictEqual(first.warnings, ["headingContentLeftOut", "smallShareOfPage"])
+      // Read in http Mode, which asks the browser nothing, the same Markdown carries the same.
       const read = yield* inspectThenRender(page, ["markdown"], { mode: "http" })
       assert.strictEqual(read.rendered.markdown, first.rendered.markdown)
-      assert.deepStrictEqual(read.warnings, ["headingContentLeftOut", "smallShareOfPage"])
+      assert.deepStrictEqual(read.warnings, first.warnings)
     }))
 
   it.effect("does not warn where the Markdown is the whole page, or a main content that holds most of the page", () =>

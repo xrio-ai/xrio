@@ -119,12 +119,20 @@ export const RenderOptions = Schema.Struct({
    * (`findMainContent`). A render told what the browser drew without it
    * searches as a first render does.
    */
-  madeAgain: Schema.optionalKey(Schema.Literal(true))
+  madeAgain: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Whether this render, told that what the browser drew is `unknown`, is
+   * the one given in place of the render with what it drew, which cannot be
+   * had as the browser gave no answer: it makes the check for what its
+   * Formats warn of, which a render that wants what the browser drew does not
+   * make, so that its time is not spent before the ask (`renderedAsDrawn`).
+   */
+  givenInPlace: Schema.optionalKey(Schema.Literal(true))
 })
 export type RenderOptions = typeof RenderOptions.Type
 
 /** What a render is told of what the browser drew of its page (`RenderOptions.drawn`, `RenderOptions.madeAgain`). */
-export type DrawnOptions = Pick<RenderOptions, "drawn" | "madeAgain">
+export type DrawnOptions = Pick<RenderOptions, "drawn" | "madeAgain" | "givenInPlace">
 
 /** A page in the requested Formats: the contract's FetchData without the URL. */
 export const Rendered = FetchData.mapFields(Struct.omit(["url"]))
@@ -952,7 +960,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
   // render given, after the time for asking the browser, so that it spends none of that time. But for one that wants
   // it only for cards of a listing's template, which it leaves out: it gives what a render with none to add gives, and
-  // makes the check such a render makes, which it gives where the browser cannot say what it drew.
+  // makes the check such a render makes, which it gives where the browser cannot say what it drew; and for the render
+  // given in place of the one with what it drew, where the browser gave no answer (`RenderOptions.givenInPlace`).
   const warnedOf = options.warningsFor?.includes("markdown") === true
     ? "markdown"
     : options.warningsFor?.includes("text") === true
@@ -960,7 +969,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
   const checked =
-    (!wantsDrawn || forCardsAlone) && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+    (!wantsDrawn || forCardsAlone || options.givenInPlace === true) && given !== undefined && warnedOf !== undefined &&
+      outcome._tag === "Outcome" &&
       outcome.outcome === "found"
       ? yield* Effect.timed(warningsOf(
         { format: warnedOf, made: given },
