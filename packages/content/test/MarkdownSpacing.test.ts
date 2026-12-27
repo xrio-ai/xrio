@@ -679,7 +679,10 @@ describe("markdownFromHtml", () => {
         5
       ],
       [`<a href="/card"><h3>Cape walk</h3>Trails<pre>map add</pre><code>map run</code></a>${pic}`, 2, 1, 6],
-      [`<a href="/card"><h3>Cape walk</h3>Trails<hr>By Dana</a>`, 1, 0, 5]
+      [`<a href="/card"><h3>Cape walk</h3>Trails<hr>By Dana</a>`, 1, 0, 5],
+      // An address after a code block or a rule that ends a heading's link in a list item, before a linked picture.
+      [inItem(`<a href="/card"><h3>Cape walk</h3><pre>map add</pre></a><address>By Dana</address>${pic}`), 2, 1, 6],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><hr></a><address>By Dana</address>${pic}`), 2, 1, 4]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -919,11 +922,71 @@ describe("markdownFromHtml", () => {
         `<a href="/t" aria-label="Read the story"><h3>Lanterns at dusk</h3></a>`,
         "### [Lanterns at dusk](/t)\n\n[Read the story](/t)"
       ],
+      // A label whose words differ from the heading's by an underscore or an asterisk, which are the page's own and no
+      // emphasis, stays; one with the heading's underscore goes.
+      [`<a href="/t" aria-label="Kite_lines"><h3>Kitelines</h3></a>`, "### [Kitelines](/t)\n\n[Kite\\_lines](/t)"],
+      [
+        `<a href="/t" aria-label="Open kite_lines"><h3>Open kitelines</h3></a>`,
+        "### [Open kitelines](/t)\n\n[Open kite\\_lines](/t)"
+      ],
+      [`<a href="/t" aria-label="Kites*"><h3>Kites</h3></a>`, "### [Kites](/t)\n\n[Kites\\*](/t)"],
+      [`<a href="/t" aria-label="kite_lines"><h3>kite_lines</h3></a>`, "### [kite\\_lines](/t)"],
       // An empty heading, which shows nothing, goes, and the link reads on as it did.
       [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
       [
         `<a href="/t"><h2>Field notes</h2><h3><i></i></h3>By A. Writer</a>`,
         "## [Field notes](/t)\n\n[By A. Writer](/t)"
+      ],
+      // The last part of the link, after the heading, keeps the title where its last text is the title's words.
+      [
+        `<a href="/t" title="Kites"><h3>Kites</h3><p>Read about <span>Kites</span></p></a>`,
+        "### [Kites](/t \"Kites\")\n\n[Read about Kites](/t \"Kites\")"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("writes an element the writer writes as HTML after a heading's link on a line of its own, and what follows it after a blank line", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // In a list item, after a code block or a rule that ends the link, where the writer starts the element's line.
+      [
+        `<ul><li><a href="/t"><h3>Lanterns at dusk</h3><pre>kite add</pre></a><address>By A. Writer</address>` +
+        `<a href="/k">Kites</a><img src="/a.jpg" alt="A lantern"></li></ul>`,
+        "- ### [Lanterns at dusk](/t)\n\n  ```\n  kite add\n  ```\n\n  <address>By A. Writer</address>\n\n" +
+        "  [Kites](/k)![A lantern](/a.jpg)"
+      ],
+      [
+        `<ul><li><a href="/t"><h3>Lanterns at dusk</h3><hr></a><address>By A. Writer</address><a href="/k">Kites</a>` +
+        `</li></ul>`,
+        "- ### [Lanterns at dusk](/t)\n\n  ***\n\n  <address>By A. Writer</address>\n\n  [Kites](/k)"
+      ],
+      // After a link holding a quotation after its heading, outside a list item and in one: after the quotation, not on
+      // its last line.
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3><blockquote>Calm seas</blockquote></a><address>By A. Writer</address>`,
+        "### [Lanterns at dusk](/t)\n\n> [Calm seas](/t)\n\n<address>By A. Writer</address>"
+      ],
+      [
+        `<ul><li><a href="/t"><h3>Lanterns at dusk</h3><blockquote>Calm seas</blockquote></a>` +
+        `<address>By A. Writer</address><a href="/k">Kites</a></li></ul>`,
+        "- ### [Lanterns at dusk](/t)\n\n  \n  > [Calm seas](/t)\n\n  <address>By A. Writer</address>\n\n  [Kites](/k)"
+      ],
+      // After a heading's link that ends its list item, the outer item's element at the outer item's indent, apart from
+      // the heading; and after one in the same item.
+      [
+        `<ul><li>Music<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a></li></ul><address>By A. Writer</address>` +
+        `<a href="/k">Kites</a></li></ul>`,
+        "- Music\n  - ### [Lanterns at dusk](/t)\n\n  <address>By A. Writer</address>\n\n  [Kites](/k)"
+      ],
+      [
+        `<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a><address>By A. Writer</address><a href="/k">Kites</a></li></ul>`,
+        "- ### [Lanterns at dusk](/t)\n\n  <address>By A. Writer</address>\n\n  [Kites](/k)"
+      ],
+      // The same after a heading that is in no link stays as the writer gives it, on the heading's line.
+      [
+        `<ul><li>Music<ul><li><h3>Lanterns at dusk</h3></li></ul><address>By A. Writer</address><a href="/k">Kites</a>` +
+        `</li></ul>`,
+        "- Music\n  - ### Lanterns at dusk<address>By A. Writer</address>[Kites](/k)"
       ]
     ]
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
