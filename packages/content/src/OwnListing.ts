@@ -154,6 +154,13 @@ const headingAbove = (listing: Listing, page: OwnListingPage): string => {
   return ""
 }
 
+/**
+ * Whether a heading's text names its box's items related or recommended
+ * (`relatedHeading`), as a box of cards beside the page's content, not of
+ * it. English words only, as for a listing of the page's own.
+ */
+export const namesRelated = (heading: string): boolean => relatedHeading.test(heading)
+
 /** Whether the first text a reader sees in `part` is `heading`'s. */
 const opensWith = (part: Element, heading: Element, page: OwnListingPage): boolean => {
   const first = descendantsOf(part).find((node) =>

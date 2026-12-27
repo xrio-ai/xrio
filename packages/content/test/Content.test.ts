@@ -2340,6 +2340,728 @@ describe("Content.render, a listing's page", () => {
     }))
 })
 
+describe("Content.render, the cards of a listing's template", () => {
+  it.effect("gives every card of the template the page shows in its other modules, each once, where the page shows it", () =>
+    Effect.gen(function*() {
+      // Only the feed is a listing; the lead cluster's and the topic sections' cards share its template, so they are
+      // given with it, before it, as the page shows them.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInModules(), ["markdown"], { mode })
+        let last = -1
+        Pages.moduleStories.forEach((story, index) => {
+          assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, `${mode}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+          assert.isAbove(markdown.indexOf(story), last, `${mode}: ${story}`)
+          last = markdown.indexOf(story)
+        })
+      }
+    }))
+
+  it.effect("gives the cards of a section whose heading the main content keeps under that heading", () =>
+    Effect.gen(function*() {
+      // Readability keeps the topic sections' headings and nothing of their cards, which show their headline's link
+      // alone: each card goes under its own section's heading, in the page's order, not beside the feed.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInModules({ headlinesOnly: true }), ["markdown"], { mode })
+        const headings = ["## Markets", "## Port", "## Energy", "## Towns", "## Latest"].map((heading) =>
+          markdown.indexOf(heading)
+        )
+        Pages.moduleStories.slice(4, 12).forEach((story, index) => {
+          const at = markdown.indexOf(`[${story}](https://example.com/stories/${index + 5})`)
+          const topic = Math.floor(index / 2)
+          assert.isAbove(at, headings[topic] ?? Infinity, `${mode}: ${story}: ${markdown}`)
+          assert.isBelow(at, headings[topic + 1] ?? -1, `${mode}: ${story}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+        })
+      }
+    }))
+
+  it.effect("gives a grid's cards that the page wraps in an element of another kind, with what they show", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.laptopsWithSponsored(), ["markdown"], { mode })
+        let last = -1
+        Pages.gridLaptops.forEach((laptop, index) => {
+          assert.include(markdown, `[${laptop}](https://example.com/laptops/${index + 1})`, `${mode}: ${markdown}`)
+          assert.strictEqual(occurrences(markdown, laptop), 1, `${mode}: ${laptop}: ${markdown}`)
+          assert.isAbove(markdown.indexOf(laptop), last, `${mode}: ${laptop}`)
+          last = markdown.indexOf(laptop)
+        })
+        assert.strictEqual(occurrences(markdown, "Sponsored"), Pages.sponsoredLaptops.length, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card of the template that leads to another site, nor a menu's short entries", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ partnerCards: true, menuOfTemplate: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, Pages.moduleStories[0] ?? "", `${mode}: ${markdown}`)
+        for (const story of Pages.partnerStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, "](https://example.com/markets)", `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("keeps what the main content held of a card where the card's copy would leave part of it out", () =>
+    Effect.gen(function*() {
+      // A menu of a story's other formats, which a card's copy leaves out as a box of links beside its content, and a
+      // note a closed `<details>` folds, which it leaves out as unseen: the main content holds both, and keeps them.
+      const menu = `<nav class="formats"><a href="/stories/5/audio">Audio version</a>` +
+        `<a href="/stories/5/transcript">Transcript</a><a href="/stories/5/es">Spanish edition</a></nav>`
+      const withMenu = edited(Pages.storiesInModules(), "<time>December 5</time>", `<time>December 5</time>${menu}`)
+      const folded = edited(
+        Pages.storiesInModules(),
+        "<time>December 1</time>",
+        "<details><summary>December 1</summary><p>Updated ferry opening schedule</p></details>"
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(withMenu, ["markdown"], { mode })
+        for (const format of ["Audio version", "Transcript", "Spanish edition"]) {
+          assert.include(markdown, format, `${mode}: ${markdown}`)
+        }
+        assert.strictEqual(occurrences(markdown, Pages.moduleStories[4] ?? ""), 1, `${mode}: ${markdown}`)
+        assert.include(markdown, `[${Pages.moduleStories[4]}](https://example.com/stories/5)`, `${mode}: ${markdown}`)
+        const { markdown: foldedMarkdown = "" } = yield* render(folded, ["markdown"], { mode })
+        assert.include(foldedMarkdown, "Updated ferry opening schedule", `${mode}: ${foldedMarkdown}`)
+        assert.include(
+          foldedMarkdown,
+          `[${Pages.moduleStories[0]}](https://example.com/stories/1)`,
+          `${mode}: ${foldedMarkdown}`
+        )
+      }
+    }))
+
+  it.effect("takes a card for given only where the main content holds its title link or a heading of its name", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // A link to story 5 in another story's summary, and a picture's link to story 6 with no text.
+      const incidental = edited(
+        edited(
+          Pages.storiesInModules(),
+          "Story 13: the harbor office",
+          `Story 13: see <a href="/stories/5">earlier coverage</a>; the harbor office`
+        ),
+        `<a href="/stories/14">`,
+        `<a href="/stories/6"><img alt="" src="/pictures/6.jpg"></a><a href="/stories/14">`
+      )
+      // Story 6 shares story 5's headline, at a link of its own.
+      const sameName = edited(Pages.storiesInModules(), `<span>${stories[5]}</span>`, `<span>${stories[4]}</span>`)
+      // A summary names the lead story's headline, and a longer headline holds story 6's.
+      const mentioned = edited(
+        edited(Pages.storiesInModules(), "Story 14: the harbor office", `Story 14: after "${stories[0]}", the office`),
+        `<span>${stories[14]}</span>`,
+        `<span>${stories[5]} for the third week</span>`
+      )
+      const linked = (index: number) => `[${stories[index]}](https://example.com/stories/${index + 1})`
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(incidental, ["markdown"], { mode })
+        stories.forEach((_, index) => assert.include(markdown, linked(index), `${mode}: ${markdown}`))
+        const { markdown: sameNameMarkdown = "" } = yield* render(sameName, ["markdown"], { mode })
+        assert.include(sameNameMarkdown, linked(4), `${mode}: ${sameNameMarkdown}`)
+        assert.include(
+          sameNameMarkdown,
+          `[${stories[4]}](https://example.com/stories/6)`,
+          `${mode}: ${sameNameMarkdown}`
+        )
+        const { markdown: mentionedMarkdown = "" } = yield* render(mentioned, ["markdown"], { mode })
+        assert.include(mentionedMarkdown, linked(0), `${mode}: ${mentionedMarkdown}`)
+        assert.include(mentionedMarkdown, linked(5), `${mode}: ${mentionedMarkdown}`)
+      }
+    }))
+
+  it.effect("gives once a story that a card of several stories holds and a card of its own gives too", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ digestCard: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${Pages.digestStory}](https://example.com/stories/21)`, `${mode}: ${markdown}`)
+        Pages.moduleStories.forEach((story) =>
+          assert.strictEqual(occurrences(markdown, story), 1, `${mode}: ${story}: ${markdown}`)
+        )
+      }
+    }))
+
+  it.effect("takes a card for given where the main content holds a link to it that shows its name", () =>
+    Effect.gen(function*() {
+      // Story 13's summary names story 5 by its headline, as a link to it.
+      const html = edited(
+        Pages.storiesInModules(),
+        "Story 13: the harbor office",
+        `Story 13: after <a href="/stories/5">${Pages.moduleStories[4]}</a>, the harbor office`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(occurrences(markdown, Pages.moduleStories[4] ?? ""), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card that leads to the page itself, nor a sign-up box, where the items are neither", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ sectionCard: true, signUpCard: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode, url: "https://example.com/business" })
+        assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, `[${Pages.sectionCard}]`, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, Pages.signUpCard, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card for a story the main content gives already, whatever its own title link's line holds", () =>
+    Effect.gen(function*() {
+      // The first topic card, which Readability leaves out, is story 13's, which the feed gives, by a shorter headline
+      // whose link stands beside a longer kicker.
+      const kicker = "From the harbor office, the traders and the night crews on the quay this week"
+      const html = edited(
+        Pages.storiesInModules({ headlinesOnly: true }),
+        `<a href="/stories/5"><span>${Pages.moduleStories[4]}</span></a></div>`,
+        `<a href="/stories/13"><span>Fares hold</span></a> <span>${kicker}</span></div>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(occurrences(markdown, "](https://example.com/stories/13)"), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("keeps each added card's byline that links where another card's or item's byline does", () =>
+    Effect.gen(function*() {
+      // Every topic card's label, and the first feed story's byline, links to the desk's page.
+      const desk = `<a href="/desk/business">Business desk</a>`
+      const html = edited(
+        Pages.storiesInModules({ headlinesOnly: true }).replaceAll(
+          `<span class="label">Business desk</span>`,
+          `<span class="label">${desk}</span>`
+        ),
+        "Story 13: the harbor office",
+        `<span class="byline">${desk}</span> Story 13: the harbor office`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.strictEqual(
+          occurrences(markdown, "[Business desk](https://example.com/desk/business)"),
+          9,
+          `${mode}: ${markdown}`
+        )
+      }
+    }))
+
+  it.effect("tells apart cards whose links are routes of one page", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/reader#/stories/`)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.moduleStories.forEach((story, index) =>
+          assert.include(
+            markdown,
+            `[${story}](https://example.com/reader#/stories/${index + 1})`,
+            `${mode}: ${markdown}`
+          )
+        )
+      }
+    }))
+
+  it.effect("gives the cards under a heading the main content keeps in the page's order, and each under its own", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // Markets' cards in a wrapper Readability keeps, the second with a captioned picture in place of its label.
+      const wrapped = edited(
+        edited(
+          Pages.storiesInModules({ headlinesOnly: true }),
+          `<h2>Markets</h2><div class="extra-stories">`,
+          `<h2>Markets</h2><div class="stories">`
+        ),
+        `${stories[5]}</span></a></div><span class="label">Business desk</span>`,
+        `${stories[5]}</span></a></div><figure><figcaption>Night shift at the quay</figcaption></figure>`
+      )
+      // Markets' and Port's headings and cards in one section, one after another.
+      const interleaved = Pages.storiesInModules({ headlinesOnly: true, interleavedTopics: true })
+      const at = (markdown: string, index: number) =>
+        markdown.indexOf(`[${stories[index]}](https://example.com/stories/${index + 1})`)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(wrapped, ["markdown"], { mode })
+        assert.isAbove(at(markdown, 4), markdown.indexOf("## Markets"), `${mode}: ${markdown}`)
+        assert.isAbove(at(markdown, 5), at(markdown, 4), `${mode}: ${markdown}`)
+        assert.isBelow(at(markdown, 5), markdown.indexOf("## Port"), `${mode}: ${markdown}`)
+        const { markdown: interleavedMarkdown = "" } = yield* render(interleaved, ["markdown"], { mode })
+        const port = interleavedMarkdown.indexOf("## Port")
+        assert.isAbove(port, -1, `${mode}: ${interleavedMarkdown}`)
+        for (const index of [4, 5]) {
+          assert.isBelow(at(interleavedMarkdown, index), port, `${mode}: ${interleavedMarkdown}`)
+        }
+        for (const index of [6, 7]) {
+          assert.isAbove(at(interleavedMarkdown, index), port, `${mode}: ${interleavedMarkdown}`)
+        }
+      }
+    }))
+
+  it.effect("gives a card after what the main content holds that the page shows before it, of any kind", () =>
+    Effect.gen(function*() {
+      // A box of the desk's words stands between the feed and two more cards: the cards go after it, not after the feed.
+      const html = Pages.storiesInModules({ noteBeforeMore: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        const note = markdown.indexOf(Pages.newsroomNote)
+        assert.isAbove(note, -1, `${mode}: ${markdown}`)
+        for (const story of Pages.moreStories) {
+          assert.isAbove(markdown.indexOf(`[${story}]`), note, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("adds none of the cards under a heading that names them recommended, each in a wrapper of its own", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ recommendedInWrappers: true })
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+        for (const story of Pages.recommendedStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives a card the label the page puts beside it in the card's own wrapper", () =>
+    Effect.gen(function*() {
+      // The label stands in the slot of each sponsored card, beside the card, not inside it.
+      const html = Pages.laptopsWithSponsored().replaceAll(`<div class="sponsored">Sponsored</div>`, "").replaceAll(
+        `<li class="sponsored-slot"><div class="sponsored-wrap">`,
+        `<li class="sponsored-slot"><div class="sponsored">Sponsored</div><div class="sponsored-wrap">`
+      )
+      assert.strictEqual(occurrences(html, "Sponsored"), Pages.sponsoredLaptops.length)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.gridLaptops.forEach((laptop, index) =>
+          assert.include(markdown, `[${laptop}](https://example.com/laptops/${index + 1})`, `${mode}: ${markdown}`)
+        )
+        assert.strictEqual(occurrences(markdown, "Sponsored"), Pages.sponsoredLaptops.length, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds no card the browser drew nothing of", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules()
+      const { markdown = "" } = yield* render(html, ["markdown"], {
+        drawn: drawnAs(html, { undrawn: ".cluster-list > li:first-child" })
+      })
+      assert.notInclude(markdown, Pages.moduleStories[0] ?? "", markdown)
+      assert.include(markdown, `[${Pages.moduleStories[1]}](https://example.com/stories/2)`, markdown)
+    }))
+
+  it.effect("keeps the page's heading on top where a card added holds a heading of the page's name", () =>
+    Effect.gen(function*() {
+      // A card Readability leaves out, with a heading of the page's name beside its headline.
+      const html = edited(
+        Pages.storiesInModules({ headlinesOnly: true }),
+        `${Pages.moduleStories[4]}</span></a></div>`,
+        `${Pages.moduleStories[4]}</span></a></div><h2>Business</h2>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.isTrue(markdown.startsWith("# Business\n"), `${mode}: ${markdown}`)
+        assert.include(markdown, `[${Pages.moduleStories[4]}](https://example.com/stories/5)`, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("asks the browser what it drew where cards are added, and leaves out a card it drew nothing of", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules()
+      let asked = 0
+      const drawing: Content.Drawing = {
+        _tag: "Browser",
+        drawn: Effect.sync(() => {
+          asked++
+          return drawnAs(html, { undrawn: ".cluster-list > li:first-child" })
+        }),
+        msLeft: Effect.succeed(600_000)
+      }
+      const { markdown = "" } = yield* inspectedAs(html, drawing)
+      assert.strictEqual(asked, 1)
+      assert.notInclude(markdown, Pages.moduleStories[0] ?? "", markdown)
+      assert.include(markdown, `[${Pages.moduleStories[1]}](https://example.com/stories/2)`, markdown)
+    }))
+
+  it.effect("takes no link that stands on a line of its own in a summary for a card's title", () =>
+    Effect.gen(function*() {
+      // A paragraph of story 13's card that holds only a link to story 5, and story 14's summary, which a link to story
+      // 1 fills but for a word and a stop.
+      const html = edited(
+        edited(
+          Pages.storiesInModules(),
+          "<time>December 13</time>",
+          `<p><a href="/stories/5">Read earlier coverage</a></p><time>December 13</time>`
+        ),
+        `<p class="summary">${Pages.moduleSummary(13)}</p>`,
+        `<p class="summary">See <a href="/stories/1">our earlier reporting on the ferry terminal</a>.</p>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.moduleStories.forEach((story, index) =>
+          assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, `${mode}: ${markdown}`)
+        )
+        assert.include(markdown, "Read earlier coverage", `${mode}: ${markdown}`)
+        assert.include(markdown, "our earlier reporting on the ferry terminal", `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("takes a heading of a card's name for that card only where it stands with a link to it", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // Story 6 shares story 5's headline, which story 5's card gives as a heading beside its picture's link.
+      const sameName = edited(
+        edited(Pages.storiesInModules(), `<span>${stories[5]}</span>`, `<span>${stories[4]}</span>`),
+        `<div class="headline"><a href="/stories/5"><span>${stories[4]}</span></a></div>`,
+        `<a href="/stories/5"><img alt="" src="/pictures/5.jpg"></a><h3>${stories[4]}</h3>`
+      )
+      // The first Markets story is named as the next section is.
+      const sectionName = edited(Pages.storiesInModules(), `<span>${stories[4]}</span>`, "<span>Port</span>")
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(sameName, ["markdown"], { mode })
+        assert.include(markdown, `[${stories[4]}](https://example.com/stories/6)`, `${mode}: ${markdown}`)
+        const { markdown: sectionMarkdown = "" } = yield* render(sectionName, ["markdown"], { mode })
+        assert.include(sectionMarkdown, "[Port](https://example.com/stories/5)", `${mode}: ${sectionMarkdown}`)
+      }
+    }))
+
+  it.effect("adds none of the cards under a heading that names them recommended, whatever stands between", () =>
+    Effect.gen(function*() {
+      const [first = ""] = Pages.recommendedStories
+      // The first recommended card's title link in a `<strong>`, and an introduction between the heading and the cards.
+      const strong = edited(
+        Pages.storiesInModules({ recommendedInWrappers: true }),
+        `<a href="/stories/21"><span>${first}</span></a>`,
+        `<strong><a href="/stories/21"><span>${first}</span></a></strong>`
+      )
+      const introduction = "Picked by the desk from the week's reading on the coast, the islands and the towns " +
+        "along the bay, for readers who follow the harbor's news and want more of the stories around it, from the " +
+        "ferries and the buses to the paths, the forts and the beaches that the summer brings back to life."
+      const introduced = edited(
+        Pages.storiesInModules({ recommendedInWrappers: true }),
+        "<h2>Recommended stories</h2>",
+        `<h2>Recommended stories</h2><p>${introduction}</p>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        for (const html of [strong, introduced]) {
+          const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+          assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+          for (const story of Pages.recommendedStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("gives a card the label the page puts beside it in the card's own wrapper, a link or not", () =>
+    Effect.gen(function*() {
+      // The label stands in the slot of each sponsored card, beside the card, as a link to the site's page on ads.
+      const html = Pages.laptopsWithSponsored().replaceAll(`<div class="sponsored">Sponsored</div>`, "").replaceAll(
+        `<li class="sponsored-slot"><div class="sponsored-wrap">`,
+        `<li class="sponsored-slot"><a class="sponsored" href="/advertising">Sponsored</a><div class="sponsored-wrap">`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.gridLaptops.forEach((laptop, index) =>
+          assert.include(markdown, `[${laptop}](https://example.com/laptops/${index + 1})`, `${mode}: ${markdown}`)
+        )
+        assert.strictEqual(occurrences(markdown, "Sponsored"), Pages.sponsoredLaptops.length, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("takes for given no story of a card of which only its title is added", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      const menu = `<nav class="formats"><a href="/stories/5/audio">Audio version</a>` +
+        `<a href="/stories/5/transcript">Transcript</a><a href="/stories/5/es">Spanish edition</a></nav>`
+      // Story 5's card holds the menu and links to story 7 by its headline, in a list Readability leaves out.
+      const linked = edited(
+        Pages.storiesInModules(),
+        "<time>December 5</time>",
+        `<time>December 5</time>${menu}<ul class="extra-stories"><li><a href="/stories/7">${stories[6]}</a></li></ul>`
+      )
+      // The digest, with the menu, before the lead cluster, its stories in a list Readability leaves out.
+      const page = Pages.storiesInModules({ digestCard: true })
+      const digest = page.slice(
+        page.indexOf(`<section class="digest">`),
+        page.indexOf(
+          "</section>",
+          page.indexOf(
+            `<section class="digest">`
+          )
+        ) + "</section>".length
+      )
+      const early = edited(
+        edited(page.replace(digest, ""), `<section class="cluster">`, `${digest}<section class="cluster">`),
+        `<ul class="digest-list extra-stories">`,
+        `<ul class="digest-list">`
+      ).replace(`<ul class="digest-items">`, `<ul class="digest-items extra-stories">`).replace(
+        "<time>December 21</time>",
+        `<time>December 21</time>${menu.replaceAll("/stories/5/", "/stories/21/")}`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(linked, ["markdown"], { mode })
+        assert.include(markdown, "Spanish edition", `${mode}: ${markdown}`)
+        assert.include(markdown, `[${stories[6]}](https://example.com/stories/7)`, `${mode}: ${markdown}`)
+        const { markdown: earlyMarkdown = "" } = yield* render(early, ["markdown"], { mode })
+        assert.include(earlyMarkdown, "Spanish edition", `${mode}: ${earlyMarkdown}`)
+        for (const index of [2, 8]) {
+          assert.include(
+            earlyMarkdown,
+            `[${stories[index]}](https://example.com/stories/${index + 1})`,
+            `${mode}: ${earlyMarkdown}`
+          )
+        }
+      }
+    }))
+
+  it.effect("gives a story under its own card's section where an earlier card links to it too", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // Story 5's card, under Markets, links to story 7 by its headline, in a list Readability leaves out; story 7's
+      // card, under Port, has a byline.
+      const html = edited(
+        edited(
+          Pages.storiesInModules(),
+          "<time>December 5</time>",
+          `<time>December 5</time><ul class="extra-stories"><li><a href="/stories/7">${stories[6]}</a></li></ul>`
+        ),
+        "<time>December 7</time>",
+        `<span class="byline">By the port reporter</span><time>December 7</time>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        const at = markdown.indexOf(`[${stories[6]}](https://example.com/stories/7)`)
+        assert.isAbove(at, markdown.indexOf("## Port"), `${mode}: ${markdown}`)
+        assert.isBelow(at, markdown.indexOf("## Energy"), `${mode}: ${markdown}`)
+        assert.strictEqual(occurrences(markdown, stories[6] ?? ""), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("keeps in a box's copy the stories whose own cards the box holds, in the box's order", () =>
+    Effect.gen(function*() {
+      // The box is a card of the opening module's template; each of its three stories is a card of the feed's.
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInBoxes(), ["markdown"], { mode })
+        const at = [2, 3, 4].map((number) => markdown.indexOf(`[${Pages.boxedHeadline(number)}]`))
+        const note = markdown.indexOf(Pages.boxNote)
+        assert.isAbove(at[0] ?? -1, -1, `${mode}: ${markdown}`)
+        assert.isAbove(at[1] ?? -1, at[0] ?? Infinity, `${mode}: ${markdown}`)
+        assert.isAbove(at[2] ?? -1, at[1] ?? Infinity, `${mode}: ${markdown}`)
+        assert.isAbove(note, at[2] ?? Infinity, `${mode}: ${markdown}`)
+        for (const number of [2, 3, 4]) {
+          assert.strictEqual(occurrences(markdown, `${Pages.boxedHeadline(number)}]`), 1, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("tells apart cards whose links lead to parts of one page", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules().replaceAll(`href="/stories/`, `href="/archive#story-`)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.moduleStories.forEach((story, index) =>
+          assert.include(markdown, `[${story}](https://example.com/archive#story-${index + 1})`, `${mode}: ${markdown}`)
+        )
+      }
+    }))
+
+  it.effect(
+    "adds no card where a browser drew the page and what it drew cannot be had",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the lead card. The browser cannot say what it drew; and on a page of more elements than
+        // the browser is asked of, it is not asked. Either way no card is added, as with no cards to add, and the feed
+        // is given.
+        const hidden = edited(
+          Pages.storiesInModules(),
+          "</title></head>",
+          "</title><style>.cluster-list > li:first-child { display: none }</style></head>"
+        )
+        const pastBound = edited(
+          hidden,
+          "</footer>",
+          `</footer><div hidden>${"<i></i>".repeat(mostElementsForDrawing)}</div>`
+        )
+        const cases = [["no answer", hidden, 1], ["past the bound", pastBound, 0]] as const
+        for (const [label, html, asks] of cases) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return undefined
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing)
+          assert.strictEqual(asked, asks, label)
+          assert.notInclude(markdown, Pages.moduleStories[0] ?? "", `${label}: ${markdown}`)
+          for (const [index, story] of Pages.moduleStories.entries()) {
+            if (index >= 12) assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, label)
+          }
+        }
+      }),
+    60_000
+  )
+
+  it.effect("warns of a small share of the page where the browser cannot say what it drew of the cards", () =>
+    Effect.gen(function*() {
+      // A long section of readers' comments after the `<main>`, which the main content leaves out.
+      const comments = Array.from(
+        { length: 60 },
+        (_, index) =>
+          `<div class="comment"><p>Reader ${index + 1}: the harbor office kept the minutes of every meeting on ` +
+          `the quay, from the price of berths to the hours of the fish market, and I read the old plans every week.` +
+          `</p></div>`
+      ).join("")
+      const html = edited(Pages.storiesInModules(), "</main>", `</main><section class="comments">${comments}</section>`)
+      const warningsOf = (drawing: Content.Drawing) =>
+        Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+          return (yield* inspected.render(
+            { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+            drawing
+          ))
+            .warnings
+        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+      assert.include(yield* warningsOf({ _tag: "NoBrowser" }), "smallShareOfPage")
+      assert.include(yield* warningsOf(browserGiving(undefined)), "smallShareOfPage")
+      assert.include(yield* warningsOf(browserGiving(drawnAs(html, {}))), "smallShareOfPage")
+    }))
+
+  it.effect("takes a link inside a heading for a card's title only where it shows text", () =>
+    Effect.gen(function*() {
+      // Story 13's card holds a heading that holds only a picture's link to story 5, with no alternative text.
+      const html = edited(
+        Pages.storiesInModules(),
+        "<time>December 13</time>",
+        `<h3><a href="/stories/5"><img alt="" src="/pictures/5b.jpg"></a></h3><time>December 13</time>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.moduleStories.forEach((story, index) =>
+          assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, `${mode}: ${markdown}`)
+        )
+      }
+    }))
+
+  it.effect("takes a heading of a card's name for the story of the picture beside it, not of a link that shows other text", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // Story 6 shares story 5's headline. Story 5's card gives it as a heading beside its picture's link, and links to
+      // story 6 by other words.
+      const html = edited(
+        edited(Pages.storiesInModules(), `<span>${stories[5]}</span>`, `<span>${stories[4]}</span>`),
+        `<div class="headline"><a href="/stories/5"><span>${stories[4]}</span></a></div>`,
+        `<a href="/stories/5"><img alt="" src="/pictures/5.jpg"></a><h3>${stories[4]}</h3>` +
+          `<a href="/stories/6">Compare our second report</a>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${stories[4]}](https://example.com/stories/6)`, `${mode}: ${markdown}`)
+        assert.include(markdown, "[Compare our second report](https://example.com/stories/6)", `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("adds none of the cards under a heading that names them recommended, each in a section of its own", () =>
+    Effect.gen(function*() {
+      const html = Pages.storiesInModules({ recommendedInWrappers: true })
+        .replaceAll(`<div class="more-slot">`, `<section class="more-slot">`)
+        .replaceAll(`</ul></div>`, `</ul></section>`)
+      assert.strictEqual(occurrences(html, `<section class="more-slot">`), Pages.recommendedStories.length)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+        for (const story of Pages.recommendedStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives a card the label the page puts beside it in a landmark that holds the card alone", () =>
+    Effect.gen(function*() {
+      // Each sponsored card and its label, a link to the site's page on ads, in a region of their own.
+      const html = Pages.laptopsWithSponsored().replaceAll(`<div class="sponsored">Sponsored</div>`, "").replaceAll(
+        `<li class="sponsored-slot"><div class="sponsored-wrap">`,
+        `<li class="sponsored-slot"><div role="region" aria-label="Sponsored product">` +
+          `<a class="sponsored" href="/advertising">Sponsored</a><div class="sponsored-wrap">`
+      ).replaceAll(`</ul></div></div></div></div></li>`, `</ul></div></div></div></div></div></li>`)
+      assert.strictEqual(occurrences(html, `role="region"`), Pages.sponsoredLaptops.length)
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.gridLaptops.forEach((laptop, index) =>
+          assert.include(markdown, `[${laptop}](https://example.com/laptops/${index + 1})`, `${mode}: ${markdown}`)
+        )
+        assert.strictEqual(occurrences(markdown, "Sponsored"), Pages.sponsoredLaptops.length, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives the cards that link to parts of the page itself that show their titles, and no other", () =>
+    Effect.gen(function*() {
+      // Each story's card is the part of the page its link names.
+      const html = Pages.storiesInModules().replace(
+        /<li class="story-card([^"]*)"><div class="headline"><a href="\/stories\/(\d+)">/g,
+        `<li id="story-$2" class="story-card$1"><div class="headline"><a href="#story-$2">`
+      )
+      assert.strictEqual(occurrences(html, `href="#story-`), Pages.moduleStories.length)
+      // The section's banner links to a box to sign up in, which does not show its title.
+      const signUp = edited(
+        edited(Pages.storiesInModules({ sectionCard: true }), `<a href="/business">`, `<a href="#briefing">`),
+        "</main>",
+        `<section id="briefing"><h2>Morning briefing</h2><p>Sign up to get it by email.</p></section></main>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        Pages.moduleStories.forEach((story, index) =>
+          assert.include(markdown, `[${story}](${pageUrl}#story-${index + 1})`, `${mode}: ${markdown}`)
+        )
+        const { markdown: signUpMarkdown = "" } = yield* render(signUp, ["markdown"], { mode })
+        assert.include(signUpMarkdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, signUpMarkdown)
+        assert.notInclude(signUpMarkdown, `[${Pages.sectionCard}]`, `${mode}: ${signUpMarkdown}`)
+      }
+    }))
+
+  it.effect("puts in a card's own title link where only its title is added, not another link to its story", () =>
+    Effect.gen(function*() {
+      const story = Pages.moduleStories[4] ?? ""
+      // Story 5's card stands in a wrapper beside a "Listen" link to it, and folds a note.
+      const html = edited(
+        Pages.storiesInModules(),
+        `<li class="story-card story-card--simple"><div class="headline"><a href="/stories/5"><span>${story}</span>` +
+          `</a></div><time>December 5</time></li>`,
+        `<li class="slot"><a href="/stories/5">Listen</a><div class="story-card story-card--simple">` +
+          `<div class="headline"><a href="/stories/5"><span>${story}</span></a></div>` +
+          `<details><summary>Note</summary><p>Updated berth fees</p></details><time>December 5</time></div></li>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${story}](https://example.com/stories/5)`, `${mode}: ${markdown}`)
+        assert.include(markdown, "Updated berth fees", `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives once a story a card of several stories gives beside its picture's link", () =>
+    Effect.gen(function*() {
+      const stories = Pages.moduleStories
+      // The digest gives story 3's headline beside its picture's link, in place of its list.
+      const html = edited(
+        Pages.storiesInModules({ digestCard: true }),
+        `<ul class="digest-items"><li><a href="/stories/3">${stories[2]}</a></li>` +
+          `<li><a href="/stories/9">${stories[8]}</a></li></ul>`,
+        `<div class="teaser"><a href="/stories/3"><img alt="" src="/pictures/3.jpg"></a><p>${stories[2]}</p></div>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
+        assert.include(markdown, `[${Pages.digestStory}](https://example.com/stories/21)`, `${mode}: ${markdown}`)
+        assert.strictEqual(occurrences(markdown, stories[2] ?? ""), 1, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives the cards of two templates under one heading in the page's order", () =>
+    Effect.gen(function*() {
+      for (const mode of ["headless", "http"] as const) {
+        const { markdown = "" } = yield* render(Pages.storiesInBoxes({ regional: true }), ["markdown"], { mode })
+        const heading = markdown.indexOf("## Regional reporting")
+        const [first, second] = [20, 21].map((number) => markdown.indexOf(`[${Pages.boxedHeadline(number)}]`))
+        assert.isAbove(heading, -1, `${mode}: ${markdown}`)
+        assert.isAbove(first ?? -1, heading, `${mode}: ${markdown}`)
+        assert.isAbove(second ?? -1, first ?? Infinity, `${mode}: ${markdown}`)
+      }
+    }))
+})
+
 describe("Content.render, a main content that is not what the page shows", () => {
   it.effect("gives the whole page when Readability's pick is a sliver of it, as tooLittle", () =>
     Effect.gen(function*() {
@@ -3009,6 +3731,12 @@ describe("Content.render, a main content that is not what the page shows", () =>
       }
     }))
 })
+
+/** `html` with `from`, which it must hold, replaced by `to` once. */
+const edited = (html: string, from: string, to: string): string => {
+  assert.include(html, from)
+  return html.replace(from, to)
+}
 
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1

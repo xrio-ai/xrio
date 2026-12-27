@@ -3803,3 +3803,340 @@ ${descriptionParagraphs}
 
 /** A help page `helpAnswerBesideMenu`'s menu names, which its answer does not. */
 export const helpTopic = helpTopics[3] ?? ""
+
+/**
+ * The headlines of `storiesInModules`, in the page's order: four in its lead
+ * cluster, two in each of its four topic sections, then eight in its feed.
+ */
+export const moduleStories = [
+  "Harbor board approves the new ferry terminal",
+  "Quay traders count a busier December",
+  "Lighthouse museum reopens after its roof repair",
+  "Fishing fleet returns early ahead of the gale",
+  "Harbor index ends the week higher",
+  "Salt prices ease at the quay market",
+  "Night cranes run a second shift",
+  "Container berth gets a deeper channel",
+  "Tidal turbine passes its first winter",
+  "Wind farm cable reaches the shore",
+  "Bayside library extends its hours",
+  "Old ropeworks becomes a market hall",
+  "Ferry fares hold steady for the spring timetable",
+  "Boatyard hires twelve apprentices",
+  "Harbor bakery opens a second shop",
+  "Pilot boats get new engines",
+  "Quay lights switch to low-power lamps",
+  "Ropemakers win a navy order",
+  "Sea wall survey finds no new cracks",
+  "Fish market moves its opening hour"
+]
+
+/** What a story's card in `storiesInModules`'s feed says below its headline, a paragraph Readability scores. */
+export const moduleSummary = (index: number) =>
+  `Story ${index + 1}: the harbor office, the traders and the crews met on the quay this week to settle the ` +
+  `details, and the town council will read the plan again before the spring season starts in earnest.`
+
+/** How `storiesInModules` draws its page otherwise, each a shape the cards of its template must be read right in. */
+export interface StoriesInModulesOptions {
+  /** Two more cards of the template, after the feed, lead to a partner site's stories. */
+  readonly partnerCards?: boolean
+  /** The `<main>` opens with a menu of short entries that carry the cards' class, each a link to a section. */
+  readonly menuOfTemplate?: boolean
+  /**
+   * The topic sections' cards are `<div>`s, each its headline's link and a short label with no date, in a `<div>`
+   * whose class Readability takes for one of a part beside the content, so that it keeps nothing of them but the
+   * sections' headings.
+   */
+  readonly headlinesOnly?: boolean
+  /**
+   * With `headlinesOnly`, the Markets and Port sections are one: each heading followed by its two cards, every card
+   * of a class Readability takes for one of a part beside the content, so that it keeps the headings and none of
+   * the cards.
+   */
+  readonly interleavedTopics?: boolean
+  /**
+   * After the feed, two more cards of the template (`recommendedStories`) under a "Recommended stories" heading,
+   * each in a wrapper of its own, the first with a summary.
+   */
+  readonly recommendedInWrappers?: boolean
+  /**
+   * After the feed, a card of the template that is a digest (`digestStory`): its own headline, then a list of the
+   * headlines of stories 3 and 9, which cards of their own give too, in a list whose class Readability takes for one
+   * of a part beside the content, so that it keeps nothing of it.
+   */
+  readonly digestCard?: boolean
+  /** Above the cluster, a card of the template that leads to the section's own page (`sectionCard`), as its banner. */
+  readonly sectionCard?: boolean
+  /** After the feed, a card of the template that is a newsletter's sign-up box (`signUpCard`), with an email field. */
+  readonly signUpCard?: boolean
+  /**
+   * After the feed, a box of the newsroom's own words (`newsroomNote`) Readability keeps, then the partner-free
+   * "More" cards (`moreStories`), each a card of the template in a list whose class Readability takes for one of a
+   * part beside the content, so that it keeps the box and none of the cards.
+   */
+  readonly noteBeforeMore?: boolean
+}
+
+/** The paragraph of the newsroom's box `storiesInModules` can draw (`StoriesInModulesOptions.noteBeforeMore`). */
+export const newsroomNote = "The business desk reads every letter from the quay traders and answers the most asked " +
+  "questions each Friday, from the price of berths to the hours of the fish market and the new ferry timetable."
+
+/** The headlines of the "More" cards `storiesInModules` can draw (`StoriesInModulesOptions.noteBeforeMore`). */
+export const moreStories = ["Dock workers vote on the new shift plan", "Harbor café wins the town's coffee prize"]
+
+/** The headline of the card `storiesInModules` can draw of the section's own page (`StoriesInModulesOptions.sectionCard`). */
+export const sectionCard = "Business news from the harbor and the town"
+
+/** The headline of the sign-up box `storiesInModules` can draw (`StoriesInModulesOptions.signUpCard`). */
+export const signUpCard = "Get the morning business briefing by email"
+
+/** The headline of the digest card `storiesInModules` can draw (`StoriesInModulesOptions.digestCard`). */
+export const digestStory = "The week on the waterfront in four minutes"
+
+/** The headlines of the recommended stories `storiesInModules` can draw (`StoriesInModulesOptions.recommendedInWrappers`). */
+export const recommendedStories = ["Island bus route returns for the summer", "Coast path reopens past the old fort"]
+
+/** The headlines of the partner site's stories `storiesInModules` can draw (`StoriesInModulesOptions.partnerCards`). */
+export const partnerStories = ["Inland rail line adds a night train", "Valley farms report a record harvest"]
+
+/** A story's card of `storiesInModules`'s template, a list item, with a summary paragraph where one is given. */
+const storyCard = (headline: string, href: string, variant: string, summary: string | undefined, date: number) =>
+  `<li class="story-card story-card--${variant}"><div class="headline"><a href="${href}">` +
+  `<span>${headline}</span></a></div>${summary === undefined ? "" : `<p class="summary">${summary}</p>`}` +
+  `<time>December ${date}</time></li>`
+
+/**
+ * A card of `storiesInModules`'s template as a `<div>`, its headline's link and a short label
+ * (`StoriesInModulesOptions.headlinesOnly`), with the classes `more` names besides its own.
+ */
+const labeledStoryCard = (index: number, more = "") =>
+  `<div class="story-card story-card--simple${more}"><div class="headline"><a href="/stories/${index + 1}">` +
+  `<span>${moduleStories[index] ?? ""}</span></a></div><span class="label">Business desk</span></div>`
+
+/** The story of `moduleStories` at `index` as a card of `storiesInModules`'s template (`storyCard`), with its summary where asked. */
+const templateStory = (index: number, variant: string, summary: boolean) =>
+  storyCard(
+    moduleStories[index] ?? "",
+    `/stories/${index + 1}`,
+    variant,
+    summary ? moduleSummary(index) : undefined,
+    index + 1
+  )
+
+/**
+ * A business section's front page, whose stories share one card template
+ * (`story-card`, its headline's link in a `div.headline`) across its
+ * modules (`moduleStories`): a lead cluster of four, four topic sections of
+ * two, each module a `<section>` of its own with its own list, and a feed
+ * of eight whose cards each hold a summary paragraph (`moduleSummary`), so
+ * that only the feed is long enough to be a listing, and Readability picks
+ * it, while the cluster and the pairs are too few or too short to be one.
+ * `options` draws it otherwise (`StoriesInModulesOptions`).
+ */
+export const storiesInModules = (options: StoriesInModulesOptions = {}) => {
+  const topics = ["Markets", "Port", "Energy", "Towns"]
+  const menu = options.menuOfTemplate === true
+    ? `<ul class="sections">${
+      topics.map((topic) =>
+        `<li class="story-card"><div class="headline"><a href="/${topic.toLowerCase()}"><span>${topic}</span></a></div></li>`
+      ).join("")
+    }</ul>`
+    : ""
+  const partners = options.partnerCards === true
+    ? `<section class="partners"><ul class="partner-list">${
+      partnerStories.map((headline, index) =>
+        storyCard(headline, `https://partner.example.net/stories/${index + 1}`, "partner", undefined, index + 1)
+      ).join("")
+    }</ul></section>`
+    : ""
+  const recommended = options.recommendedInWrappers === true
+    ? `<section class="more"><h2>Recommended stories</h2>${
+      recommendedStories.map((headline, index) =>
+        `<div class="more-slot"><ul class="more-list">${
+          storyCard(
+            headline,
+            `/stories/${21 + index}`,
+            "more",
+            index === 0 ? moduleSummary(20) : undefined,
+            21 + index
+          )
+        }</ul></div>`
+      ).join("")
+    }</section>`
+    : ""
+  return `<!DOCTYPE html><html><head><title>Business | Harbor Town Post</title></head><body>
+<header><a href="/">Harbor Town Post</a></header>
+<main>${menu}<h1>Business</h1>${
+    options.sectionCard === true
+      ? `<div class="story-card story-card--banner"><div class="headline"><a href="/business"><span>${sectionCard}` +
+        `</span></a></div><p>Markets, the port, the energy firms and the shops of the town, every day.</p></div>`
+      : ""
+  }
+<section class="cluster"><ul class="cluster-list">${
+    [0, 1, 2, 3].map((index) => templateStory(index, index === 0 ? "hero" : "simple", false)).join("")
+  }</ul></section>
+${
+    options.headlinesOnly === true && options.interleavedTopics === true
+      ? `<section class="topic">${
+        topics.slice(0, 2).map((topic, topicIndex) =>
+          `<h2>${topic}</h2>${
+            [0, 1].map((each) => labeledStoryCard(4 + topicIndex * 2 + each, " extra-story")).join("")
+          }`
+        ).join("")
+      }</section>\n`
+      : ""
+  }${
+    topics.map((topic, topicIndex) =>
+      options.headlinesOnly === true && options.interleavedTopics === true && topicIndex < 2
+        ? ""
+        : options.headlinesOnly === true
+        ? `<section class="topic"><h2>${topic}</h2><div class="extra-stories">${
+          [0, 1].map((each) => labeledStoryCard(4 + topicIndex * 2 + each)).join("")
+        }</div></section>`
+        : `<section class="topic"><h2>${topic}</h2><ul class="pair">${
+          [0, 1].map((each) => templateStory(4 + topicIndex * 2 + each, "simple", false)).join("")
+        }</ul></section>`
+    ).join("\n")
+  }
+<section class="feed"><h2>Latest</h2><ul class="feed-list">${
+    [12, 13, 14, 15, 16, 17, 18, 19].map((index) => templateStory(index, "feed", true)).join("")
+  }</ul></section>
+${partners}
+${recommended}
+${
+    options.noteBeforeMore === true
+      ? `<section class="desk"><h2>From the desk</h2><p>${newsroomNote}</p></section>` +
+        `<section class="more-stories"><ul class="extra-stories">${
+          moreStories.map((headline, index) =>
+            storyCard(headline, `/stories/${23 + index}`, "simple", undefined, 23 + index)
+          ).join("")
+        }</ul></section>`
+      : ""
+  }
+${
+    options.signUpCard === true
+      ? `<section class="signup"><div class="story-card story-card--signup"><div class="headline"><a href="/newsletter">` +
+        `<span>${signUpCard}</span></a></div><form><label>Email <input type="email" name="email"></label>` +
+        `<button type="submit">Sign up</button></form></div></section>`
+      : ""
+  }
+${
+    options.digestCard === true
+      ? `<section class="digest"><ul class="digest-list extra-stories"><li class="story-card story-card--digest">` +
+        `<div class="headline"><a href="/stories/21"><span>${digestStory}</span></a></div><ul class="digest-items">${
+          [2, 8].map((index) => `<li><a href="/stories/${index + 1}">${moduleStories[index] ?? ""}</a></li>`).join("")
+        }</ul><time>December 21</time></li></ul></section>`
+      : ""
+  }
+</main>
+<footer><a href="/terms">Terms</a></footer>
+</body></html>`
+}
+
+/** The laptops `laptopsWithSponsored` lists, in the page's order; those at `sponsoredLaptops` are sponsored. */
+export const gridLaptops = [
+  "Harbor Book 14 Laptop",
+  "Quay Air 13 Laptop",
+  "Mooring Pro 16 Laptop",
+  "Beacon Slim 15 Laptop",
+  "Tidewater Go 12 Laptop",
+  "Keel Studio 14 Laptop",
+  "Anchor Flex 13 Laptop",
+  "Breakwater Max 17 Laptop",
+  "Gull Lite 14 Laptop",
+  "Pier Duo 13 Laptop",
+  "Buoy One 15 Laptop",
+  "Compass Edge 16 Laptop"
+]
+
+/** The places among `gridLaptops` of the sponsored ones. */
+export const sponsoredLaptops: ReadonlyArray<number> = [0, 5, 10]
+
+/**
+ * A store's page of laptops, a grid of twelve product cards
+ * (`gridLaptops`), each a picture's link, a name's link, a price, a rating
+ * and four short features: the grid's items are list items of the class
+ * `product-item`, while the sponsored ones (`sponsoredLaptops`) are the
+ * same card, a `<div>` of that class with a "Sponsored" line, in a list
+ * item of another class and a wrapper of their own; a panel of filters
+ * stands beside the grid.
+ */
+export const laptopsWithSponsored = () => {
+  const body = (index: number, sponsored: boolean) =>
+    `<div class="sku"><div class="sku-image"><a href="/laptops/${index + 1}"><img alt="" src="/pictures/${
+      index + 1
+    }.jpg"></a></div><div class="sku-body">${sponsored ? `<div class="sponsored">Sponsored</div>` : ""}` +
+    `<div class="sku-title"><h3><a href="/laptops/${index + 1}">${gridLaptops[index] ?? ""}</a></h3></div>` +
+    `<div class="price">$${499 + index * 50}.99</div><div class="rating">Rated 4.${index % 10} out of 5 stars (${
+      40 + index
+    } reviews)</div><ul class="specs"><li>16 GB memory</li><li>512 GB storage</li><li>14 hour battery</li>` +
+    `<li>Backlit keyboard</li></ul></div></div>`
+  const cards = gridLaptops.map((_, index) =>
+    sponsoredLaptops.includes(index)
+      ? `<li class="sponsored-slot"><div class="sponsored-wrap"><div class="product-item grid-view">${
+        body(index, true)
+      }</div></div></li>`
+      : `<li class="product-item grid-view">${body(index, false)}</li>`
+  )
+  const filters = ["Brand", "Price", "Screen size", "Memory", "Storage", "Battery life"]
+  return `<!DOCTYPE html><html><head><title>Laptops | Harbor Electronics</title></head><body>
+<header><a href="/">Harbor Electronics</a></header>
+<main><h1>Laptops</h1>
+<div class="results-page"><aside class="filters"><h2>Filters</h2>${
+    filters.map((filter) => `<fieldset><legend>${filter}</legend><label><input type="checkbox"> Any</label></fieldset>`)
+      .join("")
+  }</aside>
+<div class="results"><p class="count">12 results</p><ul class="grid">${cards.join("")}</ul></div></div>
+</main>
+<footer><a href="/terms">Terms</a></footer>
+</body></html>`
+}
+
+/** What the box of `storiesInBoxes` says after its three stories. */
+export const boxNote = "Picked for the weekend by the night desk"
+
+/** The headline `storiesInBoxes` gives its story `number`. */
+export const boxedHeadline = (number: number) => `Headline of story number ${number}`
+
+/** A story of `storiesInBoxes`, its `<article>`. */
+const boxedStory = (number: number) =>
+  `<article class="entry"><figure><a href="/stories/${number}"><img alt="" src="/pictures/${number}.jpg"></a>` +
+  `</figure><h2 class="entry__title"><a href="/stories/${number}">${boxedHeadline(number)}</a></h2>` +
+  `<p>Story ${number}: the harbor office, the traders and the crews met on the quay this week to settle the ` +
+  `details, and the town council will read the plan again before the spring season starts.</p>` +
+  `<em class="entry__author">Writer ${number}</em></article>`
+
+/**
+ * A news front whose stories are `<article>`s of one template, each its
+ * picture's link, its headline's link in an `<h2>`, a summary and its
+ * writer: an opening module of eight, each in a `<div class="block__item">`
+ * of its own, a feed of eight, and between them a box, a `block__item` that
+ * holds stories 2, 3 and 4 and then `boxNote`, in a section whose class
+ * Readability takes for one of a part beside the content, so that it keeps
+ * nothing of it. The box is a card of the opening module's template, and each
+ * of its stories a card of the feed's. With `regional`, a "Regional reporting"
+ * section stands before the feed, its heading followed by story 20 in a
+ * `block__item` of its own, a card of the opening module's template, then
+ * story 21's bare `<article>`, a card of the feed's, both in an element whose
+ * class Readability takes for one of a part beside the content, so that it
+ * keeps the heading and neither story.
+ */
+export const storiesInBoxes = (options: { readonly regional?: boolean } = {}) =>
+  `<!DOCTYPE html><html><head><title>News | Harbor Town Post</title></head><body><main><h1>News</h1>
+<div class="page">
+<section class="opening"><div class="block__items">${
+    [1, 5, 6, 7, 8, 9, 10, 11].map((number) => `<div class="block__item">${boxedStory(number)}</div>`).join("")
+  }</div></section>
+<section class="more extra-stories"><div class="block__item">${
+    [2, 3, 4].map(boxedStory).join("")
+  }<p class="box-note">${boxNote}</p></div></section>
+${
+    options.regional === true
+      ? `<section class="regional"><h2>Regional reporting</h2><div class="extra-stories">` +
+        `<div class="block__item">${boxedStory(20)}</div>${boxedStory(21)}</div></section>`
+      : ""
+  }
+<section class="feed"><div class="feed-list">${
+    [12, 13, 14, 15, 16, 17, 18, 19].map(boxedStory).join("")
+  }</div></section>
+</div></main></body></html>`
