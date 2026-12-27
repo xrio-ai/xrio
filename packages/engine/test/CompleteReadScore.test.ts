@@ -10,6 +10,7 @@ import {
   memoryInputNames,
   memoryInputsOf,
   type MemoryModels,
+  memoryScoreOf,
   readScore,
   returnsAt,
   returnsAtBodyEndAt,
@@ -80,6 +81,26 @@ const Looked = Schema.Struct({
 })
 const looked = Schema.decodeUnknownSync(Schema.fromJsonString(Looked))(
   readFileSync(new URL("./CompleteReadScore.secondLook.json", import.meta.url), "utf8")
+)
+
+/**
+ * Pages of Sites with memory, as numeric inputs alone, by the Engine's own
+ * memory models' names, the memory's among them and the document's score
+ * left out, each with the scores the trainer gives it on the body-end model
+ * with memory and, given that score as the document's, on the second look
+ * with memory: some returned at the body's end, some only at the second
+ * look, some at neither, and two whose `DOMContentLoaded` came after the
+ * look, missing as a missing input is.
+ */
+const Remembered = Schema.Struct({
+  cases: Schema.Array(Schema.Struct({
+    inputs: Schema.Record(Schema.String, Schema.Number),
+    bodyEnd: Schema.Number,
+    secondLook: Schema.Number
+  }))
+})
+const remembered = Schema.decodeUnknownSync(Schema.fromJsonString(Remembered))(
+  readFileSync(new URL("./CompleteReadScore.memory.json", import.meta.url), "utf8")
 )
 
 /**
@@ -401,4 +422,43 @@ describe("CompleteReadScore with a Site's memory", () => {
         assert.include(error.reason, "with memory's tree 0 cannot be walked")
       }
     }))
+
+  it.effect("reads the Engine's own memory models, at strict alone, after the score's inputs and the memory's", () =>
+    Effect.gen(function*() {
+      const shipped = yield* readScore(completeReadScoreFile)
+      const memory = shipped.memory!
+      assert.strictEqual(memory.bodyEnd.trees.length, 200)
+      assert.strictEqual(memory.secondLook?.trees.length, 200)
+      assert.deepStrictEqual(memory.bodyEnd.levels, { strict: 3.7054256221592587 })
+      assert.deepStrictEqual(memory.secondLook?.levels, { strict: 3.3373844188711197 })
+      assert.strictEqual(new Set(memory.inputs).size, memory.inputs.length)
+      const memoryAt = memory.inputs.indexOf(memoryInputNames[0])
+      assert.deepStrictEqual(memory.inputs.slice(memoryAt, memoryAt + 6), [...memoryInputNames, "doc_score"])
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("gives the trainer's scores with memory, the second look reading the body end's as the document's", () =>
+    Effect.gen(function*() {
+      const shipped = yield* readScore(completeReadScoreFile)
+      const names = new Set(shipped.memory!.inputs)
+      const decided = { bodyEnd: new Set<boolean>(), secondLook: new Set<boolean>() }
+      for (const [index, testCase] of remembered.cases.entries()) {
+        for (const name of Object.keys(testCase.inputs)) assert.isTrue(names.has(name), name)
+        const bodyEnd = memoryScoreOf(shipped, "bodyEnd", testCase.inputs)!
+        assert.isAtMost(Math.abs(bodyEnd - testCase.bodyEnd), 1e-9, `${index} bodyEnd`)
+        const looked = { ...testCase.inputs, doc_score: bodyEnd }
+        const secondLook = memoryScoreOf(shipped, "secondLook", looked)!
+        assert.isAtMost(Math.abs(secondLook - testCase.secondLook), 1e-9, `${index} secondLook`)
+        const returns = {
+          bodyEnd: returnsWithMemoryAt(shipped, "bodyEnd", "strict", testCase.inputs),
+          secondLook: returnsWithMemoryAt(shipped, "secondLook", "strict", looked)
+        }
+        assert.strictEqual(returns.bodyEnd, bodyEnd >= shipped.memory!.bodyEnd.levels.strict!, `${index}`)
+        assert.strictEqual(returns.secondLook, secondLook >= shipped.memory!.secondLook!.levels.strict!, `${index}`)
+        decided.bodyEnd.add(returns.bodyEnd)
+        decided.secondLook.add(returns.secondLook)
+      }
+      // Each moment returns some of the pages and leaves others.
+      assert.sameMembers([...decided.bodyEnd], [true, false])
+      assert.sameMembers([...decided.secondLook], [true, false])
+    }).pipe(Effect.provide(NodeServices.layer)))
 })
