@@ -554,9 +554,13 @@ const leastKindShare = 0.75
 // edit link's word, name nothing.
 const leastCardTitleLength = 3
 
-// A card's title that is a count, as `120` or `(120 reviews)`, names nothing
-// but the count. English words only.
-const countTitle = /^\(?\d[\d,.\s]*(reviews?|ratings?|comments?|votes?|photos?|replies|answers)?\)?$/i
+// A card's title that is a count, as `120`, `1.2K reviews` or `(120+ reviews)`,
+// names nothing but the count. English words only.
+const countTitle = /^\(?\d[\d,.\s]*[km]?\+?\s*(reviews?|ratings?|comments?|votes?|photos?|replies|answers)?\)?$/i
+
+// A key of an address's query that says where a link was followed from, not
+// which page it leads to: a campaign's, a referrer's or an ad click's tag.
+const trackingKey = /^(utm_\w+|ref|ref_?src|referrer|source|src|campaign|cmpid|fbclid|gclid|msclkid|mc_\w+)$/i
 
 /**
  * The kind of page an address, `href`, leads to: its host, its number of
@@ -576,26 +580,22 @@ const pageKindOf = (href: string | null): string | undefined => {
   return first === undefined ? undefined : `${url.host}/${segments.length}/${first.replace(/\d.*$/, "")}`
 }
 
-/** An address without its fragment, as the page it leads to. */
-const pageOf = (href: string): string => href.trim().split("#")[0] ?? ""
-
 /**
- * Whether two addresses without their fragments (`pageOf`) lead to one page:
- * the same, or of one origin and path where the query of one holds every
- * key and value of the other's, as a link that adds a tracking key,
- * `?utm_source=mail`, leads to the page the plain one does, while two that
- * give a key two values, as `?id=41` and `?id=42`, lead to two.
+ * The page an address leads to: the address without its fragment and
+ * without the keys of its query that say only where the link was followed
+ * from (`trackingKey`), so that `?utm_source=mail` and `?utm_source=list`
+ * lead to the page the plain address does, while `?id=41` and `?id=42` lead
+ * to two, and neither is the page without an id.
  */
-const isSamePage = (one: string, other: string): boolean => {
-  if (one === other) return true
-  const [a, b] = [URL.parse(one), URL.parse(other)]
-  if (a === null || b === null || a.origin !== b.origin || a.pathname !== b.pathname) return false
-  return holdsQueryOf(a, b) || holdsQueryOf(b, a)
+const pageOf = (href: string): string => {
+  const address = href.trim().split("#")[0] ?? ""
+  const url = URL.parse(address)
+  if (url === null) return address
+  // Read whole before any is deleted, since deleting a key changes what is left to read.
+  const tracking = [...url.searchParams.keys()].filter((key) => trackingKey.test(key))
+  for (const key of tracking) url.searchParams.delete(key)
+  return url.href
 }
-
-/** Whether the query of `outer` holds every key and value of `inner`'s. */
-const holdsQueryOf = (outer: URL, inner: URL): boolean =>
-  [...inner.searchParams].every(([key, value]) => outer.searchParams.getAll(key).includes(value))
 
 /**
  * A finder of the cards of other designs that stand among a listing's items,
@@ -604,17 +604,20 @@ const holdsQueryOf = (outer: URL, inner: URL): boolean =>
  * order: inside the listing's container or a sibling before it, among
  * `elements`, as `shown` shows the page, of what the browser drew where that
  * is known, none of its items, inside none and holding none, each outermost
- * element whose title link (`titleLinkOf`) shows at least
- * `leastCardTitleLength` characters, is no count (`countTitle`), and leads
- * to the kind of page most of the items lead to (`pageKindOf`,
- * `leastKindShare`), whose links of that kind a reader sees all lead to that
- * one page (`isSamePage`), which shows text beside its links, as a menu's
- * entry, a table of contents' entry or a caption's link does not, and whose
- * headings, where it holds any, hold that title link, as a section with an
- * edit link beside its heading does not. Where a browser drew the page and
- * what it drew is still to be read (`drawingToCome`), its links to other
- * pages are not read, since it may have drawn none of them: the search that
- * reads what it drew reads them. Such cards are
+ * element whose title link (`titleLinkOf`, as the browser drew the page)
+ * shows at least `leastCardTitleLength` characters, is no count
+ * (`countTitle`), and leads to the kind of page most of the items lead to
+ * (`pageKindOf`, `leastKindShare`), whose links of that kind a reader sees
+ * all lead to that one page (`pageOf`), which shows text beside its links,
+ * as a menu's entry, a table of contents' entry or a caption's link does
+ * not, and whose headings, where it holds any, hold that title link, as a
+ * section with an edit link beside its heading does not. Where a browser
+ * drew the page and what it drew is still to be read (`drawingToCome`), a
+ * link before the title may be one it drew nothing of, and so may a link
+ * to another page: there the title is the first link that shows text and
+ * leads to the items' kind of page, and a card is not refused for leading
+ * to more than one page, so that the search that reads what it drew judges
+ * both. Such cards are
  * too few, or show too little, to be a listing of their own, and Readability
  * leaves them out as mostly links; the cards of the listing's own template
  * are `templateCardsFinder`'s.
@@ -627,6 +630,8 @@ export const kinCardsFinder = (
   const among: ReadonlySet<Element> = new Set(elements)
   const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
   const seen = (element: Element) => shown.isShown(element) && shown.isDrawn?.(element) !== false
+  // The page as a reader sees it, of what the browser drew where that is known.
+  const read: Shown = { ...shown, lengthOf, isShown: seen }
   return (listing) => {
     const counts = new Map<string, number>()
     let linked = 0
@@ -642,20 +647,26 @@ export const kinCardsFinder = (
     )
     if (linked < leastListingItems || count < linked * leastKindShare) return []
     const { besideItems } = standingTo(listing)
+    const titleOf = (element: Element): Element | undefined =>
+      drawingToCome
+        ? [element, ...element.querySelectorAll("a[href]")].find((each) =>
+          each.matches("a[href]") && each.closest("p") === null && lengthOf(each) > 0 &&
+          pageKindOf(each.getAttribute("href")) === kind
+        )
+        : titleLinkOf(element, read)
     const isCard = (element: Element): boolean => {
       if (!among.has(element) || !besideItems(element)) return false
-      const link = titleLinkOf(element, shown)
+      const link = titleOf(element)
       if (link === undefined || pageKindOf(link.getAttribute("href")) !== kind) return false
       const title = collapseWhiteSpace(link.textContent ?? "").trim()
       if (title.length < leastCardTitleLength || countTitle.test(title)) return false
       const links = [element, ...element.querySelectorAll("a[href]")]
         .filter((each) => each.matches("a[href]") && each.parentElement?.closest("a[href]") === null && seen(each))
-      const pages: Array<string> = []
-      for (const each of links) {
+      const pages = new Set(links.flatMap((each) => {
         const page = pageOf(each.getAttribute("href") ?? "")
-        if (pageKindOf(page) === kind && !pages.some((other) => isSamePage(other, page))) pages.push(page)
-      }
-      if (pages.length !== 1 && !drawingToCome) return false
+        return pageKindOf(page) === kind ? [page] : []
+      }))
+      if (pages.size !== 1 && !drawingToCome) return false
       if (links.reduce((sum, each) => sum + lengthOf(each), 0) >= lengthOf(element)) return false
       const headings = [...element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
         .filter((heading) => lengthOf(heading) > 0)

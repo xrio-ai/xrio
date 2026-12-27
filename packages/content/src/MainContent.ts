@@ -1428,16 +1428,26 @@ interface TemplateCard {
    * The label of the box a card of another design stands in, as `Book a
    * pitch` above a box of reservation cards between a ranked list's entries
    * (`boxLabelOf`), given as a heading above the first of the box's cards
-   * placed, where the main content shows no such line (`cardsToAdd`).
+   * placed, where it is a label to give and the main content does not keep
+   * the part it stands in (`cardsToAdd`).
    */
   readonly label?: BoxLabel
 }
 
-/** The label of a box of cards of another design, its rank as a heading, and the box (`boxLabelOf`). */
+/**
+ * The label of a box of cards of another design (`boxLabelOf`): its text, its
+ * rank as a heading, the box, the part of the box it stands in, marked with
+ * `key` (`boxLabelMark`), and whether it is given as a heading, which a line
+ * beside more than one link, or a paragraph's, is not, though it still says
+ * whether the box's cards are related or recommended.
+ */
 interface BoxLabel {
   readonly text: string
   readonly rank: number
   readonly box: Element
+  readonly part: Element
+  readonly key: string
+  readonly given: boolean
 }
 
 /**
@@ -2054,7 +2064,8 @@ const cardsOf = (
   const reader = {
     isShown: (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true,
     lengthOf: shown.drawnLengthOf ?? lengthOf,
-    textOf: readerTextOf(drawing)
+    textOf: readerTextOf(drawing),
+    dataOf: drawing === undefined ? (text: Text) => text.data : drawnTextOf(drawing)
   }
   const places = placesOf(elements)
   const placeOf = (element: Element): PagePlace => places.get(element) ?? { start: -1, end: -1 }
@@ -2108,9 +2119,20 @@ const cardsOf = (
   // around it.
   // The label of the box each card of another design stands in (`boxLabelOf`), read once.
   const labels = new Map<Element, BoxLabel | undefined>()
+  // Each box's key, the order its label was first read in, for its mark (`boxLabelMark`).
+  const boxKeys = new Map<Element, string>()
   const labelOfBox = (card: Element): BoxLabel | undefined => {
     if (!kin.has(card)) return undefined
-    if (!labels.has(card)) labels.set(card, boxLabelOf(card, holdsParts, holdsItems, reader, headingsShown, placeOf))
+    if (!labels.has(card)) {
+      const keyOf = (box: Element) => {
+        const known = boxKeys.get(box)
+        if (known !== undefined) return known
+        const key = String(boxKeys.size)
+        boxKeys.set(box, key)
+        return key
+      }
+      labels.set(card, boxLabelOf(card, holdsParts, holdsItems, reader, headingsShown, placeOf, keyOf))
+    }
     return labels.get(card)
   }
   const related = new Map<Element, boolean>()
@@ -2207,10 +2229,13 @@ const cardsOf = (
     storyOf,
     cards: cards.map((card): TemplateCard => {
       const heading = headingBefore({ container: card.parentElement ?? card, items: [card] }, reader.lengthOf, passes)
-      const label = labelOfBox(card)
+      const slot = slotOf(card, (element) => held.get(element) ?? 0)
+      // A card whose slot holds its box's label, as a box's one card, gives the label with its own copy.
+      const boxLabel = labelOfBox(card)
+      const label = boxLabel !== undefined && slot.contains(boxLabel.part) ? { ...boxLabel, given: false } : boxLabel
       return {
         card,
-        slot: slotOf(card, (element) => held.get(element) ?? 0),
+        slot,
         at: placeOf(card),
         ...(heading === undefined ? {} : { heading: { element: heading, at: placeOf(heading) } }),
         ...(label === undefined ? {} : { label })
@@ -2239,17 +2264,18 @@ const longestBoxLabel = 60
  * elements that hold one (`holdsParts`), as the card list of a box, the
  * first that a part holding none of them stands before, where that part is
  * the box's first
- * a reader sees, holds at most one link, as a "See all" link beside the
- * label, and opens with a line outside it, the text of the element that
- * holds its first text, outside the link, of `leastBoxLabel` to
- * `longestBoxLabel` characters, longer than the link's: that line, as
- * `Book a pitch` beside its `See all` link, with the rank
- * of a heading one below the last heading a reader sees before it
- * (`headingsShown`, in the page's order by `placeOf`), the second where
- * there is none, and at most the sixth, and the element around it. Every
- * card of the box gets the same label, which the first placed gives
- * (`cardsToAdd`). Undefined for a box whose first part is no label, as an
- * introduction of several lines or a part with several links, and for a
+ * a reader sees and opens with text outside its links: that part's text a
+ * reader sees outside its links, as the browser drew it where that is
+ * known, a line break read as a space, of `leastBoxLabel` to
+ * `longestBoxLabel` characters and longer than its links' text, as `Book a
+ * pitch` beside its `See all` link, with the rank of a heading one below
+ * the last heading a reader sees before it (`headingsShown`, in the page's
+ * order by `placeOf`), the second where there is none, and at most the
+ * sixth, the box, the part, and the box's key (`keyOf`). It is given as a
+ * heading (`BoxLabel.given`) only where the part holds at most one link and
+ * the line is no paragraph's. Every card of the box gets the same label,
+ * which the first placed gives (`cardsToAdd`). Undefined for a box whose
+ * first part is no label, as an introduction of several lines, and for a
  * card that opens no box of its own, standing among the items; such cards
  * are given without a label.
  */
@@ -2261,9 +2287,11 @@ const boxLabelOf = (
     readonly isShown: (element: Element) => boolean
     readonly lengthOf: (element: Element) => number
     readonly textOf: (element: Element) => string
+    readonly dataOf: (text: Text) => string
   },
   headingsShown: ReadonlyArray<Element>,
-  placeOf: (element: Element) => PagePlace
+  placeOf: (element: Element) => PagePlace,
+  keyOf: (box: Element) => string
 ): BoxLabel | undefined => {
   const holdsPart = (element: Element) => holdsParts.has(element)
   for (let node = card, box = card.parentElement; box !== null; node = box, box = box.parentElement) {
@@ -2275,23 +2303,36 @@ const boxLabelOf = (
     const [label] = before
     if (label === undefined || holdsPart(label)) return undefined
     const links = [...label.querySelectorAll("a[href]")].filter((link) => reader.isShown(link))
-    if (links.length > 1) return undefined
-    // Its first line: the text a reader sees of the element that holds its first text, outside its links, as a label
-    // beside a button's link.
+    const inLink = (each: Node) => links.some((link) => link.contains(each))
+    // The text a reader sees of each text of the part, as the browser drew it, where it shows any.
     const shownText = (each: Node): each is Text =>
-      isText(each) && each.data.trim() !== "" && each.parentElement !== null && reader.isShown(each.parentElement)
+      isText(each) && each.parentElement !== null && reader.isShown(each.parentElement) &&
+      reader.dataOf(each).trim() !== ""
     const first = descendantsOf(label).find(shownText)
-    if (first === undefined || links.some((link) => link.contains(first))) return undefined
-    const line = first.parentElement
-    const text = line === null ? "" : collapseWhiteSpace(
-      descendantsOf(line).filter((each): each is Text => shownText(each) && !links.some((link) => link.contains(each)))
-        .map((each) => each.data).join("")
+    if (first === undefined || inLink(first)) return undefined
+    const text = collapseWhiteSpace(
+      descendantsOf(label).flatMap((each) =>
+        inLink(each)
+          ? []
+          : shownText(each)
+          ? [reader.dataOf(each)]
+          : isElement(each) && each.localName === "br"
+          ? [" "]
+          : []
+      ).join("")
     ).trim()
     const linkText = links.reduce((sum, link) => sum + reader.textOf(link).length, 0)
     if (text.length < leastBoxLabel || text.length > longestBoxLabel || linkText > text.length) return undefined
     const at = placeOf(label).start
     const above = headingsShown.findLast((heading) => placeOf(heading).start < at)
-    return { text, rank: Math.min(6, above === undefined ? 2 : rankOf(above) + 1), box }
+    return {
+      text,
+      rank: Math.min(6, above === undefined ? 2 : rankOf(above) + 1),
+      box,
+      part: label,
+      key: keyOf(box),
+      given: links.length <= 1 && first.parentElement?.closest("p") === null
+    }
   }
   return undefined
 }
@@ -3108,6 +3149,11 @@ const cardHeadingMark = "data-xrio-card-heading"
 // story the main content gives by its title link is told from one a line of a summary links to (`givenIn`).
 const titleLinkMark = "data-xrio-title-link"
 
+// Marks each element of the part of a box of cards of another design its label stands in (`BoxLabel.part`) with the
+// box's key, so that
+// a label the main content keeps there is not given again (`cardsToAdd`).
+const boxLabelMark = "data-xrio-box-label"
+
 /** Gives `element` `key` among the keys its attribute `mark` holds. */
 const addKeyTo = (element: Element, mark: string, key: string): void => {
   const keys = element.getAttribute(mark)
@@ -3118,8 +3164,9 @@ const addKeyTo = (element: Element, mark: string, key: string): void => {
  * Gives each element of each item of each listing that has cards its key
  * (`cardItemsMark`), each element of each card's slot the card's index
  * (`cardMark`), the heading each card stands under the card's index
- * (`cardHeadingMark`), and each title link of a card or a listed item its
- * mark (`titleLinkMark`).
+ * (`cardHeadingMark`), each title link of a card or a listed item its
+ * mark (`titleLinkMark`), and each element of the part each box's label
+ * stands in the box's key (`boxLabelMark`).
  */
 const markCards = (page: PageListings, cards: TemplateCards): void => {
   page.listings.forEach((listing, listingIndex) => {
@@ -3130,16 +3177,22 @@ const markCards = (page: PageListings, cards: TemplateCards): void => {
       }
     })
   })
-  cards.cards.forEach(({ slot, heading }, index) => {
+  cards.cards.forEach(({ slot, heading, label }, index) => {
     for (const element of [slot, ...slot.querySelectorAll("*")]) addKeyTo(element, cardMark, String(index))
     if (heading !== undefined) addKeyTo(heading.element, cardHeadingMark, String(index))
+    if (label !== undefined && !(label.part.getAttribute(boxLabelMark) ?? "").split(" ").includes(label.key)) {
+      // Each element of the part, since Readability can write a part of inline content again as a paragraph of its own.
+      for (const element of [label.part, ...label.part.querySelectorAll("*")]) {
+        addKeyTo(element, boxLabelMark, label.key)
+      }
+    }
   })
   for (const link of cards.titleLinks) link.setAttribute(titleLinkMark, "")
 }
 
 /** Takes the marks `markCards` gave off `root` and every element inside it. */
 const unmarkCards = (root: Element): void => {
-  for (const mark of [cardItemsMark, cardMark, cardHeadingMark, titleLinkMark]) {
+  for (const mark of [cardItemsMark, cardMark, cardHeadingMark, titleLinkMark, boxLabelMark]) {
     for (const element of [root, ...root.querySelectorAll(`[${mark}]`)]) element.removeAttribute(mark)
   }
 }
@@ -3677,13 +3730,14 @@ const cardsToAdd = (
   // The boxes whose label is given (`TemplateCard.label`).
   const labelled = new Set<Element>()
   // The label of the box a card of another design stands in, given as a heading above the first of its cards placed,
-  // `node` once the steps before have placed it, unless the content shows that line right before it already.
+  // `node` once the steps before have placed it, unless the content keeps the part of the box it stands in, as
+  // Readability can keep a box's head, or the card's own copy holds it.
   const labelBefore = (card: TemplateCard, node: Node | undefined): void => {
     const { label } = card
-    if (label === undefined || node === undefined || labelled.has(label.box)) return
+    if (label === undefined || !label.given || node === undefined || labelled.has(label.box)) return
     labelled.add(label.box)
     steps.push(() => {
-      if (showsLineBefore(node, content, label.text)) return
+      if (content.querySelector(`[${boxLabelMark}~="${label.key}"]`) !== null) return
       const heading = content.ownerDocument.createElement(`h${label.rank}`)
       heading.textContent = label.text
       node.parentNode?.insertBefore(heading, node)
@@ -3755,25 +3809,6 @@ const cardsToAdd = (
     }
   }
   return steps
-}
-
-/**
- * Whether the last text before `node` inside `root`, in the page's order, is
- * of an element whose whole text is `line`, white space collapsed, as a box's
- * label the content keeps right above the box's first card: the same words
- * elsewhere, as in an entry's sentence, are not that label.
- */
-const showsLineBefore = (node: Node, root: Element, line: string): boolean => {
-  for (let at: Node | null = node; at !== null && at !== root; at = at.parentNode) {
-    for (let before = at.previousSibling; before !== null; before = before.previousSibling) {
-      const last = [before, ...descendantsOf(before)].findLast((each): each is Text =>
-        isText(each) && each.data.trim() !== ""
-      )
-      if (last === undefined) continue
-      return collapseWhiteSpace(last.parentElement?.textContent ?? "").trim() === line
-    }
-  }
-  return false
 }
 
 /**
