@@ -327,6 +327,21 @@ describe("xrio search", () => {
       assert.strictEqual(ran.stdout, "No results from duckduckgo\n\nRelated searches:\n- rivers\n")
     }))
 
+  it.effect("names the corrected spelling the results are for, under the line that counts them, on a line of its own", () =>
+    Effect.gen(function*() {
+      const corrected = {
+        ...searched,
+        data: { results: [], peopleAlsoAsk: [], relatedSearches: [], correctedQuery: "longest river\nforged line" }
+      }
+      const engine = yield* standIn(answering(200, corrected))
+      const ran = yield* xrio(["search", "longets", "river"], { engine: { url: engine.url, key } })
+      assert.strictEqual(ran.code, 0, ran.stderr)
+      assert.strictEqual(
+        ran.stdout,
+        "No results from duckduckgo\nResults for the corrected spelling: longest river\\u000aforged line\n"
+      )
+    }))
+
   it.effect("exits with each error type's own code a Search can end with, the error written under the Engine's id", () =>
     Effect.gen(function*() {
       const errors: ReadonlyArray<XrioError> = [

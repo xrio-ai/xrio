@@ -455,6 +455,16 @@ describe("SearchResponse", () => {
       })
       assert.lengthOf(decoded.data.results, 0)
       assert.isUndefined(decoded.data.answerBox)
+      assert.isUndefined(decoded.data.correctedQuery)
+    }))
+
+  it.effect("reads the corrected spelling a Search's results are for", () =>
+    Effect.gen(function*() {
+      const decoded = yield* decodeResponse({
+        ...response,
+        data: { ...response.data, correctedQuery: "coffee grinder" }
+      })
+      assert.strictEqual(decoded.data.correctedQuery, "coffee grinder")
     }))
 
   it.effect.each([
@@ -475,6 +485,8 @@ describe("SearchResponse", () => {
         meta: { ...response.meta, pages: [{ ...pageMeta, status: 429, verdict }] }
       }] as const
     ),
+    ["an empty corrected spelling", { ...response, data: { ...response.data, correctedQuery: "" } }],
+    ["a corrected spelling given as null", { ...response, data: { ...response.data, correctedQuery: null } }],
     ["a result whose URL is relative", {
       ...response,
       data: { ...response.data, results: [{ position: 1, url: "/other", title: "t" }] }

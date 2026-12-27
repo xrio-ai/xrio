@@ -81,7 +81,8 @@ const parts = (tool: ToolName) =>
 const searchDescription = "Search the web through a coherent, current browser: read a search engine's results "
   + "pages for a query, and answer with the results they list, each with its title, URL and snippet, and what the "
   + "pages show beside them, as Markdown, after a short header: the Search Backend that answered and how many "
-  + "results it gave. Give query, with any of the other options; read a result's page with fetch. "
+  + "results it gave. When the engine corrected the query's spelling, the answer names the corrected spelling its "
+  + "results are for. Give query, with any of the other options; read a result's page with fetch. "
   + `The search runs within this call. ${parts("search")} The later parts are held in the server's memory for `
   + `their cursor, and are gone when it stops. ${urlsNotShown} ${untrusted}`
 

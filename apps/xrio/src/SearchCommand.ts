@@ -97,8 +97,9 @@ const counted = (count: number, what: string) => `${count} ${what}${count === 1 
 
 /**
  * The lines a Search's answer is written as without `--json`: which Search
- * Backend answered and how many results it gave; the answer the results
- * page showed above them, when it showed one; each result, its place and
+ * Backend answered and how many results it gave; the corrected spelling of
+ * the query they are for, when the results page named one; the answer the
+ * results page showed above them, when it showed one; each result, its place and
  * title, its URL, its date and snippet when the page showed them, and its
  * sitelinks; then the questions people also ask and the related searches.
  * Every text is written on one line, its controls escaped
@@ -112,6 +113,9 @@ function* answerLines(response: ReadSearchResponse): Iterable<string> {
   yield data.results.length === 0
     ? `No results from ${backend}`
     : `${counted(data.results.length, "result")} from ${backend}`
+  if (data.correctedQuery !== undefined) {
+    yield `Results for the corrected spelling: ${printableLine(data.correctedQuery)}`
+  }
   if (data.answerBox !== undefined) yield* ["", `Answer: ${printableLine(data.answerBox)}`]
   for (const result of data.results) {
     yield* ["", `${result.position}. ${printableLine(result.title)}`, `   ${urlText(result.url)}`]

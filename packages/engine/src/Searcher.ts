@@ -361,7 +361,18 @@ interface BackendAnswer {
   readonly data: SearchData
   readonly pages: SearchResponse["meta"]["pages"]
   readonly signs: Topic.PageSigns
+  /**
+   * The query the first page's own notice named, which alone the choice
+   * between backends reads (`aboutQuery`).
+   */
   readonly correctedQuery?: string
+  /**
+   * The query the answer names as the one its results are for: the first
+   * page's own notice's, or, for the page a browser built in place of a held
+   * page whose notice named one, the held page's, against which its results
+   * were judged (`readPage`).
+   */
+  readonly reportedQuery?: string
 }
 
 /** The errors a Search's try on one backend can end with. */
@@ -789,6 +800,17 @@ const dataWith = (
   results: ReadonlyArray<SearchResult>,
   { answerBox, peopleAlsoAsk, relatedSearches }: PageExtras
 ): SearchData => ({ results, peopleAlsoAsk, relatedSearches, ...(answerBox === undefined ? {} : { answerBox }) })
+
+/**
+ * A Search's data with the query its results are for (`correctedQuery`),
+ * when its first page named `named`, a corrected spelling of `asked`
+ * (`Topic.querySaid`); where a page named another query, not a spelling of
+ * `asked`, the data says nothing of it.
+ */
+const withCorrectedQuery = (data: SearchData, asked: string, named: string | undefined): SearchData => {
+  const said = Topic.querySaid(asked, named)
+  return said._tag === "Spelling" ? { ...data, correctedQuery: said.query } : data
+}
 
 /** The error of a Search whose page `backend` could not read, for `reason`, with its Fetch's `meta` if given. */
 const unreadable = (backend: SearchBackendName, page: number, reason: string, meta?: FailureMeta) =>
@@ -1802,7 +1824,19 @@ export const make = Effect.fn("Searcher.make")(function*(
           (error) => Effect.succeed({ _tag: "Failed" as const, reason: escalationOf(error) })
         )
       )
-      if (inPlace._tag === "Read") return inPlace
+      if (inPlace._tag === "Read") {
+        // Its results were judged against the query the held page answered:
+        // the spelling its notice named, if that is a spelling of the query
+        // asked, else the query asked. The browser's page need not repeat the
+        // held page's spelling, so it is kept apart from the page's own
+        // notice, which alone tells which backend's answer a Search takes
+        // (`aboutQuery`), as before the answer named it.
+        const named = held.reading.correctedQuery
+        return inPlace.reading._tag === "Results" && inPlace.reading.correctedQuery === undefined &&
+            named !== undefined
+          ? { ...inPlace, heldSpelling: named }
+          : inPlace
+      }
       yield* Effect.logInfo("A results page read as the server sent it answers in place of the one a browser built")
         .pipe(
           Effect.annotateLogs({ backend: backend.name, page: query.page, reason: inPlace.reason })
@@ -1851,6 +1885,7 @@ export const make = Effect.fn("Searcher.make")(function*(
     const pages: Array<SearchPageMeta> = []
     let data = dataWith(results, { peopleAlsoAsk: [], relatedSearches: [] })
     let correctedQuery: string | undefined
+    let reportedQuery: string | undefined
     let signs: Topic.PageSigns = { hasNextPage: false, relatedSearches: [], redirected: false, rewritten: false }
     // The query the first page answered, when that page, read as the server
     // sent it, answered in place of the one a browser built, which failed
@@ -1895,6 +1930,12 @@ export const make = Effect.fn("Searcher.make")(function*(
         data = dataWith(results, reading.extras)
         if (reading._tag === "Results") {
           correctedQuery = reading.correctedQuery
+          // The held page's spelling, for the page a browser built in its
+          // place that names none itself (`readPage`).
+          const heldSpelling = "heldSpelling" in read && typeof read.heldSpelling === "string"
+            ? read.heldSpelling
+            : undefined
+          reportedQuery = correctedQuery ?? heldSpelling
           signs = signsOf(request.query, reading)
         }
         if ("inPlaceOfBuilt" in read) heldAnswered = Topic.queryAnswered(request.query, correctedQuery)
@@ -1920,7 +1961,8 @@ export const make = Effect.fn("Searcher.make")(function*(
       data,
       pages: [first, ...rest],
       signs,
-      ...(correctedQuery === undefined ? {} : { correctedQuery })
+      ...(correctedQuery === undefined ? {} : { correctedQuery }),
+      ...(reportedQuery === undefined ? {} : { reportedQuery })
     }
     return answer
   })
@@ -2160,8 +2202,8 @@ export const make = Effect.fn("Searcher.make")(function*(
       )
     if (nextAsked) yield* Effect.annotateCurrentSpan({ "search.backend.next": next })
     const answered = yield* Monotonic.nowExact
-    const answer = Exit.map(ended, ({ data, pages }): SearchResponse => ({
-      data,
+    const answer = Exit.map(ended, ({ data, pages, reportedQuery }): SearchResponse => ({
+      data: withCorrectedQuery(data, request.query, reportedQuery),
       meta: {
         requestId,
         backend: answeredBy,
