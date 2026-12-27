@@ -2771,6 +2771,21 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("searches as a first render does where it is told what the browser drew but is not the render made again", () =>
+    Effect.gen(function*() {
+      // Told what the browser drew directly, not as the render made again for one that wanted it, the render makes the
+      // search without places and gives what it gives, as it did: here Readability's pick, the notice's card, which no
+      // rule reads the drawing for, where a search with places would have left that card out.
+      const html = Pages.continueNoticeAmongHelpCards
+      const { spans, value } = yield* spansOf(
+        render(html, ["markdown"], { drawn: drawnAs(html, { undrawn: ".card:first-child" }) })
+      )
+      const searches = (name: string) => spans.filter((span) => span.name === name).length
+      assert.strictEqual(searches("Content.searchWithoutPlaces"), 1)
+      assert.strictEqual(searches("Content.searchWithPlaces"), 0)
+      assert.include(value.markdown, "Order 1042 is ready")
+    }))
+
   it.effect("takes no link that stands on a line of its own in a summary for a card's title", () =>
     Effect.gen(function*() {
       // A paragraph of story 13's card that holds only a link to story 5, and story 14's summary, which a link to story

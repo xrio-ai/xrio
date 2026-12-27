@@ -108,14 +108,23 @@ export const RenderOptions = Schema.Struct({
    * given where no browser drew the HTML, and the region is given as the
    * HTML alone shows it; `unknown` where one drew it but what it drew is not
    * known, and the region is not given, but `RenderedPage.wantsDrawn` says
-   * when it may be, given what the browser drew. What it drew is given only
-   * to the render made again for a render that wanted it, whose search
-   * handed over to a search that reads it: that render makes only that
-   * search (`findMainContent`).
+   * when it may be, given what the browser drew.
    */
-  drawn: Schema.optionalKey(Drawn)
+  drawn: Schema.optionalKey(Drawn),
+  /**
+   * Whether this is the render made again, with what the browser drew
+   * (`drawn`), for a render that wanted it (`RenderedPage.wantsDrawn`): that
+   * render's search handed over to the search that reads what the browser
+   * drew, whose result it gave, so this one makes only that search
+   * (`findMainContent`). A render told what the browser drew without it
+   * searches as a first render does.
+   */
+  madeAgain: Schema.optionalKey(Schema.Literal(true))
 })
 export type RenderOptions = typeof RenderOptions.Type
+
+/** What a render is told of what the browser drew of its page (`RenderOptions.drawn`, `RenderOptions.madeAgain`). */
+export type DrawnOptions = Pick<RenderOptions, "drawn" | "madeAgain">
 
 /** A page in the requested Formats: the contract's FetchData without the URL. */
 export const Rendered = FetchData.mapFields(Struct.omit(["url"]))
@@ -559,11 +568,11 @@ const coverOf = (
  * or those cards is asked for. Where a browser drew the page and no search
  * reads what it drew, no card is added, as without them.
  *
- * What the browser drew is known only in the render made again for a render
- * that wanted it (`RenderedPage.wantsDrawn`), whose search handed over, on
- * each of the paths above, to the search with places, whose result was the
- * one given: that render is given no `takeCopy`, and makes only the search
- * with places (`renderPage`).
+ * The render made again with what the browser drew for a render that
+ * wanted it (`RenderOptions.madeAgain`) follows a search that handed over,
+ * on each of the paths above, to the search with places, whose result was
+ * the one given: that render is given no `takeCopy`, and makes only the
+ * search with places (`renderPage`).
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
   takeCopy: (() => Document | undefined) | undefined,
@@ -862,10 +871,12 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // nothing holds what that search changed once a second copy is searched.
   const wantsMainContent = (wantsMarkdown || wantsText) && !options.fullPage
   const tooDeep = wantsMainContent && deeperThan(document, deepestPageForMainContent)
-  // A render told what the browser drew makes only the search with places (`findMainContent`), in a copy made as the
-  // first would have been (`copyWith`), so it takes no first copy, which, never searched, would only add to what it
-  // holds. A page of more elements than that search reads is searched without places, as before, and gives its pick.
-  const withPlacesAlone = typeof drawn === "object" && !holdsMoreElementsThan(document, mostElements)
+  // The render made again with what the browser drew makes only the search with places (`findMainContent`), in a copy
+  // made as the first would have been (`copyWith`), so it takes no first copy, which, never searched, would only add
+  // to what it holds. A page of more elements than that search reads is searched without places, as before, and gives
+  // its pick; so is any page in a render told what the browser drew that is not the one made again.
+  const withPlacesAlone = options.madeAgain === true && typeof drawn === "object" &&
+    !holdsMoreElementsThan(document, mostElements)
   const takeCopy = wantsMainContent && !tooDeep && !withPlacesAlone
     ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
       Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" })),
