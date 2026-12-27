@@ -320,6 +320,24 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("keeps apart, in every Mode, the words beside an empty heading taken out and before HTML after a heading", () =>
+    Effect.gen(function*() {
+      // A menu's back button, an empty heading in a block of its own, and the next block's title; and a heading before
+      // a link inside a description list, which the writer writes as HTML.
+      const lists = `<ul><li><div> <span>Back</span> </div> <div> <h4></h4> </div> <div>Harbor guides</div></li></ul>` +
+        `<dl><dd><ul><li><h5>Become a guide</h5> <a href="/guides">Learn more</a></li></ul></dd></dl>`
+      const page = Pages.articleWith("Field notes", lists)
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode, fullPage: true })
+        assert.include(markdown, "- Back Harbor guides", `${mode}: ${markdown}`)
+        assert.include(
+          markdown,
+          `##### Become a guide <a href="https://example.com/guides">Learn more</a>`,
+          `${mode}: ${markdown}`
+        )
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."

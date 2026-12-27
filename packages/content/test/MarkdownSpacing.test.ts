@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Parser } from "commonmark"
+import { HtmlRenderer, Parser } from "commonmark"
 import { markdownFromHtml } from "../src/MarkdownSpacing.ts"
 
 /** The links and pictures a CommonMark renderer reads in `markdown`, which reads none in code or in raw HTML. */
@@ -14,6 +14,22 @@ const linksAndPictures = (markdown: string): { readonly links: number; readonly 
   }
   return { links, pictures }
 }
+
+// Elements a browser draws apart from the text around them, of those a CommonMark renderer writes or passes through.
+const apartTags =
+  /<\/?(?:address|blockquote|br|dd|details|div|dl|dt|h[1-6]|hr|li|ol|p|pre|summary|table|td|th|tr|ul)\b[^>]*>/gi
+
+/**
+ * How many words a reader of `markdown` rendered by a CommonMark renderer
+ * reads: its text, with raw HTML passed through as a browser draws it, split
+ * at white space and where an element drawn apart stands, and counted where
+ * it holds a letter or a digit, but for a list's number read as text, as
+ * where the writer left an item reading as text. Two words run together
+ * count as one.
+ */
+const wordsRead = (markdown: string): number =>
+  new HtmlRenderer().render(new Parser().parse(markdown)).replace(apartTags, " ").replace(/<[^>]*>/g, "").split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word) && !/^\d+[.)]$/.test(word)).length
 
 // The pieces of the pages the test of links and pictures around a list item's heading reads: a disclosure, which the
 // writer writes out of its list, a linked picture, and a page holding a list item, or an inner list item after a
@@ -433,104 +449,145 @@ describe("markdownFromHtml", () => {
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
   })
 
-  it("keeps every link and picture readable around a list item's heading, in shapes where setting it apart could hide one", () => {
+  it("keeps every link, picture and word readable around a list item's heading, in shapes where setting it apart could hide one", () => {
     // Each page, with the links and pictures a renderer reads in its Markdown without the heading set apart: set apart,
     // none of them may read as code or as raw HTML's text instead.
-    const cases: ReadonlyArray<readonly [string, number, number]> = [
-      [afterDisclosure(`<h3>Cape walk</h3>${pic}`), 1, 1],
-      [inItem(`<h3>Cape walk</h3><ul><li>Map</li></ul>`), 0, 0],
-      [inItem(`Field notes<br><h3>Cape walk</h3><br>By Dana`), 0, 0],
-      [inItem(`<h3>Cape walk</h3><h4></h4><span>By Dana</span>`), 0, 0],
+    const cases: ReadonlyArray<readonly [string, number, number, number]> = [
+      [afterDisclosure(`<h3>Cape walk</h3>${pic}`), 1, 1, 7],
+      [inItem(`<h3>Cape walk</h3><ul><li>Map</li></ul>`), 0, 0, 3],
+      [inItem(`Field notes<br><h3>Cape walk</h3><br>By Dana`), 0, 0, 6],
+      [inItem(`<h3>Cape walk</h3><h4></h4><span>By Dana</span>`), 0, 0, 4],
       [
         inItem(
           `<figure><figcaption><div>From the archive</div><h3>Cape at dawn</h3><div>By Dana</div></figcaption></figure>`
         ),
         0,
-        0
+        0,
+        8
       ],
-      [inItem(`Music<br><h3>Title</h3><blockquote>Quote</blockquote>`), 0, 0],
-      [inItem(`<h3>Title</h3><h4><span></span></h4><div>Byline</div>`), 0, 0],
-      [inItem(`<h3>Title</h3><address>Byline</address>`), 0, 0],
-      [inItem(`<a href="/card"><div>Music</div><h3>Title</h3><div>Byline</div></a>`), 1, 0],
-      [afterDisclosure(`<div>Trail notes</div><h3><a href="/trail">Cape walk</a></h3>${pic}`), 2, 1],
-      [afterDisclosure(`<h3>Cape walk</h3><h4>Subtitle</h4>${pic}`), 1, 1],
-      [inItem(`<h3>Cape walk</h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
-      [inItem(`<h3>Cape walk</h3><h4><br></h4><span>By Dana</span>`), 0, 0],
+      [inItem(`Music<br><h3>Title</h3><blockquote>Quote</blockquote>`), 0, 0, 3],
+      [inItem(`<h3>Title</h3><h4><span></span></h4><div>Byline</div>`), 0, 0, 2],
+      [inItem(`<h3>Title</h3><address>Byline</address>`), 0, 0, 2],
+      [inItem(`<a href="/card"><div>Music</div><h3>Title</h3><div>Byline</div></a>`), 1, 0, 3],
+      [afterDisclosure(`<div>Trail notes</div><h3><a href="/trail">Cape walk</a></h3>${pic}`), 2, 1, 9],
+      [afterDisclosure(`<h3>Cape walk</h3><h4>Subtitle</h4>${pic}`), 1, 1, 8],
+      [inItem(`<h3>Cape walk</h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0, 5],
+      [inItem(`<h3>Cape walk</h3><h4><br></h4><span>By Dana</span>`), 0, 0, 4],
       [
         inItem(
           `<figure><img src="/cape.png" alt="Trail map"><figcaption><h3>Cape at dawn</h3><p>By Dana</p></figcaption></figure>`
         ),
         0,
-        1
+        1,
+        5
       ],
-      [inItem(`Field notes<blockquote><h3>Cape walk</h3></blockquote><p><a href="/r">Reviews</a></p>`), 1, 0],
+      [inItem(`Field notes<blockquote><h3>Cape walk</h3></blockquote><p><a href="/r">Reviews</a></p>`), 1, 0, 5],
       [
         `<ol start="8"><li>Story${details}<a href="/c">Reviews</a></li><li>Music<h3>Cape walk</h3><a href="/map">Map</a></li></ol>`,
         2,
-        0
+        0,
+        10
       ],
       [
         inItem(`Music<h3>Title</h3><x-byline><address>By Dana</address></x-byline><a href="/reviews">Reviews</a>`),
         1,
-        0
+        0,
+        5
       ],
-      [inItem(`<h3><br></h3><ul><li><a href="/map"><img src="/map.png" alt="Map"></a></li></ul>`), 1, 1],
+      [inItem(`<h3><br></h3><ul><li><a href="/map"><img src="/map.png" alt="Map"></a></li></ul>`), 1, 1, 0],
       [
         inItem(`<div>Music</div><h3>Title</h3><address><a href="/w">Dana</a></address>Today <a href="/c">Comments</a>`),
         1,
-        0
+        0,
+        5
       ],
-      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><br>${pic}`), 1, 1],
-      [inItem(`<h3>Cape walk</h3><br><address>By Dana</address><a href="/r">Reviews</a>`), 0, 0],
-      [inItem(`<h3>Cape walk</h3><dl><dt>Map</dt><dd>${pic}</dd></dl>`), 0, 1],
-      [inItem(`<h3><br></h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
-      [inItem(`Field notes<blockquote><div>Conditions</div><h3>Cape walk</h3><div>By Dana</div></blockquote>`), 0, 0],
-      [inItem(`<h3>Cape walk</h3><address>By Dana</address><ul><li>${pic}</li></ul>`), 1, 1],
-      [inItem(`<h3>Cape walk</h3><address>${pic}</address>`), 0, 1],
-      [`<ul><li>Evening<ol start="10"><li>Music<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><br>${pic}`), 1, 1, 9],
+      [inItem(`<h3>Cape walk</h3><br><address>By Dana</address><a href="/r">Reviews</a>`), 0, 0, 5],
+      [inItem(`<h3>Cape walk</h3><dl><dt>Map</dt><dd>${pic}</dd></dl>`), 0, 1, 3],
+      [inItem(`<h3><br></h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0, 3],
+      [
+        inItem(`Field notes<blockquote><div>Conditions</div><h3>Cape walk</h3><div>By Dana</div></blockquote>`),
+        0,
+        0,
+        7
+      ],
+      [inItem(`<h3>Cape walk</h3><address>By Dana</address><ul><li>${pic}</li></ul>`), 1, 1, 4],
+      [inItem(`<h3>Cape walk</h3><address>${pic}</address>`), 0, 1, 2],
+      [`<ul><li>Evening<ol start="10"><li>Music<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1, 4],
       [
         inItem(
           `Music<blockquote><div>Trail notes</div><h3>Cape walk</h3><div>By Dana</div></blockquote><p>More routes</p>`
         ),
         0,
-        0
+        0,
+        9
       ],
-      [inItem(`<del>Music<h3>Cape walk</h3>By Dana</del>`), 0, 0],
-      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><ul><li>${pic}</li></ul>`), 1, 1],
-      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><blockquote>${pic}</blockquote>`), 1, 1],
-      [inItem(`<h3><br></h3><i class="icon"></i><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
-      [`<ul><li>Evening<ol start="10"><li>Music</li><li>Trails<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1],
+      [inItem(`<del>Music<h3>Cape walk</h3>By Dana</del>`), 0, 0, 5],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><ul><li>${pic}</li></ul>`), 1, 1, 9],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><blockquote>${pic}</blockquote>`), 1, 1, 10],
+      [inItem(`<h3><br></h3><i class="icon"></i><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0, 3],
+      [`<ul><li>Evening<ol start="10"><li>Music</li><li>Trails<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1, 5],
       [
         inItem(
           `<h3>Cape walk</h3><div style="display:contents"><i class="icon"></i><address>By Dana</address></div><a href="/r">Reviews</a>`
         ),
         1,
-        0
+        0,
+        5
       ],
       [
         inItem(
           `<h3>Cape walk</h3><x-byline><i class="icon"></i><address>${pic}</address></x-byline><a href="/r">Reviews</a>`
         ),
         1,
-        1
+        1,
+        3
       ],
-      [afterDisclosure(`<div>Trail notes</div><blockquote><h3>Cape walk</h3></blockquote>${pic}`), 1, 1],
-      [afterDisclosure(`Trail notes<br><h3><br></h3><br>${pic}`), 1, 1],
+      [afterDisclosure(`<div>Trail notes</div><blockquote><h3>Cape walk</h3></blockquote>${pic}`), 1, 1, 10],
+      [afterDisclosure(`Trail notes<br><h3><br></h3><br>${pic}`), 1, 1, 7],
       [
         afterDisclosure(
           `<div>Trail notes</div><h3>Cape walk</h3><br><address>By Dana</address><a href="/r">Reviews</a>`
         ),
         1,
-        0
+        0,
+        12
       ],
-      [inItem(`<h3>Cape walk</h3><div>1. Read more</div>`), 0, 0]
+      [inItem(`<h3>Cape walk</h3><div>1. Read more</div>`), 0, 0, 4],
+      // An empty heading between two words, whose marker's space was all that stood between them, and a heading's last
+      // word before a link the writer writes as HTML.
+      [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <div>Trails</div>`), 0, 0, 2],
+      [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <span>Trails</span>`), 0, 0, 2],
+      [`<dl><dd>${inItem(`<h5>Become a guide</h5> <a href="/guides">Learn more</a>`)}</dd></dl>`, 0, 0, 5],
+      [`<dl><dd>${inItem(`<h5>Trail maps for walkers.</h5><a href="/maps">Read more</a>`)}</dd></dl>`, 0, 0, 6]
     ]
-    for (const [html, links, pictures] of cases) {
+    for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
       const read = linksAndPictures(markdown)
       assert.isAtLeast(read.links, links, `${html}\n${markdown}`)
       assert.isAtLeast(read.pictures, pictures, `${html}\n${markdown}`)
+      assert.isAtLeast(wordsRead(markdown), words, `${html}\n${markdown}`)
     }
+  })
+
+  it("keeps apart the words beside an empty heading it takes out, and a heading's last word and HTML written as is", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // An empty heading between two words, the writer's white space at the first one's block's end emptied: the
+      // marker's space was all that stood between them, and the next block's text or inline element is spaced.
+      [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <div>Trails</div>`), "- Back Trails"],
+      [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <span>Trails</span>`), "- Back Trails"],
+      // A heading's last word, then a link the writer writes as HTML inside a description list, with white space
+      // between them or none: the writer's space before an inline element after a heading stays.
+      [
+        `<dl><dd>${inItem(`<h5>Become a guide</h5> <a href="/guides">Learn more</a>`)}</dd></dl>`,
+        "<dl><dd>\n\n- ##### Become a guide <a href=\"/guides\">Learn more</a>\n\n</dd></dl>"
+      ],
+      [
+        `<dl><dd>${inItem(`<h5>Trail maps for walkers.</h5><a href="/maps">Read more</a>`)}</dd></dl>`,
+        "<dl><dd>\n\n- ##### Trail maps for walkers. <a href=\"/maps\">Read more</a>\n\n</dd></dl>"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
   })
 
   it("leaves a list item's heading as the writer gives it where the page's pieces are written as written", () => {

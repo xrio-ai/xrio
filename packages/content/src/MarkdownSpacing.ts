@@ -391,7 +391,9 @@ interface Opened {
  * picture: a heading that writes nothing but its marker and line breaks,
  * as an empty one or one that holds a `<br>` alone, shows nothing, so all
  * it wrote goes, and a break owed to what follows the heading before it is
- * still owed. Where nothing the item writes after the heading stands, as an
+ * still owed. Where its marker's space was all that stood between the words
+ * on either side of it, as after white space the writer empties at a block's
+ * end, what follows is spaced, so that the two stay two words. Where nothing the item writes after the heading stands, as an
  * empty icon's marker the writer takes back, nothing is added after it.
  *
  * Left as the writer gives it, since a line that starts with an HTML tag the
@@ -399,7 +401,9 @@ interface Opened {
  * list's, reads as HTML up to a blank line, and the Markdown in it or after
  * it, as a link or a picture, as text: what the writer puts on the heading's
  * line after it; the line this would put after a heading where the writer
- * gives such a tag next; and an empty heading where such a tag follows it.
+ * gives such a tag next, in whose place stands the space the writer puts
+ * before an inline element after a heading, where the tag is that element's
+ * own, as a link it writes as HTML; and an empty heading where such a tag follows it.
  * Left as well: a heading in a figure's caption, which the writer writes as
  * emphasis that a blank line would end; one inside emphasis or a
  * strikethrough, whose markers a blank line would leave unpaired; and one in
@@ -465,11 +469,22 @@ const piecesApart = (): TransformPlugin => {
   // list items were open. Where the writer gives an HTML tag next in its place, it is written back.
   let removed: { readonly at: number; readonly written: string; readonly items: number } | undefined
   // A blank line put after a heading in its list item before an inline element: where it stands among the writer's
-  // parts, and the parts it replaced from the one before them, as they were. Where the writer gives an HTML tag next,
-  // as an `<address>` inside a byline's element, they are written back.
+  // parts, the parts it replaced from the one before them, as they were, and the name of the element it was put before.
+  // Where the writer gives an HTML tag next, as an `<address>` inside a byline's element, they are written back, and
+  // where the tag is that element's own, as a link the writer writes as HTML, the space the writer puts before an
+  // inline element after a heading stands in the blank line's place.
   let broke:
-    | { readonly at: number; readonly from: number; readonly parts: ReadonlyArray<string> }
+    | {
+      readonly at: number
+      readonly from: number
+      readonly parts: ReadonlyArray<string>
+      readonly name: string | undefined
+    }
     | undefined
+  // An empty heading was taken out of a list item since anything was last written: its marker's space was all that
+  // stood between what is before it and what follows, so what follows is owed a space after the last part that shows,
+  // past the parts the writer emptied, as of white space at a block's end.
+  let removedSpace = false
   // A quotation that ended with a heading in a list item, which the writer has rewritten as one part since, and how
   // many list items were open: what is written after it in its item is set apart from it, as after any heading.
   let quoteEnded: { readonly items: number } | undefined
@@ -500,11 +515,13 @@ const piecesApart = (): TransformPlugin => {
       if (broke !== undefined && buffer.length <= broke.at) broke = undefined
       if (broke !== undefined && showMoreThanMarkers(buffer, broke.at + 1)) {
         if (/^\s*<[A-Za-z]/.test(buffer.slice(broke.at + 1).join(""))) {
-          const { at, from, parts } = broke
+          const { at, from, parts, name } = broke
           parts.forEach((part, index) => {
             buffer[from + index] = part
           })
-          buffer[at] = ""
+          const tag = buffer[at + 1] ?? ""
+          const own = name !== undefined && tag.startsWith(`<${name}`) && /^[\s/>]/.test(tag.slice(name.length + 1))
+          buffer[at] = own && /\S$/.test(buffer.slice(0, at).findLast((part) => (part ?? "") !== "") ?? "") ? " " : ""
         }
         broke = undefined
       }
@@ -541,7 +558,7 @@ const piecesApart = (): TransformPlugin => {
         ended = undefined
       }
       const owes = (): boolean => {
-        const last = buffer.at(-1)
+        const last = removedSpace ? buffer.findLast((part) => (part ?? "") !== "") : buffer.at(-1)
         return apart && afterText && preDepth === 0 && last !== undefined && last !== "" && !/\s$/.test(last) &&
           !endsWithTag(last)
       }
@@ -598,7 +615,7 @@ const piecesApart = (): TransformPlugin => {
       }
       // What follows a heading in its list item, about to be written, is set apart from it by a blank line. Where it
       // is written after a line break of its own, the indent the break gave the line.
-      const breaksAfterHeading = (): string | undefined => {
+      const breaksAfterHeading = (name?: string): string | undefined => {
         // Inside a heading, it waits for the heading's first text or picture (`startsHeading`).
         const owed = heading === undefined ? afterHeading : undefined
         if (owed === undefined) return undefined
@@ -614,7 +631,7 @@ const piecesApart = (): TransformPlugin => {
           const indented = `\n\n${owed.indent}`
           buffer.push(indented)
           state.lastContentCache = indented
-          broke = { at: buffer.length - 1, from, parts }
+          broke = { at: buffer.length - 1, from, parts, name }
           apart = false
           return owed.indent
         }
@@ -712,6 +729,7 @@ const piecesApart = (): TransformPlugin => {
             removed = { at, written: buffer.slice(at).join(""), items }
             buffer.length = at
             state.lastContentCache = buffer.at(-1) ?? ""
+            removedSpace = true
           }
         }
         const closeInline = (): void => {
@@ -747,9 +765,10 @@ const piecesApart = (): TransformPlugin => {
           return
         }
         if (node.name === "img") startsHeading()
-        const broken = breaksAfterHeading()
+        const broken = breaksAfterHeading(node.name)
         const spaced = owes()
         if (spaced) space()
+        removedSpace = false
         const opened = {
           element: node,
           at: buffer.length,
@@ -788,12 +807,15 @@ const piecesApart = (): TransformPlugin => {
         spacedFor.spaced = false
       }
       for (const each of open) each.texted = true
-      // Where the writer's own rule adds no space, as after an inline element or before a `*`, this does.
+      // Where the writer's own rule adds no space, as after an inline element, before a `*` or after a part it emptied,
+      // this does.
+      const last = buffer.at(-1)
       if (
-        !takesNoSpace(value) && !writerSpaces(value, buffer.at(-1), state.lastNode?.tagHandler?.isInline === true) &&
-        owes()
+        !takesNoSpace(value) &&
+        !(last !== "" && writerSpaces(value, last, state.lastNode?.tagHandler?.isInline === true)) && owes()
       ) space()
       apart = false
+      removedSpace = false
     },
     processTextNode: (node) => {
       if (node.excludedFromMarkdown !== true && node.value.trim() !== "") afterText = true
