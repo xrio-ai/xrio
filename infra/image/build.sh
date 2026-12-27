@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Builds the xrio image from a commit of this repository, in three steps,
 # which may run on different machines: context needs a Git checkout that
-# holds the commit, pnpm and the package registry; image needs Docker; and
-# save needs Docker, Python, gpgv, xz and a Git checkout that holds the image's
-# commit. For an image with a pinned browser, give it the same release list
-# as context so it can identify the browser's source release.
+# holds the commit, pnpm and the package registry; image needs Docker and
+# flock; and save needs Docker, flock, Python, gpgv, xz and a Git checkout
+# that holds the image's commit. For an image with a pinned browser, give it
+# the same release list as context so it can identify the browser's source
+# release.
 #
 #   build.sh context <dir> <commit> <browser archive> <its SHA-256> <location database download> <its SHA-256> [--release-list <list>]
 #   build.sh image <dir> <tag> [<docker build option>...]
@@ -41,10 +42,37 @@
 #
 # image builds the context in <dir> with Docker, tagged <tag>, with each line
 # of build-args as a --build-arg and the options given after the tag, and
-# prints the image's ID. Docker's daemon runs the steps, not this script, so
-# running it under nice does not make a build yield to other work. Docker's
-# legacy builder, the one the image has been built with, gives --cpu-shares,
-# as --cpu-shares 2, to the containers its steps run in.
+# prints the image's ID, as the build wrote it with --iidfile. Docker's output
+# goes to standard error only when the build fails; --quiet, -q in any form
+# and --iidfile are refused among the options, since image reads both
+# itself. With Docker's legacy builder, it then removes what that builder
+# would leave with no tag: the steps this build made that the image is not
+# built on, the other stages' among them, and the image the tag named before
+# with its steps. It never removes one the image is built on, nor one that
+# had a tag when it read Docker's images after the build, nor one another
+# image was then built on, unless every such child is one this run removed
+# first; and it reads each one's tags once more right before removing it,
+# and leaves one tagged by then. It says each removal's command before
+# it runs it, and each removal Docker refuses, on standard error; a refusal
+# does not fail the run. With BuildKit, whose log names no steps, it removes
+# none of its own build's steps, and the image the tag named before still
+# goes as above. Either way it reads the image's history from the local
+# daemon, so a build that does not load the image there, as one that only
+# exports it to an archive, fails after it is built.
+# Docker's daemon runs the steps, not this script, so running it under nice
+# does not make a build yield to other work.
+# Docker's legacy builder, the one the image has been built with, gives
+# --cpu-shares, as --cpu-shares 2, to the containers its steps run in.
+#
+# image and save each hold, for their whole run, a lock on the file
+# ${TMPDIR:-/tmp}/xrio-image-build.lock, taken with flock, so that two runs
+# of them cannot overlap: a run that finds the lock held refuses, before it
+# asks Docker anything, and says so. This keeps one run's removals from
+# taking a step another run's build stands on, or an image another run's
+# save has chosen. What the lock cannot see stays a limit: an image built at
+# the same moment by other means, as a plain docker build, or by a run with
+# another TMPDIR, can take a step this run removes, or be built on one, in
+# the moment between this run's reading of Docker's images and its removal.
 #
 # save reads the commit <image>'s label org.opencontainers.image.revision
 # names, exports it from this checkout as context does, into <dir>/.export,
@@ -132,6 +160,18 @@ make_folder() {
   }
   made+=("$1")
   making=""
+}
+
+# Takes the lock that image and save hold for their whole run, as the header
+# says, on descriptor 9, which stays open until the run ends, or refuses the
+# run while another holds it. The file is opened for reading, which flock
+# takes, so that a lock file another user made serves as well.
+lock_run() {
+  command -v flock > /dev/null || die "flock is not installed, and image and save hold its lock for their whole run"
+  local lock="${TMPDIR:-/tmp}/xrio-image-build.lock"
+  [[ -e $lock ]] || (umask 022 && : >> "$lock") || die "$lock cannot be made"
+  exec 9< "$lock" || die "$lock cannot be opened"
+  flock -n 9 || die "another run of build.sh image or save holds $lock, so this one did not start; run it again once that one has ended"
 }
 
 # Exports the commit $1 of the Git checkout at $root into the folder $2, as
@@ -251,7 +291,107 @@ image() {
       die "$dir/build-args holds a line other than a SHA-256, XRIO_REVISION=<commit> or XRIO_VERSION=<version>"
     arguments+=(--build-arg "$line")
   done < "$dir/build-args"
-  docker build --quiet --tag "$tag" "${arguments[@]}" "$@" "$dir"
+  local option
+  for option in "$@"; do
+    case $option in
+      -q* | --quiet | --quiet=* | --iidfile | --iidfile=*)
+        die "$option is build.sh's own: image reads Docker's output and the image's ID itself"
+        ;;
+    esac
+  done
+  local log before displaced id under candidate step listed what history each
+  local format='{{.Id}}|{{index . "Parent"}}|{{len .RepoTags}}'
+  lock_run
+  remove_made_on_exit
+  log="$(mktemp -d)" || die "no folder for the build's log could be made"
+  made+=("$log")
+  displaced="$(docker image inspect --format '{{.Id}}' "$tag" 2> /dev/null)" || displaced=""
+  before="$(docker images --all --quiet --no-trunc)" || die "Docker did not list its images"
+  if ! docker build --iidfile "$log/id" --tag "$tag" "${arguments[@]}" "$@" "$dir" > "$log/build.log" 2>&1; then
+    cat -- "$log/build.log" >&2
+    die "docker build did not build $dir"
+  fi
+  # The ID this build gave, not the tag's, which another build may move.
+  id="$(< "$log/id")"
+  [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || die "docker build wrote the ID '$id', not sha256:<64 hexadecimal digits>"
+  under="$(docker history --quiet --no-trunc "$id")" || die "Docker gave no history of $tag ($id)"
+  # Docker's legacy builder keeps the image each step made. The final stage
+  # is built on the steps of its own history; every other stage's steps, the
+  # node and browser stages' results among them, are left with no tag, about
+  # 4 GB a build; and a build onto a tag in use leaves the image the tag
+  # named, with its steps, with no tag. So the candidates, children first:
+  # each step this build ran and made, named in its log as " ---> <ID>"
+  # without "Using cache" before it and not held by Docker before the build,
+  # the log read from its end; then the image the tag named before, and its
+  # steps down its history. Of those, an image goes by ID, with --no-prune,
+  # only when it is not the image or a step of it, has no tag, and has no
+  # child but those already removed, so that a step another image is built
+  # on, as a concurrent build's cache hit, stays. Docker refuses an image a
+  # container uses. BuildKit keeps no such steps and names none in its log.
+  {
+    awk '
+      $0 == " ---> Using cache" { cached = 1; next }
+      /^ ---> [0-9a-f]+$/ && length($0) == 18 { if (!cached) made[++n] = substr($0, 7) }
+      { cached = 0 }
+      END { for (i = n; i > 0; i--) print "made " made[i] }
+    ' "$log/build.log"
+    # A history Docker cannot give, as of an image another run removed in
+    # the meantime, leaves the displaced image out, not the run.
+    if [[ -n $displaced && $displaced != "$id" ]] &&
+      history="$(docker history --quiet --no-trunc "$displaced" 2> /dev/null)"; then
+      awk '{ print "displaced " $0 }' <<< "$history"
+    fi
+  } > "$log/candidates"
+  # Each image's ID, parent and number of tags, read once, after the build,
+  # with "|" between them, since an image with no parent gives "<no value>".
+  # An image removed between the listing and the reading, as by another run,
+  # fails the reading of all together; then each is read alone, and one
+  # Docker no longer has is left out. An empty reading removes nothing.
+  listed="$(docker images --all --quiet --no-trunc | sort -u)" || die "Docker did not list its images"
+  # shellcheck disable=SC2086 # one word per image ID
+  if ! docker image inspect --format "$format" $listed > "$log/images" 2> /dev/null; then
+    : > "$log/images"
+    for each in $listed; do
+      docker image inspect --format "$format" "$each" >> "$log/images" 2> /dev/null || true
+    done
+  fi
+  [[ -s $log/images ]] || die "Docker described none of its images, so nothing built before $tag ($id) is removed"
+  : > "$log/removed"
+  while read -r candidate step; do
+    [[ $step != "<missing>" ]] || break
+    if [[ $candidate == made ]]; then
+      step="$(docker image inspect --format '{{.Id}}' "$step" 2> /dev/null)" || continue
+      ! grep -qxF -- "$step" <<< "$before" || continue
+    fi
+    if [[ $step == "$id" ]] || grep -qxF -- "$step" <<< "$under" ||
+      ! awk -F '|' -v step="$step" -v removed="$log/removed" '
+        BEGIN { while ((getline line < removed) > 0) gone[line] = 1 }
+        $1 == step && $3 != 0 { kept = 1 }
+        $2 == step && !($1 in gone) { kept = 1 }
+        END { exit kept }
+      ' "$log/images"; then
+      # Down the displaced image's history, nothing below a step that stays goes either.
+      if [[ $candidate == displaced ]]; then break; fi
+      continue
+    fi
+    what="the image $tag named before this build, or a step of it"
+    [[ $candidate == displaced ]] || what="a step of this build that $tag is not built on"
+    # Its tags read once more right before, since another build may have
+    # tagged it since the reading above.
+    if [[ "$(docker image inspect --format '{{len .RepoTags}}' "$step" 2> /dev/null)" != 0 ]]; then
+      if [[ $candidate == displaced ]]; then break; fi
+      continue
+    fi
+    echo "build.sh: docker image rm --no-prune $step, $what" >&2
+    if docker image rm --no-prune "$step" > /dev/null; then
+      echo "$step" >> "$log/removed"
+      echo "build.sh: removed $step, $what" >&2
+    else
+      echo "build.sh: Docker did not remove $step, $what" >&2
+      if [[ $candidate == displaced ]]; then break; fi
+    fi
+  done < "$log/candidates"
+  echo "$id"
 }
 
 save() {
@@ -265,6 +405,7 @@ save() {
   fi
   [[ ! -e $dir && ! -L $dir ]] || die "$dir exists"
   [[ -d $(dirname -- "$dir") ]] || die "$(dirname -- "$dir") is not a folder"
+  lock_run
   # The image's ID and the commit its label names, read in one call, so that
   # a tag moved between two reads cannot pair one image's ID with another's
   # commit; the image is then checked and saved by that ID.
