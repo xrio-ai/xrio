@@ -5265,6 +5265,41 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       assert.strictEqual(meta.backend, next)
     }))
 
+  it.effect("chooses between backends by each page's own notice, not by the held page's spelling its answer names", () =>
+    Effect.gen(function*() {
+      // A misspelled query. The first backend's page as sent holds three results and a notice naming the query's
+      // spelling; the page a browser builds in its place holds ten results about the spelling and no notice. The
+      // other backend's page, three seconds in, names the spelling too. The browser's page is chosen by its own
+      // notice, as before its answer named the held page's spelling: judged against the query asked, its results do
+      // not hold the query's words, and the other backend answers.
+      const misspelled = "nigth trains"
+      const correction = { to: "night trains", offered: misspelled }
+      const held = { results: aboutTrains(3), next: true, relatedSearches: ["sleeper trains"], echo: misspelled, correction }
+      assert.deepStrictEqual([first, next], ["bing", "duckduckgo"])
+      const fetched: Array<FetchRequest> = []
+      const searcher = searcherOver((request) =>
+        Effect.suspend(() => {
+          fetched.push(request)
+          if (backendOf(request) === next) {
+            return Effect.andThen(
+              Effect.sleep("3 seconds"),
+              Effect.succeed(answered(request, duckDuckGoPage({ results: aboutTrains(10, 201), correction })))
+            )
+          }
+          const page = request.mode === "http" ? held : { results: aboutTrains(10, 101), echo: misspelled }
+          return Effect.succeed(answered(request, bingPage(page)))
+        })
+      )
+      const searching = yield* Effect.forkChild(
+        searcher.search(searchNamingNone({ query: misspelled, timeoutMs: 10_000 }))
+      )
+      yield* firstPageAsked(fetched)
+      yield* TestClock.adjust("10 seconds")
+      const { data, meta } = yield* Fiber.join(searching)
+      assert.strictEqual(meta.backend, next)
+      assert.strictEqual(data.correctedQuery, "night trains")
+    }))
+
   it.effect("ends with the Engine's own error from the other backend asked in full at once, while the first's page still loads", () =>
     Effect.gen(function*() {
       const engineFailed = new Internal({ message: "The Engine's browser stopped" })
