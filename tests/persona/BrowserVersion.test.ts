@@ -74,7 +74,8 @@ const listHeader = (list: ReadonlyArray<Brand>) =>
  * every scope's `navigator.userAgentData` and in the requests that carry the
  * full-version hints, its cross-site frame's and the frame's own fetch
  * included, and the running browser's major version alone in its brands and
- * its user agent, in script and in every one of those requests.
+ * its user agent, in script, in every one of those requests and in the first
+ * navigation.
  */
 const assertEachGivesItsVersion = (
   sessionsRead: { readonly site: Site; readonly version: string; readonly results: ReadonlyArray<SessionRead> },
@@ -96,16 +97,25 @@ const assertEachGivesItsVersion = (
       assert.deepStrictEqual(report[scope].versions, { brands, uaFullVersion: version, fullVersionList: list }, where)
       assert.strictEqual(report[scope].userAgent.match(/Chrome\/(\S+)/)?.[1], `${major}.0.0.0`, where)
     }
+    // The first navigation goes out before the page asks for any hint, so it
+    // carries no full version, but its user agent and brands still reach the
+    // server, as the first thing a site sees.
     const requests = [
-      ...hintedRequests.map((path) => ({ request: path as string, headers: requestHeaders(site, session, path) })),
-      { request: "the cross-site frame", headers: frameRequestHeaders(site, session) },
-      { request: "the cross-site frame's fetch", headers: frameRequestHeaders(site, session, "/hints") }
+      { request: "the first navigation", headers: requestHeaders(site, session), hinted: false },
+      ...hintedRequests.map((path) => ({
+        request: path as string,
+        headers: requestHeaders(site, session, path),
+        hinted: true
+      })),
+      { request: "the cross-site frame", headers: frameRequestHeaders(site, session), hinted: true },
+      { request: "the cross-site frame's fetch", headers: frameRequestHeaders(site, session, "/hints"), hinted: true }
     ]
-    for (const { request, headers } of requests) {
+    for (const { request, headers, hinted } of requests) {
       const where = `${session.persona.id} ${request}`
       assert.isDefined(headers, `${where}: the server received it`)
       assert.strictEqual(headerValue(headers, "user-agent")?.match(/Chrome\/(\S+)/)?.[1], `${major}.0.0.0`, where)
       assert.strictEqual(headerValue(headers, "sec-ch-ua"), listHeader(brands), where)
+      if (!hinted) continue
       assert.strictEqual(headerValue(headers, "sec-ch-ua-full-version"), `"${version}"`, where)
       assert.strictEqual(headerValue(headers, "sec-ch-ua-full-version-list"), listHeader(list), where)
     }
