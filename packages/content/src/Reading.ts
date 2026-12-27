@@ -108,7 +108,10 @@ export const RenderOptions = Schema.Struct({
    * given where no browser drew the HTML, and the region is given as the
    * HTML alone shows it; `unknown` where one drew it but what it drew is not
    * known, and the region is not given, but `RenderedPage.wantsDrawn` says
-   * when it may be, given what the browser drew.
+   * when it may be, given what the browser drew. What it drew is given only
+   * to the render made again for a render that wanted it, whose search
+   * handed over to a search that reads it: that render makes only that
+   * search (`findMainContent`).
    */
   drawn: Schema.optionalKey(Drawn)
 })
@@ -555,9 +558,15 @@ const coverOf = (
  * is given with `wantsDrawn`, so that what the browser drew of that listing
  * or those cards is asked for. Where a browser drew the page and no search
  * reads what it drew, no card is added, as without them.
+ *
+ * What the browser drew is known only in the render made again for a render
+ * that wanted it (`RenderedPage.wantsDrawn`), whose search handed over, on
+ * each of the paths above, to the search with places, whose result was the
+ * one given: that render is given no `takeCopy`, and makes only the search
+ * with places (`renderPage`).
  */
 const findMainContent = Effect.fn("Content.findMainContent")(function*(
-  takeCopy: () => Document | undefined,
+  takeCopy: (() => Document | undefined) | undefined,
   page: Document,
   base: URL,
   pageUrl: URL,
@@ -567,21 +576,62 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
   mostElements: number,
   drawn: DrawnParts | "unknown" | undefined
 ) {
+  return yield* Effect.gen(function*() {
+    const searched = takeCopy === undefined ? undefined : yield* searchWithoutPlaces(
+      takeCopy(),
+      page,
+      base,
+      pageUrl,
+      declared,
+      scriptsRan,
+      copyAgain !== undefined,
+      mostElements,
+      drawn
+    )
+    return searched ?? (yield* searchWithPlaces(page, base, pageUrl, declared, scriptsRan, copyAgain, drawn))
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
+    )
+  )
+})
+
+/** `searchedWithoutPlaces`, as a step of its own, so that its span records each search it makes. */
+const searchWithoutPlaces = Effect.fn("Content.searchWithoutPlaces")(function*(
+  copy: Document | undefined,
+  page: Document,
+  base: URL,
+  pageUrl: URL,
+  declared: DeclaredContent,
+  scriptsRan: boolean,
+  withPlaces: boolean,
+  mostElements: number,
+  drawn: DrawnParts | "unknown" | undefined
+) {
+  return yield* Effect.try({
+    try: () => searchedWithoutPlaces(copy, page, base, pageUrl, declared, scriptsRan, withPlaces, mostElements, drawn),
+    catch: unreadable
+  })
+})
+
+/**
+ * What `coverOf` gives for the main content of a copy of `page` that
+ * `copyAgain` makes, marked with the places of its parts in `page`
+ * (`markPlaces`), so that what `drawn` says the browser drew is read by
+ * them (`drawingByPlaces`); made only where `copyAgain` is given and what
+ * the browser drew is not unknown (`findMainContent`).
+ */
+const searchWithPlaces = Effect.fn("Content.searchWithPlaces")(function*(
+  page: Document,
+  base: URL,
+  pageUrl: URL,
+  declared: DeclaredContent,
+  scriptsRan: boolean,
+  copyAgain: ((node: Node) => Node) | undefined,
+  drawn: DrawnParts | "unknown" | undefined
+) {
   return yield* Effect.try({
     try: () => {
-      const searched = searchedWithoutPlaces(
-        takeCopy(),
-        page,
-        base,
-        pageUrl,
-        declared,
-        scriptsRan,
-        copyAgain !== undefined,
-        mostElements,
-        drawn
-      )
-      if (searched !== undefined) return searched
-      // Left to this search only where `copyAgain` is given and what the browser drew is not unknown.
       const copy = copyAgain?.(page)
       const parts = drawn === "unknown" ? undefined : drawn
       if (copy === undefined || !isDocument(copy)) return coverOf(undefined, page, [], base, parts)
@@ -597,11 +647,6 @@ const findMainContent = Effect.fn("Content.findMainContent")(function*(
     },
     catch: unreadable
   })
-    .pipe(
-      Effect.catch((error) =>
-        Effect.succeed({ main: undefined, outcome: { _tag: "Failed", reason: error.reason } as const })
-      )
-    )
 })
 
 /**
@@ -817,7 +862,11 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // nothing holds what that search changed once a second copy is searched.
   const wantsMainContent = (wantsMarkdown || wantsText) && !options.fullPage
   const tooDeep = wantsMainContent && deeperThan(document, deepestPageForMainContent)
-  const takeCopy = wantsMainContent && !tooDeep
+  // A render told what the browser drew makes only the search with places (`findMainContent`), in a copy made as the
+  // first would have been (`copyWith`), so it takes no first copy, which, never searched, would only add to what it
+  // holds. A page of more elements than that search reads is searched without places, as before, and gives its pick.
+  const withPlacesAlone = typeof drawn === "object" && !holdsMoreElementsThan(document, mostElements)
+  const takeCopy = wantsMainContent && !tooDeep && !withPlacesAlone
     ? yield* Effect.try({ try: () => document.cloneNode(true), catch: unreadable }).pipe(
       Effect.filterOrFail(isDocument, () => new UnreadableContent({ reason: "the page could not be copied" })),
       Effect.map(heldUntilTaken)
@@ -893,7 +942,9 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
         ? "fullPage"
         : cleaned === undefined || cleaned.length > largestPageForMainContent
         ? "tooLarge"
-        : takeCopy ?? "tooDeep"
+        : tooDeep
+        ? "tooDeep"
+        : takeCopy ?? "withPlaces"
     },
     budget,
     rendered
@@ -948,9 +999,11 @@ interface Covering {
   readonly wanted: { readonly markdown: boolean; readonly text: boolean }
   /**
    * How to find what they cover: the copy that the search for the main
-   * content takes, or why it is not searched for, so that they give the whole page.
+   * content takes; `withPlaces`, for the search with places alone, which
+   * makes its own copy (`findMainContent`); or why it is not searched for,
+   * so that they give the whole page.
    */
-  readonly search: (() => Document | undefined) | "fullPage" | "tooLarge" | "tooDeep"
+  readonly search: (() => Document | undefined) | "withPlaces" | "fullPage" | "tooLarge" | "tooDeep"
 }
 
 /**
@@ -970,10 +1023,10 @@ const coveredFormats = Effect.fn("Content.coveredFormats")(function*(
   rendered: { -readonly [Key in keyof Rendered]?: Rendered[Key] }
 ) {
   const { document, base, pageUrl, declared, scriptsRan, lost, mostElements, drawn, wanted, search } = covering
-  const found = typeof search === "string"
+  const found = typeof search === "string" && search !== "withPlaces"
     ? wholePage(search)
     : yield* findMainContent(
-      search,
+      search === "withPlaces" ? undefined : search,
       document,
       base,
       pageUrl,
