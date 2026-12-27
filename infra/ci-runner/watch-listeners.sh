@@ -16,9 +16,10 @@
 # command's when the listing names no process for it, or when one of its
 # processes descends from the command or is in the command's session or
 # process group, which a child that leaves its parent keeps: the watch then
-# ends every process of the session, with TERM, then KILL after 10 s, and
-# fails. What the command leaves running in its session is watched for up to
-# 10 s after it ends, and then ended the same way. Any other new socket off
+# ends every process of the command's by that reading, with TERM, then KILL
+# after 10 s, and fails. What the command leaves running is watched for up to
+# 10 s after it ends, and then ended the same way; one that outlives KILL fails
+# the watch. Any other new socket off
 # loopback is another process's, as a host shared with other work has, and
 # is written down without stopping anything.
 # Each new socket counts from the first listing that holds it.
@@ -87,9 +88,11 @@ listing() { timeout -k 5 10 "${lister[@]}" -Htlnupe; }
 # inode, which tells a socket from another at the same address; the unit
 # separator; the process IDs the listing names for it, none or more; the unit
 # separator; the listing's line. The separator is not whitespace, so that an
-# empty field is read as one.
+# empty field is read as one. A blank line, as an empty listing gives, is no
+# socket.
 off_loopback() {
-  awk '{
+  awk 'NF == 0 { next }
+  {
     a = $5; gsub(/%[^]:]+/, "", a)
     inode = ""; for (i = 7; i <= NF; i++) if ($i ~ /^ino:/) inode = $i
     if (a ~ /^(127\.[0-9.]+|\[::1\]|\[::ffff:127\.[0-9.]+\]):[0-9]+$/) next
@@ -113,17 +116,23 @@ read_stat() {
   stat=${stat##*) }
   read -r _ parent group session _ <<<"$stat"
 }
-# Whether the process $1 is the command's: in its session or group, or below
-# it; or ended before it could be read.
-the_commands() {
+# Whether the process $1 is the command's, in its session or group or below
+# it: 0 when it is, 1 when it is not, 2 when it ended before it could be read.
+relation() {
   local parent group session
-  read_stat "$1" || return 0
+  read_stat "$1" || return 2
   ((session == command_pid || group == command_pid)) && return 0
   while ((parent > 1)); do
     ((parent == command_pid)) && return 0
     read_stat "$parent" || return 1
   done
   return 1
+}
+# Whether a socket's process $1 counts as the command's: it is, or it ended
+# before the watch could tell.
+the_commands() {
+  relation "$1"
+  (($? != 1))
 }
 
 baseline='' found=0 others=0 samples=0
@@ -132,7 +141,7 @@ declare -A seen=()
 # baseline, a line for each new socket off loopback. Fails on a listing or a
 # write that fails.
 sample() {
-  local label=$1 now listed key pids line pid ours
+  local label=$1 now listed parsed key pids line pid ours
   now=$(stamp)
   if ! listed=$(listing); then
     fail "the listing $label could not be taken"
@@ -142,9 +151,13 @@ sample() {
     fail "the listing $label could not be written"
     return
   }
+  if ! parsed=$(off_loopback <<<"$listed"); then
+    fail "the listing $label could not be read"
+    return
+  fi
   samples=$((samples + 1))
   if [[ $label == before ]]; then
-    baseline=$(off_loopback <<<"$listed" | cut -d $'\037' -f1)
+    baseline=$(cut -d $'\037' -f1 <<<"$parsed")
     return 0
   fi
   while IFS=$'\037' read -r key pids line; do
@@ -167,22 +180,24 @@ sample() {
       fail "the socket $key could not be written"
       return
     }
-  done < <(off_loopback <<<"$listed")
+  done <<<"$parsed"
   return 0
 }
 
-# The processes of the command's session, which it and every child of it
-# that did not start a session of its own are in, whatever their parent.
+# The command's processes, by the same reading as its sockets': those in its
+# session or group, which a child that leaves its parent keeps, and those
+# below it, which a child that starts a session of its own keeps while its
+# parent lives.
 members() {
-  local stat pid parent group session
+  local stat pid
   for stat in /proc/[0-9]*/stat; do
     pid=${stat#/proc/}
     pid=${pid%/stat}
-    read_stat "$pid" || continue
-    ((session == command_pid)) && echo "$pid"
+    if relation "$pid"; then echo "$pid"; fi
   done
 }
-# Ends every process of the command's session: TERM, then KILL after 10 s.
+# Ends the command's processes: TERM, then KILL after 10 s; fails the watch
+# when one is still there 5 s after that.
 end_session() {
   local left tries=0
   [[ -n $command_pid ]] || return 0
@@ -194,8 +209,15 @@ end_session() {
     sleep 0.1
     tries=$((tries + 1))
   done
+  [[ -n $left ]] || return 0
   # shellcheck disable=SC2086 # One process ID a word.
-  if [[ -n $left ]]; then kill -KILL $left 2>/dev/null; fi
+  kill -KILL $left 2>/dev/null
+  tries=0
+  while left=$(members) && [[ -n $left ]] && ((tries < 50)); do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  [[ -z $left ]] || fail "the command's processes ${left//$'\n'/ } did not end"
 }
 trap end_session EXIT
 trap 'end_session; exit 143' TERM
@@ -210,7 +232,7 @@ setsid "$@" &
 command_pid=$!
 printf 'the command, process %s, started %s: %s\n' "$command_pid" "$(stamp)" "$*" >>"$record"
 running() { [[ -n $(jobs -rp) ]]; }
-# Once the command has ended, what it left running in its session is watched
+# Once the command has ended, what it left running is watched
 # for up to 10 s more, then ended below.
 sample during
 ended=''
@@ -229,6 +251,7 @@ status=$?
 # Once more after the command, for what it left running.
 ((failed)) || sample after
 end_session
+command_pid=''
 if ((failed)); then exit 125; fi
 printf 'watched: %d listings, %d of the command'"'"'s sockets off loopback, %d of other processes'"'"'; the command exited %d\n' \
   "$samples" "$found" "$others" "$status" >>"$record" || exit 125
