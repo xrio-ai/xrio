@@ -46,7 +46,7 @@ Fetches one page, or up to 10 side by side, and writes their content to standard
 - `--screenshot-area`: With `--screenshot`: `viewport` (the default) or `page` for the whole page, cut at 4,096 by 16,384 of the image's pixels, so a longer or wider page's image holds only its start. A PDF the browser shows in its viewer gives one screen of the viewer, whichever area is asked for.
 - `--blocked-page`: What to do with what the site answered when it refuses the page, which is never the page's content, before exiting with code 8, when it could be read. By default, without `--json`, its content in its Format goes to standard error, between a line that says the site refused the page and that what it answered in its place follows, and a line that says where that ends, each of its lines after `| ` and each URL's query and user info cut, before the block's own line, and standard output stays empty. In the `html` or `rawHtml` Format, only a line goes there, saying where it can be read: with `--json`, or on standard output with `--blocked-page`. Given, it goes to standard output instead, and its Screenshot to `--screenshot`'s file. With `--json`, it is in `error.details.page`. `--no-blocked-page` leaves it out.
 - `--country`: Where the Exit IP should be, such as `US`; needs a proxy that can choose countries.
-- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`.
+- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`. Without one, a Session presents the machine's own system, except in Xrio Browser on Linux, where it presents Windows if the machine fits a Windows device of the browser's Persona library, and Linux if it fits only a Linux one. A system the request names is never swapped for another: where the Session cannot present it, the request fails.
 - `--referer`: The page the fetch arrives from, an `http:` or `https:` URL. It needs Xrio Browser, and cannot be given with `--no-referer`.
 - `--no-referer`: Arrive from no page, with no referer.
 
@@ -139,7 +139,7 @@ Submits a Batch of up to 10,000 pages, for the Engine to fetch apart from this c
 - `--no-humanize`: Send the actions' input at once, rather than at a person's pace.
 - `--blocked-page`: When a site refuses a page, what it answered in the page's place is kept in the page's `error.details.page`, as `xrio job pages` writes it with `--json`, never in its `data`. This is the default; `--no-blocked-page` leaves it out.
 - `--country`: Where the Exit IP should be, such as `US`; needs a proxy that can choose countries.
-- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`.
+- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`. Without one, a Session presents the machine's own system, except in Xrio Browser on Linux, where it presents Windows if the machine fits a Windows device of the browser's Persona library, and Linux if it fits only a Linux one. A system the request names is never swapped for another: where the Session cannot present it, the request fails.
 - `--referer`: The page each fetch arrives from, an `http:` or `https:` URL. It needs Xrio Browser, and cannot be given with `--no-referer`.
 - `--no-referer`: Arrive from no page, with no referer.
 
@@ -176,7 +176,7 @@ Submits a Crawl of a Site, for the Engine to fetch apart from this command, and 
 - `--no-humanize`: Send the actions' input at once, rather than at a person's pace.
 - `--blocked-page`: When a site refuses a page, what it answered in the page's place is kept in the page's `error.details.page`, as `xrio job pages` writes it with `--json`, never in its `data`. This is the default; `--no-blocked-page` leaves it out.
 - `--country`: Where the Exit IP should be, such as `US`; needs a proxy that can choose countries.
-- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`.
+- `--os`: The operating system the browser presents: `windows`, `macos` or `linux`. Without one, a Session presents the machine's own system, except in Xrio Browser on Linux, where it presents Windows if the machine fits a Windows device of the browser's Persona library, and Linux if it fits only a Linux one. A system the request names is never swapped for another: where the Session cannot present it, the request fails.
 - `--referer`: The page each fetch arrives from, an `http:` or `https:` URL. It needs Xrio Browser, and cannot be given with `--no-referer`.
 - `--no-referer`: Arrive from no page, with no referer.
 
