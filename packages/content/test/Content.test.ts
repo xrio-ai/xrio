@@ -421,6 +421,52 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("keeps a heading link's label, title and the address after it readable, in every Mode", () =>
+    Effect.gen(function*() {
+      // A card whose label differs from its headline by an underscore; a card in a list holding a code block, then an
+      // address and a link; a card holding a quotation, then an address; a card whose last text is its title; and an
+      // inner list's card, then the outer item's address and link.
+      const cards = `<a href="/stories/12" aria-label="Tide_tables"><h3>Tidetables</h3></a>` +
+        `<ul><li><a href="/tools/3"><h3>Chart the bay</h3><pre>chart add</pre></a><address>By Dana Reed</address>` +
+        `<a href="/stories/13">Older charts</a></li></ul>` +
+        `<a href="/stories/14"><h3>Gale warning</h3><blockquote>Strong winds</blockquote></a>` +
+        `<address>By Kim Sato</address>` +
+        `<a href="/stories/15" title="Moorings"><h3>Moorings</h3><p>Read about <span>Moorings</span></p></a>` +
+        `<ul><li>Coast<ul><li><a href="/stories/16"><h3>Seal count</h3></a></li></ul>` +
+        `<address>By Ana Ruiz</address><a href="/stories/17">More counts</a></li></ul>`
+      const page = Pages.articleWith("Field notes", cards)
+      const markdownCards = [
+        "### [Tidetables](https://example.com/stories/12)\n\n[Tide\\_tables](https://example.com/stories/12)",
+        "- ### [Chart the bay](https://example.com/tools/3)\n\n  ```\n  chart add\n  ```\n\n" +
+        "  <address>By Dana Reed</address>\n\n  [Older charts](https://example.com/stories/13)",
+        "### [Gale warning](https://example.com/stories/14)\n\n> [Strong winds](https://example.com/stories/14)\n\n" +
+        "<address>By Kim Sato</address>",
+        "### [Moorings](https://example.com/stories/15 \"Moorings\")\n\n" +
+        "[Read about Moorings](https://example.com/stories/15 \"Moorings\")",
+        "- Coast\n  - ### [Seal count](https://example.com/stories/16)\n\n  <address>By Ana Ruiz</address>\n\n" +
+        "  [More counts](https://example.com/stories/17)"
+      ]
+      const textCards = [
+        "Tidetables",
+        "Chart the bay",
+        "chart add",
+        "By Dana Reed",
+        "Older charts",
+        "Gale warning",
+        "Strong winds",
+        "By Kim Sato",
+        "Read about Moorings",
+        "Seal count",
+        "By Ana Ruiz",
+        "More counts"
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        for (const card of markdownCards) assert.include(markdown, card, `${mode}: ${markdown}`)
+        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."
