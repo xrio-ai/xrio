@@ -253,6 +253,11 @@ describe("markdownFromHtml", () => {
         "<ul><li><h3><br></h3><ul><li><a href=\"/m\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
         "-\n  - [![A map](/a.jpg)](/m)"
       ],
+      // A heading that holds a link with no text keeps it, set apart like any other.
+      [
+        "<ul><li><div>Music</div><h3><a href=\"/s\"></a></h3><span>Lanterns at dusk</span></li></ul>",
+        "- Music\n\n  ### [](/s)\n\n  Lanterns at dusk"
+      ],
       // A byline in an address, which the writer gives as written, bare or in an element of its own: a blank line before
       // the address and after it, so that what follows reads as Markdown again, and not as the address block's HTML.
       [

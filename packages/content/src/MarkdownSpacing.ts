@@ -363,9 +363,10 @@ interface Opened {
  *   before its marker, where a heading in it is written apart.
  *
  * The break before the marker waits for the heading to write a text or a
- * picture: a heading that writes neither, as an empty one or one that holds
- * a line break alone, shows nothing, so all it wrote goes, and a break owed
- * to what follows the heading before it is still owed. Where nothing the
+ * picture: a heading that writes nothing but its marker and line breaks,
+ * as an empty one or one that holds a `<br>` alone, shows nothing, so all
+ * it wrote goes, and a break owed to what follows the heading before it is
+ * still owed. Where nothing the
  * item writes after the heading stands, as an empty icon's marker the
  * writer takes back, nothing is added after it. A heading in a quotation
  * inside the item, whose lines the writer prefixes once it ends, and one in
@@ -604,6 +605,10 @@ const piecesApart = (): TransformPlugin => {
             marker: undefined
           }
         } else if (!entering && heading?.element === node) {
+          const empty = heading.marker === undefined &&
+            /^\s*#{1,6}\s*(?:<br\s*\/?>\s*)*$/i.test(buffer.slice(heading.at).join(""))
+          // One that wrote neither a text nor a picture but something else, as a link with no text, is set apart now.
+          if (!empty) startsHeading()
           const { at, marker } = heading
           heading = undefined
           if (marker !== undefined) {
@@ -613,8 +618,8 @@ const piecesApart = (): TransformPlugin => {
               items
             }
           } else {
-            // A heading that wrote no text or picture shows nothing: all it wrote goes, its marker, the writer's space
-            // before it and a line break it held among them.
+            // A heading that wrote its marker alone, or with line breaks, shows nothing: all it wrote goes, its marker,
+            // the writer's space before it and the line breaks among them.
             buffer.length = at
             state.lastContentCache = buffer.at(-1) ?? ""
           }
