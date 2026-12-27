@@ -147,7 +147,10 @@ describe("markdownFromHtml", () => {
         "<ul><li><span>Music</span><h3>Lanterns at dusk</h3><span>By A. Writer</span></li></ul>",
         "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
       ],
-      ["<ul><li>Music<h3>Lanterns at dusk</h3>By A. Writer</li></ul>", "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"],
+      [
+        "<ul><li>Music<h3>Lanterns at dusk</h3>By A. Writer</li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
       [
         "<ul><li>Music <h3>Lanterns at dusk</h3> By A. Writer</li></ul>",
         "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
@@ -184,7 +187,10 @@ describe("markdownFromHtml", () => {
         "- Evening\n  - Music\n\n  ### Lanterns at dusk"
       ],
       // First in its item, with a byline, bare text or a link after it.
-      ["<ul><li><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul>", "- ### Lanterns at dusk\n\n  By A. Writer"],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul>",
+        "- ### Lanterns at dusk\n\n  By A. Writer"
+      ],
       ["<ul><li><h3>Lanterns at dusk</h3>By A. Writer</li></ul>", "- ### Lanterns at dusk\n\n  By A. Writer"],
       [
         "<ul><li><h2><a href=\"/t\">Lanterns at dusk</a></h2><span>In stock</span></li></ul>",
@@ -223,7 +229,10 @@ describe("markdownFromHtml", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       // The item's only child, last in its item after nothing written, and before a nested list.
       ["<ul><li><h3>Lanterns at dusk</h3></li></ul>", "- ### Lanterns at dusk"],
-      ["<ul><li><h3>Lanterns at dusk</h3><span hidden></span><i class=\"icon\"></i></li></ul>", "- ### Lanterns at dusk"],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><span hidden></span><i class=\"icon\"></i></li></ul>",
+        "- ### Lanterns at dusk"
+      ],
       ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n  - Music"],
       // A heading outside a list.
       [

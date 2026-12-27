@@ -212,6 +212,19 @@ interface Opened {
  * changes none of the parts the writer compares or rewrites, as a link's
  * `[`, a code span's backtick or a code fence.
  *
+ * A heading inside a list item, which the writer writes in Markdown unless
+ * it is inside a link or a table's cell, gets more than a space: its marker
+ * reads as a heading's only at the start of a line, and the heading runs on
+ * to its line's end, so that a card's label before its headline, or the
+ * byline after it, would make it read as no heading, or as a heading that
+ * holds the byline. Where the line it starts on holds more than the item's
+ * marker (`lineHoldsText`), and before what is written next in the item
+ * unless the writer starts a line of its own for it, as for a paragraph or
+ * a nested list, a blank line and the item's indent stand, as the writer
+ * puts before a paragraph inside a list item; a text after that starts with
+ * no space. Where nothing the item writes after the heading stands, as an
+ * empty icon's marker the writer takes back, nothing is added after it.
+ *
  * An element the page hides (`isHidden`), and a block inside it, part
  * nothing where nothing inside it is written; where the writer writes the
  * text it holds, as a closed tab's, that text is kept apart as if shown.
@@ -308,7 +321,7 @@ const piecesApart = (): TransformPlugin => {
       const breaksAfterHeading = (): boolean => {
         const from = afterHeading
         afterHeading = undefined
-        if (from === undefined || buffer.slice(from).some((part) => part?.includes("\n") === true)) return false
+        if (from === undefined || buffer.slice(from).some((part) => part?.includes("\n"))) return false
         lineBreak()
         return true
       }
