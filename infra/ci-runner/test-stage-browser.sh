@@ -4,16 +4,25 @@
 # fixtures, a stand-in for Chromium's Linux installer module and one for gn,
 # which names the files the build made. This tests provenance rejection and
 # what is staged, that a stage is its build's archive unpacked, not browser
-# operation.
+# operation. A stand-in test binary binds the wildcard address, which the
+# native tests' listener watch stops, so it runs only in a Docker container,
+# as CI's runners are: never on a machine's own network.
 set -euo pipefail
 # So that `cd` takes a relative folder from the working directory, and prints
 # nothing of its own, whatever CDPATH the caller's shell set.
 unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+if [[ ! -f /.dockerenv ]]; then
+  echo 'The staging tests bind the wildcard address, so they run only inside a Docker container.' >&2
+  exit 1
+fi
 work=$(mktemp -d)
 # The checks below leave folders read-only, as a stage's may be.
 trap 'find "$work" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "$work"' EXIT
+# Where staging keeps the listener watch's records.
+export TMPDIR=$work/tmp
+mkdir "$TMPDIR"
 mkdir -p "$work/repo" "$work/chromium/src/chrome"
 cp -R "$repo/browser" "$work/repo/browser"
 # What packing reads beside browser/: the inputs' hash and the Persona library.
@@ -335,8 +344,10 @@ fixture_built
 
 # A DCHECK build, staged whole, with native tests from a stand-in launcher.
 # It writes summary statuses with empty snippets and an independent full log.
-# XRIO_FIXTURE_TESTS selects pass, fail, skip, all-skipped, missing-result or
-# none. missing-result omits one successful test's result from the log.
+# XRIO_FIXTURE_TESTS selects pass, fail, skip, all-skipped, missing-result,
+# none or listen. missing-result omits one successful test's result from the
+# log; listen holds a socket on the wildcard address, from a child that has
+# left its parent.
 cp "$work/original-persona.cc" "$work/repo/browser/xrio/common/persona.cc"
 cp "$work/original-persona.cc" "$fixture_src/xrio/common/persona.cc"
 cp /bin/true "$fixture_out/xrio_persona_validator_fixture"
@@ -381,6 +392,10 @@ case ${XRIO_FIXTURE_TESTS:-pass} in
   none)
     runs='{}'
     output=''
+    ;;
+  listen)
+    (python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 0)); time.sleep(60)' &)
+    sleep 60
     ;;
 esac
 printf '{"per_iteration_data": [%s]}\n' "$runs" >"$summary"
@@ -451,7 +466,27 @@ XRIO_FIXTURE_TESTS=skip PATH="$work/stand-ins:$PATH" bash "$here/stage-browser.s
   "$work/repo" "$fixture_out" "$work/skipped-ci" >"$work/skipped.log"
 grep -qx "native tests content_unittests Fixture.\*: 1 passed, 1 skipped in [0-9]* seconds" \
   "$work/skipped-ci/builds/$dcheck_inputs/STAGED.txt"
+# Its last line counts other processes' sockets and names the watch's records,
+# each of which ran whole.
+watched_line=$(tail -n 1 "$work/skipped.log")
+[[ $watched_line =~ ^"listener watch: no socket of the native tests off loopback; "[0-9]+" of other processes, printed above; its records: "($TMPDIR/stage-browser-watch\.[^ ]+)$ ]] ||
+  { echo "The staging's last line is not the listener watch's: $watched_line" >&2; exit 1; }
+grep -q '^watched: ' "${BASH_REMATCH[1]}/1-content_unittests.txt" ||
+  { echo "The listener watch's record of a staged build did not end whole" >&2; exit 1; }
 XRIO_FIXTURE_TESTS=none reject_dcheck "a native filter that runs nothing" "ran no test"
+# The native tests run under the listener watch: one of theirs that binds off
+# loopback, even from a child that has left its parent, is stopped and refuses
+# the build, the socket's line shown; a watch that cannot list refuses it too.
+XRIO_FIXTURE_TESTS=listen reject_dcheck "native tests holding a socket off loopback" \
+  "opened a socket off loopback, which stopped them: the build is not staged"
+grep -q "^the command's socket off loopback, during .*0\.0\.0\.0:.*python3" "$work/rejection.log" ||
+  { cat "$work/rejection.log" >&2; exit 1; }
+mkdir "$work/no-ss"
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\nexit 1\n' >"$work/no-ss/ss"
+chmod +x "$work/no-ss/ss"
+PATH="$work/no-ss:$PATH" reject_dcheck "native tests whose watch cannot list" \
+  "the listener watch of content_unittests's native tests did not run whole: the build is not staged"
+[[ ! -e $work/ci/builds/$dcheck_inputs ]] || { echo "A build whose native tests' watch stopped them was staged" >&2; exit 1; }
 use_list 'content_unittests Fixture.*'
 XRIO_FIXTURE_TESTS=fail reject_dcheck "a failing native test on a last line without its newline" "did not pass"
 use_list $'content_unittests Fixture.* extra\n'
@@ -918,4 +953,4 @@ echo "Removal controls passed: a stage with read-only folders removed with its s
 echo "Dependency controls passed: a patched dependency off its branch, without its patches, not named by chrome's build record or committed after it, uncommitted, or on a branch no series patches refused; an unpatched or nested dependency, or an ignored repository no gitlink leads to, in an unpatched or a patched dependency, with uncommitted changes refused; one committed after chrome but before its record passed; a build with one staged, its branch recorded, and an untracked file in a nested dependency ignored"
 echo "Archive controls passed: a stage is its build's archive unpacked, byte for byte, binaries stripped by packing alone, with the Persona fixture as built; a cached stage not unpacked from its archive refused"
 echo "Provenance controls passed: cached staging, four font rejections, six stale/missing rejections and one concurrent source rejection; files an earlier build left not staged, a listed file an earlier build left, a pseudo-locale's pack the build made and settings written after the build refused"
-echo "Variant and native test controls passed: DCHECK staged with its tests, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, the runtime-skip marker and the every-pattern marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"
+echo "Variant and native test controls passed: DCHECK staged with its tests under the listener watch, its records named on the staging's last line, native tests holding a socket off loopback and a watch that cannot list refused, ASan, release provenance, failing, entirely skipped, empty, malformed and missing tests refused; a summary success without its log result refused; partial skips counted apart, test binaries held to their build record, a build whose browser or library changed during its tests refused, one shard whatever the environment, a stale summary never reused, cached stages held to the current list, the runtime-skip marker and the every-pattern marker, retention by variant, main's release stage kept by retention, as record-main-inputs.sh records it, a stage with a read-only folder removed by retention, and fonts shared between stages, a copy found writable made read-only"
