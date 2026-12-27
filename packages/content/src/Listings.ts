@@ -585,9 +585,10 @@ const pageKindOf = (href: string | null): string | undefined => {
 /**
  * The page an address leads to: the address without its fragment and
  * without the keys of its query that say only where the link was followed
- * from (`trackingKey`), so that `?utm_source=mail` and `?utm_source=list`
- * lead to the page the plain address does, while `?id=41` and `?id=42` lead
- * to two, and neither is the page without an id.
+ * from (`trackingKey`), its query's keys in one order, so that
+ * `?utm_source=mail` and `?utm_source=list` lead to the page the plain
+ * address does, and `?a=1&b=2` to the page `?b=2&a=1` does, while `?id=41`
+ * and `?id=42` lead to two, and neither is the page without an id.
  */
 const pageOf = (href: string): string => {
   const address = href.trim().split("#")[0] ?? ""
@@ -596,9 +597,9 @@ const pageOf = (href: string): string => {
   // Read whole before any is deleted, since deleting a key changes what is left to read.
   const tracking = [...url.searchParams.keys()].filter((key) => trackingKey.test(key))
   for (const key of tracking) url.searchParams.delete(key)
-  // Written again whether a key was deleted or not, so that one query reads the same on every link, as a space
-  // written `%20` on one and `+` once a key is deleted from another.
-  url.search = url.searchParams.toString()
+  // Its keys sorted and written again whether a key was deleted or not, so that one query reads the same on every
+  // link, its keys in another order on one, or a space written `%20` on one and `+` once a key is deleted from another.
+  url.searchParams.sort()
   return url.href
 }
 

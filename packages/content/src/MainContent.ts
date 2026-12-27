@@ -1437,10 +1437,11 @@ interface TemplateCard {
 /**
  * The label of a box of cards of another design (`boxLabelOf`): its text, its
  * rank as a heading, the box, the part of the box it stands in, marked with
- * `key` (`boxLabelMark`), and whether it is given as a heading, which a line
- * beside more than one link, or beside links whose text is longer than its
- * own, or a paragraph's, is not, though it still says whether the box's
- * cards are related or recommended.
+ * `key` (`boxLabelMark`), whether it is given as a heading, which a line
+ * beside more than one action, or beside actions whose text is longer than
+ * its own, or a paragraph's, is not, and whether the box's first line names
+ * its cards related or recommended (`related`), which keeps them out
+ * whether or not the line is a label to give.
  */
 interface BoxLabel {
   readonly text: string
@@ -1449,6 +1450,7 @@ interface BoxLabel {
   readonly part: Element
   readonly key: string
   readonly given: boolean
+  readonly related: boolean
 }
 
 /**
@@ -2143,7 +2145,7 @@ const cardsOf = (
     if (known !== undefined) return known
     // A box's label that names its cards related or recommended is as such a heading above them.
     const label = labelOfBox(card)
-    if (label !== undefined && namesRelated(label.text)) {
+    if (label?.related === true) {
       related.set(card, true)
       return true
     }
@@ -2252,6 +2254,9 @@ const cardsOf = (
   }
 }
 
+// The elements of a box's first part that act rather than label it: its links, buttons and form controls.
+const boxActions = `a[href], button, select, textarea, input, [role~="button" i]`
+
 // A box's label shows at least this many, and at most this many, characters
 // outside its links: a longer first part is a box's text, as an
 // introduction, not its label.
@@ -2266,19 +2271,27 @@ const longestBoxLabel = 60
  * elements that hold one (`holdsParts`), as the card list of a box, the
  * first that a part holding none of them stands before, where that part is
  * the box's first
- * a reader sees and opens with text outside its links: that part's text a
- * reader sees outside its links, as the browser drew it where that is
- * known, read as a reader reads it (`shownTextOf`), a space between two
- * elements kept and a line break the browser drew read as a space, of
- * `leastBoxLabel` to `longestBoxLabel` characters, as `Book a pitch` beside
- * its `See all` link, with the rank of a heading one below
+ * a reader sees and opens with text outside its actions (`boxActions`: its
+ * links, buttons and form controls): that part's text a reader sees outside
+ * its actions, as the browser drew it where that is known, read as a reader
+ * reads it (`shownTextOf`), a space between two elements kept and a line
+ * break the browser drew read as a space, of `leastBoxLabel` to
+ * `longestBoxLabel` characters, as `Book a pitch` beside its `See all` link,
+ * with the rank of a heading one below
  * the last heading a reader sees before it (`headingsShown`, in the page's
  * order by `placeOf`), the second where there is none, and at most the
  * sixth, the box, the part, and the box's key (`keyOf`). It is given as a
- * heading (`BoxLabel.given`) only where the part holds at most one link, its
- * links' text is no longer than the line, and the line is no paragraph's. Every card of the box gets the same label,
+ * heading (`BoxLabel.given`) only where the part holds at most one action,
+ * its text is no longer than the line, and the line is no paragraph's.
+ * Apart from these rules, the part's first line, its text a reader sees up
+ * to the first block or line break, its actions' text included, or the
+ * label where there is one, says whether the box's cards are related or
+ * recommended (`BoxLabel.related`),
+ * as `Recommended for you` does as a link or above a subtitle: such a part
+ * that is no label gives a label that is not given. Every card of the box gets the same label,
  * which the first placed gives (`cardsToAdd`). Undefined for a box whose
- * first part is no label, as an introduction of several lines, and for a
+ * first part is no label and whose first line names nothing related, as an
+ * introduction of several lines, and for a
  * card that opens no box of its own, standing among the items; such cards
  * are given without a label.
  */
@@ -2305,29 +2318,44 @@ const boxLabelOf = (
     if (before.every(holdsPart)) continue
     const [label] = before
     if (label === undefined || holdsPart(label)) return undefined
-    const links = [...label.querySelectorAll("a[href]")].filter((link) => reader.isShown(link))
-    const inLink = (each: Node) => links.some((link) => link.contains(each))
-    // The text a reader sees of each text of the part, as the browser drew it, where it shows any.
-    const shownText = (each: Node): each is Text =>
-      isText(each) && each.parentElement !== null && reader.isShown(each.parentElement) &&
-      reader.dataOf(each).trim() !== ""
-    const first = descendantsOf(label).find(shownText)
-    if (first === undefined || inLink(first)) return undefined
-    const unseen = (each: Node) => isElement(each) && (links.includes(each) || !reader.isShown(each))
-    const text = shownTextOf(label, unseen, reader.dataOf).trim()
-    if (text.length < leastBoxLabel || text.length > longestBoxLabel) return undefined
-    // Read for whether it names the box's cards recommended whatever its links, and given only where it is the longer.
-    const linkText = links.reduce((sum, link) => sum + reader.textOf(link).length, 0)
+    // The part's actions: its links, buttons and other controls, whose text is no label's.
+    const actions = [...label.querySelectorAll(boxActions)].filter((action) => reader.isShown(action))
+    const inAction = (each: Node) => actions.some((action) => action.contains(each))
+    const seenText = (each: Node): each is Text =>
+      isText(each) && each.parentElement !== null && reader.isShown(each.parentElement)
+    // The part's first line as a reader sees it, its actions' text included: its text up to the first block or line
+    // break after some, read for whether it names the box's cards related or recommended apart from the label's rules.
+    let line = ""
+    for (const each of descendantsOf(label)) {
+      if (isElement(each) && line.trim() !== "" && (partsWords.has(each.localName) || each.matches(headingNames))) break
+      if (seenText(each)) line += reader.dataOf(each)
+    }
+    line = collapseWhiteSpace(line).trim()
     const at = placeOf(label).start
     const above = headingsShown.findLast((heading) => placeOf(heading).start < at)
-    return {
+    const labelOf = (text: string, given: boolean, related: boolean): BoxLabel => ({
       text,
       rank: Math.min(6, above === undefined ? 2 : rankOf(above) + 1),
       box,
       part: label,
       key: keyOf(box),
-      given: links.length <= 1 && linkText <= text.length && first.parentElement?.closest("p") === null
-    }
+      given,
+      related
+    })
+    // A part whose first line names its cards so, though it is no label, still says so, and is given as no heading.
+    const relatedOnly = () => namesRelated(line) ? labelOf(line, false, true) : undefined
+    // The text a reader sees of each text of the part, as the browser drew it, where it shows any.
+    const first = descendantsOf(label).find((each) => seenText(each) && reader.dataOf(each).trim() !== "")
+    if (first === undefined || inAction(first)) return relatedOnly()
+    const unseen = (each: Node) => isElement(each) && (actions.includes(each) || !reader.isShown(each))
+    const text = shownTextOf(label, unseen, reader.dataOf).trim()
+    if (text.length < leastBoxLabel || text.length > longestBoxLabel) return relatedOnly()
+    const actionText = actions.reduce((sum, action) => sum + reader.textOf(action).length, 0)
+    return labelOf(
+      text,
+      actions.length <= 1 && actionText <= text.length && first.parentElement?.closest("p") === null,
+      namesRelated(line) || namesRelated(text)
+    )
   }
   return undefined
 }
