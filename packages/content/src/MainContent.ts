@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Readability } from "@mozilla/readability"
+import { Option } from "effect"
 import { absolutizeUrls, unwrapNoscript } from "./Cleaning.ts"
 import { type DrawnParts, isUndrawnIn, type Run, type UndrawnRun, undrawnRunsIn } from "./Drawn.ts"
 import { styleValueOf } from "./InlineStyle.ts"
@@ -1329,16 +1330,18 @@ interface PagePlace {
  * place in the page's order of each element a reader sees (`PagePlace`),
  * so that a card is given after what the main content holds that the page
  * shows before it; the title links of those cards and of the items of the
- * page's listings that are not its navigation (`titleLinkOf`); and the names
- * those links give, without white space, by where each leads
- * (`destinationOf`), the stories a card's copy can hold that another card or
- * the main content gives too.
+ * page's listings that are not its navigation (`titleLinkOf`); the names
+ * those links give, without white space, by the story each leads to, the
+ * stories a card's copy can hold that another card or the main content gives
+ * too; and the story a link leads to (`storyOf`): where it leads
+ * (`destinationOf`), by the address its story is known by (`storiesOf`).
  */
 interface TemplateCards {
   readonly cards: ReadonlyArray<TemplateCard>
   readonly places: ReadonlyMap<Element, PagePlace>
   readonly titleLinks: ReadonlyArray<Element>
   readonly names: ReadonlyMap<string, ReadonlySet<string>>
+  readonly storyOf: (href: string | null | undefined) => string | undefined
   readonly ofListing: ReadonlyMap<
     Listing,
     { readonly cards: ReadonlyArray<number>; readonly items: ReadonlyArray<PagePlace> }
@@ -1701,7 +1704,7 @@ const listingsIn = (
   )
   const listings = [...longEnough, ...shortOwns, ...underHeading]
   const drawn = drawing === undefined ? {} : { drawing }
-  const cards = cardsOf(listings, elements, shown, drawing, page.base, page.pageUrl)
+  const cards = cardsOf(listings, body, elements, shown, drawing, page.base, page.pageUrl)
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
       ? undefined
@@ -1740,14 +1743,17 @@ const listingsIn = (
  * none that is a short entry (`isShortEntry`), stands in the page's frame, a
  * menu or navigation, or that the browser drew nothing of where that is known
  * (`drawing`), nor one under a heading that names its box's items related or
- * recommended, the last heading before it in its section, read past a
- * section that holds that card alone, as each card in a `<section>` of its
- * own under the box's heading, nor cards that are together mostly
- * navigation; each leading, by its title link read against `base`, to the
- * Site most of its listing's items lead to, so that a partner site's
- * promotion drawn as a story is none, but not to the page itself, at
- * `pageUrl`, as a section's banner, other than to a part of it that a
- * fragment names and that shows the link's title, as a story's own section
+ * recommended, the last heading before it in its section, of a section the
+ * card stands in or that the section names its heading (`aria-labelledby`),
+ * read past a section that holds no heading but the cards' and items', as
+ * each card, or all of them, in a `<section>` under the box's heading, nor
+ * cards that are together mostly navigation; each leading, by its title link
+ * read against `base`, to the Site most of its listing's items lead to, so
+ * that a partner site's promotion drawn as a story is none, but not to the
+ * page itself, at `pageUrl`, as a section's banner, other than to a part of
+ * its `body` that a fragment names, percent-decoded, and that shows the
+ * link's title, or whose element around it does where it shows no text, as
+ * a story's own section or an empty anchor before its headline
  * (`pageLinkedBy`); none that holds a field a reader types
  * into, as a newsletter's sign-up box, where none of the listing's items
  * holds one (`holdsEntryField`); and only where the items and the cards
@@ -1761,6 +1767,7 @@ const listingsIn = (
  */
 const cardsOf = (
   listings: ReadonlyArray<Listing>,
+  body: Element,
   elements: ReadonlyArray<Element>,
   shown: Shown,
   drawing: CopyDrawing | undefined,
@@ -1769,12 +1776,12 @@ const cardsOf = (
 ): TemplateCards | undefined => {
   const { lengthOf } = shown
   const templateCardsOf = templateCardsFinder(elements, shown)
-  // The parts of the page fragments name, as `#story-5` its element of that id, by each fragment as a URL writes it.
+  // The parts of the page's `body` fragments name, as `#story-5` its element of that id, by each name as the page
+  // gives it: of every element, as an empty anchor that shows nothing.
   const namedParts = new Map<string, Element>()
-  for (const element of elements) {
+  for (const element of [body, ...body.querySelectorAll("[id], a[name]")]) {
     for (const name of [element.id, element.localName === "a" ? element.getAttribute("name") ?? "" : ""]) {
-      const fragment = name === "" ? undefined : URL.parse(`#${name}`, base)?.hash
-      if (fragment !== undefined && !namedParts.has(fragment)) namedParts.set(fragment, element)
+      if (name !== "" && !namedParts.has(name)) namedParts.set(name, element)
     }
   }
   const thisPage = pageLinkedBy(pageUrl.href, base, () => false)
@@ -1785,8 +1792,11 @@ const cardsOf = (
     const link = titleLinkOf(card, shown)
     const title = link === undefined ? "" : withoutSpaces(linkTitleOf(link))
     const showsTitle = (fragment: string) => {
-      const part = namedParts.get(fragment)
-      return part !== undefined && title !== "" && withoutSpaces(part.textContent ?? "").includes(title)
+      const named = namedParts.get(nameOfFragment(fragment))
+      // An element that shows no text, as an empty anchor just before a story's headline, names the part around it.
+      const part = named !== undefined && withoutSpaces(named.textContent ?? "") === "" ? named.parentElement : named
+      return part !== undefined && part !== null && title !== "" &&
+        withoutSpaces(part.textContent ?? "").includes(title)
     }
     return pageLinkedBy(link?.getAttribute("href"), base, showsTitle) !== thisPage
   }
@@ -1873,11 +1883,12 @@ const cardsOf = (
   // The page's elements by their ids, the first of each, as `aria-labelledby` names them.
   const byId = new Map<string, Element>()
   for (const element of elements) if (element.id !== "" && !byId.has(element.id)) byId.set(element.id, element)
+  // Whether a reader sees a heading outside the cards and items.
+  const seen = (heading: Element) =>
+    placeOf(heading).start >= 0 && reader.isShown(heading) && reader.lengthOf(heading) > 0 && !inPart(heading)
   const sectionHeadingsOf = (section: Element) => {
     const known = sectionHeadings.get(section)
     if (known !== undefined) return known
-    const seen = (heading: Element) =>
-      placeOf(heading).start >= 0 && reader.isShown(heading) && reader.lengthOf(heading) > 0 && !inPart(heading)
     const inside = [...section.querySelectorAll(headingNames)].filter(seen)
     const named = (section.getAttribute("aria-labelledby") ?? "").split(/\s+/).flatMap((id) => {
       const heading = byId.get(id)
@@ -1961,18 +1972,29 @@ const cardsOf = (
     ...cards,
     ...listings.filter((listing) => !isNavigationListing(listing, lengthOf)).flatMap((listing) => listing.items)
   ].flatMap((part) => titleLinkOf(part, shown) ?? [])
-  const names = new Map<string, Set<string>>()
+  const namesAt = new Map<string, Set<string>>()
   for (const link of titleLinks) {
     const destination = destinationOf(link.getAttribute("href"), base)
     const name = withoutSpaces(linkTitleOf(link))
     if (destination !== undefined && name !== "") {
-      names.set(destination, (names.get(destination) ?? new Set()).add(name))
+      namesAt.set(destination, (namesAt.get(destination) ?? new Set()).add(name))
     }
+  }
+  const stories = storiesOf(namesAt)
+  const storyOf = (href: string | null | undefined): string | undefined => {
+    const destination = destinationOf(href, base)
+    return destination === undefined ? undefined : stories.get(destination) ?? destination
+  }
+  const names = new Map<string, Set<string>>()
+  for (const [destination, ofDestination] of namesAt) {
+    const story = stories.get(destination) ?? destination
+    names.set(story, new Set([...names.get(story) ?? [], ...ofDestination]))
   }
   return {
     places,
     titleLinks,
     names,
+    storyOf,
     cards: cards.map((card): TemplateCard => {
       const heading = headingBefore({ container: card.parentElement ?? card, items: [card] }, reader.lengthOf, passes)
       return {
@@ -1989,6 +2011,35 @@ const cardsOf = (
       }])
     )
   }
+}
+
+/**
+ * The address each story is known by, by each other address of it, of the
+ * addresses title links lead to with the names they show (`names`): two
+ * whose addresses differ only in their query and that show one name lead to
+ * one story, as a lead box's link tagged with where it was clicked beside the
+ * feed's plain link, known by the first of them; two told apart by their
+ * query whose names differ, as two parts of one story page, stay two.
+ */
+const storiesOf = (names: ReadonlyMap<string, ReadonlySet<string>>): ReadonlyMap<string, string> => {
+  const byPage = new Map<string, Array<string>>()
+  for (const destination of names.keys()) {
+    const url = URL.parse(destination)
+    if (url === null) continue
+    url.search = ""
+    byPage.set(url.href, [...byPage.get(url.href) ?? [], destination])
+  }
+  const stories = new Map<string, string>()
+  for (const destinations of byPage.values()) {
+    destinations.forEach((destination, at) => {
+      const shown = names.get(destination) ?? new Set<string>()
+      const same = destinations.slice(0, at).find((other) =>
+        [...names.get(other) ?? []].some((name) => shown.has(name))
+      )
+      if (same !== undefined) stories.set(destination, stories.get(same) ?? same)
+    })
+  }
+  return stories
 }
 
 /**
@@ -2853,19 +2904,31 @@ const pageLinkedBy = (
   return url.href
 }
 
+/**
+ * The name of the part of a page `fragment`, a URL's (`#story%3A5`), names,
+ * as a browser finds that part: percent-decoded (`story:5`), or as written
+ * where it does not decode.
+ */
+const nameOfFragment = (fragment: string): string => {
+  const written = fragment.slice(1)
+  return Option.getOrElse(decodePercent(written), () => written)
+}
+
+const decodePercent = Option.liftThrowable(decodeURIComponent)
+
 /** `text` without its white space, so that texts written apart or together compare alike. */
 const withoutSpaces = (text: string): string => text.replaceAll(/\s+/g, "")
 
 /**
  * The copies of the cards of the page's listings (`TemplateCards.cards`),
- * by each card's index, undefined for one whose title link leads nowhere,
- * read against `base`, made before Readability rearranges the page: each
- * card once, however many listings it is a card of.
+ * by each card's index, undefined for one whose title link leads nowhere
+ * (`TemplateCards.storyOf`), made before Readability rearranges the page:
+ * each card once, however many listings it is a card of.
  */
-const cardCopiesOf = (page: PageListings, cards: TemplateCards, base: URL): ReadonlyArray<CardCopy | undefined> =>
+const cardCopiesOf = (page: PageListings, cards: TemplateCards): ReadonlyArray<CardCopy | undefined> =>
   cards.cards.map(({ card, slot }) => {
     const link = titleLinkOf(card, page.shown)
-    const href = destinationOf(link?.getAttribute("href"), base)
+    const href = cards.storyOf(link?.getAttribute("href"))
     if (link === undefined || href === undefined) return undefined
     // The card's own title link is marked while the slot is copied, so that its copy is found, not another link to
     // the story in the slot, as a "Listen" link beside the card.
@@ -2887,7 +2950,7 @@ const cardCopiesOf = (page: PageListings, cards: TemplateCards, base: URL): Read
         : titleOf(titleLink, wrapper),
       href,
       name: withoutSpaces(linkTitleOf(link)),
-      stories: storiesIn(wrapper, base, cards.names)
+      stories: storiesIn(wrapper, cards)
     }
   })
 
@@ -2898,27 +2961,33 @@ const ownTitleMark = "data-xrio-own-title"
  * The stories `root`, a card's copy, holds (`CardCopy.stories`): each title
  * link of it (`titleLinksIn`) that shows a name a card or a listed item gives
  * where it leads (`names`), and each link that shows no text, as a picture's,
- * beside such a name, in the innermost element around it that shows text,
- * as a teaser that gives a story's headline beside its picture's link.
+ * beside such a name, in the outermost element around it inside `root` that
+ * holds no link to another story, as `leaveOutGiven` reads a story's part:
+ * a teaser that gives a story's headline beside its picture's link, or
+ * beside a figure that holds the link and a credit or a caption.
  */
-const storiesIn = (
-  root: Element,
-  base: URL,
-  names: ReadonlyMap<string, ReadonlySet<string>>
-): ReadonlyArray<TitleLink> => {
-  const named = titleLinksIn(root, base).filter((story) =>
+const storiesIn = (root: Element, cards: TemplateCards): ReadonlyArray<TitleLink> => {
+  const { names, storyOf } = cards
+  const named = titleLinksIn(root, storyOf).filter((story) =>
     names.get(story.destination)?.has(withoutSpaces(story.link.textContent ?? "")) === true
   )
-  const pictured = [...root.querySelectorAll("a[href]")].flatMap((link) => {
-    const destination = destinationOf(link.getAttribute("href"), base)
-    const storyNames = destination === undefined ? undefined : names.get(destination)
-    if (destination === undefined || storyNames === undefined || withoutSpaces(link.textContent ?? "") !== "") return []
-    let around = link.parentElement
-    while (around !== null && around !== root && withoutSpaces(around.textContent ?? "") === "") {
-      around = around.parentElement
+  const storyLinks = [...root.querySelectorAll("a[href]")].flatMap((link) => {
+    const destination = storyOf(link.getAttribute("href"))
+    return destination === undefined || !names.has(destination) ? [] : [{ link, destination }]
+  })
+  const pictured = storyLinks.filter(({ link, destination }) => {
+    if (withoutSpaces(link.textContent ?? "") !== "") return false
+    let around = link
+    for (
+      let parent = link.parentElement;
+      parent !== null && parent !== root &&
+      storyLinks.every((other) => other.destination === destination || !parent?.contains(other.link));
+      parent = parent.parentElement
+    ) {
+      around = parent
     }
-    const text = around === null ? "" : withoutSpaces(around.textContent ?? "")
-    return [...storyNames].some((name) => text.includes(name)) ? [{ link, destination }] : []
+    const text = withoutSpaces(around.textContent ?? "")
+    return [...names.get(destination) ?? []].some((name) => text.includes(name))
   })
   return [...named, ...pictured]
 }
@@ -3093,7 +3162,7 @@ const placeOfReplaced = (
   return replaced === undefined || content.contains(replaced) ? undefined : cards.places.get(replaced)
 }
 
-/** A title link (`titleLinksIn`) and where it leads (`destinationOf`). */
+/** A title link (`titleLinksIn`) and the story it leads to (`TemplateCards.storyOf`). */
 interface TitleLink {
   readonly link: Element
   readonly destination: string
@@ -3102,59 +3171,61 @@ interface TitleLink {
 /**
  * The title links under `root`: each link that shows text that is at least
  * half of its line's (`lineTextOf`), as a card's headline, not a link in a
- * summary's prose or a picture's, with where it leads.
+ * summary's prose or a picture's, with the story it leads to (`storyOf`).
  */
-const titleLinksIn = (root: Element, base: URL): ReadonlyArray<TitleLink> =>
+const titleLinksIn = (
+  root: Element,
+  storyOf: TemplateCards["storyOf"]
+): ReadonlyArray<TitleLink> =>
   [...root.querySelectorAll("a[href]")].flatMap((link) => {
-    const destination = destinationOf(link.getAttribute("href"), base)
+    const destination = storyOf(link.getAttribute("href"))
     if (destination === undefined) return []
     const text = withoutSpaces(link.textContent ?? "")
     return text !== "" && text.length * 2 >= withoutSpaces(lineTextOf(link)).length ? [{ link, destination }] : []
   })
 
 /**
- * The places `content`, the main content taken, gives a story already, by
- * where its links lead (`destinationOf`): the title link of a card or a
- * listed item (`titleLinkMark`), as a story both in a lead box and in the
- * feed, under any headline; a link inside a heading that shows text, not a
- * picture's alone; a link that shows a name a card or a listed item gives
- * where it leads (`names`), as a summary that names a story by its
- * headline's link; and a heading of such a name with no link, where it
- * stands with a link there (`headedLinksOf`), as a card whose headline the
- * main content keeps as a heading beside its picture's link, where the links
- * that stand with it lead to several places only by one that shows no other
- * text, as a picture's. A link that fills a line of a summary, as "Read earlier
- * coverage", gives no story, nor does a heading that only shares a story's
- * name, as a section's.
+ * The stories `content`, the main content taken, gives already, by the
+ * story each of its links leads to (`TemplateCards.storyOf`): the title link
+ * of a card or a listed item (`titleLinkMark`), as a story both in a lead box
+ * and in the feed, under any headline; a link that shows a name a card or a listed item
+ * gives that story (`names`), as a summary that names a story by its
+ * headline's link, inside a heading or not; and a heading of such a name with
+ * no link, where it stands with a link there (`headedLinksOf`), as a card
+ * whose headline the main content keeps as a heading beside its picture's
+ * link: by a link that shows the heading's name, by one that shows other text
+ * where every link that stands with it leads to one place, and by one that
+ * shows no text, as a picture's, where every such link leads to one place. A
+ * link that fills a line of a summary, as "Read earlier coverage", gives no
+ * story, nor does one inside a heading that shows other words, as "Further
+ * reading", nor a heading that only shares a story's name, as a section's.
  */
-const givenIn = (content: Element, base: URL, names: ReadonlyMap<string, ReadonlySet<string>>): Set<string> => {
+const givenIn = (content: Element, cards: TemplateCards): Set<string> => {
+  const { names, storyOf } = cards
   const given = new Set<string>()
   for (const link of content.querySelectorAll("a[href]")) {
-    const destination = destinationOf(link.getAttribute("href"), base)
+    const destination = storyOf(link.getAttribute("href"))
     if (destination === undefined) continue
     const text = withoutSpaces(link.textContent ?? "")
-    if (
-      link.hasAttribute(titleLinkMark) || (text !== "" && link.closest(headingNames) !== null) ||
-      names.get(destination)?.has(text) === true
-    ) {
-      given.add(destination)
-    }
+    if (link.hasAttribute(titleLinkMark) || names.get(destination)?.has(text) === true) given.add(destination)
   }
   for (const heading of content.querySelectorAll(headingNames)) {
     if (heading.querySelector("a[href]") !== null) continue
     const name = withoutSpaces(heading.textContent ?? "")
     const links = headedLinksOf(heading, content).flatMap((link) => {
-      const destination = destinationOf(link.getAttribute("href"), base)
+      const destination = storyOf(link.getAttribute("href"))
       return destination === undefined ? [] : [{ link, destination }]
     })
     // Where they lead to several places, as a card's picture link beside a link to a second report of the same name,
-    // only one that shows no text but the heading's leads to its story: a link that shows other text names its own.
+    // a link that shows other text names its own story, and links that show no text, as a picture's beside a second
+    // report's picture, name the heading's only where they all lead to one place.
+    const textOf = (link: Element) => withoutSpaces(link.textContent ?? "")
     const several = new Set(links.map(({ destination }) => destination)).size > 1
+    const pictured = new Set(links.flatMap(({ link, destination }) => textOf(link) === "" ? [destination] : []))
     for (const { link, destination } of links) {
-      const text = withoutSpaces(link.textContent ?? "")
-      if ((!several || text === "" || text === name) && names.get(destination)?.has(name) === true) {
-        given.add(destination)
-      }
+      const text = textOf(link)
+      const namesStory = text === name || (text === "" ? pictured.size === 1 : !several)
+      if (namesStory && names.get(destination)?.has(name) === true) given.add(destination)
     }
   }
   return given
@@ -3244,7 +3315,7 @@ const cardsToAdd = (
   textBlocks: ReadonlyMap<Text, Element>,
   base: URL
 ): ReadonlyArray<() => void> => {
-  const given = givenIn(content, base, cards.names)
+  const given = givenIn(content, cards)
   const itemsHeld = outermostByKey(content, cardItemsMark)
   const cardsHeld = outermostByKey(content, cardMark)
   const headingsHeld = outermostByKey(content, cardHeadingMark)
@@ -3510,7 +3581,7 @@ export const mainContentOf = (
   const marks = markItems(listings.listings, listings.shown)
   markHeadings(listings.listings, (listing) => listings.headings?.get(listing))
   const cards = listings.cards
-  const cardCopies = cards === undefined ? [] : cardCopiesOf(listings, cards, base)
+  const cardCopies = cards === undefined ? [] : cardCopiesOf(listings, cards)
   if (cards !== undefined) markCards(listings, cards)
   const listingCopies = copiesOf(listings.listings)
   const textBlocks = cards === undefined ? new Map<Text, Element>() : blocksOfTexts(document.documentElement, cards)
