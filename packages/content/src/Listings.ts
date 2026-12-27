@@ -509,25 +509,186 @@ export const templateCardsFinder = (
         classesOf(element).some((name) => own.has(name)) && places.has(shownTitlePlaceOf(element) ?? "")
       )
     scans.set(template, scanned)
-    const items: ReadonlySet<Element> = new Set(listing.items)
-    const holdingItems = new Set<Element>()
+    const { besideItems } = standingTo(listing)
+    return outermostCardsOf(scanned.filter(besideItems))
+  }
+}
+
+/**
+ * How an element stands to a listing's items: `besideItems`, whether it is
+ * none of them, inside none and holding none, as a card beside them is.
+ */
+const standingTo = (listing: Listing): { readonly besideItems: (element: Element) => boolean } => {
+  const items: ReadonlySet<Element> = new Set(listing.items)
+  const holdingItems = new Set<Element>()
+  for (const item of listing.items) {
+    for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
+      holdingItems.add(node)
+    }
+  }
+  const inItem = (element: Element): boolean => {
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      if (items.has(node)) return true
+    }
+    return false
+  }
+  return { besideItems: (element) => !inItem(element) && !holdingItems.has(element) }
+}
+
+/** Of `cards`, in their order, those inside none of the others. */
+const outermostCardsOf = (cards: ReadonlyArray<Element>): ReadonlyArray<Element> => {
+  const found: ReadonlySet<Element> = new Set(cards)
+  return cards.filter((card) => {
+    for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
+    return true
+  })
+}
+
+// A listing's items lead to pages of one kind (`pageKindOf`) where the title
+// links of at least `leastListingItems` of them lead to a page, and at least
+// this share of those lead to pages of that kind: a measured choice, as for a
+// board's address shape.
+const leastKindShare = 0.75
+
+// A card's title shows at least this many characters: shorter ones, as an
+// edit link's word, name nothing.
+const leastCardTitleLength = 3
+
+// A card's title that is a count, as `120`, `1.2K reviews` or `(120+ reviews)`,
+// names nothing but the count. English words only.
+const countTitle = /^\(?\d[\d,.\s]*[km]?\+?\s*(reviews?|ratings?|comments?|votes?|photos?|replies|answers)?\)?$/i
+
+// A key of an address's query that says where a link was followed from, not
+// which page it leads to: a campaign's tag or an ad click's id. A key a site
+// may also name its pages by, as `ref` or `source`, is read as part of the
+// address.
+const trackingKey = /^(utm_\w+|fbclid|gclid|msclkid)$/i
+
+/**
+ * The kind of page an address, `href`, leads to: its host, its number of
+ * path segments and its first segment up to the first digit, as
+ * `/products/` for `/products/41`, or `Item_Review-g` for
+ * `/Item_Review-g10-d41-Pine_Hollow.html`, since a site can name each
+ * item's page by one segment that opens with its kind and goes on with its
+ * numbers and name. Undefined for an address that is not a web page's, has
+ * no path, or names a part of a page by its fragment, as a heading's
+ * permalink does, which names no card.
+ */
+const pageKindOf = (href: string | null): string | undefined => {
+  const url = href === null ? null : URL.parse(href.trim())
+  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:") || url.hash !== "") return undefined
+  const segments = url.pathname.split("/").filter((segment) => segment !== "")
+  const [first] = segments
+  return first === undefined ? undefined : `${url.host}/${segments.length}/${first.replace(/\d.*$/, "")}`
+}
+
+/**
+ * The page an address leads to: the address without its fragment and
+ * without the keys of its query that say only where the link was followed
+ * from (`trackingKey`), its query's keys in one order, so that
+ * `?utm_source=mail` and `?utm_source=list` lead to the page the plain
+ * address does, and `?a=1&b=2` to the page `?b=2&a=1` does, while `?id=41`
+ * and `?id=42` lead to two, and neither is the page without an id.
+ */
+const pageOf = (href: string): string => {
+  const address = href.trim().split("#")[0] ?? ""
+  const url = URL.parse(address)
+  if (url === null) return address
+  // Read whole before any is deleted, since deleting a key changes what is left to read.
+  const tracking = [...url.searchParams.keys()].filter((key) => trackingKey.test(key))
+  for (const key of tracking) url.searchParams.delete(key)
+  // Its keys sorted and written again whether a key was deleted or not, so that one query reads the same on every
+  // link, its keys in another order on one, or a space written `%20` on one and `+` once a key is deleted from another.
+  url.searchParams.sort()
+  return url.href
+}
+
+/**
+ * A finder of the cards of other designs that stand among a listing's items,
+ * as a box of reservation cards between a ranked list's entries, or beside
+ * them, as such a box right before the list, each listing's in the page's
+ * order: inside the listing's container or a sibling before it, among
+ * `elements`, as `shown` shows the page, of what the browser drew where that
+ * is known, none of its items, inside none and holding none, each outermost
+ * element whose title link (`titleLinkOf`, as the browser drew the page)
+ * shows at least `leastCardTitleLength` characters, is no count
+ * (`countTitle`), and leads to the kind of page most of the items lead to
+ * (`pageKindOf`, `leastKindShare`), whose links of that kind a reader sees
+ * all lead to that one page (`pageOf`), which shows text beside its links,
+ * as a menu's entry, a table of contents' entry or a caption's link does
+ * not, and whose headings, where it holds any, hold that title link, as a
+ * section with an edit link beside its heading does not. Where a browser
+ * drew the page and what it drew is still to be read (`drawingToCome`), a
+ * link before the title may be one it drew nothing of, and so may a link
+ * to another page: there the title is the first link that shows text and
+ * leads to the items' kind of page, and a card is not refused for leading
+ * to more than one page, so that the search that reads what it drew judges
+ * both. Such cards are
+ * too few, or show too little, to be a listing of their own, and Readability
+ * leaves them out as mostly links; the cards of the listing's own template
+ * are `templateCardsFinder`'s.
+ */
+export const kinCardsFinder = (
+  elements: ReadonlyArray<Element>,
+  shown: Shown,
+  drawingToCome: boolean
+): (listing: Listing) => ReadonlyArray<Element> => {
+  const among: ReadonlySet<Element> = new Set(elements)
+  const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
+  const seen = (element: Element) => shown.isShown(element) && shown.isDrawn?.(element) !== false
+  // The page as a reader sees it, of what the browser drew where that is known.
+  const read: Shown = { ...shown, lengthOf, isShown: seen }
+  return (listing) => {
+    const counts = new Map<string, number>()
+    let linked = 0
     for (const item of listing.items) {
-      for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
-        holdingItems.add(node)
-      }
+      const kind = pageKindOf(titleLinkOf(item, shown)?.getAttribute("href") ?? null)
+      if (kind === undefined) continue
+      linked++
+      counts.set(kind, (counts.get(kind) ?? 0) + 1)
     }
-    const inItem = (element: Element): boolean => {
-      for (let node: Element | null = element; node !== null; node = node.parentElement) {
-        if (items.has(node)) return true
-      }
-      return false
+    const [kind, count] = [...counts].reduce<readonly [string, number]>(
+      (most, each) => each[1] > most[1] ? each : most,
+      ["", 0]
+    )
+    if (linked < leastListingItems || count < linked * leastKindShare) return []
+    const { besideItems } = standingTo(listing)
+    const titleOf = (element: Element): Element | undefined =>
+      drawingToCome
+        ? [element, ...element.querySelectorAll("a[href]")].find((each) =>
+          each.matches("a[href]") && each.closest("p") === null && lengthOf(each) > 0 &&
+          pageKindOf(each.getAttribute("href")) === kind
+        )
+        : titleLinkOf(element, read)
+    const isCard = (element: Element): boolean => {
+      if (!among.has(element) || !besideItems(element)) return false
+      const link = titleOf(element)
+      if (link === undefined || pageKindOf(link.getAttribute("href")) !== kind) return false
+      const title = collapseWhiteSpace(link.textContent ?? "").trim()
+      if (title.length < leastCardTitleLength || countTitle.test(title)) return false
+      const links = [element, ...element.querySelectorAll("a[href]")]
+        .filter((each) => each.matches("a[href]") && each.parentElement?.closest("a[href]") === null && seen(each))
+      const pages = new Set(links.flatMap((each) => {
+        const page = pageOf(each.getAttribute("href") ?? "")
+        return pageKindOf(page) === kind ? [page] : []
+      }))
+      if (pages.size !== 1 && !drawingToCome) return false
+      if (links.reduce((sum, each) => sum + lengthOf(each), 0) >= lengthOf(element)) return false
+      const headings = [...element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+        .filter((heading) => lengthOf(heading) > 0)
+      return headings.length === 0 || headings.some((heading) => heading.contains(link))
     }
-    const cards = scanned.filter((element) => !inItem(element) && !holdingItems.has(element))
-    const found: ReadonlySet<Element> = new Set(cards)
-    return cards.filter((card) => {
-      for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
-      return true
-    })
+    // A box beside the listing stands before it, as one that opens a list of results; after it stand a page's
+    // footnotes and its related rows.
+    const before: Array<Element> = []
+    for (let each = listing.container.previousElementSibling; each !== null; each = each.previousElementSibling) {
+      before.unshift(each)
+    }
+    const cards = [...before, listing.container].flatMap((root) => [
+      ...(root === listing.container ? [] : [root]),
+      ...root.querySelectorAll("*")
+    ]).filter(isCard)
+    return outermostCardsOf(cards)
   }
 }
 

@@ -4352,3 +4352,267 @@ ${
     [12, 13, 14, 15, 16, 17, 18, 19].map(boxedStory).join("")
   }</div></section>
 </div></main></body></html>`
+
+/** The campsites `campsitesWithBoxes` ranks, each its own page's link. */
+export const rankedCampsites = [
+  "Pine Hollow",
+  "Cedar Bluff",
+  "Fern Meadow",
+  "Otter Bend",
+  "Heron Point",
+  "Birch Landing",
+  "Moss Creek",
+  "Willow Flats",
+  "Aspen Ridge",
+  "Larch Cove",
+  "Rowan Glade",
+  "Elm Shore",
+  "Alder Spring",
+  "Juniper Rise",
+  "Hazel Dell",
+  "Spruce Hollow"
+]
+
+/** The campsites of the box of reservation cards between `campsitesWithBoxes`' entries. */
+export const bookableCampsites = [
+  "Quarry Pool",
+  "Lantern Field",
+  "Kestrel Camp",
+  "Bracken Farm",
+  "Tarn Edge",
+  "Thistle Down"
+]
+
+/** The walks and the dishes of the two boxes that lead elsewhere among `campsitesWithBoxes`' entries. */
+export const campsiteWalks = ["Dawn Lake Walk", "Ridge Supper Hike", "Mill Trail Tour", "Old Quarry Stroll"]
+export const campsiteDishes = ["Smoked Trout", "Camp Bread", "Berry Pie", "Bean Stew"]
+
+/** How `campsitesWithBoxes` draws its box of reservation cards. */
+export interface CampsitesOptions {
+  /** The box opens with a paragraph of several lines in place of its short label. */
+  readonly introInBox?: boolean
+  /** Each card of the box shows only its campsite's link, as a contents' entry. */
+  readonly linksOnly?: boolean
+  /**
+   * Each card of the box is titled by its count of reviews alone, its campsite's name a picture's text: the count
+   * as a number, `0` to `5` (`true`, `"number"`), a number of three digits, `120` to `125` (`"large"`), or with its
+   * noun, `120 reviews` (`"reviews"`), or as a short count, `1.2K reviews` and `120+ reviews` in turn (`"short"`).
+   */
+  readonly countTitles?: boolean | "number" | "large" | "reviews" | "short"
+  /** The box's label in place of `Book a pitch`. */
+  readonly label?: string
+  /** The label is a text of its own beside the `See all` link, in no element of its own. */
+  readonly labelBare?: boolean
+  /** Each card's `Reserve` link carries a tracking query, `?utm_source=reservation`. */
+  readonly trackedReserve?: boolean
+  /** Each card holds, last, a link to another campsite, of the class `elsewhere`, which a page may draw nothing of. */
+  readonly otherLink?: boolean
+  /** The box stands right before the ranked list's wrapper, in the same `<main>`, not among its entries. */
+  readonly boxBefore?: boolean
+  /** The box stands right after the ranked list's wrapper, in the same `<main>`, not among its entries. */
+  readonly boxAfter?: boolean
+  /**
+   * The box's label, `Book a pitch`, in a span of its own, at the end of the first entry's sentence (`true`,
+   * `"first"`), or of the sixth's, right before the box (`"sixth"`).
+   */
+  readonly labelInEntry?: boolean | "first" | "sixth"
+  /** The box's head holds this many more action links beside `See all`, as `Manage`. */
+  readonly moreActions?: number
+  /** The texts of the box's head's action links, in place of `See all` and the `Manage` links. */
+  readonly actions?: ReadonlyArray<string>
+  /**
+   * Each card opens with a link of the class `lead`, which a page may draw nothing of: to another kind of page, a
+   * comparison (`"compare"`), or to a part of the campsite's own page (`"fragment"`).
+   */
+  readonly leadLink?: "compare" | "fragment"
+  /** Each card's title link and its `Reserve` link carry tracking queries of different values. */
+  readonly trackedBoth?: boolean
+  /**
+   * Each card's title link leads to the list of all campsites, `Site_Review-g10.html`, and its other links to two
+   * campsites by their ids, its own and another's: as `?id=2001` (`true`), or as `?ref=P-2001` (`"ref"`).
+   */
+  readonly byIds?: boolean | "ref"
+  /**
+   * Each card's links carry one query, `?id=2001&area=East%20Bay`, and its `Reserve` link a tracking key after it,
+   * `&utm_source=reserve` (`true`), or the same keys in another order, `?area=East%20Bay&id=2001&utm_source=reserve`
+   * (`"reordered"`).
+   */
+  readonly areaQuery?: boolean | "reordered"
+  /**
+   * The box's label is a link, `/recommendations` (`"link"`), or a link inside an `<h2>`, with each card's title link
+   * inside an `<h2>` too (`"heading"`).
+   */
+  readonly labelLinked?: "link" | "heading"
+  /** The box's label stands in a `<div>` of its own, and this line in a second one after it, before `See all`. */
+  readonly subtitle?: string
+  /** The box's `See all` is a `<button>`, not a link. */
+  readonly actionButton?: boolean
+  /** The box holds its first card alone. */
+  readonly oneCard?: boolean
+  /** The box opens with a short paragraph, `These pitches open next month.`, beside `See all`. */
+  readonly shortIntro?: boolean
+  /**
+   * The label's words are written with markup inside its span: `Book` in a `<strong>` (`"strong"`), a `<br>` between
+   * `a` and `pitch` (`"break"`), an `Extra ` run in a span of the class `extra` before them (`"extra"`), `Book` and
+   * `a pitch` in two elements with a space between them (`"spaced"`), each word in an element of its own with a space
+   * between each two (`"spacedEach"`), or `Book<br>able pitches`, a `<br>` inside a word (`"breakInWord"`).
+   */
+  readonly labelMarkup?: "strong" | "break" | "extra" | "spaced" | "spacedEach" | "breakInWord"
+}
+
+/** A campsite's own page, `Site_Review-g10-d<id>-Reviews-<name>.html`: its kind and numbers, then its name. */
+export const campsitePageOf = (id: number, name: string) =>
+  `https://example.com/Site_Review-g10-d${id}-Reviews-${name.replaceAll(" ", "_")}.html`
+
+/** The `index`th entry of `campsitesWithBoxes`' ranked list, of the campsite `name`. */
+const campsiteEntryOf = (name: string, index: number, labelInEntry: boolean) =>
+  `<div class="entry"><div class="site-row"><div class="site-name"><a href="${
+    campsitePageOf(1001 + index, name)
+  }">${name}</a></div>` +
+  `<span class="score">4.${9 - (index % 9)}</span> <a href="${campsitePageOf(1001 + index, name)}#reviews">(${
+    120 + index * 13
+  } reviews)</a>` +
+  `<p class="note">A quiet pitch by the water with shade by noon, a tap, and a path to the shore.${
+    labelInEntry ? " <span>Book a pitch</span>" : ""
+  }</p></div></div>`
+
+/**
+ * A ranked list of 16 campsites, each entry a block of the class `entry` holding its
+ * name's link to its own page (`campsitePageOf`), its score, its reviews' link
+ * and a sentence, inside a page's `<main>` under its heading and an
+ * introduction; among the entries, three boxes of cards of other designs, too
+ * short to be listings of their own: after the sixth, a box labelled `Book a
+ * pitch` with a `See all` link, of six cards that lead to campsites' own pages
+ * (`bookableCampsites`), each its name's link, a score, a line on the
+ * pitch and its price, and a `Reserve` link;
+ * after the tenth, a box of guided walks whose cards lead to tours' pages; and
+ * after the twelfth, a box of dishes whose cards lead to a search of the
+ * campsites by a dish. `options` draws the reservation box otherwise.
+ */
+export const campsitesWithBoxes = (options: CampsitesOptions = {}) => {
+  const bookable = bookableCampsites.map((name, index) => {
+    const page = campsitePageOf(2001 + index, name)
+    if (options.linksOnly === true) return `<div class="mini"><a href="${page}">${name}</a></div>`
+    if (options.countTitles !== undefined && options.countTitles !== false) {
+      const count = options.countTitles === "large"
+        ? `${120 + index}`
+        : options.countTitles === "reviews"
+        ? `${120 + index} reviews`
+        : options.countTitles === "short"
+        ? (index % 2 === 0 ? `1.${index + 1}K reviews` : `${120 + index}+ reviews`)
+        : `${index}`
+      return `<div class="mini"><a href="${page}">${count}</a><img src="/images/site-${index}.jpg" alt="${name}">` +
+        `<span>4.${8 - index}</span></div>`
+    }
+    if (options.byIds !== undefined && options.byIds !== false) {
+      const list = "https://example.com/Site_Review-g10.html"
+      const idOf = (id: number) => options.byIds === "ref" ? `ref=P-${id}` : `id=${id}`
+      return `<div class="mini"><a href="${list}">${name}</a><span>4.${8 - index}</span>` +
+        `<span>Lakeside, open all year, ${18 + index} dollars a night</span>` +
+        ` <a href="${list}?${idOf(2001 + index)}">Reserve</a> <a href="${list}?${idOf(9999)}">Nearby</a></div>`
+    }
+    const lead = options.leadLink === "compare"
+      ? `<a class="lead" href="https://example.com/Compare?sites=${2001 + index}">Compare</a> `
+      : options.leadLink === "fragment"
+      ? `<a class="lead" href="${page}#availability">Check availability</a> `
+      : ""
+    const query = options.areaQuery === undefined || options.areaQuery === false
+      ? ""
+      : `?id=${2001 + index}&area=East%20Bay`
+    const title = options.trackedBoth === true ? `${page}?utm_source=list` : `${page}${query}`
+    const reserve = options.trackedReserve === true || options.trackedBoth === true
+      ? `${page}?utm_source=reservation`
+      : options.areaQuery === "reordered"
+      ? `${page}?area=East%20Bay&id=${2001 + index}&utm_source=reserve`
+      : options.areaQuery === true
+      ? `${page}${query}&utm_source=reserve`
+      : page
+    const other = options.otherLink === true
+      ? ` <a class="elsewhere" href="${campsitePageOf(2101 + index, `${name} North`)}">${name} North</a>`
+      : ""
+    const titleLink = options.labelLinked === "heading"
+      ? `<h2><a href="${title}">${name}</a></h2>`
+      : `<a href="${title}">${name}</a>`
+    return `<div class="mini">${lead}${titleLink}<span>4.${8 - index}</span>` +
+      ` <a href="${page}${query}#reviews">(${60 + index} reviews)</a><span>Lakeside, open all year, ${
+        18 + index
+      } dollars a night</span>` +
+      ` <a href="${reserve}">Reserve</a>${other}</div>`
+  })
+  const words = options.labelMarkup === "strong"
+    ? "<strong>Book</strong> a pitch"
+    : options.labelMarkup === "break"
+    ? "Book a<br>pitch"
+    : options.labelMarkup === "extra"
+    ? "<span class=\"extra\">Extra </span>Book a pitch"
+    : options.labelMarkup === "spaced"
+    ? "<strong>Book</strong> <em>a pitch</em>"
+    : options.labelMarkup === "spacedEach"
+    ? "<strong>Book</strong> <em>a</em> <b>pitch</b>"
+    : options.labelMarkup === "breakInWord"
+    ? "Book<br>able pitches"
+    : undefined
+  const label = options.label ?? "Book a pitch"
+  const actions = options.actionButton === true
+    ? "<button>See all</button>"
+    : options.actions === undefined
+    ? `<a href="https://example.com/book">See all</a>${
+      Array.from(
+        { length: options.moreActions ?? 0 },
+        (_, at) => ` <a href="https://example.com/manage/${at}">Manage</a>`
+      )
+        .join("")
+    }`
+    : options.actions.map((text, at) => `<a href="https://example.com/action/${at}">${text}</a>`).join(" ")
+  const head = options.shortIntro === true
+    ? `<div class="box-head"><p>These pitches open next month.</p>${actions}</div>`
+    : words !== undefined
+    ? `<div class="box-head"><span>${words}</span>${actions}</div>`
+    : options.introInBox === true
+    ? `<div class="box-head"><p>Pitches open this weekend across the lakes, from wooded hollows to open meadows, ` +
+      `each with water close by and room for a tent and a car; book ahead in the summer months.</p></div>`
+    : options.labelBare === true
+    ? `<div class="box-head">${label}${actions}</div>`
+    : options.labelLinked === "link"
+    ? `<div class="box-head"><a href="https://example.com/recommendations">${label}</a>${actions}</div>`
+    : options.labelLinked === "heading"
+    ? `<div class="box-head"><h2><a href="https://example.com/recommendations">${label}</a></h2>${actions}</div>`
+    : options.subtitle !== undefined
+    ? `<div class="box-head"><div>${label}</div><div>${options.subtitle}</div>${actions}</div>`
+    : `<div class="box-head"><span>${label}</span>${actions}</div>`
+  const box = `<div class="box">${head}<div class="box-cards"><div class="box-row">${
+    (options.oneCard === true ? bookable.slice(0, 1) : bookable).join("")
+  }</div></div></div>`
+  const walks = `<div class="box"><div class="box-head"><span>Guided walks</span></div><div class="box-cards">${
+    campsiteWalks.map((walk, index) =>
+      `<div class="tour"><a href="https://example.com/Tour_Review-g10-d${3001 + index}-${
+        walk.replaceAll(" ", "_")
+      }.html">${walk}</a><span>From $${20 + index}</span></div>`
+    ).join("")
+  }</div></div>`
+  const dishes = `<div class="box"><div class="box-head"><span>Dishes to try</span></div><div class="box-cards">${
+    campsiteDishes.map((dish, index) =>
+      `<div class="dish"><a href="https://example.com/Sites-g10-zfd${4001 + index}-${
+        dish.replaceAll(" ", "_")
+      }.html">${dish}</a><span>Near ${2 + index} sites</span></div>`
+    ).join("")
+  }</div></div>`
+  const beforeList = options.boxBefore === true
+  const afterList = options.boxAfter === true
+  const entries = rankedCampsites.flatMap((name, index) => [
+    campsiteEntryOf(
+      name,
+      index,
+      (options.labelInEntry === true || options.labelInEntry === "first") && index === 0 ||
+        options.labelInEntry === "sixth" && index === 5
+    ),
+    ...(index === 5 && !beforeList && !afterList ? [box] : index === 9 ? [walks] : index === 11 ? [dishes] : [])
+  ])
+  return `<!DOCTYPE html><html><head><title>Campsites near Harbor Lake | Pitchbook</title></head><body>
+<header><nav><a href="/">Home</a> <a href="/lakes">Lakes</a></nav></header>
+<main><h1>Campsites near Harbor Lake</h1>
+<p>Campsites ranked by their guests' scores and reviews, from wooded hollows to open shores around the lake.</p>
+${beforeList ? box : ""}<div class="results">${entries.join("")}</div>${afterList ? box : ""}</main>
+<footer>Copyright Pitchbook.</footer>
+</body></html>`
+}
