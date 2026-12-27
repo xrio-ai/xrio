@@ -559,8 +559,10 @@ const leastCardTitleLength = 3
 const countTitle = /^\(?\d[\d,.\s]*[km]?\+?\s*(reviews?|ratings?|comments?|votes?|photos?|replies|answers)?\)?$/i
 
 // A key of an address's query that says where a link was followed from, not
-// which page it leads to: a campaign's, a referrer's or an ad click's tag.
-const trackingKey = /^(utm_\w+|ref|ref_?src|referrer|source|src|campaign|cmpid|fbclid|gclid|msclkid|mc_\w+)$/i
+// which page it leads to: a campaign's tag or an ad click's id. A key a site
+// may also name its pages by, as `ref` or `source`, is read as part of the
+// address.
+const trackingKey = /^(utm_\w+|fbclid|gclid|msclkid)$/i
 
 /**
  * The kind of page an address, `href`, leads to: its host, its number of
@@ -594,6 +596,9 @@ const pageOf = (href: string): string => {
   // Read whole before any is deleted, since deleting a key changes what is left to read.
   const tracking = [...url.searchParams.keys()].filter((key) => trackingKey.test(key))
   for (const key of tracking) url.searchParams.delete(key)
+  // Written again whether a key was deleted or not, so that one query reads the same on every link, as a space
+  // written `%20` on one and `+` once a key is deleted from another.
+  url.search = url.searchParams.toString()
   return url.href
 }
 

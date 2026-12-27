@@ -1438,8 +1438,9 @@ interface TemplateCard {
  * The label of a box of cards of another design (`boxLabelOf`): its text, its
  * rank as a heading, the box, the part of the box it stands in, marked with
  * `key` (`boxLabelMark`), and whether it is given as a heading, which a line
- * beside more than one link, or a paragraph's, is not, though it still says
- * whether the box's cards are related or recommended.
+ * beside more than one link, or beside links whose text is longer than its
+ * own, or a paragraph's, is not, though it still says whether the box's
+ * cards are related or recommended.
  */
 interface BoxLabel {
   readonly text: string
@@ -1921,8 +1922,9 @@ const listingsIn = (
 /**
  * The other cards of the templates of `listings` (`templateCardsFinder`),
  * and the cards of other designs among or beside their items
- * (`kinCardsFinder`, which reads their links to other pages only where what
- * a browser drew is not still to be read, `drawingToCome`), among
+ * (`kinCardsFinder`, which refuses a card for its links to more than one
+ * page only where what a browser drew is not still to be read,
+ * `drawingToCome`), among
  * `elements`, those `listingsIn` reads listings in, that the page shows
  * as its content beside the listings' items (`TemplateCards`): none of a
  * listing that is mostly the site's navigation (`isNavigationListing`), and
@@ -2266,14 +2268,15 @@ const longestBoxLabel = 60
  * the box's first
  * a reader sees and opens with text outside its links: that part's text a
  * reader sees outside its links, as the browser drew it where that is
- * known, a line break read as a space, of `leastBoxLabel` to
- * `longestBoxLabel` characters and longer than its links' text, as `Book a
- * pitch` beside its `See all` link, with the rank of a heading one below
+ * known, read as a reader reads it (`shownTextOf`), a space between two
+ * elements kept and a line break the browser drew read as a space, of
+ * `leastBoxLabel` to `longestBoxLabel` characters, as `Book a pitch` beside
+ * its `See all` link, with the rank of a heading one below
  * the last heading a reader sees before it (`headingsShown`, in the page's
  * order by `placeOf`), the second where there is none, and at most the
  * sixth, the box, the part, and the box's key (`keyOf`). It is given as a
- * heading (`BoxLabel.given`) only where the part holds at most one link and
- * the line is no paragraph's. Every card of the box gets the same label,
+ * heading (`BoxLabel.given`) only where the part holds at most one link, its
+ * links' text is no longer than the line, and the line is no paragraph's. Every card of the box gets the same label,
  * which the first placed gives (`cardsToAdd`). Undefined for a box whose
  * first part is no label, as an introduction of several lines, and for a
  * card that opens no box of its own, standing among the items; such cards
@@ -2310,19 +2313,11 @@ const boxLabelOf = (
       reader.dataOf(each).trim() !== ""
     const first = descendantsOf(label).find(shownText)
     if (first === undefined || inLink(first)) return undefined
-    const text = collapseWhiteSpace(
-      descendantsOf(label).flatMap((each) =>
-        inLink(each)
-          ? []
-          : shownText(each)
-          ? [reader.dataOf(each)]
-          : isElement(each) && each.localName === "br"
-          ? [" "]
-          : []
-      ).join("")
-    ).trim()
+    const unseen = (each: Node) => isElement(each) && (links.includes(each) || !reader.isShown(each))
+    const text = shownTextOf(label, unseen, reader.dataOf).trim()
+    if (text.length < leastBoxLabel || text.length > longestBoxLabel) return undefined
+    // Read for whether it names the box's cards recommended whatever its links, and given only where it is the longer.
     const linkText = links.reduce((sum, link) => sum + reader.textOf(link).length, 0)
-    if (text.length < leastBoxLabel || text.length > longestBoxLabel || linkText > text.length) return undefined
     const at = placeOf(label).start
     const above = headingsShown.findLast((heading) => placeOf(heading).start < at)
     return {
@@ -2331,7 +2326,7 @@ const boxLabelOf = (
       box,
       part: label,
       key: keyOf(box),
-      given: links.length <= 1 && first.parentElement?.closest("p") === null
+      given: links.length <= 1 && linkText <= text.length && first.parentElement?.closest("p") === null
     }
   }
   return undefined
