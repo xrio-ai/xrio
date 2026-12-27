@@ -3019,14 +3019,61 @@ const lineBlockSelector = [...lineBlocks].join(", ")
 const lineTextOf = (link: Element): string => {
   let block: Element = link
   while (block.parentElement !== null && !lineBlocks.has(block.localName)) block = block.parentElement
-  const inLine = (node: Node): boolean => {
+  return lineTextsOf(block).map((text) => text.data).join("")
+}
+
+/** The texts of `block` outside the blocks inside it (`lineBlocks`), in its order. */
+const lineTextsOf = (block: Element): ReadonlyArray<Text> =>
+  descendantsOf(block).filter((node): node is Text => {
+    if (!isText(node)) return false
     for (let at = node.parentElement; at !== null && at !== block; at = at.parentElement) {
       if (lineBlocks.has(at.localName)) return false
     }
     return true
+  })
+
+/** The innermost block (`lineBlocks`) around `node`, where one is. */
+const blockAround = (node: Node): Element | undefined => {
+  let at = node.parentElement
+  while (at !== null && !lineBlocks.has(at.localName)) at = at.parentElement
+  return at ?? undefined
+}
+
+/**
+ * The block of the page each text that shows something stands in (`blockAround`), where that block has a place
+ * among the cards' (`TemplateCards.places`) outside the items and cards `markCards` marks: read before Readability
+ * runs, which can put a block of its own in place of one of the page's, as a paragraph that holds the text of a plain
+ * `<div>`, its texts moved into it, so that the new block takes the place of the one it replaced
+ * (`placeOfReplaced`).
+ */
+const blocksOfTexts = (root: Element, cards: TemplateCards): ReadonlyMap<Text, Element> => {
+  const blocks = new Map<Text, Element>()
+  for (const node of descendantsOf(root)) {
+    if (!isText(node) || node.data.trim() === "") continue
+    const block = blockAround(node)
+    if (block !== undefined && cards.places.has(block) && !block.matches(`[${cardItemsMark}], [${cardMark}]`)) {
+      blocks.set(node, block)
+    }
   }
-  return descendantsOf(block).filter((node) => isText(node) && inLine(node)).map((node) => node.textContent ?? "")
-    .join("")
+  return blocks
+}
+
+/**
+ * The place in the page's order of the block of the page that `block`, a
+ * block of `content` that has none, replaced, where Readability put it in
+ * that one's place: the block of the page the first of its texts stood in
+ * (`blocksOfTexts`), where `content` no longer holds that one. Undefined
+ * for a block whose texts stood in one `content` still holds, as a
+ * paragraph Readability made of a part of a block that stays.
+ */
+const placeOfReplaced = (
+  block: Element,
+  content: Element,
+  cards: TemplateCards,
+  blocks: ReadonlyMap<Text, Element>
+): PagePlace | undefined => {
+  const replaced = lineTextsOf(block).flatMap((text) => blocks.get(text) ?? [])[0]
+  return replaced === undefined || content.contains(replaced) ? undefined : cards.places.get(replaced)
 }
 
 /** A title link (`titleLinksIn`) and where it leads (`destinationOf`). */
@@ -3157,10 +3204,13 @@ const leaveOutGiven = (copy: CardCopy, leavesOut: (destination: string) => boole
  * the card's title before it, the rest kept as it is; else after the last
  * of what `content` holds that the page shows before the card, among the
  * heading it stands under, the listing's items, the cards placed or kept,
- * its listing's or another's, and the blocks that keep their place from the page, as a box of the
- * page's own words, or before the first it holds that the page shows after
- * it. A card whose story `content` gives, read against `base` (`givenIn`),
- * as a story both in a lead box and in the feed, is given already, and is
+ * its listing's or another's, and the blocks that keep their place from the
+ * page, as a box of the page's own words, or that Readability put in the
+ * place of one, read by the blocks of the page's texts (`textBlocks`,
+ * `placeOfReplaced`); or before the first it holds that the page shows
+ * after it. A card whose story `content` gives, read against `base`
+ * (`givenIn`), as a story both in a lead box and in the feed, is given
+ * already, and is
  * not added. A card's copy leaves out each story `content` or a card added
  * before it gives, and each a card added outside it gives in its own place
  * (`leaveOutGiven`), not one whose own card it holds, as a box of three
@@ -3174,6 +3224,7 @@ const cardsToAdd = (
   page: PageListings,
   cards: TemplateCards,
   copies: ReadonlyArray<CardCopy | undefined>,
+  textBlocks: ReadonlyMap<Text, Element>,
   base: URL
 ): ReadonlyArray<() => void> => {
   const given = givenIn(content, base, cards.names)
@@ -3213,9 +3264,10 @@ const cardsToAdd = (
     if (first !== undefined && last !== undefined) placed.set(Number(key), { first, last })
   }
   // The blocks of `content` that keep their place in the page's order, outside the items and cards marked, each a place
-  // a card can follow or go before, as a box of the page's own words between the items and the cards.
+  // a card can follow or go before, as a box of the page's own words between the items and the cards, and those
+  // Readability put in the place of one, as a paragraph it made of a plain `<div>` (`placeOfReplaced`).
   const blocks = [...content.querySelectorAll(lineBlockSelector)].flatMap((block) => {
-    const at = cards.places.get(block)
+    const at = cards.places.get(block) ?? placeOfReplaced(block, content, cards, textBlocks)
     return at === undefined || block.closest(`[${cardItemsMark}], [${cardMark}]`) !== null
       ? []
       : [{ at, first: block, last: block }]
@@ -3444,6 +3496,7 @@ export const mainContentOf = (
   const cardCopies = cards === undefined ? [] : cardCopiesOf(listings, cards, base)
   if (cards !== undefined) markCards(listings, cards)
   const listingCopies = copiesOf(listings.listings)
+  const textBlocks = cards === undefined ? new Map<Text, Element>() : blocksOfTexts(document.documentElement, cards)
   const article = new Readability<Node>(document, { serializer: (node) => node }).parse()
   const picked = article?.content
   if (picked === null || picked === undefined || !isElement(picked)) return undefined
@@ -3463,7 +3516,7 @@ export const mainContentOf = (
   // A main content too short to be taken gives the whole page, as before, which holds the cards.
   const found = cards === undefined || !isLongEnough(partLengthOf(content), pageLength)
     ? []
-    : cardsToAdd(content, listings, cards, cardCopies, base)
+    : cardsToAdd(content, listings, cards, cardCopies, textBlocks, base)
   const cardsLeftOut = options.addsCards === false && found.length > 0
   const steps = cardsLeftOut ? [] : found
   // The pick, and the pick as Readability gave it, stay as they were without the cards, which tell nothing of the page's

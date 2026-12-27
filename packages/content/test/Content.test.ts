@@ -2597,12 +2597,20 @@ describe("Content.render, the cards of a listing's template", () => {
     Effect.gen(function*() {
       // A box of the desk's words stands between the feed and two more cards: the cards go after it, not after the feed.
       const html = Pages.storiesInModules({ noteBeforeMore: true })
+      // The box a plain `<div>` of its words, which Readability rewrites as a paragraph.
+      const inDiv = edited(
+        html,
+        `<section class="desk"><h2>From the desk</h2><p>${Pages.newsroomNote}</p></section>`,
+        `<div>${Pages.newsroomNote}</div>`
+      )
       for (const mode of ["headless", "http"] as const) {
-        const { markdown = "" } = yield* render(html, ["markdown"], { mode })
-        const note = markdown.indexOf(Pages.newsroomNote)
-        assert.isAbove(note, -1, `${mode}: ${markdown}`)
-        for (const story of Pages.moreStories) {
-          assert.isAbove(markdown.indexOf(`[${story}]`), note, `${mode}: ${markdown}`)
+        for (const page of [html, inDiv]) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+          const note = markdown.indexOf(Pages.newsroomNote)
+          assert.isAbove(note, -1, `${mode}: ${markdown}`)
+          for (const story of Pages.moreStories) {
+            assert.isAbove(markdown.indexOf(`[${story}]`), note, `${mode}: ${markdown}`)
+          }
         }
       }
     }))
