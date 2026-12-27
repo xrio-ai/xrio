@@ -1083,6 +1083,9 @@ const lampsUrl = "https://example.com/category/lamps"
 const largeLamps = (resultsHidden: boolean) =>
   Pages.lampsAboveGuide("outside", { resultsHidden, hiddenMenuLinks: 20_000 })
 
+/** Where `lampsAfterGuide` is read unless a case says otherwise: an address that names no collection or search. */
+const guideUrl = "https://example.com/guides/choosing-a-lamp"
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1472,6 +1475,284 @@ describe("Content.render, a listing's page", () => {
       assert.include(markdown, Pages.lampGuideParagraph(3), markdown)
       for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, markdown)
     }))
+
+  it.effect("gives the cards after a main region that holds the page's heading, where a count or page links stand beside them", () =>
+    Effect.gen(function*() {
+      // The `<main>` holds the page's heading and its guide, which Readability picks; the cards stand after it, with
+      // a count of results above them, page links below them, or a count among their own sort links, in the sort
+      // `<nav>` or beside it in one toolbar, and follow the guide, each once, in every Mode, read at an address that
+      // names no collection: the sign beside the cards makes them the page's own.
+      const shapes: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions]> = [
+        ["count", { beside: "count" }],
+        ["page links", { beside: "pageLinks" }],
+        ["a count in the sort links' nav", { beside: "none", countAmongSortLinks: "sortNav" }],
+        ["a count beside the sort links' nav in one toolbar", { beside: "none", countAmongSortLinks: "toolbar" }]
+      ]
+      for (const [shape, options] of shapes) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const label = `${shape}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], {
+            mode,
+            url: guideUrl
+          })
+          assert.include(markdown, Pages.lampGuideParagraph(3), `${label}: ${markdown}`)
+          Pages.guideLamps.forEach((lamp, index) => {
+            assert.include(markdown, `[${lamp}](https://example.com/lamps/${index + 1})`, `${label}: ${markdown}`)
+            assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}: ${markdown}`)
+          })
+          const cardsAt = markdown.indexOf(Pages.guideLamps[0] ?? "")
+          assert.isAbove(cardsAt, markdown.indexOf(Pages.lampGuideParagraph(3)), label)
+          assert.notInclude(markdown, "Copyright", label)
+        }
+      }
+    }))
+
+  it.effect("leaves the cards after a main region that holds the page's heading out where nothing beside them makes them its own", () =>
+    Effect.gen(function*() {
+      // Each shape leaves the cards out, as before: with neither a count nor page links beside them, even at a
+      // collection's address, which speaks of what the `<main>` holds, or with a count in the page's footer or page
+      // links before the `<main>`, which are not beside them, or with only a count in navigation beside them, as a menu
+      // of departments or a cart says; in a panel whose class names a footer; under a heading that names them
+      // recommended, also beside a button, or past a bar of sort links, a sort form or a toolbar of sort buttons, each
+      // under its own heading, or beside a button and past a bar of sort links or a toolbar; with only a cart's count in
+      // a site banner after the `<main>`; in an open dialog.
+      const cases: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions, string]> = [
+        ["nothing beside the cards", { beside: "none" }, lampsUrl],
+        ["a count in the page's footer", { beside: "none", countInFooter: true }, guideUrl],
+        ["page links before the main region", { beside: "none", pageLinksBeforeMain: true }, guideUrl],
+        ["a panel named a footer", { inNamedFooter: true }, guideUrl],
+        ["cards under a heading that names them recommended", { cardsHeading: "Recommended products" }, guideUrl],
+        [
+          "recommended cards past a bar of sort links",
+          { cardsHeading: "Recommended products", sortLinks: true },
+          guideUrl
+        ],
+        [
+          "recommended cards past a bar of sort links under its own heading",
+          { cardsHeading: "Recommended products", sortLinks: true, sortHeading: true },
+          guideUrl
+        ],
+        [
+          "recommended cards past a sort form under its own heading",
+          { cardsHeading: "Recommended products", sortControls: "form" },
+          guideUrl
+        ],
+        [
+          "recommended cards past a toolbar of sort buttons under its own heading",
+          { cardsHeading: "Recommended products", sortControls: "buttons" },
+          guideUrl
+        ],
+        [
+          "recommended cards under a heading beside a button",
+          { cardsHeading: "Recommended products", headingBesideButton: true },
+          guideUrl
+        ],
+        [
+          "recommended cards under a heading beside a button, past a bar of sort links under its own heading",
+          { cardsHeading: "Recommended products", headingBesideButton: true, sortLinks: true, sortHeading: true },
+          guideUrl
+        ],
+        [
+          "recommended cards under a heading beside a button, past a toolbar of sort buttons under its own heading",
+          { cardsHeading: "Recommended products", headingBesideButton: true, sortControls: "buttons" },
+          guideUrl
+        ],
+        ["a count in a cart button in a site banner after the main region", {
+          beside: "none",
+          cartBannerAfterMain: true
+        }, guideUrl],
+        ["a count in a menu of other departments", { beside: "none", countInNavigation: "departments" }, guideUrl],
+        ["a count in a cart's navigation", { beside: "none", countInNavigation: "cart" }, guideUrl],
+        ["a count in a footer in a wrapper beside the cards", { beside: "none", countInWrappedFooter: true }, guideUrl],
+        ["a count in a panel named a footer beside the cards", { beside: "none", countInFooterPanel: true }, guideUrl],
+        ["cards in an open dialog", { inDialog: true }, guideUrl]
+      ]
+      const givingCards: Array<string> = []
+      for (const [label, options, url] of cases) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url })
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}, ${mode}: ${markdown}`)
+          if (Pages.guideLamps.some((lamp) => markdown.includes(lamp))) givingCards.push(`${label}, ${mode}`)
+        }
+      }
+      assert.deepStrictEqual(givingCards, [])
+    }))
+
+  it.effect("gives none of a recommended row of the same design that follows the cards after a main region holding the page's heading", () =>
+    Effect.gen(function*() {
+      // Four lamps under `Recommended products` follow the counted cards in a panel of their own, their items joined
+      // into one listing: the cards up to that heading are the listing's, each once, and none of the four.
+      for (const options of [{ recommendedAfter: true }]) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url: guideUrl })
+          for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}`)
+          for (const lamp of Pages.recommendedLamps) assert.notInclude(markdown, lamp, `${label}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("gives the cards after a main region that holds the page's heading whole, past a heading of their own or a side panel's", () =>
+    Effect.gen(function*() {
+      // The last four of the counted cards follow an entry that holds `Also in stock`, a heading of the results' own;
+      // or a side panel headed `Recommended reading` stands between the `<main>` and the cards, its heading its own:
+      // each card is given once.
+      for (const options of [{ groupHeading: true }, { asideBefore: true }]) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url: guideUrl })
+          for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}`)
+        }
+      }
+    }))
+
+  it.effect("keeps each stated limit of the cards after a main region holding the page's heading as it stands", () =>
+    Effect.gen(function*() {
+      // Each shape is a stated limit of the rule, pinned as it stands so that a change to the rule shows here: a short
+      // review's page links beside uncounted cards make them the page's own; a second main region a stylesheet hides,
+      // a count outside the section that holds the cards, a range in place of a count, and a recommended heading in a
+      // side panel drawn as a plain `<div>` keep them out; a panel named a footer that holds more than half the page,
+      // all the cards, or its cards in `<article>`s is read as content; recommendations after a divider in the cards'
+      // own list come with them; a counted list in the `<main>` comes in their place.
+      const cases: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions, boolean]> = [
+        ["a short review's page links beside uncounted cards", { beside: "none", reviewPagesBeside: true }, true],
+        ["a second main region a stylesheet hides after the cards", { hiddenMainAfter: true }, false],
+        ["the count outside the section that holds the cards", { listInSection: true }, false],
+        ["a range above the cards in place of a count", { rangeCount: true }, false],
+        ["a recommended heading in a side panel drawn as a plain div", { asideBefore: true, asideAsDiv: true }, false],
+        [
+          "a panel named a footer beside a one-paragraph guide",
+          { inNamedFooter: true, shortGuide: true, namedFooterCopyright: true },
+          true
+        ],
+        [
+          "a panel named a footer holding all the cards",
+          { inNamedFooter: true, namedFooterCards: "allCards", namedFooterCopyright: true },
+          true
+        ],
+        [
+          "a panel named a footer whose cards are articles",
+          { inNamedFooter: true, namedFooterCards: "articles", namedFooterCopyright: true },
+          true
+        ]
+      ]
+      const wrong: Array<string> = []
+      for (const [label, options, givesCards] of cases) {
+        const lamps = options.inNamedFooter === true && options.namedFooterCards !== "allCards"
+          ? Pages.guideLamps.slice(0, 6)
+          : Pages.guideLamps
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url: guideUrl })
+          const given = lamps.filter((lamp) => markdown.includes(lamp)).length
+          if (given !== (givesCards ? lamps.length : 0)) wrong.push(`${label}, ${mode}: ${given} of ${lamps.length}`)
+        }
+      }
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(Pages.lampsAfterGuide({ recommendedInList: true }), ["markdown"], {
+          mode,
+          url: guideUrl
+        })
+        const given = [...Pages.guideLamps, ...Pages.recommendedLamps].filter((lamp) => markdown.includes(lamp)).length
+        if (given !== 20) wrong.push(`recommendations after a divider in the cards' list, ${mode}: ${given} of 20`)
+        const { markdown: guides = "" } = yield* render(
+          Pages.lampsAfterGuide({ guideCardsInMain: true }),
+          ["markdown"],
+          {
+            mode,
+            url: guideUrl
+          }
+        )
+        const lamps = Pages.guideLamps.filter((lamp) => guides.includes(lamp)).length
+        if (!guides.includes("Choosing a lamp, part 6") || lamps !== 0) {
+          wrong.push(
+            `a counted list in the main region, ${mode}: guides ${
+              guides.includes("Choosing a lamp, part 6")
+            }, ${lamps} lamps`
+          )
+        }
+      }
+      assert.deepStrictEqual(wrong, [])
+    }))
+
+  it.effect("gives none of a store's products after a main region holding its heading where only a declared list of them stands", () =>
+    Effect.gen(function*() {
+      // A stated limit, pinned as it stands: with no count or page links beside the products, a declaration of the
+      // page as a collection whose list names each product and its address does not make them the page's own.
+      const list = Array.from({ length: 60 }, (_, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        url: `https://example.com/products/${index + 1}`,
+        name: Pages.storeProductName(index)
+      }))
+      const declaration = `<script type="application/ld+json">${
+        JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "CollectionPage",
+          mainEntity: { "@type": "ItemList", itemListElement: list }
+        })
+      }</script>`
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(
+          Pages.storeListing({ productsAfterMain: true, withoutSortBar: true, head: declaration }),
+          ["markdown"],
+          { mode, url: "https://example.com/category/garden-tools" }
+        )
+        assert.include(markdown, "tested by our own growers", mode)
+        assert.notInclude(markdown, Pages.storeProductName(0), `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("gives no card of a listing's template that stands after a main region holding the page's heading", () =>
+    Effect.gen(function*() {
+      // The `<main>` holds fifteen cards after its guide; the last card of their design stands alone after it, beside
+      // a count: it is no listing of the page's own, and only such a listing is read there.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(Pages.lampsAfterGuide({ lastCardAfter: true }), ["markdown"], {
+          mode,
+          url: guideUrl
+        })
+        for (const lamp of Pages.guideLamps.slice(0, 15)) assert.include(markdown, lamp, `${mode}: ${markdown}`)
+        assert.notInclude(markdown, Pages.guideLamps[15] ?? "", `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect(
+    "asks the browser what it drew of cards after a main region holding the page's heading, and leaves out what it drew nothing of",
+    () =>
+      Effect.gen(function*() {
+        // Where what the browser drew is known, cards a stylesheet hides stay out; where it is not, the browser is
+        // asked, once, and gives the cards it drew, and none it drew nothing of.
+        const hidden = Pages.lampsAfterGuide({ resultsHidden: true })
+        const { markdown: known = "" } = yield* render(hidden, ["markdown"], {
+          url: guideUrl,
+          drawn: drawnAs(hidden, { undrawn: ".results" })
+        })
+        assert.include(known, Pages.lampGuideParagraph(1), known)
+        for (const lamp of Pages.guideLamps) assert.notInclude(known, lamp, known)
+        const cases: ReadonlyArray<readonly [string, string, string | undefined, boolean]> = [
+          ["hidden cards", hidden, ".results", false],
+          ["drawn cards", Pages.lampsAfterGuide(), undefined, true]
+        ]
+        for (const [label, html, undrawn, givesCards] of cases) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return drawnAs(html, undrawn === undefined ? {} : { undrawn })
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing, guideUrl)
+          assert.strictEqual(asked, 1, label)
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) {
+            assert.strictEqual(markdown.includes(lamp), givesCards, `${label}: ${lamp}`)
+          }
+        }
+      }),
+    60_000
+  )
 
   it.effect("gives the whole page where Readability picks a card under the page's heading outside its main region", () =>
     Effect.gen(function*() {
@@ -6142,9 +6423,9 @@ describe("Content.render, a main content that holds a small share of the page", 
           Pages.storeListing({ heading: "Everything for the Potting Bench", head: declaredArticle }),
           ["smallShareOfPage"]
         ],
-        // The part around its heading, the main region, holds the introduction alone, and the products, outside it,
-        // are no listing it adds.
-        [Pages.storeListing({ productsAfterMain: true }), ["smallShareOfPage"]]
+        // The part around its heading, the main region, holds the introduction alone, and the products after it, with
+        // no count or page links beside them, are no listing it adds.
+        [Pages.storeListing({ productsAfterMain: true, withoutSortBar: true }), ["smallShareOfPage"]]
       ] as const
       for (const mode of ["http", "headless"] as const) {
         for (const [page, expected] of pages) {
@@ -6155,6 +6436,27 @@ describe("Content.render, a main content that holds a small share of the page", 
             assert.notInclude(given, Pages.storeProductName(0), `${mode}, ${format}`)
             assert.deepStrictEqual(warnings, expected, `${mode}, ${format}`)
           }
+        }
+      }
+    }))
+
+  it.effect("gives a store's products after a main region that holds its heading and introduction, beside their count, and warns of nothing", () =>
+    Effect.gen(function*() {
+      // The products after the `<main>`, with the bar of their count above them, are the page's own listing, which
+      // follows the introduction: every product's name is given, once, and the content is no small share of the page.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        for (const format of ["markdown", "text"] as const) {
+          const { rendered, warnings } = yield* inspectThenRender(Pages.storeListing({ productsAfterMain: true }), [
+            format
+          ], { mode })
+          const given = rendered[format] ?? ""
+          assert.include(given, "tested by our own growers", `${mode}, ${format}`)
+          for (let index = 0; index < 60; index++) {
+            // Read as a whole name, so that `No. 1` is not counted in `No. 10`.
+            const name = new RegExp(`${Pages.storeProductName(index).replaceAll(".", String.raw`\.`)}(?![0-9])`, "g")
+            assert.strictEqual(given.match(name)?.length ?? 0, 1, `${mode}, ${format}: ${index}`)
+          }
+          assert.deepStrictEqual(warnings, [], `${mode}, ${format}`)
         }
       }
     }))

@@ -46,6 +46,7 @@ import {
 } from "./Listings.ts"
 import type { DeclaredContent } from "./Metadata.ts"
 import {
+  type BesideSign,
   namesOpenedItem,
   namesRelated,
   type OpenedItemTitles,
@@ -882,7 +883,11 @@ interface Parts {
 
 /** What stands under the page's own heading outside its main regions (`underHeadingOf`). */
 interface UnderHeading {
-  /** Whether an element outside the main regions stands under the heading, before the end of the main region. */
+  /**
+   * Whether an element outside the main regions stands under the heading:
+   * before the end of the main region, or, where a main region holds the
+   * heading (`afterMain`), after the end of the main regions.
+   */
   readonly holds: (element: Element) => boolean
   /**
    * The items of a listing that stands so that are the heading's own, in
@@ -893,9 +898,25 @@ interface UnderHeading {
    * recommendations or a section of its own would, however far from them
    * and however its cards are wrapped or joined to the heading's. A heading
    * among the items of one batch, as a block of topics between the cards of
-   * one stack, ends nothing.
+   * one stack, ends nothing. After the main regions (`afterMain`), only a
+   * heading that names the items related or recommended counts, and only
+   * one of the listing's part of the page, in no part apart from it, as a
+   * side panel, nor, unless it names them so, in an element apart from it
+   * that holds a form's fields or buttons, as a sort form or a toolbar: the
+   * last before the first item keeps the listing out, and one between two
+   * items ends it there, so that results under a heading of their own, or in
+   * groups each under one, are read whole.
    */
   readonly ownItems: (items: ReadonlyArray<Element>) => ReadonlyArray<Element>
+  /**
+   * Whether what it holds stands after the end of the main regions, one of
+   * which holds the heading and the content under it: a listing there is
+   * the page's own only by a sign beside it, page links or a count of
+   * results that stands there too (`OwnListingPage.signsBeside`), since the
+   * page's address and its markup speak of the content the main region
+   * holds, and no card of a listing's template is read there (`listingsIn`).
+   */
+  readonly afterMain?: true
 }
 
 /** Nothing stands under a heading the page does not show (`underHeadingOf`). */
@@ -910,8 +931,7 @@ const underNoHeading: UnderHeading = { holds: () => false, ownItems: () => [] }
  * title (`titlesOf`), of what a reader sees and the browser drew, its text
  * included, where it stands outside every main region, the page's frame
  * (`frameParts`), its navigation (`isNavigation`), its footer, by its tag
- * or its role, and its dialogs. A page whose `<main>` holds its
- * heading holds its content there; one that shows its heading above a panel
+ * or its role, and its dialogs. A page that shows its heading above a panel
  * of cards and keeps only a guide below them in its `<main>` marks a part of
  * its content, and the cards under its heading are as much the page's own as
  * the guide, while a column beside the main region, after it, as a rail of
@@ -919,6 +939,13 @@ const underNoHeading: UnderHeading = { holds: () => false, ownItems: () => [] }
  * listing's items that stand so are the heading's own only up to where
  * another heading a reader sees, by the same reading, stands before a batch
  * of them (`UnderHeading.ownItems`).
+ *
+ * A page whose main region holds that heading holds its content there, but
+ * can give its products, results or jobs after that region, as a store's
+ * heading and introduction in a `<main>` above a grid outside it: what
+ * stands after the end of the last main region the browser drew is read
+ * too, every item of a listing there the heading's own, and such a listing
+ * the page's own only by a sign beside it (`UnderHeading.afterMain`).
  */
 const underHeadingOf = (
   document: Document,
@@ -932,53 +959,136 @@ const underHeadingOf = (
   const dataOf = drawing === undefined ? undefined : drawnTextOf(drawing)
   const heading = pageHeadingOf(document, title, undrawn, dataOf)
   if (
-    heading === undefined || mains.some((main) => main.contains(heading)) ||
-    frameParts.some((part) => part.contains(heading)) || heading.closest(`footer, [role~="contentinfo" i]`) !== null ||
-    hasAncestor(heading, isNavigation)
+    heading === undefined || frameParts.some((part) => part.contains(heading)) ||
+    heading.closest(`footer, [role~="contentinfo" i]`) !== null || hasAncestor(heading, isNavigation)
   ) {
     return underNoHeading
   }
   // Read in one snapshot of the page as it now stands: an element marking makes later, as a span around a dialog's
   // text, is in none of it, and stands where its parent does.
   const order = new Map([...document.querySelectorAll("*")].map((element, index) => [element, index]))
+  // Each other heading a reader sees, where it stands, between `from` and `to`; one inside the page's is its own.
+  const headingsBetween = (from: number, to: number) =>
+    [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].flatMap((other) => {
+      const at = order.get(other)
+      const seen = at !== undefined && at > from && at < to && !heading.contains(other) && isSeenBy(other, undrawn) &&
+        !hasAncestor(other, isDialog) && shownTextOf(other, undrawn, dataOf) !== ""
+      return seen ? [{ other, at }] : []
+    })
+  if (mains.some((main) => main.contains(heading))) {
+    const end = endOfMainRegions(mains, order, drawing, -1)
+    if (end < 0) return underNoHeading
+    const others = headingsBetween(end, Number.POSITIVE_INFINITY)
+    const namesThemRelated = (each: { readonly other: Element }) =>
+      namesRelated(shownTextOf(each.other, undrawn, dataOf))
+    return {
+      holds: (element) => {
+        const at = order.get(element)
+        return at !== undefined && at > end
+      },
+      ownItems: (items) => {
+        // Only the headings of the listing's part of the page speak of it: not one in a part apart from it, as a
+        // side panel's or a bar of sort links', nor one in an element apart from it that holds a form's fields or
+        // buttons, as a sort form's or a toolbar's, unless it names the items related or recommended, as one beside a
+        // `See all` button does.
+        const holder = innermostHolderOf(items)
+        const ofListing = holder === undefined ?
+          [] :
+          others.filter((each) =>
+            !hasAncestor(
+              each.other,
+              (around) =>
+                !around.contains(holder) && (isSection(around) || (holdsControl(around) && !namesThemRelated(each)))
+            )
+          )
+        const placed = items
+          .flatMap((item) => {
+            const at = order.get(item)
+            return at === undefined ? [] : [{ item, at }]
+          })
+          .toSorted((one, another) => one.at - another.at)
+        const inItem = (other: Element) => placed.some(({ item }) => item.contains(other))
+        // The last such heading before the first item, whatever stands between them, keeps the listing out where it
+        // names it related or recommended; between two items, one that does ends it there, as a recommended row of
+        // the same design after the results.
+        const [first] = placed
+        const above = first === undefined ? undefined : ofListing.findLast((each) => each.at < first.at)
+        if (above !== undefined && namesThemRelated(above)) return []
+        const own: Array<Element> = []
+        for (const [index, { item, at }] of placed.entries()) {
+          const previous = placed[index - 1]
+          const ends = previous !== undefined &&
+            ofListing.some((each) =>
+              each.at > previous.at && each.at < at && !inItem(each.other) && namesThemRelated(each)
+            )
+          if (ends) break
+          own.push(item)
+        }
+        return own
+      },
+      afterMain: true
+    }
+  }
   const from = order.get(heading) ?? Number.POSITIVE_INFINITY
+  const end = endOfMainRegions(mains, order, drawing, from)
+  const others = headingsBetween(from, end)
+  return {
+    holds: (element) => {
+      const at = order.get(element)
+      return at !== undefined && at > from && at < end
+    },
+    ownItems: (items) => ownBatchesOf(items, order, others, from)
+  }
+}
+
+/**
+ * Of `items`, in the page's `order`, those up to the first batch, a batch
+ * being the items of one parent, that one of `others`, the headings a reader
+ * sees, stands before, inside no item, between the previous batch's last
+ * item, or `from` for the first, and its own first item (`UnderHeading.ownItems`).
+ */
+const ownBatchesOf = (
+  items: ReadonlyArray<Element>,
+  order: ReadonlyMap<Element, number>,
+  others: ReadonlyArray<{ readonly other: Element; readonly at: number }>,
+  from: number
+): ReadonlyArray<Element> => {
+  const placed = items
+    .flatMap((item) => {
+      const at = order.get(item)
+      return at === undefined ? [] : [{ item, at }]
+    })
+    .toSorted((one, another) => one.at - another.at)
+  const inItem = (other: Element) => placed.some(({ item }) => item.contains(other))
+  const own: Array<Element> = []
+  for (const [index, { item, at }] of placed.entries()) {
+    const previous = placed[index - 1]
+    const after = previous?.at ?? from
+    const opensBatch = previous === undefined || previous.item.parentElement !== item.parentElement
+    if (opensBatch && others.some((each) => each.at > after && each.at < at && !inItem(each.other))) break
+    own.push(item)
+  }
+  return own
+}
+
+/**
+ * Where the last of `mains` the browser drew (`drawing`, where that is
+ * known), in no dialog, that starts after `from` in the page's `order`,
+ * ends: the place of its last element; -1 where none is so.
+ */
+const endOfMainRegions = (
+  mains: ReadonlyArray<Element>,
+  order: ReadonlyMap<Element, number>,
+  drawing: CopyDrawing | undefined,
+  from: number
+): number => {
   let end = -1
   for (const main of mains) {
     if (drawing?.undrawn(main) === true || hasAncestor(main, isDialog) || (order.get(main) ?? -1) <= from) continue
     // One at a time: spread into one call, a long list of elements overflows the stack.
     for (const element of [main, ...main.querySelectorAll("*")]) end = Math.max(end, order.get(element) ?? -1)
   }
-  // Each other heading a reader sees, where it stands, between the page's and the end; one inside the page's is its own.
-  const others = [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role~=heading i]")].flatMap((other) => {
-    const at = order.get(other)
-    const seen = at !== undefined && at > from && at < end && !heading.contains(other) && isSeenBy(other, undrawn) &&
-      !hasAncestor(other, isDialog) && shownTextOf(other, undrawn, dataOf) !== ""
-    return seen ? [{ other, at }] : []
-  })
-  return {
-    holds: (element) => {
-      const at = order.get(element)
-      return at !== undefined && at > from && at < end
-    },
-    ownItems: (items) => {
-      const placed = items
-        .flatMap((item) => {
-          const at = order.get(item)
-          return at === undefined ? [] : [{ item, at }]
-        })
-        .toSorted((one, another) => one.at - another.at)
-      const inItem = (other: Element) => placed.some(({ item }) => item.contains(other))
-      const own: Array<Element> = []
-      for (const [index, { item, at }] of placed.entries()) {
-        const previous = placed[index - 1]
-        const after = previous?.at ?? from
-        const opensBatch = previous === undefined || previous.item.parentElement !== item.parentElement
-        if (opensBatch && others.some((each) => each.at > after && each.at < at && !inItem(each.other))) break
-        own.push(item)
-      }
-      return own
-    }
-  }
+  return end
 }
 
 /**
@@ -990,9 +1100,10 @@ const underHeadingOf = (
  * holds itself with `frameTextMark` or `outsideMainTextMark`
  * (`markElements`), each read as the page is now, which shows `pageLength`
  * characters of text (`partLengthOf`). The main regions alone judge the
- * pick; the page's listings are read beside them too where its own heading,
- * as what the browser drew shows it where that is known (`drawing`), stands
- * outside them (`underHeadingOf`), unless `readsUnderHeading` is false.
+ * pick; the page's listings are read beside them too under its own heading,
+ * as what the browser drew shows it where that is known (`drawing`): where
+ * it stands outside them, and, where one holds it, after them
+ * (`underHeadingOf`), unless `readsUnderHeading` is false.
  */
 const markParts = (
   document: Document,
@@ -1396,6 +1507,27 @@ const navigationRoles: ReadonlySet<string> = new Set(["navigation", ...menuRoles
  */
 const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
 
+/** The navigation parts (`isNavigation`) that an element is, stands inside or holds. */
+const navigationsInOrAround = (element: Element): ReadonlyArray<Element> => {
+  const around: Array<Element> = []
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (isNavigation(node)) around.push(node)
+  }
+  return [...around, ...[...element.querySelectorAll("nav, [role]")].filter(isNavigation)]
+}
+
+/**
+ * Whether each link of `navigation` leads to the page's own path, at
+ * `page.pageUrl`, read against `page.base`: its sort, filter or page links,
+ * other queries of the same address, as against a menu of departments or a
+ * cart, whose links lead to other paths.
+ */
+const leadsToOwnPath = (navigation: Element, page: { readonly pageUrl: URL; readonly base: URL }): boolean =>
+  [...navigation.querySelectorAll("a[href]")].every((link) => {
+    const url = URL.parse(link.getAttribute("href")?.trim() ?? "", page.base)
+    return url !== null && url.origin === page.pageUrl.origin && url.pathname === page.pageUrl.pathname
+  })
+
 /** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
 const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
   [...item.querySelectorAll("nav, [role]")].filter((element) =>
@@ -1614,12 +1746,15 @@ const unmarkOutsideMain = (root: Element): void => {
  * its frame, footer, dialogs or outside the main regions it marks, as
  * `markParts` marked them, unless they stand under the page's own heading
  * before the end of its main region, each item so, and are its own, with no
- * other heading a reader sees before their batch (`page.underHeading`,
+ * other heading a reader sees before their batch, or, where a main region
+ * holds that heading, after the end of the main regions (`page.underHeading`,
  * `underHeadingOf`):
  * a menu is a list of links too, and no listing a reader came to the page
  * for. A listing read so is kept only as one of the page's own
- * (`ownListingsOf`), after its own listings inside the main regions, so that
- * it never takes the place of one the page gives already, and is known
+ * (`ownListingsOf`), after the main regions only by a sign beside it
+ * (`UnderHeading.afterMain`), and after its own listings inside the main
+ * regions, so that it never takes the place of one the page gives already,
+ * and is known
  * (`PageListings.underHeading`). The page's body can be one, as a feed whose
  * posts are its children. An item that holds the page's own content
  * (`holdsPageHeading`) is none of a listing's items. A listing whose items
@@ -1688,6 +1823,17 @@ const listingsIn = (
   // A listing read under the page's heading outside its main regions is the page's only as one of its own, and comes
   // after the page's own listings inside them; it is none of the others.
   const outside = new Set(found.filter(isOutsideMain))
+  // Where a sign beside a listing after the main regions may stand: after them too, neither in nor around the page's
+  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), its banner, nor
+  // a dialog; page links though in navigation, as a board's are, but a count in or around navigation only where each
+  // link of that navigation leads to the page's own path, as its sort links do, and not where it leads elsewhere, as
+  // a menu of departments or a cart does, whose count is of another part of the site's things.
+  const apart = `footer, [role~="contentinfo" i], [${footerTextMark}], [role~="banner" i], dialog, ` +
+    `[role~="dialog" i], [role~="alertdialog" i]`
+  const isAfterMain = (element: Element, sign: BesideSign) =>
+    element.closest(`[${outsideMainMark}]`) !== null && page.underHeading.holds(element) &&
+    element.closest(apart) === null && element.querySelector(apart) === null && !hasAncestor(element, isDialog) &&
+    (sign === "pageLinks" || navigationsInOrAround(element).every((navigation) => leadsToOwnPath(navigation, page)))
   const longEnough = found.filter((listing) =>
     !outside.has(listing) && listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
@@ -1700,7 +1846,8 @@ const listingsIn = (
       [...ranked, ...rankedAll.filter(({ listing }) => outside.has(listing))],
       shown,
       drawing,
-      page
+      page,
+      (listing) => page.underHeading.afterMain === true && outside.has(listing) ? isAfterMain : undefined
     )
   const underHeading = new Set(owns.map((own) => own.listing).filter((listing) => outside.has(listing)))
   const shortOwns = new Set(
@@ -1708,7 +1855,11 @@ const listingsIn = (
   )
   const listings = [...longEnough, ...shortOwns, ...underHeading]
   const drawn = drawing === undefined ? {} : { drawing }
-  const cards = cardsOf(listings, body, elements, shown, drawing, page.base, page.pageUrl)
+  // No card of a listing's template is read after the main regions, where only a listing of the page's own is.
+  const cardElements = page.underHeading.afterMain === true
+    ? elements.filter((element) => element.closest(`[${outsideMainMark}]`) === null)
+    : elements
+  const cards = cardsOf(listings, body, cardElements, shown, drawing, page.base, page.pageUrl)
   const headings = new Map(listings.flatMap((listing) => {
     const heading = isNavigationListing(listing, lengthOf)
       ? undefined
@@ -2081,6 +2232,12 @@ const entryFieldSelector = [
 /** Whether `element` holds a field a reader types into (`entryFieldSelector`). */
 const holdsEntryField = (element: Element): boolean => element.querySelector(entryFieldSelector) !== null
 
+// A form's field or a button a reader sets or presses, as a sort form's select of the order or a toolbar's buttons.
+const controlSelector = "input:not([type=hidden i]), select, textarea, button, [role~=button i]"
+
+/** Whether `element` holds a form's field or a button (`controlSelector`). */
+const holdsControl = (element: Element): boolean => element.querySelector(controlSelector) !== null
+
 /**
  * The slot of `card` (`TemplateCard.slot`): the outermost element around it
  * that holds no other card or listed item, by `held`, which gives how many
@@ -2116,14 +2273,17 @@ const mostPageListings = 3
  * that is known (`drawing`), so that what a stylesheet hides says nothing,
  * neither an element nor a run of text it left undrawn inside one it drew
  * (`drawnTextOf`), and each item's title link the first a reader sees
- * (`titleLinkOf`).
+ * (`titleLinkOf`). A listing `signsBesideFor` gives a place for is the
+ * page's own only by a sign beside it that stands there
+ * (`OwnListingPage.signsBeside`).
  */
 const ownListingsOf = (
   document: Document,
   ranked: ReadonlyArray<Omit<LargestListing, "headingsOutside">>,
   shown: Shown,
   drawing: CopyDrawing | undefined,
-  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent }
+  page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent },
+  signsBesideFor: (listing: Listing) => ((element: Element, sign: BesideSign) => boolean) | undefined
 ): ReadonlyArray<Omit<OwnLargestListing, "headingsOutside">> => {
   const isShown = (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true
   const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
@@ -2153,7 +2313,12 @@ const ownListingsOf = (
   for (const largest of ranked) {
     if (owns.filter((own) => own.by === "page").length === mostPageListings) break
     const titleLinks = largest.listing.items.map((item) => titleLinkOf(item, seen))
-    const by = ownListingSign(largest.listing, { ...reading, titleLinks })
+    const signsBeside = signsBesideFor(largest.listing)
+    const by = ownListingSign(largest.listing, {
+      ...reading,
+      titleLinks,
+      ...(signsBeside === undefined ? {} : { signsBeside })
+    })
     if (by === undefined) continue
     const titles = openedItemTitlesOf(titleLinks.flatMap((link) => link === undefined ? [] : [titleOf(link)]))
     const opened = by === "page" ||
