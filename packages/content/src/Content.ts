@@ -119,10 +119,11 @@ export interface Formatted {
 /**
  * How many times what a page's first render took must be left before the
  * time for asking the browser ends for the render again to start: that
- * render searches for the region around the page's heading too, and took 1.6
- * times the first on a page of the content corpus and 3.1 times it on a page
- * of about 160,000 elements, and a render on the Engine's own thread, with
- * no worker, cannot be stopped once it starts.
+ * render makes the search that reads what the browser drew, and took 1.2
+ * times the first at the median on the saved pages a browser read that take
+ * it, and 0.7 to 1.2 times it on made-up pages of 15,000 to 150,000
+ * elements, and a render on the Engine's own thread, with no worker, cannot
+ * be stopped once it starts.
  */
 const secondRenderTimes = 4
 
