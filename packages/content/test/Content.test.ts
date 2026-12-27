@@ -1503,10 +1503,13 @@ describe("Content.render, a listing's page", () => {
   it.effect("leaves the cards after a main region that holds the page's heading out where nothing beside them makes them its own", () =>
     Effect.gen(function*() {
       // Each shape leaves the cards out, as before: with neither a count nor page links beside them, even at a
-      // collection's address, which speaks of what the `<main>` holds; in a panel whose class names a footer; under a
-      // heading that names them recommended; in an open dialog.
+      // collection's address, which speaks of what the `<main>` holds, or with a count in the page's footer or page
+      // links before the `<main>`, which are not beside them; in a panel whose class names a footer; under a heading
+      // that names them recommended; in an open dialog.
       const cases: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions, string]> = [
         ["nothing beside the cards", { beside: "none" }, lampsUrl],
+        ["a count in the page's footer", { beside: "none", countInFooter: true }, guideUrl],
+        ["page links before the main region", { beside: "none", pageLinksBeforeMain: true }, guideUrl],
         ["a panel named a footer", { inNamedFooter: true }, guideUrl],
         ["cards under a heading that names them recommended", { cardsHeading: "Recommended products" }, guideUrl],
         ["cards in an open dialog", { inDialog: true }, guideUrl]
@@ -1520,6 +1523,20 @@ describe("Content.render, a listing's page", () => {
         }
       }
       assert.deepStrictEqual(givingCards, [])
+    }))
+
+  it.effect("gives none of a recommended row of the same design that follows the cards after a main region holding the page's heading", () =>
+    Effect.gen(function*() {
+      // A panel of four lamps under `Recommended products` follows the counted cards, their items joined into one
+      // listing: the cards up to that heading are the listing's, each once, and none of the four.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(Pages.lampsAfterGuide({ recommendedAfter: true }), ["markdown"], {
+          mode,
+          url: guideUrl
+        })
+        for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${mode}: ${lamp}`)
+        for (const lamp of Pages.recommendedLamps) assert.notInclude(markdown, lamp, `${mode}: ${markdown}`)
+      }
     }))
 
   it.effect("gives no card of a listing's template that stands after a main region holding the page's heading", () =>

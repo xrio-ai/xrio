@@ -11,8 +11,8 @@ import { collapseWhiteSpace, descendantsOf, isText, routeFragment } from "./Pars
  * navigation (`listings`), and what a reader sees: which elements
  * (`isShown`), how much text each shows (`lengthOf`) and the text itself
  * (`textOf`), each but for what the browser drew nothing of, where that is
- * known; and whether only a sign beside the listing makes it the page's own
- * (`signsBesideOnly`).
+ * known; and, where only a sign beside the listing makes it the page's own,
+ * where such a sign may stand (`signsBeside`).
  */
 interface OwnListingPage {
   readonly pageUrl: URL
@@ -25,12 +25,14 @@ interface OwnListingPage {
   readonly lengthOf: (element: Element) => number
   readonly textOf: (element: Element) => string
   /**
-   * Whether only page links or a count of results beside the listing make it
-   * the page's own, and neither the page's markup nor its address, nor an
-   * item the page opens, as for a listing after a main region that holds the
-   * page's heading, of whose content the address and the markup speak.
+   * Where given, only page links or a count of results beside the listing,
+   * that stand where this holds, make it the page's own, and neither the
+   * page's markup nor its address, nor an item the page opens, as for a
+   * listing after a main region that holds the page's heading, of whose
+   * content the address and the markup speak, whose signs stand after that
+   * region too, outside the page's frame, footer and dialogs.
    */
-  readonly signsBesideOnly?: boolean
+  readonly signsBeside?: (element: Element) => boolean
 }
 
 /**
@@ -55,8 +57,8 @@ interface OwnListingPage {
  * link cards shares an address shape, a product's row of features and an
  * article's related stories among them, so the shape alone is no sign; with
  * a sign of the page, or the item opened, it marks a board. Where only a
- * sign beside the listing counts (`OwnListingPage.signsBesideOnly`), a
- * listing with none is not the page's own.
+ * sign beside the listing counts (`OwnListingPage.signsBeside`), a listing
+ * with none where it may stand is not the page's own.
  */
 export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" | "openedItem" | undefined => {
   const titleLinks = page.titleLinks.map((link) => link !== undefined && page.isShown(link) ? link : undefined)
@@ -64,11 +66,11 @@ export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" |
   const titles = titleLinks.flatMap((link) => link === undefined ? [] : [openedTitleOf(page.titleOf(link))])
   if (mostSharedCount(titles) * 2 >= listing.items.length) return undefined
   if (relatedHeading.test(headingAbove(listing, page))) return undefined
-  const besideOnly = page.signsBesideOnly === true
-  if (!besideOnly && (page.declaresListing || addressNamesCollection(page.pageUrl))) return "page"
-  const besides = besideParts(listing, page)
+  const { signsBeside } = page
+  if (signsBeside === undefined && (page.declaresListing || addressNamesCollection(page.pageUrl))) return "page"
+  const besides = besideParts(listing, page).filter((part) => signsBeside?.(part) ?? true)
   if (pageLinksBeside(besides, page) || resultCountBeside(listing, besides, page)) return "page"
-  return besideOnly ? undefined : "openedItem"
+  return signsBeside === undefined ? "openedItem" : undefined
 }
 
 /**

@@ -1350,7 +1350,16 @@ export interface LampsAfterGuideOptions {
   readonly inDialog?: boolean
   /** The `<main>` holds the first fifteen cards after its guide, and only the last, alone in a panel, stands after it. */
   readonly lastCardAfter?: boolean
+  /** A panel of four more lamps of the cards' design, under `Recommended products`, follows the cards' panel. */
+  readonly recommendedAfter?: boolean
+  /** The page's `<footer>` says `12 products on clearance`. */
+  readonly countInFooter?: boolean
+  /** Page links stand before the `<main>`, beside it. */
+  readonly pageLinksBeforeMain?: boolean
 }
+
+/** The four lamps `lampsAfterGuide` recommends after its cards (`LampsAfterGuideOptions.recommendedAfter`). */
+export const recommendedLamps = ["Ferry Desk Lamp", "Jetty Floor Lamp", "Slipway Pendant", "Capstan Wall Light"]
 
 /**
  * A store's page of lamps whose `<main>` holds the page's heading, which
@@ -1374,15 +1383,23 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
   const panel = `<div class="${classes}">${
     options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
   }${count}<ul class="lamps">${after.join("")}</ul>${pageLinks}</div>`
+  const recommended = options.recommendedAfter === true
+    ? `<div class="results more"><h2>Recommended products</h2><ul class="lamps">${
+      recommendedLamps.map((lamp, index) => lampCardOf(lamp, 16 + index)).join("")
+    }</ul></div>`
+    : ""
   const style = options.resultsHidden === true ? "<style>.results { display: none }</style>" : ""
+  const linksBefore = options.pageLinksBeforeMain === true
+    ? `<nav class="pagination"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></nav>`
+    : ""
   const guideParagraphs = Array.from({ length: 4 }, (_, index) => `<p>${lampGuideParagraph(index)}</p>`).join("")
   return `<!DOCTYPE html><html><head><title>Lamps | Harbor Furniture</title>${style}</head><body>
 <header><nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav></header>
-<div class="page"><main><h1>Lamps</h1><h2>How to choose a lamp</h2><div class="guide-body">${guideParagraphs}</div>${
+<div class="page">${linksBefore}<main><h1>Lamps</h1><h2>How to choose a lamp</h2><div class="guide-body">${guideParagraphs}</div>${
     inMain.length === 0 ? "" : `<ul class="lamps">${inMain.join("")}</ul>`
   }</main>
-${options.inDialog === true ? `<dialog open>${panel}</dialog>` : panel}</div>
-<footer>Copyright Harbor Furniture.</footer>
+${options.inDialog === true ? `<dialog open>${panel}</dialog>` : panel}${recommended}</div>
+<footer>${options.countInFooter === true ? "<p>12 products on clearance</p>" : ""}Copyright Harbor Furniture.</footer>
 </body></html>`
 }
 
