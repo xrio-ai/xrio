@@ -30,8 +30,9 @@ interface OwnListingPage {
    * own, and neither the page's markup nor its address, nor an item the page
    * opens, as for a listing after a main region that holds the page's
    * heading, of whose content the address and the markup speak, whose signs
-   * stand after that region too, outside the page's frame, footer and
-   * dialogs, and its count outside navigation too.
+   * stand after that region too, outside the page's frame, footer, banner
+   * and dialogs, and its count outside navigation that leads to other paths
+   * than the page's own.
    */
   readonly signsBeside?: (element: Element, sign: BesideSign) => boolean
 }

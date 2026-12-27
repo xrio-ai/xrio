@@ -901,11 +901,11 @@ interface UnderHeading {
    * one stack, ends nothing. After the main regions (`afterMain`), only a
    * heading that names the items related or recommended counts, and only
    * one of the listing's part of the page, in no part apart from it, as a
-   * side panel, nor in an element apart from it that holds a form's fields
-   * or buttons, as a sort form or a toolbar: the last before the first item
-   * keeps the listing out, and one between two items ends it there, so that
-   * results under a heading of their own, or in groups each under one, are
-   * read whole.
+   * side panel, nor, unless it names them so, in an element apart from it
+   * that holds a form's fields or buttons, as a sort form or a toolbar: the
+   * last before the first item keeps the listing out, and one between two
+   * items ends it there, so that results under a heading of their own, or in
+   * groups each under one, are read whole.
    */
   readonly ownItems: (items: ReadonlyArray<Element>) => ReadonlyArray<Element>
   /**
@@ -989,12 +989,17 @@ const underHeadingOf = (
       ownItems: (items) => {
         // Only the headings of the listing's part of the page speak of it: not one in a part apart from it, as a
         // side panel's or a bar of sort links', nor one in an element apart from it that holds a form's fields or
-        // buttons, as a sort form's or a toolbar's.
+        // buttons, as a sort form's or a toolbar's, unless it names the items related or recommended, as one beside a
+        // `See all` button does.
         const holder = innermostHolderOf(items)
         const ofListing = holder === undefined ?
           [] :
-          others.filter(({ other }) =>
-            !hasAncestor(other, (around) => !around.contains(holder) && (isSection(around) || holdsControl(around)))
+          others.filter((each) =>
+            !hasAncestor(
+              each.other,
+              (around) =>
+                !around.contains(holder) && (isSection(around) || (holdsControl(around) && !namesThemRelated(each)))
+            )
           )
         const placed = items
           .flatMap((item) => {
@@ -1502,10 +1507,26 @@ const navigationRoles: ReadonlySet<string> = new Set(["navigation", ...menuRoles
  */
 const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
 
-/** Whether an element is navigation (`isNavigation`), stands inside it, or holds it. */
-const inOrAroundNavigation = (element: Element): boolean =>
-  isNavigation(element) || hasAncestor(element, isNavigation) ||
-  [...element.querySelectorAll("nav, [role]")].some(isNavigation)
+/** The navigation parts (`isNavigation`) that an element is, stands inside or holds. */
+const navigationsInOrAround = (element: Element): ReadonlyArray<Element> => {
+  const around: Array<Element> = []
+  for (let node: Element | null = element; node !== null; node = node.parentElement) {
+    if (isNavigation(node)) around.push(node)
+  }
+  return [...around, ...[...element.querySelectorAll("nav, [role]")].filter(isNavigation)]
+}
+
+/**
+ * Whether each link of `navigation` leads to the page's own path, at
+ * `page.pageUrl`, read against `page.base`: its sort, filter or page links,
+ * other queries of the same address, as against a menu of departments or a
+ * cart, whose links lead to other paths.
+ */
+const leadsToOwnPath = (navigation: Element, page: { readonly pageUrl: URL; readonly base: URL }): boolean =>
+  [...navigation.querySelectorAll("a[href]")].every((link) => {
+    const url = URL.parse(link.getAttribute("href")?.trim() ?? "", page.base)
+    return url !== null && url.origin === page.pageUrl.origin && url.pathname === page.pageUrl.pathname
+  })
 
 /** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
 const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
@@ -1803,15 +1824,16 @@ const listingsIn = (
   // after the page's own listings inside them; it is none of the others.
   const outside = new Set(found.filter(isOutsideMain))
   // Where a sign beside a listing after the main regions may stand: after them too, neither in nor around the page's
-  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), nor a dialog;
-  // page links though in navigation, as a board's are, but a count neither in nor around navigation, where it counts
-  // the things of another part of the site, as a department's products or a cart's.
-  const apart =
-    `footer, [role~="contentinfo" i], [${footerTextMark}], dialog, [role~="dialog" i], [role~="alertdialog" i]`
+  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), its banner, nor
+  // a dialog; page links though in navigation, as a board's are, but a count in or around navigation only where each
+  // link of that navigation leads to the page's own path, as its sort links do, and not where it leads elsewhere, as
+  // a menu of departments or a cart does, whose count is of another part of the site's things.
+  const apart = `footer, [role~="contentinfo" i], [${footerTextMark}], [role~="banner" i], dialog, ` +
+    `[role~="dialog" i], [role~="alertdialog" i]`
   const isAfterMain = (element: Element, sign: BesideSign) =>
     element.closest(`[${outsideMainMark}]`) !== null && page.underHeading.holds(element) &&
     element.closest(apart) === null && element.querySelector(apart) === null && !hasAncestor(element, isDialog) &&
-    (sign === "pageLinks" || !inOrAroundNavigation(element))
+    (sign === "pageLinks" || navigationsInOrAround(element).every((navigation) => leadsToOwnPath(navigation, page)))
   const longEnough = found.filter((listing) =>
     !outside.has(listing) && listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
