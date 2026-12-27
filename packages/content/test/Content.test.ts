@@ -370,6 +370,46 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("writes what a heading's link holds that its text cannot, and what follows the link, apart, in every Mode", () =>
+    Effect.gen(function*() {
+      // Cards whose whole block is one link, holding a command beside the headline as code, a code block, and a rule
+      // before a second headline; an address after a card; and the outer item's text after an inner list's card.
+      const cards = `<a href="/tools/1"><h3>Install the timetable</h3><code>tide add</code></a>` +
+        `<a href="/tools/2"><h3>Build from source</h3><pre>tide build</pre></a>` +
+        `<a href="/stories/5"><h3>Harbor news</h3><hr><h4>Quay works</h4></a>` +
+        `<a href="/stories/6"><h3>The night ferry</h3></a><address>By Dana Reed</address>` +
+        `<a href="/stories/7">More stories</a>` +
+        `<ul><li>Coast<ul><li><a href="/stories/8"><h3>Gulls at noon</h3></a></li></ul>More from the coast</li></ul>`
+      const page = Pages.articleWith("Field notes", cards)
+      const markdownCards = [
+        "### [Install the timetable](https://example.com/tools/1)\n\n[`tide add`](https://example.com/tools/1)",
+        "### [Build from source](https://example.com/tools/2)\n\n```\ntide build\n```",
+        "### [Harbor news](https://example.com/stories/5)\n\n---\n\n#### [Quay works](https://example.com/stories/5)",
+        "### [The night ferry](https://example.com/stories/6)\n\n<address>By Dana Reed</address>\n\n" +
+        "[More stories](https://example.com/stories/7)",
+        "- Coast\n  - ### [Gulls at noon](https://example.com/stories/8)\n\n  More from the coast"
+      ]
+      const textCards = [
+        "Install the timetable",
+        "tide add",
+        "Build from source",
+        "tide build",
+        "Harbor news",
+        "Quay works",
+        "The night ferry",
+        "By Dana Reed",
+        "More stories",
+        "Gulls at noon",
+        "More from the coast"
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        for (const card of markdownCards) assert.include(markdown, card, `${mode}: ${markdown}`)
+        assert.notMatch(markdown, /<h\d>/, `${mode}: ${markdown}`)
+        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."
