@@ -24,13 +24,18 @@ trap cleanup EXIT
 # PID-FILE, waits DELAY seconds, binds a UDP socket at ADDRESS and holds it.
 # With BIND_AFTER, it waits instead until that record names the command the
 # watch started, which it does once the baseline is taken; with BIND_SETSID,
-# it starts a session of its own first; with BIND_NAME, it takes that name.
+# it starts a session of its own first; with BIND_NAME, it takes that name;
+# with BIND_IGNORE_TERM, it ignores TERM; with BIND_PEER, it connects the
+# socket to that address, port 9.
 cat >"$work/bind.py" <<'PY'
 import ctypes, os, pathlib, socket, sys, time
 if len(sys.argv) > 3:
     pathlib.Path(sys.argv[3]).write_text(str(os.getpid()))
 if os.environ.get("BIND_SETSID"):
     os.setsid()
+if os.environ.get("BIND_IGNORE_TERM"):
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if os.environ.get("BIND_NAME"):
     ctypes.CDLL(None).prctl(15, os.environ["BIND_NAME"].encode(), 0, 0, 0)
 if os.environ.get("BIND_AFTER"):
@@ -41,6 +46,8 @@ if len(sys.argv) > 4:
     time.sleep(float(sys.argv[4]))
 held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 held.bind((sys.argv[1], 0))
+if os.environ.get("BIND_PEER"):
+    held.connect((os.environ["BIND_PEER"], 9))
 time.sleep(float(sys.argv[2]))
 PY
 bind=$work/bind.py
@@ -113,6 +120,26 @@ BIND_SETSID=1 BIND_NAME='a) b (c' watch helper bash -c 'python3 "$1" 0.0.0.0 60 
 grep -q "^the command's socket off loopback, during .*pid=$(<"$work/helper.pid")," "$work/helper.txt" ||
   fails "The record names no socket of the helper's" helper
 ended "$work/helper.pid" || fails "The helper holding a socket off loopback was left running" helper
+
+# The same helper ignoring TERM, so that its parent ends first and it no
+# longer descends from the command: still followed, and ended by KILL.
+# shellcheck disable=SC2016 # The child shell expands its positional arguments.
+BIND_SETSID=1 BIND_IGNORE_TERM=1 watch stubborn bash -c 'python3 "$1" 0.0.0.0 60 "$2" & wait' _ "$bind" "$work/stubborn.pid"
+((status == 3)) || fails "A helper that ignores TERM was not stopped (status $status)" stubborn
+ended "$work/stubborn.pid" || fails "A helper that outlived its parent was left running" stubborn
+
+# A UDP socket connected to a peer off loopback, which ss lists apart from
+# the unconnected ones: the command's. Only where the container has a route
+# off loopback, without which no such socket can be made.
+connected=skipped
+if [[ -n $(ip route show default 2>/dev/null) ]]; then
+  BIND_PEER=192.0.2.1 watch connected python3 "$bind" 0.0.0.0 60 "$work/connected.pid"
+  ((status == 3)) || fails "A connected UDP socket off loopback was not stopped (status $status)" connected
+  grep -q "^the command's socket off loopback, during .*192\.0\.2\.1:9" "$work/connected.txt" ||
+    fails "The record names no connected socket" connected
+  ended "$work/connected.pid" || fails "The command holding a connected socket was left running" connected
+  connected=stopped
+fi
 
 # Another process's socket, which this test starts in a session of its own
 # once the baseline is taken: written down, and nothing stopped.
@@ -208,11 +235,14 @@ grep -q "^the command's socket off loopback, during .*0.0.0.0:40000" "$work/unna
 # Generated listings, as a property test of how the watch reads one: sockets
 # on and off loopback, over IPv4, IPv6 and IPv4 in IPv6, with and without an
 # interface's scope; with no process, the command, another process, or both,
-# named with spaces, parentheses and commas; Tailscale's among them. The
-# baseline is empty, and one listing holds them all, so the watch stops on it
-# and reads each. Every socket off loopback is the command's when no process
-# or the command is named, and another's otherwise; none on loopback, and none
-# of Tailscale's, is written down. XRIO_WATCH_SEED repeats a run.
+# named with spaces, parentheses and commas; Tailscale's among them; TCP's
+# listeners and its connections, UDP's sockets unconnected and connected. The
+# baseline is the real listing, whose inodes none of the generated ones take,
+# and one listing past it holds them all, so the watch stops on it and reads
+# each. Every TCP listener and UDP socket off loopback is the command's when
+# no process or the command is named, and another's otherwise; none on
+# loopback, no TCP connection, and none of Tailscale's, is written down.
+# XRIO_WATCH_SEED repeats a run.
 cat >"$work/generated.py" <<'PY'
 import json, os, pathlib, random, re, sys
 
@@ -249,10 +279,12 @@ if sys.argv[1] == "listing":
         tailscale = rng.random() < 0.05
         users = ",".join(f'("{"tailscaled" if tailscale else rng.choice(names)}",pid={pid},fd={rng.randrange(3, 99)})' for pid in owners)
         protocol = rng.choice(["tcp", "udp"])
-        state_word = "LISTEN" if protocol == "tcp" else "UNCONN"
+        connected = rng.random() < 0.3
+        state_word = {("tcp", False): "LISTEN", ("tcp", True): "ESTAB", ("udp", False): "UNCONN", ("udp", True): "ESTAB"}[(protocol, connected)]
+        peer = f"192.0.2.{octet()}:{rng.randrange(1, 65536)}" if connected else "0.0.0.0:*"
         process = f" users:({users})" if owners else ""
-        lines.append(f"{protocol} {state_word} 0 0 {address}:{rng.randrange(1, 65536)} 0.0.0.0:*{process} ino:{inode} sk:{inode:x}")
-        if loopback or (tailscale and owners):
+        lines.append(f"{protocol} {state_word} 0 0 {address}:{rng.randrange(1, 65536)} {peer}{process} ino:{inode} sk:{inode:x}")
+        if loopback or (tailscale and owners) or (protocol == "tcp" and connected):
             continue
         expected[str(inode)] = "command" if not owners or command in owners else "other"
     if "command" not in expected.values():
@@ -285,4 +317,4 @@ kill "$other"
 wait "$other" || true
 other=''
 
-echo "Listener watch passed: a socket on the wildcard address stopped and its command ended, one on loopback watched whole, a short command listed before, right after its start and after, with its status, a child that left its parent stopped by its session, a helper in a session of its own under an odd name stopped by its parent and ended, another process's socket written down without a stop, an empty listing read as none, a listing that fails or cannot be read before the command or during it failing the watch, a socket of no named process taken as the command's, and $(<"$work/generated.count") generated sockets off loopback each read as generated (seed $seed)"
+echo "Listener watch passed: a socket on the wildcard address stopped and its command ended, one on loopback watched whole, a short command listed before, right after its start and after, with its status, a child that left its parent stopped by its session, a helper in a session of its own under an odd name stopped by its parent and ended, another process's socket written down without a stop, an empty listing read as none, a listing that fails or cannot be read before the command or during it failing the watch, a socket of no named process taken as the command's, a helper that outlived its parent ended by KILL, a connected UDP socket off loopback $connected, and $(<"$work/generated.count") generated sockets off loopback each read as generated (seed $seed)"
