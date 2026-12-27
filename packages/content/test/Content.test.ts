@@ -1505,13 +1505,18 @@ describe("Content.render, a listing's page", () => {
       // Each shape leaves the cards out, as before: with neither a count nor page links beside them, even at a
       // collection's address, which speaks of what the `<main>` holds, or with a count in the page's footer or page
       // links before the `<main>`, which are not beside them; in a panel whose class names a footer; under a heading
-      // that names them recommended; in an open dialog.
+      // that names them recommended, also past a bar of sort links; in an open dialog.
       const cases: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions, string]> = [
         ["nothing beside the cards", { beside: "none" }, lampsUrl],
         ["a count in the page's footer", { beside: "none", countInFooter: true }, guideUrl],
         ["page links before the main region", { beside: "none", pageLinksBeforeMain: true }, guideUrl],
         ["a panel named a footer", { inNamedFooter: true }, guideUrl],
         ["cards under a heading that names them recommended", { cardsHeading: "Recommended products" }, guideUrl],
+        [
+          "recommended cards past a bar of sort links",
+          { cardsHeading: "Recommended products", sortLinks: true },
+          guideUrl
+        ],
         ["cards in an open dialog", { inDialog: true }, guideUrl]
       ]
       const givingCards: Array<string> = []

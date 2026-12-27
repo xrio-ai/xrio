@@ -978,7 +978,14 @@ const underHeadingOf = (
         const at = order.get(element)
         return at !== undefined && at > end
       },
-      ownItems: (items) => ownBatchesOf(items, order, others, end, false),
+      ownItems: (items) => {
+        const own = ownBatchesOf(items, order, others, end, false)
+        // The last heading a reader sees before the first item, whatever stands between them, as a bar of sort links,
+        // keeps the listing out where it names it related or recommended.
+        const first = own.reduce((least, item) => Math.min(least, order.get(item) ?? least), Number.POSITIVE_INFINITY)
+        const above = others.findLast((each) => each.at < first)
+        return above !== undefined && namesRelated(shownTextOf(above.other, undrawn, dataOf)) ? [] : own
+      },
       afterMain: true
     }
   }

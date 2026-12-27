@@ -1356,6 +1356,8 @@ export interface LampsAfterGuideOptions {
   readonly countInFooter?: boolean
   /** Page links stand before the `<main>`, beside it. */
   readonly pageLinksBeforeMain?: boolean
+  /** A bar of sort links, a `<nav>`, stands between `cardsHeading` and the count. */
+  readonly sortLinks?: boolean
 }
 
 /** The four lamps `lampsAfterGuide` recommends after its cards (`LampsAfterGuideOptions.recommendedAfter`). */
@@ -1380,9 +1382,12 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
     ? `<nav class="pagination"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></nav>`
     : ""
   const classes = ["results", ...(options.inNamedFooter === true ? ["site-footer"] : [])].join(" ")
+  const sort = options.sortLinks === true
+    ? `<nav class="sort"><a href="?sort=price">Price</a> <a href="?sort=rating">Rating</a></nav>`
+    : ""
   const panel = `<div class="${classes}">${
     options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
-  }${count}<ul class="lamps">${after.join("")}</ul>${pageLinks}</div>`
+  }${sort}${count}<ul class="lamps">${after.join("")}</ul>${pageLinks}</div>`
   const recommended = options.recommendedAfter === true
     ? `<div class="results more"><h2>Recommended products</h2><ul class="lamps">${
       recommendedLamps.map((lamp, index) => lampCardOf(lamp, 16 + index)).join("")
