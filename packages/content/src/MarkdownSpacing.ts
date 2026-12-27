@@ -398,8 +398,9 @@ interface LinkOut {
   /**
    * Where the writer wrote the tag it gives for that heading's end, which
    * goes at the next event, and, for a heading that did not go, whether it
-   * stood outside a list item, where the blank line that ends a heading
-   * takes its place, and what it owes what follows it in one.
+   * stood outside a list item, and what it owes what follows it in one
+   * (`afterHeading`): the blank line that ends a heading takes the tag's
+   * place, inside a list item with the indent of the heading's line.
    */
   endTag:
     | {
@@ -408,12 +409,15 @@ interface LinkOut {
     }
     | undefined
   /**
-   * After a heading: where the parts written after it begin, past what sets
-   * it apart outside a list item, and, inside one, what is owed to what
-   * follows it (`afterHeading`), owed again where nothing the link holds
-   * after it shows.
+   * After a heading: where the parts written after it begin, past the blank
+   * line that sets it apart, and where what was written after it goes back
+   * to where nothing the link holds after it shows: outside a list item past
+   * that blank line, inside one before it, owing the blank line again to
+   * what the item writes next (`owed`).
    */
-  after: { readonly at: number; readonly owed: AfterHeading | undefined } | undefined
+  after:
+    | { readonly at: number; readonly from: number; readonly owed: AfterHeading | undefined }
+    | undefined
 }
 
 /**
@@ -655,16 +659,23 @@ const piecesApart = (): TransformPlugin => {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
       if (link?.endTag !== undefined) {
-        // The tag the writer gave for the end of a heading written out of its link, written last: outside a list item,
-        // the blank line that ends a heading stands in its place, as the writer ends one; inside one, it goes.
+        // The tag the writer gave for the end of a heading written out of its link, written last: the blank line that
+        // ends a heading stands in its place, as the writer ends one outside a list item, and as a heading in one is set
+        // apart, with its line's indent, there in place of what the heading owes what the item writes next. Where the
+        // heading is in no such list item, as one holding a line written out of its list, the tag goes.
         const { at, ended: headingEnded } = link.endTag
+        const owed = headingEnded?.owed
         if (/^<\/h[1-6]>$/.test(buffer[at] ?? "")) {
           if (headingEnded?.block === true) buffer[at] = "\n\n"
+          else if (owed !== undefined) buffer[at] = `\n\n${owed.indent}`
           else buffer.splice(at, 1)
           state.lastContentCache = buffer.at(-1) ?? ""
         }
         link.endTag = undefined
-        if (headingEnded !== undefined) link.after = { at: buffer.length, owed: headingEnded.owed }
+        if (headingEnded !== undefined) {
+          if (owed !== undefined && afterHeading === owed) afterHeading = undefined
+          link.after = { at: buffer.length, from: headingEnded.block ? buffer.length : at, owed }
+        }
       }
       // A line that starts with a block's tag reads as HTML up to a blank line, and the Markdown in it, as a link, as
       // text: where the writer starts one in place of the line this put after a heading, or of the heading this took
@@ -1002,8 +1013,8 @@ const piecesApart = (): TransformPlugin => {
           link.opening = buffer.length
           link.after = undefined
         } else if (outOfLinkEnds && !emptied && link !== undefined) {
-          // Outside a list item, a blank line ends it, as the writer ends a heading, in place of the tag the writer gives
-          // for its end; inside one, it is set apart from what follows it there as any heading is (`afterHeading`).
+          // A blank line ends it, in place of the tag the writer gives for its end, at the next event: as the writer ends
+          // a heading outside a list item, and inside one as what it owes what follows it there (`afterHeading`).
           link.heading = undefined
           link.opening = undefined
           link.endTag = { at: buffer.length, ended: { block: item === undefined, owed: afterHeading } }
@@ -1045,7 +1056,7 @@ const piecesApart = (): TransformPlugin => {
           if (after === undefined || opening !== undefined) return
           // Nothing it holds after a heading written out of it shows: what was written there goes, the heading's end is
           // its end, and the writer writes none.
-          if (buffer.length > after.at) buffer.length = after.at
+          if (buffer.length > after.from) buffer.length = after.from
           state.lastContentCache = buffer.at(-1) ?? ""
           if (after.owed !== undefined) afterHeading = after.owed
           return { skip: true }
