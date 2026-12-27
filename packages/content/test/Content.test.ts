@@ -2857,6 +2857,15 @@ describe("Content.render, a listing's page", () => {
     }))
 })
 
+// Each of the box's six campsites is given once, linked to its own page, under the box's label.
+const bookableGiven = (markdown: string, label: string) => {
+  Pages.bookableCampsites.forEach((name, index) => {
+    assert.include(markdown, `[${name}](${Pages.campsitePageOf(2001 + index, name)})`, `${label}: ${markdown}`)
+    assert.strictEqual(occurrences(markdown, `[${name}]`), 1, `${label}: ${name}`)
+  })
+  assert.strictEqual(occurrences(markdown, "## Book a pitch\n"), 1, `${label}: ${markdown}`)
+}
+
 describe("Content.render, the cards of a listing's template", () => {
   it.effect("gives every card of the template the page shows in its other modules, each once, where the page shows it", () =>
     Effect.gen(function*() {
@@ -2987,19 +2996,12 @@ describe("Content.render, the cards of a listing's template", () => {
 
   it.effect("gives the cards of another design whose links lead to their one page by other addresses or hold one the page does not draw", () =>
     Effect.gen(function*() {
-      const given = (markdown: string, label: string) => {
-        Pages.bookableCampsites.forEach((name, index) => {
-          assert.include(markdown, `[${name}](${Pages.campsitePageOf(2001 + index, name)})`, `${label}: ${markdown}`)
-          assert.strictEqual(occurrences(markdown, `[${name}]`), 1, `${label}: ${name}`)
-        })
-        assert.strictEqual(occurrences(markdown, "## Book a pitch\n"), 1, `${label}: ${markdown}`)
-      }
       // Each `Reserve` link carries a tracking query: it still leads to the campsite's own page, in every Mode.
       for (const mode of ["http", "headless", "headed"] as const) {
         const { markdown = "" } = yield* render(Pages.campsitesWithBoxes({ trackedReserve: true }), ["markdown"], {
           mode
         })
-        given(markdown, `tracked, ${mode}`)
+        bookableGiven(markdown, `tracked, ${mode}`)
       }
       // Each card holds a link to another campsite that the browser drew nothing of: in the browser's Modes, as it
       // drew the page, each card leads to its one campsite.
@@ -3009,7 +3011,7 @@ describe("Content.render, the cards of a listing's template", () => {
           mode,
           drawn: drawnAs(withOther, { undrawn: ".elsewhere" })
         })
-        given(markdown, `undrawn link, ${mode}`)
+        bookableGiven(markdown, `undrawn link, ${mode}`)
         assert.notInclude(markdown, "North", mode)
       }
     }))
