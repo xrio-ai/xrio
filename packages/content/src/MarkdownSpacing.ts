@@ -223,8 +223,9 @@ const itemReadsAsText = (parts: ReadonlyArray<string | undefined>, at: number): 
   const lines = tail.replace(/\s+$/, "").split("\n")
   const marker = /^(\s*)(\d+)[.)]/.exec(lines.at(-1) ?? "")
   // The line before, as its indent and an item's marker, and its text: a paragraph's, unless it is a heading's or a
-  // code fence's. The marker is inside what holds that paragraph where it is indented as far as the text.
-  const [, opening = "", text = ""] = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)(.*)$/.exec(lines.at(-2) ?? "") ?? []
+  // code fence's, or none, as an item's marker alone before its nested list. The marker is inside what holds that
+  // paragraph where it is indented as far as the text.
+  const [, opening = "", text = ""] = /^(\s*(?:(?:[-*+]|\d+[.)])(?:\s+|$))?)(.*)$/.exec(lines.at(-2) ?? "") ?? []
   return marker !== null && marker[2] !== "1" && text.trim() !== "" && !/^(?:#|```|~~~)/.test(text) &&
     (marker[1] ?? "").length >= opening.length
 }

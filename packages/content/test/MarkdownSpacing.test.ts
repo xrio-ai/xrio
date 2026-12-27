@@ -350,6 +350,13 @@ describe("markdownFromHtml", () => {
       [
         "<ul><li>Music<ul><li>Art<ul><li><h3>Lanterns at dusk</h3></li></ul></li></ul>Kites</li></ul>",
         "- Music\n  - Art\n    - ### Lanterns at dusk\n\n  Kites"
+      ],
+      // A heading first in a nested ordered list that is first in an item of a list starting past 1: the outer item's
+      // marker alone holds no paragraph its nested list's item could read on from, and gets no blank line after it.
+      [
+        `<ol start="10"><li><ol start="10"><li><h3>Lanterns at dusk</h3><img src="/a.jpg" alt="A lantern"></li></ol>` +
+        `</li></ol>`,
+        "10.\n    10. ### Lanterns at dusk\n\n        ![A lantern](/a.jpg)"
       ]
     ]
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
@@ -907,6 +914,12 @@ describe("markdownFromHtml", () => {
       // An empty heading, which shows nothing, goes, and the link reads on as it did.
       [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
       [`<a href="/t" title="Kites">Kites<h3><br></h3></a>`, "[Kites](/t \"Kites\")"],
+      // First in a nested ordered list that is first in an item of a list starting past 1.
+      [
+        `<ol start="10"><li><ol start="10"><li><a href="/t"><h3>Lanterns at dusk</h3><img src="/a.jpg" alt="A lantern">` +
+        `</a></li></ol></li></ol>`,
+        "10.\n    10. ### [Lanterns at dusk](/t)\n\n        [![A lantern](/a.jpg)](/t)"
+      ],
       [
         `<a href="/t"><h2>Field notes</h2><h3><i></i></h3>By A. Writer</a>`,
         "## [Field notes](/t)\n\n[By A. Writer](/t)"
