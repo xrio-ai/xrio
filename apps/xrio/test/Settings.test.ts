@@ -65,7 +65,7 @@ const settings: Settings = {
   siteMaxRetryAfterMs: Option.none(),
   playbookForgetAfterMs: 1_000,
   playbookProbeShare: 0.05,
-  completeReadsInAuto: "off",
+  completeReadsInAuto: Option.some("off"),
   jobLeaseMs: 30_000,
   jobKeepEndedForMs: 1_000,
   jobMaxSiteWaitMs: 600_000,
@@ -428,7 +428,7 @@ describe("engineOptions", () => {
     assert.strictEqual(
       Engine.cachePartition(engineOptions(settings, browser)),
       Engine.cachePartition(
-        engineOptions({ ...settings, completeReadsInAuto: "off" }, browser)
+        engineOptions({ ...settings, completeReadsInAuto: Option.some("off") }, browser)
       )
     )
     for (
@@ -441,28 +441,35 @@ describe("engineOptions", () => {
         ["eager-body-end", { at: "bodyEnd", level: "eager" }]
       ] as const
     ) {
-      const options = engineOptions({ ...settings, completeReadsInAuto: value }, browser)
+      const options = engineOptions({ ...settings, completeReadsInAuto: Option.some(value) }, browser)
       assert.deepStrictEqual(options.completeReadsInAuto, option)
       assert.notProperty(options, "earlyReadMemory")
     }
-    // Strict takes the second look, learning from each Site's earlier pages, as no other level does.
-    const strict = engineOptions({ ...settings, completeReadsInAuto: "strict" }, browser)
+    // Strict takes the second look, learning from each Site's earlier pages, as no other level does; and unset is
+    // strict.
+    const strict = engineOptions({ ...settings, completeReadsInAuto: Option.some("strict") }, browser)
     assert.deepStrictEqual(strict.completeReadsInAuto, { at: "bodyEndAndHalfSecond", level: "strict" })
     assert.isTrue(strict.earlyReadMemory)
+    const unset = engineOptions({ ...settings, completeReadsInAuto: Option.none() }, browser)
+    assert.deepStrictEqual(unset, strict)
   })
 
-  it("gives the Engine no complete reads in auto through a Proxy Source, whatever the value", () => {
+  it("gives the Engine through a Proxy Source the complete reads a setting gives, and none by default", () => {
     const proxy = Option.some(Redacted.make("http://user-session-a:secret@proxy.test:8000"))
-    for (const value of ["strict", "high", "eager-body-end"] as const) {
-      const options = engineOptions({ ...settings, completeReadsInAuto: value, proxy }, browser)
-      assert.notProperty(options, "completeReadsInAuto")
-      assert.notProperty(options, "earlyReadMemory")
-      // Nothing is returned early through it, so its results are kept as they were with the setting off.
-      assert.strictEqual(
-        Engine.cachePartition(options),
-        Engine.cachePartition(engineOptions({ ...settings, proxy }, browser))
-      )
-    }
+    // Unset, nothing: no page is returned early through it, and the Engine warns of no value the user did not give.
+    const unset = engineOptions({ ...settings, completeReadsInAuto: Option.none(), proxy }, browser)
+    assert.notProperty(unset, "completeReadsInAuto")
+    assert.notProperty(unset, "earlyReadMemory")
+    assert.strictEqual(
+      Engine.cachePartition(unset),
+      Engine.cachePartition(engineOptions({ ...settings, proxy }, browser))
+    )
+    // Given, as given, strict among them, so that the Engine warns that it does nothing there.
+    const strict = engineOptions({ ...settings, completeReadsInAuto: Option.some("strict"), proxy }, browser)
+    assert.deepStrictEqual(strict.completeReadsInAuto, { at: "bodyEndAndHalfSecond", level: "strict" })
+    assert.isTrue(strict.earlyReadMemory)
+    const high = engineOptions({ ...settings, completeReadsInAuto: Option.some("high"), proxy }, browser)
+    assert.deepStrictEqual(high.completeReadsInAuto, { at: "bodyEndAndHalfSecond", level: "high" })
   })
 
   it("gives the Engine the release check only when it is on, with the list it reads", () => {
@@ -784,7 +791,7 @@ describe("telemetry", () => {
 })
 
 /**
- * The value `xrio` reads for `completeReadsInAuto`, and where from, with the
+ * The value `xrio` reads for `completeReadsInAuto`, `unset` for none, and where from, with the
  * command line `args` and the variables `env`, in and at the home `folder`,
  * or the problem it is refused with.
  */
@@ -792,7 +799,7 @@ const completeReadsIn = (folder: string, args: ReadonlyArray<string>, env: Reado
   settingsReadOrProblem({ workingDirectory: folder, platform: process.platform, home: folder }, args, env).pipe(
     Effect.map(({ problem, reads }) => ({
       read: Option.map(reads, ({ completeReadsInAuto }) => ({
-        value: completeReadsInAuto.value,
+        value: Option.getOrElse(completeReadsInAuto.value, () => "unset"),
         source: completeReadsInAuto.source._tag
       })),
       problem: Option.map(problem, ({ message }) => message)
@@ -803,14 +810,14 @@ const completeReadsIn = (folder: string, args: ReadonlyArray<string>, env: Reado
 describe("completeReadsInAuto", () => {
   // The user's own file is read from ~/.config on Linux and macOS, and from elsewhere on Windows.
   it.effect.skipIf(process.platform === "win32")(
-    "is strict by default, and read from its flag, then its variable, then the user's own file",
+    "is unset by default, and read from its flag, then its variable, then the user's own file",
     () =>
       Effect.gen(function*() {
         const fileSystem = yield* FileSystem.FileSystem
         const folder = yield* systemPath(yield* fileSystem.makeTempDirectoryScoped())
         const read = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
           Effect.map(completeReadsIn(folder, args, env), (found) => Option.getOrThrow(found.read))
-        assert.deepStrictEqual(yield* read([]), { value: "strict", source: "Default" })
+        assert.deepStrictEqual(yield* read([]), { value: "unset", source: "Default" })
         yield* fileSystem.makeDirectory(join(folder, ".config", "xrio"), { recursive: true })
         yield* fileSystem.writeFileString(join(folder, ".config", "xrio", "xrio.yaml"), "completeReadsInAuto: high\n")
         assert.deepStrictEqual(yield* read([]), { value: "high", source: "File" })

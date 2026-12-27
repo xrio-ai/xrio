@@ -843,6 +843,23 @@ const completeReadsOptions: {
   "eager-body-end": { completeReadsInAuto: { at: "bodyEnd", level: "eager" } }
 }
 
+/** The value of `completeReadsInAuto` where no setting gives one. */
+const defaultCompleteReads: CompleteReadsSetting = "strict"
+
+/**
+ * What `settings`' `completeReadsInAuto` asks of the Engine
+ * (`completeReadsOptions`): the value given, or the default where none is,
+ * but through a Proxy Source, where no page is returned early, nothing for
+ * the default, so that the Engine warns only of a value the user gave. Off,
+ * nothing, so that the Engine reads no score and keys its cache as it did
+ * before there was a setting.
+ */
+const completeReadsOf = (settings: Pick<Settings, "completeReadsInAuto" | "proxy">) =>
+  Option.match(settings.completeReadsInAuto, {
+    onNone: () => Option.isSome(settings.proxy) ? {} : completeReadsOptions[defaultCompleteReads],
+    onSome: (value) => completeReadsOptions[value]
+  })
+
 /**
  * The settings of the Engine that `xrio` runs that have a flag, each also
  * read from its `XRIO_*` variable and from its key in `xrio.yaml`, in that
@@ -1260,7 +1277,7 @@ const flaggedSettings = {
       + "cheaper than the one its Playbook expects to succeed, so that it keeps learning how that Mode does there: "
       + "0.05, 1 in 20, by default"
   }, playbookSetting("probeShare")),
-  completeReadsInAuto: withDefault({
+  completeReadsInAuto: optional({
     key: ["completeReadsInAuto"],
     flag: "complete-reads-in-auto",
     // It lets a Fetch return a read before the browser's, which can hold less of the page: a file someone else wrote
@@ -1283,7 +1300,7 @@ const flaggedSettings = {
       + "(95.98% to 96.69%); high 50.20% (49.23% to 51.17%) and 97.64% (97.19% to 98.02%); balanced 65.13% (64.20% "
       + "to 66.05%) and 96.27% (95.79% to 96.70%); eager 78.11% (77.30% to 78.90%) and 94.27% (93.74% to 94.76%). "
       + "Nothing is returned so through a Proxy Source. Each value keeps its cached results apart"
-  }, Effect.succeed("strict" as const)),
+  }),
   jobLeaseMs: withDefault({
     key: ["jobs", "leaseMs"],
     flag: "job-lease-ms",
@@ -2195,6 +2212,9 @@ export const comparable = (
       ? browser
       : read === reads.locationDatabase && Option.isSome(engine)
       ? engine.value.locationDatabase
+      // Unset is its default, which an Engine given the same value by a setting runs with.
+      : read === reads.completeReadsInAuto
+      ? Option.getOrElse(reads.completeReadsInAuto.value, () => defaultCompleteReads)
       : read.value
     values[name] = settingValue(key, name, unordered.has(name) && isTextList(value) ? value.toSorted() : value)
   }
@@ -2328,10 +2348,7 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     forgetAfterMs: settings.playbookForgetAfterMs,
     probeShare: settings.playbookProbeShare
   },
-  // Left out while off, so that the Engine reads no score and keys its cache as it did before there was a setting; and
-  // through a Proxy Source, through which no page is returned early, so that the Engine warns of no setting there
-  // that the user may not have chosen.
-  ...(Option.isSome(proxySourceOf(settings)) ? {} : completeReadsOptions[settings.completeReadsInAuto]),
+  ...completeReadsOf(settings),
   ...Option.match(settings.searchBackend, { onNone: () => ({}), onSome: (backend) => ({ search: { backend } }) }),
   jobs: {
     // A command that answers one Fetch leaves jobs to an Engine that serves them.
