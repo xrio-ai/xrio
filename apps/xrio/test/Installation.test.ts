@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem } from "effect"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { find, launcherOf } from "../src/Installation.ts"
+import { find, launcherOf, scriptOf } from "../src/Installation.ts"
 
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fileSystem) => fileSystem.makeTempDirectoryScoped())
 
@@ -71,5 +71,28 @@ describe("Installation.find", () => {
       })
       const exe = scriptFolder(yield* scratch, "darwin", ["xrio.exe", "xrio.cmd"])
       assert.strictEqual((yield* find(exe.tools, "darwin"))._tag, "Unknown")
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+})
+
+describe("Installation.scriptOf", () => {
+  it.effect("tells an install script's install from its folders alone, as find does", () =>
+    Effect.gen(function*() {
+      const windows = scriptFolder(yield* scratch, "win32", ["xrio.exe"])
+      assert.deepStrictEqual(yield* scriptOf(windows.tools.packageRoot, "win32"), {
+        _tag: "Script",
+        launcher: join(windows.home, "bin", "xrio.exe"),
+        prefix: windows.prefix
+      })
+      const sh = scriptFolder(yield* scratch, "linux", ["xrio"])
+      assert.strictEqual((yield* scriptOf(sh.tools.packageRoot, "linux"))?.launcher, join(sh.home, "bin", "xrio"))
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.effect("gives none for a prefix with no script's command, or a package outside an npm prefix", () =>
+    Effect.gen(function*() {
+      const bare = scriptFolder(yield* scratch, "win32", [])
+      assert.isUndefined(yield* scriptOf(bare.tools.packageRoot, "win32"))
+      const elsewhere = join(realpathSync.native(yield* scratch), "checkout", "apps", "xrio")
+      mkdirSync(elsewhere, { recursive: true })
+      assert.isUndefined(yield* scriptOf(elsewhere, "linux"))
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 })

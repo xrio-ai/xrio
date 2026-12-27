@@ -165,12 +165,8 @@ export const find = Effect.fn("Installation.find")(function*(
       why: "it does not run from an npm prefix's packages, as an install by pnpm, by npx or from a checkout runs"
     } satisfies Installation
   }
-  if (basename(prefix) === "npm") {
-    for (const name of scriptCommands(platform)) {
-      const launcher = join(dirname(prefix), "bin", name)
-      if (yield* exists(launcher)) return { _tag: "Script", launcher, prefix } satisfies Installation
-    }
-  }
+  const script = yield* scriptIn(prefix, platform)
+  if (script !== undefined) return script
   const asked = yield* npmOutput(tools, ["prefix", "--global"])
   const global = asked.stdout === undefined ? undefined : yield* resolved(asked.stdout.trim())
   return global === prefix
@@ -181,6 +177,36 @@ export const find = Effect.fn("Installation.find")(function*(
         ? "npm could not be asked for its global prefix, to tell whether it installed it"
         : "it runs from an npm prefix that is not npm's global one"
     } satisfies Installation
+})
+
+/**
+ * The install script's install whose npm prefix is `prefix`, where it is
+ * one: a prefix named `npm` whose folder's `bin` holds a script's command
+ * (`scriptCommands`), the first found; otherwise none.
+ */
+const scriptIn = Effect.fn("Installation.scriptIn")(function*(prefix: string, platform: NodeJS.Platform) {
+  if (basename(prefix) !== "npm") return undefined
+  for (const name of scriptCommands(platform)) {
+    const launcher = join(dirname(prefix), "bin", name)
+    if (yield* exists(launcher)) return { _tag: "Script", launcher, prefix } satisfies Installation
+  }
+  return undefined
+})
+
+/**
+ * The install script's install the package at `packageRoot` runs from,
+ * its links followed, as `find` tells it, but read from the folders alone,
+ * with no npm asked: for a command that needs only the install's own
+ * command, as `xrio update --browser-only` does; otherwise none.
+ */
+export const scriptOf = Effect.fn("Installation.scriptOf")(function*(
+  packageRoot: string,
+  platform: NodeJS.Platform = process.platform
+) {
+  const root = yield* resolved(packageRoot)
+  if (root === undefined) return undefined
+  const prefix = dirnameTimes(root, packagesBelow(platform).length + 1)
+  return packageIn(prefix, platform) === root ? yield* scriptIn(prefix, platform) : undefined
 })
 
 /** `path`'s folder `times` folders up. */

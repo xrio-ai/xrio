@@ -78,13 +78,26 @@ export const shellFor = (tag: string | undefined, platform: NodeJS.Platform = pr
   platform !== "win32" ? "posix" : tag === "Script" ? "powershell" : "cmd"
 
 /**
+ * `word` with the backslashes it ends with doubled, for a word a Windows
+ * shell passes on in double quotes: Windows' own reading of a command line,
+ * which Node's follows, takes `\"` for a quote in the word, and `\\"` for
+ * one backslash and the word's end. PowerShell writes a word it passes to a
+ * batch file, or any word in Windows PowerShell 5.1, in double quotes as it
+ * is, so a single-quoted word needs them doubled too. A doubled backslash at
+ * a path's end that reaches a program as it is names the same folder.
+ */
+const windowsEnd = (word: string) => word.replace(/\\+$/u, "$&$&")
+
+/**
  * `word` as PowerShell reads it back as one argument: as it is where it
  * holds nothing PowerShell reads, and starts with no `@`, which would splat
  * it; otherwise in single quotes, each single quote in it doubled,
  * PowerShell's typographic ones among them, which it reads as the same.
  */
 const powerShellQuoted = (word: string) =>
-  /^[\w./\\:=+-][\w./\\:@=+-]*$/u.test(word) ? word : `'${word.replaceAll(/['\u2018\u2019\u201A\u201B]/gu, "$&$&")}'`
+  /^[\w./\\:=+-][\w./\\:@=+-]*$/u.test(word)
+    ? word
+    : `'${windowsEnd(word).replaceAll(/['\u2018\u2019\u201A\u201B]/gu, "$&$&")}'`
 
 /**
  * `word` as Command Prompt reads it back as one argument: as it is where it
@@ -93,7 +106,15 @@ const powerShellQuoted = (word: string) =>
  * setting `xrio update` prints holds in practice, so those are left as
  * they are.
  */
-const cmdQuoted = (word: string) => /^[\w./\\:@=+-]+$/u.test(word) ? word : `"${word}"`
+const cmdQuoted = (word: string) => /^[\w./\\:@=+-]+$/u.test(word) ? word : `"${windowsEnd(word)}"`
+
+/**
+ * The words that ask a person to run a command written for `shell`:
+ * `run`, and on Windows the shell's name, so that the command is pasted
+ * where it runs whichever shell `xrio update` was run from.
+ */
+export const runIn = (shell: Shell) =>
+  shell === "posix" ? "run" : shell === "powershell" ? "run in PowerShell" : "run in Command Prompt"
 
 /**
  * `words`, a program and its arguments, as a person types them into
@@ -267,8 +288,6 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   const given = yield* Installation.UpdateTools
   const { workingDirectory } = yield* Place
   const settingsWords = forwarded(yield* CommandLine)
-  // How it was installed is not read on this path, so the shell is the one for an install it cannot tell.
-  const browserInstall = xrioCommand(shellFor(undefined), "browser install", settingsWords)
   const own = yield* Installation.commandOf(given.packageRoot).pipe(
     Effect.catch((error) => fail(`This release of xrio cannot be read: ${error.message}`, packageNotUpdated))
   )
@@ -296,10 +315,10 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   /**
    * Runs `xrio <args>` of the release at `entry`, and ends the command where
    * it fails, `before` its words, naming `again`, the command to run once
-   * it is fixed.
+   * it is fixed, written for `shell`.
    */
   const runOrEnd = Effect.fn("UpdateCommand.runOrEnd")(
-    function*(entry: string, args: ReadonlyArray<string>, before: string, again: string) {
+    function*(entry: string, args: ReadonlyArray<string>, before: string, again: string, shell: Shell) {
       const code = yield* runXrio(given.node, entry, args, { json: input.json, cwd: workingDirectory })
       if (Option.isSome(code) && code.value === 0) return undefined
       // A step that refused what it was given, as a setting it cannot use, is an invalid request, as its code says.
@@ -309,12 +328,16 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
       return yield* end(
         `${before}xrio ${args.slice(0, 2).join(" ")} ${
           Option.isSome(code) ? `exited with code ${code.value}, saying why above` : "could not run"
-        }: run ${again} once that is fixed`
+        }: ${runIn(shell)} ${again} once that is fixed`
       )
     }
   )
   if (input.browserOnly) {
-    yield* runOrEnd(own.entry, ["browser", "install", ...settingsWords], "", browserInstall)
+    // The install's own command where an install script made it, read from its folders alone, with no npm asked.
+    const script = yield* Installation.scriptOf(given.packageRoot)
+    const shell = shellFor(script?._tag)
+    const again = xrioCommand(shell, "browser install", settingsWords, script?.launcher)
+    yield* runOrEnd(own.entry, ["browser", "install", ...settingsWords], "", again, shell)
     return yield* finish({ latest: null, updated: false, pins: null, skillFiles: [] }, undefined)
   }
   const latest = yield* NpmRegistry.latest().pipe(Effect.catch((error) => fail(error.message, packageNotUpdated)))
@@ -374,7 +397,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   if (installation._tag === "Npx") {
     const npx = (command: string) => commandLine(shell, ["npx", target, ...command.split(" "), ...settingsWords])
     return yield* fail(
-      `xrio ${latest.version} is out, and this xrio runs through npx, which has nothing to update: run ${
+      `xrio ${latest.version} is out, and this xrio runs through npx, which has nothing to update: ${runIn(shell)} ${
         npx("stop")
       }, where an Engine runs; then ${npx("browser install")}; and name ${target} in later npx commands`,
       packageNotUpdated
@@ -387,7 +410,9 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   if (installation._tag === "Unknown") {
     return yield* fail(
       `xrio ${latest.version} is out, and xrio cannot tell how it was installed: ${installation.why}. Nothing was `
-        + `changed: run ${stopCommand}, where an Engine runs; then update it the way it was installed, as with npm `
+        + `changed: ${
+          runIn(shell)
+        } ${stopCommand}, where an Engine runs; then update it the way it was installed, as with npm `
         + `install --global ${target} or pnpm add --global ${target}; then run ${browserInstallHere}`,
       packageNotUpdated
     )
@@ -399,7 +424,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
    */
   const needsPrivileges = (why: string, running: boolean) =>
     fail(
-      `npm needs privileges this user lacks to install ${target}${why}, so xrio was not updated: run, ${
+      `npm needs privileges this user lacks to install ${target}${why}, so xrio was not updated: ${runIn(shell)}, ${
         running ? `as this user, ${stopCommand}, where an Engine runs; then, ` : ""
       }as a user who may write there, ${npmCommand(shell, installation, tools, latest.version)}; then, as this user, `
         + browserInstallHere,
@@ -421,7 +446,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   if (npm.exitCode !== 0) {
     const why = npm.stderr.trim().split("\n").slice(-3).join(" ").trim()
     return yield* fail(
-      `npm could not install ${target}${why === "" ? "" : `: ${why}`}. Run ${
+      `npm could not install ${target}${why === "" ? "" : `: ${why}`}. ${runIn(shell).replace("r", "R")} ${
         npmCommand(shell, installation, tools, latest.version)
       }, then ${browserInstallHere}`,
       packageNotUpdated
@@ -435,11 +460,17 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
     Effect.catch((error) => fail(`npm did not install ${target}: ${error.message}`, packageNotUpdated))
   )
   const updatedWords = `xrio was updated from ${own.version} to ${latest.version}, but `
-  yield* runOrEnd(installed.entry, ["browser", "install", ...settingsWords], updatedWords, browserInstallHere)
+  yield* runOrEnd(installed.entry, ["browser", "install", ...settingsWords], updatedWords, browserInstallHere, shell)
   const skillFiles = yield* SkillCommand.writtenSkills()
   for (const { project, tool } of skillFiles) {
     const args = ["skill", "install", "--tool", tool, ...(project ? ["--project"] : [])]
-    yield* runOrEnd(installed.entry, args, updatedWords, xrioCommand(shell, "skill install", args.slice(2), launcher))
+    yield* runOrEnd(
+      installed.entry,
+      args,
+      updatedWords,
+      xrioCommand(shell, "skill install", args.slice(2), launcher),
+      shell
+    )
   }
   const skillWords = skillFiles.map(({ project, tool }) => `${tool}${project ? "'s, for this project" : ""}`)
   return yield* finish(

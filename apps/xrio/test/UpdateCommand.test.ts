@@ -23,7 +23,7 @@ import { fileInTar } from "../src/NpmRegistry.ts"
 import { printableLine } from "../src/Output.ts"
 import * as PinnedBuild from "../src/PinnedBuild.ts"
 import { type PlacingCalls, SkillPlacing, stamped } from "../src/SkillCommand.ts"
-import { commandLine, quoted, shellFor } from "../src/UpdateCommand.ts"
+import { commandLine, quoted, runIn as runInShell, shellFor } from "../src/UpdateCommand.ts"
 import { engineAnswer, standIn } from "./HeldEngine.ts"
 import { xrio } from "./Xrio.ts"
 
@@ -352,6 +352,10 @@ const typed = (layout: Layout, word: string) =>
     ? `'${word}'`
     : `"${word}"`
 
+/** The words before a printed command for `layout`: `run`, and on Windows the name of the shell it is written for. */
+const runIn = (layout: Layout) =>
+  process.platform !== "win32" ? "run" : layout === "script" ? "run in PowerShell" : "run in Command Prompt"
+
 /** `program` as the first word of a printed command for `layout`: in PowerShell, a quoted one after `&`. */
 const program = (layout: Layout, word: string) => {
   const written = typed(layout, word)
@@ -539,7 +543,8 @@ describe("xrio update", () => {
       assert.include(
         ran.stderr,
         printableLine(
-          `Nothing was changed: run xrio stop --state-directory ${typed("checkout", state)}, where an Engine runs; `
+          `Nothing was changed: ${runIn("checkout")} xrio stop --state-directory ${typed("checkout", state)}, `
+            + "where an Engine runs; "
             + "then update it "
             + "the way it was installed, as with npm install --global xrio-ai@0.3.0 or pnpm add --global xrio-ai@0.3.0; "
             + `then run xrio browser install --state-directory ${typed("checkout", state)}`
@@ -560,7 +565,8 @@ describe("xrio update", () => {
       assert.include(
         ran.stderr,
         printableLine(
-          "npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: run, as a user who may "
+          `npm needs privileges this user lacks to install xrio-ai@0.3.0, so xrio was not updated: ${runIn("global")}, `
+            + "as a user who may "
             + `write there, npm install --global --prefix ${prefix} --no-fund --no-audit --no-update-notifier `
             + `--loglevel=error xrio-ai@0.3.0; then, as this user, ${
               program("global", globalLauncher(at.prefix))
@@ -593,7 +599,8 @@ describe("xrio update", () => {
         assert.include(
           ran.stderr,
           printableLine(
-            `as this user may not write in ${packages}, so xrio was not updated: run, as this user, ${launcher} stop, `
+            `as this user may not write in ${packages}, so xrio was not updated: ${runIn("global")}, as this user, `
+              + `${launcher} stop, `
               + "where an Engine runs; then, as a user who may write there, npm install --global"
           )
         )
@@ -620,7 +627,7 @@ describe("xrio update", () => {
         assert.include(
           ran.stderr,
           printableLine(
-            `as this user may not write in ${cacache}, so xrio was not updated: run, as this user, `
+            `as this user may not write in ${cacache}, so xrio was not updated: ${runIn("script")}, as this user, `
               + `${scriptLauncher(folder)} stop, where an Engine runs; then, as a user who may write there, `
               + `${program("script", process.execPath)} ${typed("script", at.updateTools.npm)} install --global `
               + `--prefix ${prefix} --no-fund --no-audit --no-update-notifier --loglevel=error xrio-ai@0.3.0; `
@@ -768,7 +775,8 @@ describe("xrio update", () => {
       assert.include(
         ran.stderr,
         printableLine(
-          "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: run "
+          "xrio was updated from 0.2.0 to 0.3.0, but xrio browser install exited with code 1, saying why above: "
+            + `${runIn("script")} `
             + `${scriptLauncher(folder)} browser install --browser-directory ${
               typed("script", browsers)
             } once that is fixed`
@@ -817,12 +825,32 @@ describe("xrio update", () => {
       assert.include(
         ran.stderr,
         printableLine(
-          `this xrio runs through npx, which has nothing to update: run npx xrio-ai@0.3.0 stop --state-directory `
+          `this xrio runs through npx, which has nothing to update: ${runIn("npx")} npx xrio-ai@0.3.0 stop `
+            + "--state-directory "
             + `${typed("npx", state)}, where an Engine runs; then npx xrio-ai@0.3.0 browser install --state-directory `
             + `${typed("npx", state)}; and name xrio-ai@0.3.0 in later npx commands`
         )
       )
       assert.deepStrictEqual(at.events(), [])
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+
+  it.live("with --browser-only, names the install script's own command where its browser install fails", () =>
+    Effect.gen(function*() {
+      const folder = yield* spaced
+      const at = installed(folder, "script")
+      at.exitCodes({ "browser install": 1 })
+      const browsers = join(folder, "browsers")
+      const ran = yield* update(["--browser-only", "--browser-directory", browsers], "http://127.0.0.1:1/", at)
+      assert.strictEqual(ran.code, 1)
+      // Whatever xrio the shell finds first, and written for PowerShell on Windows.
+      assert.include(
+        ran.stderr,
+        printableLine(
+          `xrio browser install exited with code 1, saying why above: ${runIn("script")} ${scriptLauncher(folder)} `
+            + `browser install --browser-directory ${typed("script", browsers)} once that is fixed`
+        )
+      )
+      assert.deepStrictEqual(at.npmCalls(), [])
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
   it.live("with --json, writes a step that refused its settings as an invalid request, of the code it ended with", () =>
@@ -1013,6 +1041,28 @@ describe("UpdateCommand.commandLine", () => {
       commandLine("posix", ["/home/a b/.xrio/bin/xrio", "browser", "install", "--state-directory", "/tmp/it's"]),
       "'/home/a b/.xrio/bin/xrio' browser install --state-directory '/tmp/it'\\''s'"
     )
+  })
+
+  it("doubles the backslashes a quoted word ends with on Windows, which would otherwise quote its end", () => {
+    assert.strictEqual(
+      commandLine("powershell", ["xrio", "browser", "install", "--browser-directory", "D:\\Xrio Cache\\"]),
+      "xrio browser install --browser-directory 'D:\\Xrio Cache\\\\'"
+    )
+    assert.strictEqual(
+      commandLine("cmd", ["xrio", "browser", "install", "--browser-directory", "D:\\Xrio Cache\\"]),
+      "xrio browser install --browser-directory \"D:\\Xrio Cache\\\\\""
+    )
+    // A word that needs no quotes reaches the program as it is.
+    assert.strictEqual(
+      commandLine("cmd", ["xrio", "--browser-directory", "D:\\cache\\"]),
+      "xrio --browser-directory D:\\cache\\"
+    )
+  })
+
+  it("names the shell a command is written for on Windows, and none elsewhere", () => {
+    assert.strictEqual(runInShell("powershell"), "run in PowerShell")
+    assert.strictEqual(runInShell("cmd"), "run in Command Prompt")
+    assert.strictEqual(runInShell("posix"), "run")
   })
 
   it("takes PowerShell for an install script's install on Windows, Command Prompt for any other, POSIX elsewhere", () => {
