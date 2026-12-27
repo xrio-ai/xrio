@@ -168,6 +168,11 @@ describe("markdownFromHtml", () => {
         "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"></figure><h3>Lanterns at dusk</h3></li></ul>",
         "- ![A lantern](/a.jpg)\n\n  ### Lanterns at dusk"
       ],
+      // A headline that is a picture alone.
+      [
+        "<ul><li><div>Music</div><h3><img src=\"/a.jpg\" alt=\"Lanterns at dusk\"></h3><div>By A. Writer</div></li></ul>",
+        "- Music\n\n  ### ![Lanterns at dusk](/a.jpg)\n\n  By A. Writer"
+      ],
       // Another heading before it.
       [
         "<ul><li><h2>Evening</h2><h3>Lanterns at dusk</h3></li></ul>",
