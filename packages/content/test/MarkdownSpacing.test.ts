@@ -683,7 +683,14 @@ describe("markdownFromHtml", () => {
       // An address after a heading's link that ends with an empty icon, before a linked picture, outside a list item and
       // in one.
       [`<a href="/card"><h3>Cape walk</h3><i class="icon"></i></a><address>By Dana</address>${pic}`, 2, 1, 4],
-      [inItem(`<a href="/card"><h3>Cape walk</h3><i class="icon"></i></a><address>By Dana</address>${pic}`), 2, 1, 4]
+      [inItem(`<a href="/card"><h3>Cape walk</h3><i class="icon"></i></a><address>By Dana</address>${pic}`), 2, 1, 4],
+      // A disclosure after a heading's link in an inner list item, before a linked picture.
+      [
+        `<ul><li>Trails<ul><li><a href="/card"><h3>Cape walk</h3></a>${details}${pic}</li></ul></li></ul>`,
+        2,
+        1,
+        7
+      ]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -894,8 +901,12 @@ describe("markdownFromHtml", () => {
         "### [Open `~/kites`](/t)\n\n[Open /kites](/t)"
       ],
       [`<a href="/t" aria-label="kite_lines"><h3>kite_lines</h3></a>`, "### [kite\\_lines](/t)"],
+      // A line break in the heading parts its words: a label that runs them together stays, one with a space goes.
+      [`<a href="/t" aria-label="KiteLines"><h3>Kite<br>Lines</h3></a>`, "### [Kite<br>Lines](/t)\n\n[KiteLines](/t)"],
+      [`<a href="/t" aria-label="Kite lines"><h3>Kite<br>lines</h3></a>`, "### [Kite<br>lines](/t)"],
       // An empty heading, which shows nothing, goes, and the link reads on as it did.
       [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
+      [`<a href="/t" title="Kites">Kites<h3><br></h3></a>`, "[Kites](/t \"Kites\")"],
       [
         `<a href="/t"><h2>Field notes</h2><h3><i></i></h3>By A. Writer</a>`,
         "## [Field notes](/t)\n\n[By A. Writer](/t)"
@@ -909,7 +920,7 @@ describe("markdownFromHtml", () => {
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
   })
 
-  it("writes an element the writer writes as HTML after a heading's link on a line of its own, and what follows it after a blank line", () => {
+  it("writes an element the writer writes as HTML after a heading's link in a list item on a line of its own, but a disclosure", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       // After a heading's link that ends its list item, the outer item's element at the outer item's indent, apart from
       // the heading; and after one in the same item, with an empty icon after the heading or none.
@@ -926,6 +937,25 @@ describe("markdownFromHtml", () => {
         `<ul><li><a href="/t"><h3>Lanterns at dusk</h3><i class="icon"></i></a><address>By A. Writer</address>` +
         `<a href="/k">Kites</a></li></ul>`,
         "- ### [Lanterns at dusk](/t)\n\n  <address>By A. Writer</address>\n\n  [Kites](/k)"
+      ],
+      // A disclosure, whose body the writer writes out of the list, stays as the writer gives it, in the heading's item,
+      // an inner one, and the outer item after an inner list.
+      [
+        `<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a><details><summary>Weather</summary>Wind after dawn</details>` +
+        `<a href="/k">Kites</a></li></ul>`,
+        "- ### [Lanterns at dusk](/t)<details><summary>Weather</summary>\n\nWind after dawn</details>\n\n[Kites](/k)"
+      ],
+      [
+        `<ul><li>Outer<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a><details><summary>Weather</summary>` +
+        `Wind after dawn</details><a href="/k">Kites</a><img src="/a.jpg" alt="A lantern"></li></ul></li></ul>`,
+        "- Outer\n  - ### [Lanterns at dusk](/t)<details><summary>Weather</summary>\n\nWind after dawn</details>\n\n" +
+        "[Kites](/k)![A lantern](/a.jpg)"
+      ],
+      [
+        `<ul><li>Music<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a></li></ul><details><summary>Weather</summary>` +
+        `Wind after dawn</details><a href="/k">Kites</a></li></ul>`,
+        "- Music\n  - ### [Lanterns at dusk](/t)<details><summary>Weather</summary>\n\nWind after dawn</details>\n\n" +
+        "[Kites](/k)"
       ],
       // The same after a heading that is in no link stays as the writer gives it, on the heading's line.
       [

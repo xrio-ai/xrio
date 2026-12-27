@@ -544,14 +544,17 @@ type Cards = ReadonlySet<number>
  * The part of the link after the heading keeps its title, as the writer gives
  * it the whole link. The label the writer gives a link with no text of its
  * own outside its blocks, its title or `aria-label`, goes where it is the
- * heading's text as the page gives it, which would stand twice.
+ * heading's text as the page gives it, a line break in the heading read as a
+ * space, which would stand twice.
  *
  * An element the writer writes as HTML right after such a heading reads as
  * HTML up to a blank line, so it gets one after it, as does each such element
  * right after it, so that what follows reads as Markdown; in a list item,
  * where the writer puts it on the heading's line, it starts a line of its own
  * after a blank line, at the indent of the item it is in, as where the
- * heading ends an inner list's item and the element is the outer item's.
+ * heading ends an inner list's item and the element is the outer item's; but
+ * a disclosure, whose body the writer writes out of the list, is left as the
+ * writer gives it.
  *
  * Left as the writer gives it, with the tag in the link's text: a link that
  * holds a code block, a rule, a quotation, a list, a table or an element the
@@ -978,6 +981,8 @@ const piecesApart = (
         }
         if (node.name === "a") links += entering ? 1 : -1
         if (node.name === "a" && entering) linksSeen++
+        // A line break in a heading written out of a link parts its words, as a space in its text as the page gives it.
+        if (node.name === "br" && entering && link?.heading !== undefined) link.pageText += " "
         if ("found" in cards) {
           // A link that holds a heading and nothing written as a block of its own, nor a blank line between its
           // pieces, as the writer puts between a list item's paragraphs, is a card.
@@ -996,10 +1001,12 @@ const piecesApart = (
           htmlBlocks += entering ? 1 : -1
           if (
             entering && htmlBlocks === 1 && links === 0 && heading === undefined && afterHeading?.html === true &&
+            node.name !== "details" &&
             !showAnything(buffer, afterHeading.at)
           ) {
             // Owed a line of its own after a heading written out of its link: it starts after a blank line, at the
-            // indent of the list item holding it, and what follows it after another.
+            // indent of the list item holding it, and what follows it after another. A disclosure, whose body the writer
+            // writes out of the list, is left as the writer gives it.
             const { at, indent } = afterHeading
             afterHeading = undefined
             trimBefore(buffer.length, at)
@@ -1190,12 +1197,13 @@ const piecesApart = (
           if (closedBox !== undefined && showAnything(buffer, closedBox.at)) apart = false
           closeInline()
           if (link?.element !== node) return undefined
-          const { after, opening, headingText } = link
+          const { after, opening, before } = link
           link = undefined
-          // The part open after a heading written out of it, which the writer ends, keeps the title as the parts this
-          // ends do (`endLinkPart`), where the writer would leave it out as the text it wrote last.
+          // The part open after a heading written out of it, or after an empty heading that went, which the writer
+          // ends, keeps the title as the parts this ends do (`endLinkPart`), where the writer would leave it out as the
+          // text it wrote last.
           if (
-            headingText !== undefined && opening !== undefined && state.lastContentCache === node.attributes["title"]
+            before !== undefined && opening !== undefined && state.lastContentCache === node.attributes["title"]
           ) {
             delete state.lastContentCache
           }
