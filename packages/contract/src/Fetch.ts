@@ -55,10 +55,19 @@ export const defaultCacheRetentionMs = 7 * 24 * 60 * 60 * 1_000
 export const PersonaRequest = Schema.Struct({
   /**
    * The operating system. Without one, a Session presents Windows on Linux
-   * in Xrio Browser, and otherwise the machine's own. One the Session cannot
-   * present fails the request rather than presenting another.
+   * in Xrio Browser, or Linux on a machine that fits no Windows device of the
+   * browser's Persona library but fits a Linux one, and otherwise the
+   * machine's own. One the Session cannot present, as Windows on such a
+   * machine, fails the request with `InvalidRequest` rather than presenting
+   * another.
    */
-  os: Schema.optionalKey(described(PersonaOs, "The operating system the Session presents: windows, macos or linux"))
+  os: Schema.optionalKey(described(
+    PersonaOs,
+    "The operating system the Session presents: windows, macos or linux. Without one, windows on Linux in Xrio "
+      + "Browser, or linux on a machine that fits no Windows device of its Persona library but fits a Linux one, and "
+      + "otherwise the machine's own; one the Session cannot present, as windows on such a machine, is refused with "
+      + "invalid_request"
+  ))
 })
 export type PersonaRequest = typeof PersonaRequest.Type
 

@@ -1231,6 +1231,19 @@ describe("RestApi's document, field by field", () => {
     assert.isTrue(Array.isArray(required) && required.includes("results") && !required.includes("correctedQuery"))
   })
 
+  it("says in each request's persona.os what a Session presents without one, and what is refused", () => {
+    for (
+      const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]
+    ) {
+      const persona = resolved(asSchema(asSchema(component(name)["properties"])?.["persona"]) ?? {})
+      assert.strictEqual(
+        describedAs(asSchema(persona["properties"]), "os"),
+        "The operating system the Session presents: windows, macos or linux. Without one, windows on Linux in Xrio Browser, or linux on a machine that fits no Windows device of its Persona library but fits a Linux one, and otherwise the machine's own; one the Session cannot present, as windows on such a machine, is refused with invalid_request",
+        name
+      )
+    }
+  })
+
   it("describes each parameter of every operation", () => {
     const methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const
     const undescribed = Object.entries(spec.paths).flatMap(([path, item]) =>
