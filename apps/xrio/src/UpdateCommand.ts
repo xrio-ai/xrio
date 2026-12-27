@@ -78,35 +78,49 @@ export const shellFor = (tag: string | undefined, platform: NodeJS.Platform = pr
   platform !== "win32" ? "posix" : tag === "Script" ? "powershell" : "cmd"
 
 /**
- * `word` with the backslashes it ends with doubled, for a word a Windows
- * shell passes on in double quotes: Windows' own reading of a command line,
- * which Node's follows, takes `\"` for a quote in the word, and `\\"` for
- * one backslash and the word's end. PowerShell writes a word it passes to a
- * batch file, or any word in Windows PowerShell 5.1, in double quotes as it
- * is, so a single-quoted word needs them doubled too. A doubled backslash at
- * a path's end that reaches a program as it is names the same folder.
+ * `word` written for a Windows shell so that it reaches the program as it
+ * is once the line a failed step's message holds has been through
+ * `Output.printableLine`, which doubles a backslash before another one or
+ * a `u`, so that its escapes read back whole:
+ * - A network share's two leading backslashes, the word's own or after an
+ *   `=`, are written as slashes, which Windows reads as the same share,
+ *   since three backslashes there would name a folder on the current drive.
+ *   A device or extended path, `\\.\` or `\\?\`, is left as it is: Windows
+ *   reads those only with backslashes.
+ * - Where it goes `inQuotes`, the backslashes it ends with are dropped: Windows'
+ *   own reading of a command line, which Node's follows, takes `\"` for a
+ *   quote in the word, and the doubling that would escape it is tripled by
+ *   the renderer. A folder or a file is named alike with or without them,
+ *   and a drive's root, `D:\`, never needs quotes.
+ * A backslash before a `u` inside a path is doubled by the renderer, and
+ * Windows reads the doubled separator as one, so it is left to it.
  */
-const windowsEnd = (word: string) => word.replace(/\\+$/u, "$&$&")
+const windowsWord = (word: string, inQuotes: boolean) => {
+  const shares = word.replace(/(^|=)\\\\(?![.?]\\)/u, "$1//")
+  return inQuotes ? shares.replace(/\\+$/u, "") : shares
+}
 
 /**
  * `word` as PowerShell reads it back as one argument: as it is where it
  * holds nothing PowerShell reads, and starts with no `@`, which would splat
  * it; otherwise in single quotes, each single quote in it doubled,
  * PowerShell's typographic ones among them, which it reads as the same.
+ * Either way written for Windows as `windowsWord` says.
  */
 const powerShellQuoted = (word: string) =>
   /^[\w./\\:=+-][\w./\\:@=+-]*$/u.test(word)
-    ? word
-    : `'${windowsEnd(word).replaceAll(/['\u2018\u2019\u201A\u201B]/gu, "$&$&")}'`
+    ? windowsWord(word, false)
+    : `'${windowsWord(word, true).replaceAll(/['\u2018\u2019\u201A\u201B]/gu, "$&$&")}'`
 
 /**
  * `word` as Command Prompt reads it back as one argument: as it is where it
- * holds nothing Command Prompt reads, otherwise in double quotes. Command
- * Prompt has no way to quote a `"` or a `%` in a word, which no path or
- * setting `xrio update` prints holds in practice, so those are left as
- * they are.
+ * holds nothing Command Prompt reads, otherwise in double quotes; either way
+ * written for Windows as `windowsWord` says. Command Prompt has no way to
+ * quote a `"` or a `%` in a word, which no path or setting `xrio update`
+ * prints holds in practice, so those are left as they are.
  */
-const cmdQuoted = (word: string) => /^[\w./\\:@=+-]+$/u.test(word) ? word : `"${windowsEnd(word)}"`
+const cmdQuoted = (word: string) =>
+  /^[\w./\\:@=+-]+$/u.test(word) ? windowsWord(word, false) : `"${windowsWord(word, true)}"`
 
 /**
  * The words that ask a person to run a command written for `shell`:

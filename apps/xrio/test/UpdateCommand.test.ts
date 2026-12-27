@@ -1009,6 +1009,22 @@ describe("NpmRegistry.fileInTar", () => {
   )
 })
 
+/**
+ * A failed step's retry of a browser directory that ends in a backslash, as its message writes it on standard error:
+ * through printableLine, which doubles a backslash before another, so a doubled one would end the word with three and
+ * quote its end.
+ */
+const failedStepRetry = (shell: "powershell" | "cmd") =>
+  printableLine(
+    `saying why above: ${runInShell(shell)} ${
+      commandLine(shell, ["xrio", "browser", "install", "--browser-directory", "D:\\Xrio Cache\\"])
+    } once that is fixed`
+  )
+
+/** A retry naming a state directory on a network share, as printableLine writes it on standard error. */
+const shareRetry = (shell: "powershell" | "cmd") =>
+  printableLine(commandLine(shell, ["xrio", "browser", "install", "--state-directory", "\\\\server\\share\\x y"]))
+
 describe("UpdateCommand.commandLine", () => {
   it("writes a command for PowerShell, an install script's shell on Windows, with & before a quoted program", () => {
     const launcher = "C:\\Users\\Ana Mar\u00eda\\AppData\\Local\\Programs\\xrio\\bin\\xrio.exe"
@@ -1043,19 +1059,35 @@ describe("UpdateCommand.commandLine", () => {
     )
   })
 
-  it("doubles the backslashes a quoted word ends with on Windows, which would otherwise quote its end", () => {
+  it("drops the backslashes a quoted word ends with on Windows, as the retry reads on standard error", () => {
     assert.strictEqual(
-      commandLine("powershell", ["xrio", "browser", "install", "--browser-directory", "D:\\Xrio Cache\\"]),
-      "xrio browser install --browser-directory 'D:\\Xrio Cache\\\\'"
+      failedStepRetry("powershell"),
+      "saying why above: run in PowerShell xrio browser install --browser-directory 'D:\\Xrio Cache' once that is fixed"
     )
     assert.strictEqual(
-      commandLine("cmd", ["xrio", "browser", "install", "--browser-directory", "D:\\Xrio Cache\\"]),
-      "xrio browser install --browser-directory \"D:\\Xrio Cache\\\\\""
+      failedStepRetry("cmd"),
+      "saying why above: run in Command Prompt xrio browser install --browser-directory \"D:\\Xrio Cache\" once that "
+        + "is fixed"
     )
     // A word that needs no quotes reaches the program as it is.
     assert.strictEqual(
       commandLine("cmd", ["xrio", "--browser-directory", "D:\\cache\\"]),
       "xrio --browser-directory D:\\cache\\"
+    )
+  })
+
+  it("writes a network share's leading backslashes as slashes on Windows, which the retry's renderer leaves alone", () => {
+    assert.strictEqual(shareRetry("powershell"), "xrio browser install --state-directory '//server\\share\\x y'")
+    assert.strictEqual(shareRetry("cmd"), "xrio browser install --state-directory \"//server\\share\\x y\"")
+    // Unquoted, and given after an equals sign, the same.
+    assert.strictEqual(
+      printableLine(commandLine("cmd", ["xrio", "--state-directory=\\\\server\\share"])),
+      "xrio --state-directory=//server\\share"
+    )
+    // A POSIX shell's word is as before.
+    assert.strictEqual(
+      commandLine("posix", ["xrio", "--state-directory", "\\\\server"]),
+      "xrio --state-directory '\\\\server'"
     )
   })
 
