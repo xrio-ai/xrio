@@ -241,6 +241,12 @@ describe("markdownFromHtml", () => {
       ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n  - Music"],
       // After nothing but what opens emphasis.
       ["<ul><li><b><h3>Lanterns at dusk</h3></b></li></ul>", "- **### Lanterns at dusk**"],
+      // A heading in a figure's caption, which the writer writes as one emphasized line.
+      [
+        "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"><figcaption><h3>Lanterns at dusk</h3>" +
+        "<p>By A. Writer</p><div>Today</div></figcaption></figure></li></ul>",
+        "- ![A lantern](/a.jpg)\n\n  *### Lanterns at dusk\n\n  By A. Writer Today*"
+      ],
       // An empty heading, which writes its marker alone, after a label or first in its item.
       ["<ul><li><div>Evening</div><h4></h4><div>Music</div></li></ul>", "- Evening \\#### Music"],
       ["<ul><li><span>Evening </span><h4><span></span></h4><span>Music</span></li></ul>", "- Evening \\#### Music"],

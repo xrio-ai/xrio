@@ -213,7 +213,8 @@ interface Opened {
  * `[`, a code span's backtick or a code fence.
  *
  * A heading inside a list item, which the writer writes in Markdown unless
- * it is inside a link or a table's cell, gets more than a space: its marker
+ * it is inside a link or a table's cell, and not inside a figure's caption,
+ * which it writes as one emphasized line, gets more than a space: its marker
  * reads as a heading's only at the start of a line, and the heading runs on
  * to its line's end, so that a card's label before its headline, or the
  * byline after it, would make it read as no heading, or as a heading that
@@ -266,11 +267,12 @@ const piecesApart = (): TransformPlugin => {
   }> = []
   // The boxes drawn inline open (`isInlineBox`), each with where the parts it writes begin among the writer's.
   const boxes: Array<{ readonly element: ElementNode; readonly at: number }> = []
-  // The list items, links and table cells open: the writer writes a heading in Markdown inside an item, and as an HTML
-  // tag inside a link or a cell.
+  // The list items, links, table cells and figures' captions open: the writer writes a heading in Markdown inside an
+  // item, as an HTML tag inside a link or a cell, and on a caption's one emphasized line inside a caption.
   let items = 0
   let links = 0
   let cells = 0
+  let captions = 0
   // Where the parts written after a heading that ended in a list item begin among the writer's: what is written next in
   // the item goes on a line of its own, unless the writer has started one.
   let afterHeading: number | undefined
@@ -333,7 +335,8 @@ const piecesApart = (): TransformPlugin => {
         heading.wrote = true
         if (!heading.broken) return
         const marker = buffer.findIndex((part, index) => index >= heading!.at && /^#{1,6} $/.test(part ?? ""))
-        if (marker < 0) return
+        // Only the writer's space may stand between: what else it wrote there, as what opens emphasis, stays with it.
+        if (marker < 0 || buffer.slice(heading.at, marker).some((part) => (part ?? "").trim() !== "")) return
         for (let index = heading.at; index < marker; index++) buffer[index] = ""
         const before = buffer[heading.at - 1]
         if (before !== undefined) buffer[heading.at - 1] = before.replace(/[ \t]+$/, "")
@@ -355,12 +358,14 @@ const piecesApart = (): TransformPlugin => {
         if (node.name === "pre") preDepth += entering ? 1 : -1
         if (node.name === "a") links += entering ? 1 : -1
         if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
+        if (node.name === "figcaption") captions += entering ? 1 : -1
         if (node.name === "li") {
           items += entering ? 1 : -1
           afterHeading = undefined
         }
         if (
           entering && heading === undefined && headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 &&
+          captions === 0 &&
           preDepth === 0
         ) {
           // A heading's marker reads as one only at the start of a line, and the heading ends only with its line.
