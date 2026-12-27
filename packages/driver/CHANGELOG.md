@@ -1,5 +1,14 @@
 # @xrio-ai/driver
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [f369c90]
+- Updated dependencies [0df0fd8]
+- Updated dependencies [b060951]
+  - xrio-contract@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes
