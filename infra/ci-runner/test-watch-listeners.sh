@@ -128,6 +128,22 @@ BIND_SETSID=1 BIND_IGNORE_TERM=1 watch stubborn bash -c 'python3 "$1" 0.0.0.0 60
 ((status == 3)) || fails "A helper that ignores TERM was not stopped (status $status)" stubborn
 ended "$work/stubborn.pid" || fails "A helper that outlived its parent was left running" stubborn
 
+# The same, under a subreaper that reaps only the watch, so that the helper,
+# once killed, stays a zombie with its start time until the watch has ended:
+# it has ended, and the watch says so.
+cat >"$work/subreaper.py" <<'PY'
+import ctypes, subprocess, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+PY
+status=0
+# shellcheck disable=SC2016 # The child shell expands its positional arguments.
+BIND_SETSID=1 BIND_IGNORE_TERM=1 python3 "$work/subreaper.py" bash "$here/watch-listeners.sh" "$work/unreaped.txt" \
+  bash -c 'python3 "$1" 0.0.0.0 60 "$2" & wait' _ "$bind" "$work/unreaped.pid" >"$work/unreaped.log" 2>&1 || status=$?
+((status == 3)) || fails "A helper ended but not yet reaped failed the watch (status $status)" unreaped
+grep -q "^watched: .* 1 of the command's sockets off loopback" "$work/unreaped.txt" ||
+  fails "The watch of a helper ended but not yet reaped did not end whole" unreaped
+
 # A UDP socket connected to a peer off loopback, which ss lists apart from
 # the unconnected ones: the command's. Only where the container has a route
 # off loopback, without which no such socket can be made.
@@ -317,4 +333,4 @@ kill "$other"
 wait "$other" || true
 other=''
 
-echo "Listener watch passed: a socket on the wildcard address stopped and its command ended, one on loopback watched whole, a short command listed before, right after its start and after, with its status, a child that left its parent stopped by its session, a helper in a session of its own under an odd name stopped by its parent and ended, another process's socket written down without a stop, an empty listing read as none, a listing that fails or cannot be read before the command or during it failing the watch, a socket of no named process taken as the command's, a helper that outlived its parent ended by KILL, a connected UDP socket off loopback $connected, and $(<"$work/generated.count") generated sockets off loopback each read as generated (seed $seed)"
+echo "Listener watch passed: a socket on the wildcard address stopped and its command ended, one on loopback watched whole, a short command listed before, right after its start and after, with its status, a child that left its parent stopped by its session, a helper in a session of its own under an odd name stopped by its parent and ended, another process's socket written down without a stop, an empty listing read as none, a listing that fails or cannot be read before the command or during it failing the watch, a socket of no named process taken as the command's, a helper that outlived its parent ended by KILL, and one ended but not yet reaped counted as ended, a connected UDP socket off loopback $connected, and $(<"$work/generated.count") generated sockets off loopback each read as generated (seed $seed)"
