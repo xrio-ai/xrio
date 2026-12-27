@@ -244,6 +244,12 @@ const chromeBrands = (version: string) => [
   { brand: "Not/A)Brand", version: version.includes(".") ? "8.0.0.0" : "8" },
   { brand: "Chromium", version }
 ]
+/** Another version of `version`'s build: the patch before, or the patch after where the patch is 0. */
+const otherPatch = (version: string) => {
+  const [major, minor, build, patch] = version.split(".").map(Number)
+  return [major, minor, build, patch! > 0 ? patch! - 1 : patch! + 1].join(".")
+}
+
 /** Brands as the `Sec-CH-UA` headers send them. */
 const brandHeader = (brands: ReadonlyArray<{ readonly brand: string; readonly version: string }>) =>
   brands.map(({ brand, version }) => `"${brand}";v="${version}"`).join(", ")
@@ -679,7 +685,11 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             id: `os-variant-${index}`,
             operatingSystem
           }
-        }))
+        })),
+        // Chrome's stable channels release one build under another patch
+        // number on one system than on another, so a Persona may name any
+        // version of the running build, which its Session gives as its own.
+        { ...linux, persona: { ...linux.persona, id: "os-variant-other-patch", browserVersion: otherPatch(version) } }
       ]
       yield* Effect.forEach(cases, (settings, index) =>
         Effect.gen(function*() {
@@ -693,15 +703,16 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
           const report = yield* readScopes(page)
           const userAgent =
             `Mozilla/5.0 (${token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
+          const fullVersion = settings.persona.browserVersion
           const expected = {
             ...settings.persona.operatingSystem,
             brands: chromeBrands(major),
-            fullVersionList: chromeBrands(version),
+            fullVersionList: chromeBrands(fullVersion),
             mobile: false,
             platform: hint,
             model: "",
             formFactors: ["Desktop"],
-            uaFullVersion: version
+            uaFullVersion: fullVersion
           }
           const { name: _name, ...metadata } = expected
           for (const scope of scopes) {
@@ -756,7 +767,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             assert.strictEqual(request?.["sec-ch-ua-wow64"], metadata.wow64 ? "?1" : "?0", resource)
             assert.strictEqual(request?.["sec-ch-ua-model"], "\"\"", resource)
             assert.strictEqual(request?.["sec-ch-ua-form-factors"], "\"Desktop\"", resource)
-            assert.strictEqual(request?.["sec-ch-ua-full-version"], JSON.stringify(version), resource)
+            assert.strictEqual(request?.["sec-ch-ua-full-version"], JSON.stringify(fullVersion), resource)
             assert.strictEqual(request?.["sec-ch-ua-mobile"], "?0", resource)
             assert.strictEqual(
               request?.["sec-ch-ua"],
@@ -765,7 +776,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("Session operating syst
             )
             assert.strictEqual(
               request?.["sec-ch-ua-full-version-list"],
-              brandHeader(chromeBrands(chromiumVersion)),
+              brandHeader(chromeBrands(fullVersion)),
               resource
             )
           }
