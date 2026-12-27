@@ -1367,6 +1367,18 @@ export interface LampsAfterGuideOptions {
   readonly countInWrappedFooter?: boolean
   /** Beside the cards, a panel whose class names a footer says `12 products on clearance` and the copyright. */
   readonly countInFooterPanel?: boolean
+  /**
+   * Between `cardsHeading` and the count, `Sort by` heads a sort form with a
+   * select of the order, or a toolbar of two sort buttons.
+   */
+  readonly sortControls?: "form" | "buttons"
+  /** `cardsHeading` stands beside a `See all` button, in a wrapper of their own. */
+  readonly headingBesideButton?: boolean
+  /**
+   * Beside the cards, a navigation menu of other departments says
+   * `12 products in chairs`, or a cart's navigation `12 products in your cart`.
+   */
+  readonly countInNavigation?: "departments" | "cart"
 }
 
 /** The four lamps `lampsAfterGuide` recommends after its cards (`LampsAfterGuideOptions.recommendedAfter`). */
@@ -1395,7 +1407,21 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
     ? `<nav class="sort">${
       options.sortHeading === true ? "<h3>Sort by</h3>" : ""
     }<a href="?sort=price">Price</a> <a href="?sort=rating">Rating</a></nav>`
+    : options.sortControls === "form"
+    ? `<form class="sort"><h3>Sort by</h3><select name="sort"><option>Price</option><option>Rating</option></select></form>`
+    : options.sortControls === "buttons"
+    ? `<div class="toolbar"><h3>Sort by</h3><button type="button">Price</button> <button type="button">Rating</button></div>`
     : ""
+  const navigationCount = options.countInNavigation === "departments"
+    ? `<nav aria-label="Other departments"><a href="/chairs">12 products in chairs</a></nav>`
+    : options.countInNavigation === "cart"
+    ? `<nav class="cart" aria-label="Cart"><a href="/cart">12 products in your cart</a></nav>`
+    : ""
+  const cardsHeading = options.cardsHeading === undefined
+    ? ""
+    : options.headingBesideButton === true
+    ? `<div class="row-head"><h2>${options.cardsHeading}</h2><button type="button">See all</button></div>`
+    : `<h2>${options.cardsHeading}</h2>`
   const listed = options.groupHeading === true
     ? [...after.slice(0, 12), `<li class="divider"><h3>Also in stock</h3></li>`, ...after.slice(12)]
     : after
@@ -1407,9 +1433,9 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
   const aside = options.asideBefore === true
     ? `<aside><h2>Recommended reading</h2><a href="/guides/lighting">Lighting a reading corner</a></aside>`
     : ""
-  const panel = `<div class="${classes}">${
-    options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
-  }${sort}${count}<ul class="lamps">${listed.join("")}</ul>${pageLinks}</div>`
+  const panel = `<div class="${classes}">${cardsHeading}${sort}${navigationCount}${count}<ul class="lamps">${
+    listed.join("")
+  }</ul>${pageLinks}</div>`
   const recommended = options.recommendedAfter === true
     ? `<div class="results more"><h2>Recommended products</h2><ul class="lamps">${
       recommendedLamps.map((lamp, index) => lampCardOf(lamp, 16 + index)).join("")

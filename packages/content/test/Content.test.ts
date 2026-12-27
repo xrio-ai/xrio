@@ -1504,8 +1504,10 @@ describe("Content.render, a listing's page", () => {
     Effect.gen(function*() {
       // Each shape leaves the cards out, as before: with neither a count nor page links beside them, even at a
       // collection's address, which speaks of what the `<main>` holds, or with a count in the page's footer or page
-      // links before the `<main>`, which are not beside them; in a panel whose class names a footer; under a heading
-      // that names them recommended, also past a bar of sort links; in an open dialog.
+      // links before the `<main>`, which are not beside them, or with only a count in navigation beside them, as a menu
+      // of departments or a cart says; in a panel whose class names a footer; under a heading that names them
+      // recommended, also beside a button, or past a bar of sort links, a sort form or a toolbar of sort buttons, each
+      // under its own heading; in an open dialog.
       const cases: ReadonlyArray<readonly [string, Pages.LampsAfterGuideOptions, string]> = [
         ["nothing beside the cards", { beside: "none" }, lampsUrl],
         ["a count in the page's footer", { beside: "none", countInFooter: true }, guideUrl],
@@ -1522,6 +1524,23 @@ describe("Content.render, a listing's page", () => {
           { cardsHeading: "Recommended products", sortLinks: true, sortHeading: true },
           guideUrl
         ],
+        [
+          "recommended cards past a sort form under its own heading",
+          { cardsHeading: "Recommended products", sortControls: "form" },
+          guideUrl
+        ],
+        [
+          "recommended cards past a toolbar of sort buttons under its own heading",
+          { cardsHeading: "Recommended products", sortControls: "buttons" },
+          guideUrl
+        ],
+        [
+          "recommended cards under a heading beside a button",
+          { cardsHeading: "Recommended products", headingBesideButton: true },
+          guideUrl
+        ],
+        ["a count in a menu of other departments", { beside: "none", countInNavigation: "departments" }, guideUrl],
+        ["a count in a cart's navigation", { beside: "none", countInNavigation: "cart" }, guideUrl],
         ["a count in a footer in a wrapper beside the cards", { beside: "none", countInWrappedFooter: true }, guideUrl],
         ["a count in a panel named a footer beside the cards", { beside: "none", countInFooterPanel: true }, guideUrl],
         ["cards in an open dialog", { inDialog: true }, guideUrl]

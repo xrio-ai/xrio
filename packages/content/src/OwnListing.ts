@@ -26,14 +26,18 @@ interface OwnListingPage {
   readonly textOf: (element: Element) => string
   /**
    * Where given, only page links or a count of results beside the listing,
-   * that stand where this holds, make it the page's own, and neither the
-   * page's markup nor its address, nor an item the page opens, as for a
-   * listing after a main region that holds the page's heading, of whose
-   * content the address and the markup speak, whose signs stand after that
-   * region too, outside the page's frame, footer and dialogs.
+   * each that stands where this holds for its `sign`, make it the page's
+   * own, and neither the page's markup nor its address, nor an item the page
+   * opens, as for a listing after a main region that holds the page's
+   * heading, of whose content the address and the markup speak, whose signs
+   * stand after that region too, outside the page's frame, footer and
+   * dialogs, and its count outside navigation too.
    */
-  readonly signsBeside?: (element: Element) => boolean
+  readonly signsBeside?: (element: Element, sign: BesideSign) => boolean
 }
+
+/** A sign beside a listing that it is the page's own (`OwnListingPage.signsBeside`). */
+export type BesideSign = "pageLinks" | "count"
 
 /**
  * Why a listing is the page's own, as a board's jobs, a search's results or
@@ -68,8 +72,12 @@ export const ownListingSign = (listing: Listing, page: OwnListingPage): "page" |
   if (relatedHeading.test(headingAbove(listing, page))) return undefined
   const { signsBeside } = page
   if (signsBeside === undefined && (page.declaresListing || addressNamesCollection(page.pageUrl))) return "page"
-  const besides = besideParts(listing, page).filter((part) => signsBeside?.(part) ?? true)
-  if (pageLinksBeside(besides, page) || resultCountBeside(listing, besides, page)) return "page"
+  const besides = besideParts(listing, page)
+  const standing = (sign: BesideSign) =>
+    signsBeside === undefined ? besides : besides.filter((part) => signsBeside(part, sign))
+  if (pageLinksBeside(standing("pageLinks"), page) || resultCountBeside(listing, standing("count"), page)) {
+    return "page"
+  }
   return signsBeside === undefined ? "openedItem" : undefined
 }
 

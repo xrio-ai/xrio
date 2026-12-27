@@ -46,6 +46,7 @@ import {
 } from "./Listings.ts"
 import type { DeclaredContent } from "./Metadata.ts"
 import {
+  type BesideSign,
   namesOpenedItem,
   namesRelated,
   type OpenedItemTitles,
@@ -898,11 +899,13 @@ interface UnderHeading {
    * and however its cards are wrapped or joined to the heading's. A heading
    * among the items of one batch, as a block of topics between the cards of
    * one stack, ends nothing. After the main regions (`afterMain`), only a
-   * heading of the listing's part of the page that names its items related
-   * or recommended counts: the last before the first item keeps the
-   * listing out, and one between two items ends it there, so that results
-   * under a heading of their own, or in groups each under one, are read
-   * whole.
+   * heading that names the items related or recommended counts, and only
+   * one of the listing's part of the page, in no part apart from it, as a
+   * side panel, nor in an element apart from it that holds a form's fields
+   * or buttons, as a sort form or a toolbar: the last before the first item
+   * keeps the listing out, and one between two items ends it there, so that
+   * results under a heading of their own, or in groups each under one, are
+   * read whole.
    */
   readonly ownItems: (items: ReadonlyArray<Element>) => ReadonlyArray<Element>
   /**
@@ -985,11 +988,14 @@ const underHeadingOf = (
       },
       ownItems: (items) => {
         // Only the headings of the listing's part of the page speak of it: not one in a part apart from it, as a
-        // side panel's or a bar of sort links'.
+        // side panel's or a bar of sort links', nor one in an element apart from it that holds a form's fields or
+        // buttons, as a sort form's or a toolbar's.
         const holder = innermostHolderOf(items)
         const ofListing = holder === undefined ?
           [] :
-          others.filter(({ other }) => !hasAncestor(other, (around) => isSection(around) && !around.contains(holder)))
+          others.filter(({ other }) =>
+            !hasAncestor(other, (around) => !around.contains(holder) && (isSection(around) || holdsControl(around)))
+          )
         const placed = items
           .flatMap((item) => {
             const at = order.get(item)
@@ -1496,6 +1502,11 @@ const navigationRoles: ReadonlySet<string> = new Set(["navigation", ...menuRoles
  */
 const isNavigation = (element: Element): boolean => element.localName === "nav" || hasRoleIn(element, navigationRoles)
 
+/** Whether an element is navigation (`isNavigation`), stands inside it, or holds it. */
+const inOrAroundNavigation = (element: Element): boolean =>
+  isNavigation(element) || hasAncestor(element, isNavigation) ||
+  [...element.querySelectorAll("nav, [role]")].some(isNavigation)
+
 /** The text the outermost navigation parts inside `item` show (`isNavigation`), by `lengthOf`. */
 const navigationLengthIn = (item: Element, lengthOf: (element: Element) => number): number =>
   [...item.querySelectorAll("nav, [role]")].filter((element) =>
@@ -1792,13 +1803,15 @@ const listingsIn = (
   // after the page's own listings inside them; it is none of the others.
   const outside = new Set(found.filter(isOutsideMain))
   // Where a sign beside a listing after the main regions may stand: after them too, neither in nor around the page's
-  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), nor a dialog,
-  // though in navigation, as page links are.
+  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), nor a dialog;
+  // page links though in navigation, as a board's are, but a count neither in nor around navigation, where it counts
+  // the things of another part of the site, as a department's products or a cart's.
   const apart =
     `footer, [role~="contentinfo" i], [${footerTextMark}], dialog, [role~="dialog" i], [role~="alertdialog" i]`
-  const isAfterMain = (element: Element) =>
+  const isAfterMain = (element: Element, sign: BesideSign) =>
     element.closest(`[${outsideMainMark}]`) !== null && page.underHeading.holds(element) &&
-    element.closest(apart) === null && element.querySelector(apart) === null && !hasAncestor(element, isDialog)
+    element.closest(apart) === null && element.querySelector(apart) === null && !hasAncestor(element, isDialog) &&
+    (sign === "pageLinks" || !inOrAroundNavigation(element))
   const longEnough = found.filter((listing) =>
     !outside.has(listing) && listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
@@ -2197,6 +2210,12 @@ const entryFieldSelector = [
 /** Whether `element` holds a field a reader types into (`entryFieldSelector`). */
 const holdsEntryField = (element: Element): boolean => element.querySelector(entryFieldSelector) !== null
 
+// A form's field or a button a reader sets or presses, as a sort form's select of the order or a toolbar's buttons.
+const controlSelector = "input:not([type=hidden i]), select, textarea, button, [role~=button i]"
+
+/** Whether `element` holds a form's field or a button (`controlSelector`). */
+const holdsControl = (element: Element): boolean => element.querySelector(controlSelector) !== null
+
 /**
  * The slot of `card` (`TemplateCard.slot`): the outermost element around it
  * that holds no other card or listed item, by `held`, which gives how many
@@ -2242,7 +2261,7 @@ const ownListingsOf = (
   shown: Shown,
   drawing: CopyDrawing | undefined,
   page: { readonly pageUrl: URL; readonly base: URL; readonly declared: DeclaredContent },
-  signsBesideFor: (listing: Listing) => ((element: Element) => boolean) | undefined
+  signsBesideFor: (listing: Listing) => ((element: Element, sign: BesideSign) => boolean) | undefined
 ): ReadonlyArray<Omit<OwnLargestListing, "headingsOutside">> => {
   const isShown = (element: Element) => shown.isShown(element) && drawing?.undrawn(element) !== true
   const lengthOf = shown.drawnLengthOf ?? shown.lengthOf
