@@ -223,7 +223,11 @@ class PersonaRequest(_Request):
     """What a request asks its Session to present."""
 
     os: PersonaOs | None = None
-    """The operating system; without one, Windows on Linux in Xrio Browser, and otherwise the machine's own."""
+    """The operating system.
+
+    Without one, Windows on Linux in Xrio Browser, or Linux on a machine that fits no Windows device of its Persona
+    library but fits a Linux one, where Windows is refused; and otherwise the machine's own.
+    """
 
 
 class ScreenshotRequest(_Request):

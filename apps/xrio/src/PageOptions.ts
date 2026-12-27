@@ -24,7 +24,9 @@ export const pageFlags = {
   os: Flag.Literals("os", PersonaOs.literals).pipe(
     Flag.optional,
     Flag.withDescription(
-      "The operating system the Session presents: by default Windows on Linux in Xrio Browser, and otherwise this machine's own"
+      "The operating system the Session presents: by default Windows on Linux in Xrio Browser, or Linux on a machine "
+        + "that fits no Windows device of its Persona library but fits a Linux one, where windows is refused; and "
+        + "otherwise this machine's own"
     )
   ),
   referer: Flag.String("referer").pipe(
