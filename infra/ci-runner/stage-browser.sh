@@ -86,6 +86,13 @@ esac
 out=$(cd "${2:?$usage}" && pwd)
 ci=${3:-$HOME/xrio/ci}
 here=$(cd "$(dirname "$0")" && pwd)
+# Whole, since steps below make their temporary files from other folders,
+# the inputs' hash from the browser folder and the native tests from the
+# output folder, where a relative TMPDIR names another place.
+if [[ -n ${TMPDIR:-} ]]; then
+  TMPDIR=$(cd "$TMPDIR" && pwd) || die "TMPDIR, $TMPDIR, is no folder"
+  export TMPDIR
+fi
 
 src=$(chromium_src "$out/../..")
 version=$(pinned_version)

@@ -11,7 +11,9 @@
 # network has interfaces of its own, a network card, a bridge or a tunnel,
 # each its own link, and a container that shares it sees them. A container
 # with no network has loopback alone. The processes: the first process is not
-# the host's init.
+# the host's init. It tells a container from the host, and does not prove the
+# container alone: one started into another container's network and process
+# namespaces passes it too.
 require_isolated_container() {
   local first interface own=''
   first=$(cat /proc/1/comm 2>/dev/null) || first=''

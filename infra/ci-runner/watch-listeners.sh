@@ -20,7 +20,8 @@
 # after 10 s, and fails. What the command leaves running is watched for up to
 # 10 s after it ends, and then ended the same way. Each process found so is
 # followed, by its ID and start time, until it has ended, whatever its parent
-# becomes meanwhile, and one that outlives KILL fails the watch. Any other new
+# becomes meanwhile, and one that outlives KILL fails the watch; one that has
+# ended but that its parent has not yet reaped, a zombie, has ended. Any other new
 # socket off loopback is another process's, as a host shared with other work
 # has, and is written down without stopping anything. Each new socket counts
 # from the first listing that holds it.
@@ -111,8 +112,8 @@ off_loopback() {
 }
 
 command_pid=''
-# Sets parent, group, session and start, its start time in clock ticks since
-# boot, to those of the process $1; fails once it has ended. The name in the
+# Sets state, parent, group, session and start, its start time in clock
+# ticks since boot, to those of the process $1; fails once it is gone. The name in the
 # stat line may hold spaces and parentheses, so the fields are read after its
 # last parenthesis.
 read_stat() {
@@ -120,12 +121,12 @@ read_stat() {
   { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
   stat=${stat##*) }
   read -r -a fields <<<"$stat"
-  parent=${fields[1]} group=${fields[2]} session=${fields[3]} start=${fields[19]}
+  state=${fields[0]} parent=${fields[1]} group=${fields[2]} session=${fields[3]} start=${fields[19]}
 }
 # Whether the process $1 is the command's, in its session or group or below
 # it: 0 when it is, 1 when it is not, 2 when it ended before it could be read.
 relation() {
-  local parent group session start
+  local state parent group session start
   read_stat "$1" || return 2
   ((session == command_pid || group == command_pid)) && return 0
   while ((parent > 1)); do
@@ -196,13 +197,14 @@ sample() {
 # The command's processes, by the same reading as its sockets': those in its
 # session or group, which a child that leaves its parent keeps, and those
 # below it, which a child that starts a session of its own keeps while its
-# parent lives. Each as its ID, a colon and its start time.
+# parent lives. Each as its ID, a colon and its start time; a zombie, which
+# has ended, is none.
 members() {
-  local stat pid parent group session start
+  local stat pid state parent group session start
   for stat in /proc/[0-9]*/stat; do
     pid=${stat#/proc/}
     pid=${pid%/stat}
-    if relation "$pid" && read_stat "$pid"; then echo "$pid:$start"; fi
+    if relation "$pid" && read_stat "$pid" && [[ $state != [ZX] ]]; then echo "$pid:$start"; fi
   done
 }
 # The command's processes found so far, kept until each has ended, so that
@@ -211,19 +213,20 @@ members() {
 declare -A followed=()
 # Follows the process $1 from now on, if it still runs.
 follow() {
-  local parent group session start
+  local state parent group session start
   if read_stat "$1"; then followed[$1:$start]=1; fi
 }
 # Sets left to the IDs of the followed processes that still run, each the
-# process found, by its start time, and not another given its ID since,
-# having added the command's processes now running.
+# process found, by its start time, and not another given its ID since, nor
+# a zombie, which has ended though its parent has not yet reaped it, having
+# added the command's processes now running.
 alive() {
-  local member pid parent group session start
+  local member pid state parent group session start
   left=''
   for member in $(members); do followed[$member]=1; done
   for member in "${!followed[@]}"; do
     pid=${member%%:*}
-    if read_stat "$pid" && [[ $start == "${member#*:}" ]]; then left+="$pid "; else unset "followed[$member]"; fi
+    if read_stat "$pid" && [[ $state != [ZX] && $start == "${member#*:}" ]]; then left+="$pid "; else unset "followed[$member]"; fi
   done
 }
 # Ends the command's processes: TERM, then KILL after 10 s; fails the watch
