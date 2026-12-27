@@ -1052,6 +1052,9 @@ window.report = (async () => {
   const registration = await navigator.serviceWorker.ready
   registration.active.postMessage("read")
   const frame = document.createElement("iframe")
+  // The full-version Client Hints, delegated to the cross-site frame, as the
+  // page's Permissions-Policy allows, so that its own request carries them.
+  frame.allow = "ch-ua-full-version; ch-ua-full-version-list"
   document.body.append(frame)
   // Resolve the owner's inherited color scheme before the child navigates.
   // Otherwise the frame can read Chrome's initial light frame default: it
@@ -1493,6 +1496,9 @@ const acceptClientHints = [
   "Sec-CH-Viewport-Height"
 ].join(", ")
 
+/** The Client Hints the probe page delegates to its cross-site frame. */
+const delegatedClientHints = "ch-ua-full-version=*, ch-ua-full-version-list=*"
+
 /**
  * Serves the probe site on a free loopback port while the scope is open. The
  * page and its frame are on two hosts, 127.0.0.1 and localhost, so the frame
@@ -1517,7 +1523,7 @@ export const serve = Effect.fn("Site.serve")(function*() {
       // measured on pages served as UTF-8.
       "content-type": `${file.type}; charset=utf-8`,
       "cache-control": "no-store",
-      ...(pathname === "/" ? { "accept-ch": acceptClientHints } : {})
+      ...(pathname === "/" ? { "accept-ch": acceptClientHints, "permissions-policy": delegatedClientHints } : {})
     }).end(file.body)
   }
   const server = yield* Effect.acquireRelease(

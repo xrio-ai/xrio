@@ -144,6 +144,15 @@ export const requestHeaders = (site: Site, session: BrowserContext.SessionSettin
 }
 
 /**
+ * The headers of the navigation of a Session's probe page's cross-site frame,
+ * on localhost, which carries the Client Hints the page delegates to it.
+ */
+export const frameRequestHeaders = (site: Site, session: BrowserContext.SessionSettings) => {
+  const url = new URL(pageUrl(site, session, "/frame"))
+  return site.headers.get(`localhost:${url.port}${url.pathname}${url.search}`)
+}
+
+/**
  * The requests that carry the Client Hints the probe page asked for: its
  * fetch, whose hints the page's renderer adds, and the navigation after it,
  * whose hints the browser adds.
