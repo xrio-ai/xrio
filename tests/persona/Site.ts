@@ -87,6 +87,14 @@ const ScopeReport = Schema.Struct({
     bitness: Schema.String,
     wow64: Schema.Boolean
   })),
+  /**
+   * The full version the scope's `navigator.userAgentData` gives, apart from
+   * the values above so that their cases keep comparing them whole.
+   */
+  fullVersion: Schema.NullOr(Schema.Struct({
+    uaFullVersion: Schema.String,
+    fullVersionList: Schema.Array(Schema.Struct({ brand: Schema.String, version: Schema.String }))
+  })),
   language: Schema.String,
   languages: Schema.Array(Schema.String),
   timeZone: Schema.String,
@@ -944,6 +952,7 @@ async function readScope() {
   const highEntropy = data
     ? await data.getHighEntropyValues(["platformVersion", "architecture", "bitness", "wow64"])
     : null
+  const fullVersion = data ? await data.getHighEntropyValues(["uaFullVersion", "fullVersionList"]) : null
   const battery = typeof window === "undefined" ? null : await navigator.getBattery()
   const finite = (value) => value === Infinity ? "Infinity" : value
   const view = typeof window === "undefined" ? null : {
@@ -1001,6 +1010,10 @@ async function readScope() {
       architecture: highEntropy.architecture,
       bitness: highEntropy.bitness,
       wow64: highEntropy.wow64
+    } : null,
+    fullVersion: fullVersion ? {
+      uaFullVersion: fullVersion.uaFullVersion,
+      fullVersionList: fullVersion.fullVersionList.map(({ brand, version }) => ({ brand, version }))
     } : null,
     language: navigator.language,
     languages: [...navigator.languages],
@@ -1470,6 +1483,8 @@ const acceptClientHints = [
   "Sec-CH-UA-Arch",
   "Sec-CH-UA-Bitness",
   "Sec-CH-UA-WoW64",
+  "Sec-CH-UA-Full-Version",
+  "Sec-CH-UA-Full-Version-List",
   "Sec-CH-Prefers-Color-Scheme",
   "Sec-CH-Prefers-Reduced-Motion",
   "Sec-CH-Prefers-Reduced-Transparency",

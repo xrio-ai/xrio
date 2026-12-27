@@ -6,6 +6,7 @@
  */
 export type Surface =
   | "sessionContext"
+  | "browserVersion"
   | "hardware"
   | "operatingSystem"
   | "operatingSystemAdmission"
@@ -92,6 +93,10 @@ export type Surface =
  * 24.04's, Linux Mint 22.3's and Debian 13's font sets to every Linux case;
  * other distributions' sets come with gates of their own. `linuxMaximizedWindow`
  * adds the laptop and those four desktops with their windows maximized.
+ * `browserVersion` is the full Chrome version a Session gives: its Persona's
+ * `browserVersion`, which may be any version of the build's own major, minor
+ * and build numbers, as Chrome's stable channels release one build under
+ * another patch number on one system than on another.
  * A Windows Session's math functions give Windows' results by two kinds of
  * surface (`WindowsMath.test.ts`): `windowsMath<Function>`, one per C library
  * function, listed once the browser has Windows' own port of it, and
