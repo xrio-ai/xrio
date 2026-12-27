@@ -2062,7 +2062,13 @@ const cardsOf = (
   const headingsShown = elements.filter((element) =>
     headingNames.split(", ").includes(element.localName) && reader.isShown(element) && reader.lengthOf(element) > 0
   )
-  const listedItems: ReadonlySet<Element> = new Set([...found.keys()].flatMap((listing) => listing.items))
+  // The listings' items, and each element that holds one.
+  const holdsItems = new Set<Element>()
+  for (const item of [...found.keys()].flatMap((listing) => listing.items)) {
+    for (let node: Element | null = item; node !== null && !holdsItems.has(node); node = node.parentElement) {
+      holdsItems.add(node)
+    }
+  }
   // The headings a reader sees in each section, outside the cards and items, in the page's order, read once: those
   // inside it, and those it names its heading (`aria-labelledby`), as a section of a box's cards whose heading stands
   // beside it, each marked so.
@@ -2104,7 +2110,7 @@ const cardsOf = (
   const labels = new Map<Element, BoxLabel | undefined>()
   const labelOfBox = (card: Element): BoxLabel | undefined => {
     if (!kin.has(card)) return undefined
-    if (!labels.has(card)) labels.set(card, boxLabelOf(card, parts, listedItems, reader, headingsShown, placeOf))
+    if (!labels.has(card)) labels.set(card, boxLabelOf(card, holdsParts, holdsItems, reader, headingsShown, placeOf))
     return labels.get(card)
   }
   const related = new Map<Element, boolean>()
@@ -2228,9 +2234,11 @@ const longestBoxLabel = 60
 /**
  * The label of the box that `card`, a card of another design, stands in,
  * and the box: going up from the card, through the elements that hold none
- * of `items`, the listings' items, past each before which only cards and
- * items of `parts` stand, as the card list of a box, the first that a part
- * holding none of them stands before, where that part is the box's first
+ * of the listings' items (`holdsItems`, each item and each element that
+ * holds one), past each before which only cards and items stand, or
+ * elements that hold one (`holdsParts`), as the card list of a box, the
+ * first that a part holding none of them stands before, where that part is
+ * the box's first
  * a reader sees, holds at most one link, as a "See all" link beside the
  * label, and opens with a line outside it, the text of the element that
  * holds its first text, outside the link, of `leastBoxLabel` to
@@ -2247,8 +2255,8 @@ const longestBoxLabel = 60
  */
 const boxLabelOf = (
   card: Element,
-  parts: ReadonlySet<Element>,
-  items: ReadonlySet<Element>,
+  holdsParts: ReadonlySet<Element>,
+  holdsItems: ReadonlySet<Element>,
   reader: {
     readonly isShown: (element: Element) => boolean
     readonly lengthOf: (element: Element) => number
@@ -2257,11 +2265,10 @@ const boxLabelOf = (
   headingsShown: ReadonlyArray<Element>,
   placeOf: (element: Element) => PagePlace
 ): BoxLabel | undefined => {
-  const holdsPart = (element: Element) => [...parts].some((part) => element === part || element.contains(part))
+  const holdsPart = (element: Element) => holdsParts.has(element)
   for (let node = card, box = card.parentElement; box !== null; node = box, box = box.parentElement) {
     // Past an element that holds a listing's item, the card stands among the items, not in a box of its own.
-    const around = box
-    if ([...items].some((item) => around.contains(item))) return undefined
+    if (holdsItems.has(box)) return undefined
     const before = [...box.children].slice(0, [...box.children].indexOf(node))
       .filter((sibling) => reader.isShown(sibling) && reader.lengthOf(sibling) > 0)
     if (before.every(holdsPart)) continue

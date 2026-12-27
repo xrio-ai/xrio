@@ -509,26 +509,39 @@ export const templateCardsFinder = (
         classesOf(element).some((name) => own.has(name)) && places.has(shownTitlePlaceOf(element) ?? "")
       )
     scans.set(template, scanned)
-    const items: ReadonlySet<Element> = new Set(listing.items)
-    const holdingItems = new Set<Element>()
-    for (const item of listing.items) {
-      for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
-        holdingItems.add(node)
-      }
-    }
-    const inItem = (element: Element): boolean => {
-      for (let node: Element | null = element; node !== null; node = node.parentElement) {
-        if (items.has(node)) return true
-      }
-      return false
-    }
-    const cards = scanned.filter((element) => !inItem(element) && !holdingItems.has(element))
-    const found: ReadonlySet<Element> = new Set(cards)
-    return cards.filter((card) => {
-      for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
-      return true
-    })
+    const { besideItems } = standingTo(listing)
+    return outermostCardsOf(scanned.filter(besideItems))
   }
+}
+
+/**
+ * How an element stands to a listing's items: `besideItems`, whether it is
+ * none of them, inside none and holding none, as a card beside them is.
+ */
+const standingTo = (listing: Listing): { readonly besideItems: (element: Element) => boolean } => {
+  const items: ReadonlySet<Element> = new Set(listing.items)
+  const holdingItems = new Set<Element>()
+  for (const item of listing.items) {
+    for (let node = item.parentElement; node !== null && !holdingItems.has(node); node = node.parentElement) {
+      holdingItems.add(node)
+    }
+  }
+  const inItem = (element: Element): boolean => {
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      if (items.has(node)) return true
+    }
+    return false
+  }
+  return { besideItems: (element) => !inItem(element) && !holdingItems.has(element) }
+}
+
+/** Of `cards`, in their order, those inside none of the others. */
+const outermostCardsOf = (cards: ReadonlyArray<Element>): ReadonlyArray<Element> => {
+  const found: ReadonlySet<Element> = new Set(cards)
+  return cards.filter((card) => {
+    for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
+    return true
+  })
 }
 
 // A listing's items lead to pages of one kind (`pageKindOf`) where the title
@@ -628,15 +641,9 @@ export const kinCardsFinder = (
       ["", 0]
     )
     if (linked < leastListingItems || count < linked * leastKindShare) return []
-    const items: ReadonlySet<Element> = new Set(listing.items)
-    const inItem = (element: Element): boolean => {
-      for (let node: Element | null = element; node !== null; node = node.parentElement) {
-        if (items.has(node)) return true
-      }
-      return false
-    }
+    const { besideItems } = standingTo(listing)
     const isCard = (element: Element): boolean => {
-      if (!among.has(element) || inItem(element) || listing.items.some((item) => element.contains(item))) return false
+      if (!among.has(element) || !besideItems(element)) return false
       const link = titleLinkOf(element, shown)
       if (link === undefined || pageKindOf(link.getAttribute("href")) !== kind) return false
       const title = collapseWhiteSpace(link.textContent ?? "").trim()
@@ -659,11 +666,7 @@ export const kinCardsFinder = (
       ...(root === listing.container ? [] : [root]),
       ...root.querySelectorAll("*")
     ]).filter(isCard)
-    const found: ReadonlySet<Element> = new Set(cards)
-    return cards.filter((card) => {
-      for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
-      return true
-    })
+    return outermostCardsOf(cards)
   }
 }
 
