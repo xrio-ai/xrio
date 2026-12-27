@@ -152,11 +152,12 @@ const warnsOf = (formats: FormatOptions): boolean =>
  * makes the check, where it made none and the time left allows a render
  * again, as for the render with what the browser drew. Each ask
  * is logged, and each page whose region is then not given, with why, so that
- * how often each happens can be read. A page of any number of elements is
- * asked about: the time left bounds the ask and the render again, as above;
- * the Engine bounds what the browser gives by its size; and the search that
- * reads it reads no page of more elements than its places are kept for
- * (`mostElementsForPlaces`). Measured on made-up pages whose cards were left
+ * how often each happens can be read. A page's number of elements bounds
+ * the ask only where the search that reads the answer would read none, past
+ * the elements its places are kept for (`mostElementsForPlaces`), whose page
+ * asks nothing; otherwise the time left bounds the ask and the render again,
+ * as above, and the Engine sets aside an answer larger than it reads or that
+ * comes too late. Measured on made-up pages whose cards were left
  * out, asking and rendering again added about 0.25 to 0.45 seconds at 15,000
  * elements, 0.9 to 1.6 at 50,000 and 2.9 to 4.9 at 150,000.
  */
@@ -176,18 +177,17 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   const again = Effect.gen(function*() {
     const drawn = yield* drawing.drawn
     if (drawn === undefined) {
-      const unanswered = notGiven(
-        "The browser was not asked, as too little time was left, or could not say what it drew"
-      )
+      // Logged whichever render is given: the region is not given either way.
+      yield* notGiven("The browser was not asked, as too little time was left, or could not say what it drew")
       if (!warns || first.warningsMs !== undefined || (yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
-        return yield* unanswered
+        return first
       }
       // The render given in place of the one with what the browser drew makes the check for its warnings; it gives the
       // first's Formats, and the first where it fails.
       const given = yield* renderWith({ drawn: "unknown", givenInPlace: true }).pipe(
         Effect.catch(() => Effect.succeed(undefined))
       )
-      return given ?? (yield* unanswered)
+      return given ?? first
     }
     if ((yield* drawing.msLeft) <= secondRenderTimes * firstMs) {
       return yield* notGiven("Too little time is left to render the page again with what the browser drew")

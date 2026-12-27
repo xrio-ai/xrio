@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, type Layer, Schema, Tracer } from "effect"
+import { Effect, Layer, Logger, References, Schema, Tracer } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxFormatsLength, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
@@ -4440,13 +4440,16 @@ describe("Content.render, the region of the page's own heading", () => {
     Effect.gen(function*() {
       // The render given in place of the one with what the browser drew, where it gives no answer, makes the check for
       // what its Formats warn of, as a render that asks nothing does: the pick leaves out what stands under the
-      // page's heading, on the page and on one made up past 20,000 elements.
+      // page's heading, on the page and on one made up past 20,000 elements. Why the region is not given is logged all
+      // the same.
       for (
         const [label, html] of [["a page", eventWithHeldNotice], [
           "a large page",
           eventWithHeldNoticeOf(20_000)
         ]] as const
       ) {
+        const logged: Array<string> = []
+        const logger = Logger.make((options) => void logged.push(String(options.message)))
         const { rendered, warnings } = yield* Effect.gen(function*() {
           const content = yield* Content.Content
           const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
@@ -4454,9 +4457,19 @@ describe("Content.render, the region of the page's own heading", () => {
             { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
             browserGiving(undefined)
           )
-        }).pipe(Effect.scoped, Effect.provide(Content.layer))
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.mergeAll(Content.layer, Logger.layer([logger]))),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
         assert.deepStrictEqual(warnings, ["headingContentLeftOut"], label)
         assert.notInclude(rendered.markdown, "12 Pier Street, Fernvale", label)
+        assert.include(
+          logged,
+          "The browser was not asked, as too little time was left, or could not say what it drew, so the region around " +
+            "the page's heading is not given",
+          label
+        )
       }
     }))
 
