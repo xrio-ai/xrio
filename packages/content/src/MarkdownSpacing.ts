@@ -1035,26 +1035,26 @@ const piecesApart = (): TransformPlugin => {
             apart = left.apart
             afterText = left.afterText
             closeInline()
-            return
+            return undefined
           }
         }
         const box = boxes.at(-1)
         if (isDrawnApart(node)) {
           // Inside a box drawn inline, a block parts only what the box wrote before it, not what came before the box.
-          if (box !== undefined && !showAnything(buffer, box.at)) return
+          if (box !== undefined && !showAnything(buffer, box.at)) return undefined
           apart = true
           // A rule is written on lines of its own, which the writer adds after it.
           if (node.name === "hr") afterText = false
-          return
+          return undefined
         }
         if (!entering) {
           // A box's blocks part nothing after it either.
           if (closedBox !== undefined && showAnything(buffer, closedBox.at)) apart = false
           closeInline()
-          if (link?.element !== node) return
+          if (link?.element !== node) return undefined
           const { after, opening } = link
           link = undefined
-          if (after === undefined || opening !== undefined) return
+          if (after === undefined || opening !== undefined) return undefined
           // Nothing it holds after a heading written out of it shows: what was written there goes, the heading's end is
           // its end, and the writer writes none. What follows is owed the space the writer's end of the link would have
           // stood before, past the parts it empties of white space at a block's end.
@@ -1096,9 +1096,9 @@ const piecesApart = (): TransformPlugin => {
           }
         }
         if (isInlineBox(node)) boxes.push({ element: node, at: buffer.length })
-        return
+        return undefined
       }
-      if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
+      if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return undefined
       // A text that starts a line starts with no space, which would indent it beyond its item's indent.
       startsHeading()
       if (breaksAfterHeading() !== undefined) node.value = node.value.trimStart()
