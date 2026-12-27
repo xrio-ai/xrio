@@ -179,6 +179,27 @@ const separationBefore = (parts: ReadonlyArray<string | undefined>, end: number)
 }
 
 /**
+ * Whether the list item whose parts begin at the writer's part `at` reads
+ * as text and not as an item: an ordered marker other than 1 right after a
+ * line of text at the start of a line, which a list item cannot interrupt,
+ * as where the writer wrote the item before it out of its list. Anything
+ * indented under such an item reads as code.
+ */
+const itemReadsAsText = (parts: ReadonlyArray<string | undefined>, at: number): boolean => {
+  // The writer can write the line break before the marker as a part of its own.
+  let marked = at
+  while (marked < parts.length - 1 && (parts[marked] ?? "").trim() === "") marked++
+  let tail = parts.slice(at, marked + 1).join("")
+  for (let index = at - 1; index >= 0 && (tail.match(/\n/g) ?? []).length < 2; index--) {
+    tail = (parts[index] ?? "") + tail
+  }
+  const lines = tail.replace(/\s+$/, "").split("\n")
+  const marker = /^\s*(\d+)[.)]/.exec(lines.at(-1) ?? "")
+  const before = lines.at(-2) ?? ""
+  return marker !== null && marker[1] !== "1" && before.trim() !== "" && !/^(?:\s|#|(?:[-*+]|\d+[.)])\s)/.test(before)
+}
+
+/**
  * Makes the line break at `at` in the writer's part `index` a blank line,
  * with the line before it ending in no space, as a `<br>`'s does.
  */
@@ -254,10 +275,12 @@ interface Opened {
  * (`separationBefore`). After it, before what is written next in the item:
  * the blank line and the indent of the heading's own line, which a text
  * after it starts with no space; or, where the writer started a line of its
- * own for it, as for a nested list, that line break made a blank line; or,
- * where the writer put something on the heading's line after it, as an
- * `<address>` tag it gives as written, the blank line and indent before
- * that. The break before the marker waits for the heading to write a text
+ * own for it, as for a nested list, that line break made a blank line.
+ * Where the writer put something on the heading's line after it, as an
+ * `<address>` tag it gives as written, nothing is added: a line that starts
+ * with a block's tag reads as HTML, and a link on it as text. Nor is
+ * anything added in an item that reads as text (`itemReadsAsText`), where
+ * what is indented under it would read as code. The break before the marker waits for the heading to write a text
  * or a picture: a heading that writes nothing, as an empty one, shows
  * nothing, so its marker and the space before it are taken out, and a
  * break owed to what follows the heading before it is still owed. Where
@@ -306,6 +329,8 @@ const piecesApart = (): TransformPlugin => {
   let items = 0
   let links = 0
   let cells = 0
+  // Where each list item open outside a table's cell begins among the writer's parts, its marker the first.
+  const itemsAt: Array<number> = []
   // After a heading that ended in a list item: where the parts written after it begin among the writer's, the indent
   // of its line, and how many list items were open. What is written next in its item goes on a line of its own.
   let afterHeading: { readonly at: number; readonly indent: string; readonly items: number } | undefined
@@ -417,9 +442,9 @@ const piecesApart = (): TransformPlugin => {
           return owed.indent
         }
         if (lineEnd < 0 || part.slice(0, lineEnd).trim() !== "") {
-          // The writer put something on the heading's line after it, as an HTML tag it gives as written.
-          trimBefore(owed.at + first, owed.at)
-          buffer[owed.at + first] = `\n\n${owed.indent}${part.trimStart()}`
+          // The writer put something on the heading's line after it, as an HTML tag it gives as written: a line that
+          // starts with a block's tag reads as HTML, and the Markdown on it, as a link, as its text, so it stays.
+          return undefined
         } else if (!/^\n[ \t]*\n/.test(since.slice(first).join("").slice(lineEnd))) {
           widenBreak(buffer, owed.at + first, lineEnd)
         }
@@ -433,12 +458,14 @@ const piecesApart = (): TransformPlugin => {
         if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
         if (node.name === "li") {
           items += entering ? 1 : -1
+          if (cells === 0 && entering) itemsAt.push(buffer.length)
+          else if (cells === 0) itemsAt.pop()
           // What follows a heading is owed a line break only inside its own item.
           if (afterHeading !== undefined && items < afterHeading.items) afterHeading = undefined
         }
         if (
           entering && heading === undefined && headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 &&
-          preDepth === 0
+          preDepth === 0 && !itemReadsAsText(buffer, itemsAt.at(-1) ?? 0)
         ) {
           // A heading's marker reads as one only at the start of a line, and the heading ends only with its line.
           heading = {

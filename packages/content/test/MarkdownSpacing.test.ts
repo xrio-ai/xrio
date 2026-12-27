@@ -236,15 +236,6 @@ describe("markdownFromHtml", () => {
         "<ul><li><h3>Lanterns at dusk</h3><ul><li><h4>Kites</h4></li></ul></li></ul>",
         "- ### Lanterns at dusk\n\n  - #### Kites"
       ],
-      // A byline in an address, which the writer gives as written, after a heading first in its item or after a label.
-      [
-        "<ul><li><h3>Lanterns at dusk</h3><address>A. Writer</address></li></ul>",
-        "- ### Lanterns at dusk\n\n  <address>A. Writer</address>"
-      ],
-      [
-        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><address>A. Writer</address></li></ul>",
-        "- Music\n\n  ### Lanterns at dusk\n\n  <address>A. Writer</address>"
-      ],
       // An empty heading shows nothing, after a label, first in its item, or between a headline and its byline.
       ["<ul><li><div>Evening</div><h4></h4><div>Music</div></li></ul>", "- Evening Music"],
       ["<ul><li><span>Evening </span><h4><span></span></h4><span>Music</span></li></ul>", "- Evening Music"],
@@ -282,6 +273,27 @@ describe("markdownFromHtml", () => {
       [
         "<ul><li><h3>Lanterns at dusk</h3><span hidden></span><i class=\"icon\"></i></li></ul>",
         "- ### Lanterns at dusk"
+      ],
+      // A byline in an address, which the writer gives as written on the heading's line: a line that starts with the
+      // tag reads as HTML, and a link on it as text.
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><address>A. Writer</address></li></ul>",
+        "- ### Lanterns at dusk<address>A. Writer</address>"
+      ],
+      [
+        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk<address>A. Writer</address>[Reviews](/r)"
+      ],
+      // Items of an ordered list after one the writer wrote out of the list, which read as text: what is indented under
+      // them would read as code.
+      [
+        "<ol start=\"8\">" +
+        ["8", "9"].map((n) =>
+          `<li><a href="/v${n}">${n}</a><h2>Lanterns at dusk</h2><details><summary>Weather</summary>Wind</details>` +
+          `<a href="/c${n}">Comments</a></li>`
+        ).join("") + "</ol>",
+        "8. [8](/v8)\n\n   ## Lanterns at dusk<details><summary>Weather</summary>\n\nWind</details>\n\n[Comments](/c8)\n" +
+        "9. [9](/v9) ## Lanterns at dusk<details><summary>Weather</summary>\n\nWind</details>\n\n[Comments](/c9)"
       ],
       // After nothing but what opens emphasis.
       ["<ul><li><b><h3>Lanterns at dusk</h3></b></li></ul>", "- **### Lanterns at dusk**"],
