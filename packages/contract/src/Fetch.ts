@@ -58,14 +58,14 @@ export const PersonaRequest = Schema.Struct({
    * system, except in Xrio Browser on Linux, where it presents Windows if the
    * machine fits a Windows device of the browser's Persona library, and Linux
    * if it fits only a Linux one. A system the request names is never swapped
-   * for another: where the Session cannot present it, the request fails.
+   * for another: where the Session cannot present it, the fetch fails.
    */
   os: Schema.optionalKey(described(
     PersonaOs,
     "The operating system the Session presents: windows, macos or linux. Without one, a Session presents the "
       + "machine's own system, except in Xrio Browser on Linux, where it presents Windows if the machine fits a "
       + "Windows device of the browser's Persona library, and Linux if it fits only a Linux one. A system the request "
-      + "names is never swapped for another: where the Session cannot present it, the request fails."
+      + "names is never swapped for another: where the Session cannot present it, the fetch fails."
   ))
 })
 export type PersonaRequest = typeof PersonaRequest.Type

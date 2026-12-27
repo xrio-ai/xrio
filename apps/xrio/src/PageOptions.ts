@@ -27,7 +27,7 @@ export const pageFlags = {
       "The operating system the Session presents. Without one, a Session presents the machine's own system, except "
         + "in Xrio Browser on Linux, where it presents Windows if the machine fits a Windows device of the browser's "
         + "Persona library, and Linux if it fits only a Linux one. A system the request names is never swapped for "
-        + "another: where the Session cannot present it, the request fails."
+        + "another: where the Session cannot present it, the fetch fails."
     )
   ),
   referer: Flag.String("referer").pipe(
