@@ -601,7 +601,7 @@ const holdsQueryOf = (outer: URL, inner: URL): boolean =>
  * A finder of the cards of other designs that stand among a listing's items,
  * as a box of reservation cards between a ranked list's entries, or beside
  * them, as such a box right before the list, each listing's in the page's
- * order: inside the listing's container or a sibling of it, among
+ * order: inside the listing's container or a sibling before it, among
  * `elements`, as `shown` shows the page, of what the browser drew where that
  * is known, none of its items, inside none and holding none, each outermost
  * element whose title link (`titleLinkOf`) shows at least
@@ -661,8 +661,13 @@ export const kinCardsFinder = (
         .filter((heading) => lengthOf(heading) > 0)
       return headings.length === 0 || headings.some((heading) => heading.contains(link))
     }
-    const siblings = [...listing.container.parentElement?.children ?? []].filter((each) => each !== listing.container)
-    const cards = [listing.container, ...siblings].flatMap((root) => [
+    // A box beside the listing stands before it, as one that opens a list of results; after it stand a page's
+    // footnotes and its related rows.
+    const before: Array<Element> = []
+    for (let each = listing.container.previousElementSibling; each !== null; each = each.previousElementSibling) {
+      before.unshift(each)
+    }
+    const cards = [...before, listing.container].flatMap((root) => [
       ...(root === listing.container ? [] : [root]),
       ...root.querySelectorAll("*")
     ]).filter(isCard)

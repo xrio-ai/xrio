@@ -3055,6 +3055,19 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
+  it.effect("gives no card of another design from a box after the listing's wrapper", () =>
+    Effect.gen(function*() {
+      // The same box stands after the ranked list's wrapper, where a page's footnotes and related rows stand: none of
+      // its six cards is given, in any Mode, and the 16 entries each once.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(Pages.campsitesWithBoxes({ boxAfter: true }), ["markdown"], { mode })
+        Pages.bookableCampsites.forEach((name, index) => {
+          assert.notInclude(markdown, Pages.campsitePageOf(2001 + index, name), `${mode}: ${markdown}`)
+        })
+        for (const name of Pages.rankedCampsites) assert.strictEqual(occurrences(markdown, `[${name}]`), 1, mode)
+      }
+    }))
+
   it.effect("gives a box's label as its own line, without its action's text, and though the same words stand elsewhere", () =>
     Effect.gen(function*() {
       // The label is a text of its own beside the `See all` link; or the first entry's sentence holds the same words in

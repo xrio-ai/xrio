@@ -4409,6 +4409,8 @@ export interface CampsitesOptions {
   readonly otherLink?: boolean
   /** The box stands right before the ranked list's wrapper, in the same `<main>`, not among its entries. */
   readonly boxBefore?: boolean
+  /** The box stands right after the ranked list's wrapper, in the same `<main>`, not among its entries. */
+  readonly boxAfter?: boolean
   /** The first entry's sentence holds the box's label, `Book a pitch`, in a span of its own. */
   readonly labelInEntry?: boolean
 }
@@ -4490,15 +4492,16 @@ export const campsitesWithBoxes = (options: CampsitesOptions = {}) => {
     ).join("")
   }</div></div>`
   const beforeList = options.boxBefore === true
+  const afterList = options.boxAfter === true
   const entries = rankedCampsites.flatMap((name, index) => [
     campsiteEntryOf(name, index, options.labelInEntry === true && index === 0),
-    ...(index === 5 && !beforeList ? [box] : index === 9 ? [walks] : index === 11 ? [dishes] : [])
+    ...(index === 5 && !beforeList && !afterList ? [box] : index === 9 ? [walks] : index === 11 ? [dishes] : [])
   ])
   return `<!DOCTYPE html><html><head><title>Campsites near Harbor Lake | Pitchbook</title></head><body>
 <header><nav><a href="/">Home</a> <a href="/lakes">Lakes</a></nav></header>
 <main><h1>Campsites near Harbor Lake</h1>
 <p>Campsites ranked by their guests' scores and reviews, from wooded hollows to open shores around the lake.</p>
-${beforeList ? box : ""}<div class="results">${entries.join("")}</div></main>
+${beforeList ? box : ""}<div class="results">${entries.join("")}</div>${afterList ? box : ""}</main>
 <footer>Copyright Pitchbook.</footer>
 </body></html>`
 }
