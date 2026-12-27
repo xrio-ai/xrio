@@ -487,6 +487,12 @@ bool UdpSocketsCanUseProxy(
   return ProxyRulesCarryUdp(rules);
 }
 
+// A browser version less its patch number, its build: "159.0.8154" of
+// "159.0.8154.113". The Persona schema admits four numbers alone.
+std::string_view BuildOf(std::string_view version) {
+  return version.substr(0, version.rfind('.'));
+}
+
 // Decodes a Persona and checks that this browser, as launched, presents all
 // of it, or names the first field it cannot.
 base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
@@ -495,9 +501,14 @@ base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
     return base::unexpected(
         base::StrCat({decoded.error().path, ": ", decoded.error().reason}));
   }
-  if (decoded->browser_version != version_info::GetVersionNumber()) {
+  // Chrome's stable channels release one build under another patch number on
+  // one system than on another, as 159.0.8154.112 on Linux and 159.0.8154.113
+  // on Windows and macOS. A Persona may name any version of this browser's
+  // build, which its Session then gives as its full version.
+  const std::string_view running = version_info::GetVersionNumber();
+  if (BuildOf(decoded->browser_version) != BuildOf(running)) {
     return base::unexpected(base::StrCat(
-        {"browserVersion: must match ", version_info::GetVersionNumber()}));
+        {"browserVersion: must be a version of build ", BuildOf(running)}));
   }
 
   if (const auto error = ValidateOperatingSystem(*decoded)) {
