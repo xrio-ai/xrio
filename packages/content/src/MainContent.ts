@@ -1840,11 +1840,11 @@ const cardsOf = (
   // Each card and item, and each element that holds one, is read past for a card's heading where it holds no heading
   // of its own.
   const parts = new Set([...found].flatMap(([listing, cards]) => [...listing.items, ...cards]))
-  // How many of the cards and items each element is or holds.
-  const partsHeld = new Map<Element, number>()
+  // The cards and items, and each element that holds one.
+  const holdsParts = new Set<Element>()
   for (const part of parts) {
-    for (let node: Element | null = part; node !== null; node = node.parentElement) {
-      partsHeld.set(node, (partsHeld.get(node) ?? 0) + 1)
+    for (let node: Element | null = part; node !== null && !holdsParts.has(node); node = node.parentElement) {
+      holdsParts.add(node)
     }
   }
   const inPart = (element: Element): boolean => {
@@ -1852,7 +1852,7 @@ const cardsOf = (
     return false
   }
   const passes = (element: Element): boolean =>
-    partsHeld.has(element) &&
+    holdsParts.has(element) &&
     [...element.querySelectorAll("h1, h2, h3, h4, h5, h6")].every((heading) =>
       lengthOf(heading) === 0 || inPart(heading)
     )
@@ -1863,24 +1863,41 @@ const cardsOf = (
   }
   const places = placesOf(elements)
   const placeOf = (element: Element): PagePlace => places.get(element) ?? { start: -1, end: -1 }
-  // The headings a reader sees in each section, outside the cards and items, in the page's order, read once.
-  const sectionHeadings = new Map<Element, ReadonlyArray<{ readonly heading: Element; readonly start: number }>>()
+  // The headings a reader sees in each section, outside the cards and items, in the page's order, read once: those
+  // inside it, and those it names its heading (`aria-labelledby`), as a section of a box's cards whose heading stands
+  // beside it, each marked so.
+  const sectionHeadings = new Map<
+    Element,
+    ReadonlyArray<{ readonly heading: Element; readonly start: number; readonly names: boolean }>
+  >()
+  // The page's elements by their ids, the first of each, as `aria-labelledby` names them.
+  const byId = new Map<string, Element>()
+  for (const element of elements) if (element.id !== "" && !byId.has(element.id)) byId.set(element.id, element)
   const sectionHeadingsOf = (section: Element) => {
     const known = sectionHeadings.get(section)
     if (known !== undefined) return known
-    const headings = [...section.querySelectorAll(headingNames)].flatMap((heading) => {
-      const { start } = placeOf(heading)
-      return start < 0 || !reader.isShown(heading) || reader.lengthOf(heading) === 0 || inPart(heading)
-        ? []
-        : [{ heading, start }]
+    const seen = (heading: Element) =>
+      placeOf(heading).start >= 0 && reader.isShown(heading) && reader.lengthOf(heading) > 0 && !inPart(heading)
+    const inside = [...section.querySelectorAll(headingNames)].filter(seen)
+    const named = (section.getAttribute("aria-labelledby") ?? "").split(/\s+/).flatMap((id) => {
+      const heading = byId.get(id)
+      return heading !== undefined && heading.matches(headingNames) && !inside.includes(heading) && seen(heading)
+        ? [heading]
+        : []
     })
+    const headings = [
+      ...inside.map((heading) => ({ heading, start: placeOf(heading).start, names: false })),
+      ...named.map((heading) => ({ heading, start: placeOf(heading).start, names: true }))
+    ].toSorted((one, other) => one.start - other.start)
     sectionHeadings.set(section, headings)
     return headings
   }
   // Whether a card stands under a heading that names its box's items related or recommended: the last heading before
   // it in its section, outside the cards and items, of a rank above each heading the card holds, whatever stands
-  // between, as an introduction or a card of another shape. A section that holds the card alone and no such heading,
-  // as a `<section>` around each card of a box, is read past to the one around it.
+  // between, as an introduction or a card of another shape; of the headings inside that section, only one of a section
+  // the card is inside, not one of a section beside it, as a box's of its own before a topic's cards. A section that
+  // holds no such heading, as a `<section>` around each card of a box, or around all of them, is read past to the one
+  // around it.
   const related = new Map<Element, boolean>()
   const isRelated = (card: Element): boolean => {
     const known = related.get(card)
@@ -1888,13 +1905,13 @@ const cardsOf = (
     const rank = Math.min(7, ...[...card.querySelectorAll(headingNames)].map(rankOf))
     const { start } = placeOf(card)
     let section = sectionAround(card)
-    while (section.parentElement !== null && partsHeld.get(section) === 1 && sectionHeadingsOf(section).length === 0) {
-      section = sectionAround(section)
-    }
+    while (section.parentElement !== null && sectionHeadingsOf(section).length === 0) section = sectionAround(section)
     let above: Element | undefined
     for (const each of sectionHeadingsOf(section)) {
       if (each.start >= start) break
-      if (rankOf(each.heading) < rank) above = each.heading
+      if (rankOf(each.heading) < rank && (each.names || sectionAround(each.heading).contains(card))) {
+        above = each.heading
+      }
     }
     const is = above !== undefined && namesRelated(reader.textOf(above))
     related.set(card, is)

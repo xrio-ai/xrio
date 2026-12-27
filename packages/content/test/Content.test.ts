@@ -2618,10 +2618,66 @@ describe("Content.render, the cards of a listing's template", () => {
   it.effect("adds none of the cards under a heading that names them recommended, each in a wrapper of its own", () =>
     Effect.gen(function*() {
       const html = Pages.storiesInModules({ recommendedInWrappers: true })
+      const heading = `<section class="more"><h2>Recommended stories</h2>`
+      const end = `</ul></div></section>`
+      // Both cards in one section below the heading, as a carousel.
+      const carousel = edited(edited(html, heading, `${heading}<section class="carousel">`), end, `${end}</section>`)
+      // Both cards in one section the heading labels.
+      const labelled = edited(
+        edited(
+          html,
+          heading,
+          `<section class="more"><h2 id="recommended">Recommended stories</h2><section aria-labelledby="recommended">`
+        ),
+        end,
+        `${end}</section>`
+      )
+      // The heading in a section of its own beside the section it labels, which holds both cards.
+      const labelledBeside = edited(
+        edited(
+          html,
+          heading,
+          `<div class="more"><section class="more-heading"><h2 id="recommended">Recommended stories</h2></section>` +
+            `<section aria-labelledby="recommended">`
+        ),
+        end,
+        `${end}</div>`
+      )
+      for (const mode of ["headless", "http"] as const) {
+        for (const page of [html, carousel, labelled, labelledBeside]) {
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+          assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
+          for (const story of Pages.recommendedStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("adds the cards of a section beside a subsection under a heading that names its stories recommended", () =>
+    Effect.gen(function*() {
+      // Under Markets, a subsection of its own holds the heading, and each of Markets' two cards is in a section of its
+      // own after it.
+      const stories = Pages.moduleStories
+      const html = edited(
+        Pages.storiesInModules(),
+        `<h2>Markets</h2><ul class="pair">${
+          [4, 5].map((index) =>
+            `<li class="story-card story-card--simple"><div class="headline"><a href="/stories/${index + 1}">` +
+            `<span>${stories[index]}</span></a></div><time>December ${index + 1}</time></li>`
+          ).join("")
+        }</ul>`,
+        `<h2>Markets</h2><section class="promo"><h3>Recommended stories</h3></section><ul class="pair">${
+          [4, 5].map((index) =>
+            `<section class="slot"><li class="story-card story-card--simple"><div class="headline">` +
+            `<a href="/stories/${index + 1}"><span>${stories[index]}</span></a></div>` +
+            `<time>December ${index + 1}</time></li></section>`
+          ).join("")
+        }</ul>`
+      )
       for (const mode of ["headless", "http"] as const) {
         const { markdown = "" } = yield* render(html, ["markdown"], { mode })
-        assert.include(markdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, `${mode}: ${markdown}`)
-        for (const story of Pages.recommendedStories) assert.notInclude(markdown, story, `${mode}: ${markdown}`)
+        stories.forEach((story, index) =>
+          assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, `${mode}: ${markdown}`)
+        )
       }
     }))
 
