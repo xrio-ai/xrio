@@ -903,7 +903,7 @@ std::string OtherPatch(int patch) {
   return base::StrCat({base::NumberToString(running[0]), ".",
                        base::NumberToString(running[1]), ".",
                        base::NumberToString(running[2]), ".",
-                       base::NumberToString(running[3] + patch)});
+                       base::NumberToString(int64_t{running[3]} + patch)});
 }
 
 // Chrome's stable channels release one build under another patch number on
@@ -976,21 +976,6 @@ TEST_F(SessionContextTest, AdmitsAWindowsPersonaOfItsOwnVersionAlone) {
                 *context, blink::UserAgentMetadata())
                 .full_version,
             version_info::GetVersionNumber());
-}
-
-// Google Chrome and Chromium are each in `list` once, at `version`.
-void ExpectBrowserBrandsAt(const blink::UserAgentBrandList& list,
-                           std::string_view version) {
-  for (const std::string_view name : {"Google Chrome", "Chromium"}) {
-    const auto found = std::ranges::count_if(
-        list, [&](const auto& brand) { return brand.brand == name; });
-    EXPECT_EQ(found, 1) << name;
-    for (const auto& brand : list) {
-      if (brand.brand == name) {
-        EXPECT_EQ(brand.version, version) << name;
-      }
-    }
-  }
 }
 
 // A Linux Persona may name another version of this browser's build, as
