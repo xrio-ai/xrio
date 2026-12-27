@@ -2016,10 +2016,13 @@ const cardsOf = (
 /**
  * The address each story is known by, by each other address of it, of the
  * addresses title links lead to with the names they show (`names`): two
- * whose addresses differ only in their query and that show one name lead to
- * one story, as a lead box's link tagged with where it was clicked beside the
- * feed's plain link, known by the first of them; two told apart by their
- * query whose names differ, as two parts of one story page, stay two.
+ * whose addresses differ only in their query, where no parameter both carry
+ * has another value in each, and that show one name lead to one story, as a
+ * lead box's link tagged with where it was clicked beside the feed's plain
+ * link, known by the first of them. Two told apart by their query whose
+ * names differ, as two parts of one story page, stay two, and so do two of
+ * one name told apart by a parameter both carry, as an author's page of each
+ * kind of work.
  */
 const storiesOf = (names: ReadonlyMap<string, ReadonlySet<string>>): ReadonlyMap<string, string> => {
   const byPage = new Map<string, Array<string>>()
@@ -2034,7 +2037,7 @@ const storiesOf = (names: ReadonlyMap<string, ReadonlySet<string>>): ReadonlyMap
     destinations.forEach((destination, at) => {
       const shown = names.get(destination) ?? new Set<string>()
       const same = destinations.slice(0, at).find((other) =>
-        [...names.get(other) ?? []].some((name) => shown.has(name))
+        [...names.get(other) ?? []].some((name) => shown.has(name)) && agreeInQuery(destination, other)
       )
       if (same !== undefined) stories.set(destination, stories.get(same) ?? same)
     })
@@ -2902,6 +2905,16 @@ const pageLinkedBy = (
   if (url === null) return undefined
   if (!routeFragment.test(url.hash) && !keeps(url.hash)) url.hash = ""
   return url.href
+}
+
+/** Whether no parameter of the query both of the addresses `one` and `other` carry has another value in each. */
+const agreeInQuery = (one: string, other: string): boolean => {
+  const ones = URL.parse(one)?.searchParams
+  const others = URL.parse(other)?.searchParams
+  if (ones === undefined || others === undefined) return false
+  return [...new Set(ones.keys())].every((key) =>
+    !others.has(key) || ones.getAll(key).join("&") === others.getAll(key).join("&")
+  )
 }
 
 /**

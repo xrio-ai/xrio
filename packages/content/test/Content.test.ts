@@ -3176,6 +3176,12 @@ describe("Content.render, the cards of a listing's template", () => {
         lead,
         `<a href="/stories/13?part=2"><span>${stories[0]}</span></a>`
       )
+      // Story 13's page in two editions, each a card of story 13's headline, told apart by a parameter both carry.
+      const editions = edited(
+        edited(Pages.storiesInModules(), lead, `<a href="/stories/13?edition=west"><span>${stories[12]}</span></a>`),
+        `<a href="/stories/13">`,
+        `<a href="/stories/13?edition=east">`
+      )
       for (const mode of ["headless", "http"] as const) {
         const { markdown = "" } = yield* render(tagged, ["markdown"], { mode })
         assert.strictEqual(occurrences(markdown, stories[12] ?? ""), 1, `${mode}: ${markdown}`)
@@ -3186,6 +3192,14 @@ describe("Content.render, the cards of a listing's template", () => {
           `${mode}: ${apartMarkdown}`
         )
         assert.include(apartMarkdown, `[${stories[12]}](https://example.com/stories/13)`, `${mode}: ${apartMarkdown}`)
+        const { markdown: editionsMarkdown = "" } = yield* render(editions, ["markdown"], { mode })
+        for (const edition of ["west", "east"]) {
+          assert.include(
+            editionsMarkdown,
+            `[${stories[12]}](https://example.com/stories/13?edition=${edition})`,
+            `${mode}: ${editionsMarkdown}`
+          )
+        }
       }
     }))
 
