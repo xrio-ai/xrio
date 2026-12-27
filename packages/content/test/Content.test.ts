@@ -2982,13 +2982,19 @@ describe("Content.render, the cards of a listing's template", () => {
 
   it.effect("gives no card of another design from a box whose label names its cards recommended", () =>
     Effect.gen(function*() {
-      // The box's label, a plain text beside its `See all` link, alone or with another action beside it, names its
-      // cards recommended: they are beside the page's content, not of it, as under a heading that says so, and none of
-      // the six is given, in any Mode.
-      for (const moreActions of [0, 1]) {
+      // The box's label, a plain text beside its `See all` link, alone or with another action beside it, or beside
+      // actions whose text is longer than its own, names its cards recommended: they are beside the page's content, not
+      // of it, as under a heading that says so, and none of the six is given, in any Mode.
+      const shapes: ReadonlyArray<Pages.CampsitesOptions> = [
+        { moreActions: 0 },
+        { moreActions: 1 },
+        { actions: ["See all", "Manage recommendations"] },
+        { actions: ["Browse all recommendations"] }
+      ]
+      for (const options of shapes) {
         for (const mode of ["http", "headless", "headed"] as const) {
-          const label = `${moreActions} more, ${mode}`
-          const page = Pages.campsitesWithBoxes({ label: "Recommended for you", moreActions })
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const page = Pages.campsitesWithBoxes({ label: "Recommended for you", ...options })
           const { markdown = "" } = yield* render(page, ["markdown"], { mode })
           Pages.bookableCampsites.forEach((name, index) => {
             assert.notInclude(markdown, Pages.campsitePageOf(2001 + index, name), `${label}: ${markdown}`)
@@ -3002,8 +3008,9 @@ describe("Content.render, the cards of a listing's template", () => {
   it.effect("gives the cards of another design whose links lead to their one page by other addresses or hold one the page does not draw", () =>
     Effect.gen(function*() {
       // Each `Reserve` link carries a tracking query, or each title link and `Reserve` link a tracking query of its
-      // own value: they still lead to the campsite's own page, in every Mode.
-      for (const options of [{ trackedReserve: true }, { trackedBoth: true }]) {
+      // own value, or both carry one query with a space in a value and the `Reserve` link a tracking key after it: they
+      // still lead to the campsite's own page, in every Mode.
+      for (const options of [{ trackedReserve: true }, { trackedBoth: true }, { areaQuery: true }]) {
         for (const mode of ["http", "headless", "headed"] as const) {
           const { markdown = "" } = yield* render(Pages.campsitesWithBoxes(options), ["markdown"], { mode })
           Pages.bookableCampsites.forEach((name, index) => {
@@ -3041,12 +3048,14 @@ describe("Content.render, the cards of a listing's template", () => {
 
   it.effect("gives no card of another design whose links lead to two items by their ids", () =>
     Effect.gen(function*() {
-      // Each card's title link leads to the list of all campsites and its other links to two campsites by their ids:
-      // three pages, so no card, in any Mode.
-      for (const mode of ["http", "headless", "headed"] as const) {
-        const { markdown = "" } = yield* render(Pages.campsitesWithBoxes({ byIds: true }), ["markdown"], { mode })
-        assert.notInclude(markdown, "?id=", `${mode}: ${markdown}`)
-        assert.notInclude(markdown, "## Book a pitch", mode)
+      // Each card's title link leads to the list of all campsites and its other links to two campsites by their ids,
+      // named `id` or `ref`: three pages, so no card, in any Mode.
+      for (const [byIds, key] of [[true, "?id="], ["ref", "?ref="]] as const) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const { markdown = "" } = yield* render(Pages.campsitesWithBoxes({ byIds }), ["markdown"], { mode })
+          assert.notInclude(markdown, key, `${key}, ${mode}: ${markdown}`)
+          assert.notInclude(markdown, "## Book a pitch", `${key}, ${mode}`)
+        }
       }
     }))
 
@@ -3106,13 +3115,16 @@ describe("Content.render, the cards of a listing's template", () => {
     Effect.gen(function*() {
       // The label is a text of its own beside the `See all` link; or the first entry's sentence, or the sixth's right
       // before the box, holds the same words in a span; or the label's words are written with a `<strong>` or a `<br>`
-      // inside: in each, the box's heading is `Book a pitch` alone, once, above its first card, in every Mode.
+      // inside, or in elements of their own with spaces between them: in each, the box's heading is `Book a pitch`
+      // alone, once, above its first card, in every Mode.
       const shapes: ReadonlyArray<Pages.CampsitesOptions> = [
         { labelBare: true },
         { labelInEntry: "first" },
         { labelInEntry: "sixth" },
         { labelMarkup: "strong" },
-        { labelMarkup: "break" }
+        { labelMarkup: "break" },
+        { labelMarkup: "spaced" },
+        { labelMarkup: "spacedEach" }
       ]
       for (const options of shapes) {
         for (const mode of ["http", "headless", "headed"] as const) {
@@ -3131,10 +3143,18 @@ describe("Content.render, the cards of a listing's template", () => {
   it.effect("gives a box's label as the browser drew it", () =>
     Effect.gen(function*() {
       // The browser drew nothing of an `Extra ` run before the label's words: the heading is `Book a pitch`. It drew
-      // nothing of the label's own text beside `See all`: no heading, and the six cards each once.
+      // nothing of a `<br>` inside a word: the heading is `Bookable pitches`, the word whole. It drew nothing of the
+      // label's own text beside `See all`: no heading, and the six cards each once.
       const extra = Pages.campsitesWithBoxes({ labelMarkup: "extra" })
+      const inWord = Pages.campsitesWithBoxes({ labelMarkup: "breakInWord" })
       const bare = Pages.campsitesWithBoxes({ labelBare: true })
       for (const mode of ["headless", "headed"] as const) {
+        const whole = yield* render(inWord, ["markdown"], { mode, drawn: drawnAs(inWord, { undrawn: ".box-head br" }) })
+        assert.strictEqual(
+          occurrences(whole.markdown ?? "", "## Bookable pitches\n"),
+          1,
+          `br, ${mode}: ${whole.markdown}`
+        )
         const { markdown = "" } = yield* render(extra, ["markdown"], {
           mode,
           drawn: drawnAs(extra, { undrawn: ".extra" })
