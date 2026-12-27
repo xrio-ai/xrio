@@ -346,6 +346,10 @@ describe("markdownFromHtml", () => {
       [
         "<ul><li>Music<ul><li><h3>Lanterns at dusk</h3></li></ul>Kites</li></ul>",
         "- Music\n  - ### Lanterns at dusk\n\n  Kites"
+      ],
+      [
+        "<ul><li>Music<ul><li>Art<ul><li><h3>Lanterns at dusk</h3></li></ul></li></ul>Kites</li></ul>",
+        "- Music\n  - Art\n    - ### Lanterns at dusk\n\n  Kites"
       ]
     ]
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
@@ -646,7 +650,36 @@ describe("markdownFromHtml", () => {
       [`<a href="/card" title="Trails">Trails<h3>Cape walk</h3></a>`, 1, 0, 3],
       [`<a href="/card"><blockquote><h3>Cape walk</h3></blockquote></a>`, 1, 0, 3],
       [`<a href="/card"><ul><li><h3>Cape walk</h3></li></ul></a>`, 1, 0, 2],
-      [`<figure>${picture}<figcaption><a href="/card"><h3>Cape walk</h3>By Dana</a></figcaption></figure>`, 1, 1, 4]
+      [`<figure>${picture}<figcaption><a href="/card"><h3>Cape walk</h3>By Dana</a></figcaption></figure>`, 1, 1, 4],
+      // A heading three list levels deep, a label repeating it, a title, a rule or a quotation ending the link before
+      // an address or a link, two addresses, an address inside the link, and a code block or a rule after text in the
+      // link. Where the writer alone writes the label after the heading, or a quotation's marker in the link's text, a
+      // renderer reads the label twice, or the marker as a word: the words are the page's.
+      [
+        `<ul><li>Trails<ul><li>Coast<ul><li><a href="/card"><h3>Cape walk</h3></a></li></ul></li></ul>More routes</li></ul>`,
+        1,
+        0,
+        6
+      ],
+      [`<a href="/card" aria-label="Cape walk"><h3>Cape walk</h3><p>By Dana</p></a>`, 1, 0, 4],
+      [`<a href="/card" title="Trails">Trails<h3>Cape <span>walk</span></h3></a>`, 1, 0, 3],
+      [
+        `<a href="/card"><h3>Cape walk</h3><hr></a><address>By Dana</address><a href="/r">Reviews</a>${picture}`,
+        2,
+        1,
+        5
+      ],
+      [`<a href="/card"><h3>Cape walk</h3></a><address>By Dana</address><address>By Sam</address>${pic}`, 2, 1, 6],
+      [`<a href="/card"><h3>Cape walk</h3><address>By Dana</address>${picture}</a>`, 1, 1, 4],
+      [`<a href="/card"><h3>Cape walk</h3><blockquote>By Dana</blockquote></a><a href="/r">Reviews</a>`, 2, 0, 5],
+      [
+        inItem(`<a href="/card"><h3>Cape walk</h3><blockquote>By Dana</blockquote></a><a href="/r">Reviews</a>`),
+        1,
+        0,
+        5
+      ],
+      [`<a href="/card"><h3>Cape walk</h3>Trails<pre>map add</pre><code>map run</code></a>${pic}`, 2, 1, 6],
+      [`<a href="/card"><h3>Cape walk</h3>Trails<hr>By Dana</a>`, 1, 0, 5]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -799,6 +832,11 @@ describe("markdownFromHtml", () => {
         `<div><div>Music</div></div></li></ul>`,
         "- Case\n  - [![](/a.jpg)](/t)\n\n    ### [Lanterns at dusk](/t)\n\n  Music"
       ],
+      // The same three list levels deep: the text goes to the item it is in, at that item's indent.
+      [
+        `<ul><li>Case<ul><li>Music<ul><li><a href="/t"><h3>Lanterns at dusk</h3></a></li></ul></li></ul>Kites</li></ul>`,
+        "- Case\n  - Music\n    - ### [Lanterns at dusk](/t)\n\n  Kites"
+      ],
       // A code span after it, linked as any text is, and a code block or a rule the link holds after it, which a link's
       // text cannot hold: each on lines of its own, apart from the link's parts, outside a list item and in one.
       [
@@ -825,15 +863,58 @@ describe("markdownFromHtml", () => {
         `<ul><li><a href="/t"><h3>Lanterns at dusk</h3><hr><h4>Kites</h4></a></li></ul>`,
         "- ### [Lanterns at dusk](/t)\n\n  ***\n\n  #### [Kites](/t)"
       ],
-      // An element the writer writes as HTML right after it, outside a list item, which reads as HTML up to a blank
-      // line: what follows it starts after one.
+      // A code block or a rule after text the link holds after it: on lines of their own after that text's link.
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3>Quick start<pre>kite add</pre></a>`,
+        "### [Lanterns at dusk](/t)\n\n[Quick start](/t)\n\n```\nkite add\n```"
+      ],
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3>Quick start<hr>Kites</a>`,
+        "### [Lanterns at dusk](/t)\n\n[Quick start](/t)\n\n---\n\n[Kites](/t)"
+      ],
+      // An element the writer writes as HTML right after it, or right after a rule that ends its link, outside a list
+      // item, which reads as HTML up to a blank line: what follows it starts after one, after two such elements too.
       [
         `<a href="/t"><h3>Lanterns at dusk</h3></a><address>By A. Writer</address><a href="/k">Kites</a>`,
         "### [Lanterns at dusk](/t)\n\n<address>By A. Writer</address>\n\n[Kites](/k)"
       ],
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3></a><address>By A. Writer</address><address>By B. Writer</address>` +
+        `<a href="/k">Kites</a>`,
+        "### [Lanterns at dusk](/t)\n\n<address>By A. Writer</address><address>By B. Writer</address>\n\n[Kites](/k)"
+      ],
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3><hr></a><address>By A. Writer</address><a href="/k">Kites</a>`,
+        "### [Lanterns at dusk](/t)\n\n---\n\n<address>By A. Writer</address>\n\n[Kites](/k)"
+      ],
+      // Such an element inside the link after it stays in the link's part, with what follows it.
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3><address>By A. Writer</address><img src="/a.jpg" alt="A lantern"></a>`,
+        "### [Lanterns at dusk](/t)\n\n[<address>By A. Writer</address>![A lantern](/a.jpg)](/t)"
+      ],
+      // A quotation the link holds after it, whose last line a text after the link would continue: that text starts
+      // after a blank line.
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3><blockquote>By A. Writer</blockquote></a><a href="/k">Kites</a>`,
+        "### [Lanterns at dusk](/t)\n\n> [By A. Writer](/t)\n\n[Kites](/k)"
+      ],
+      // Each part keeps the link's title, as the writer gave it the whole link.
+      [
+        `<a href="/t" title="Music">Music<h3>News from <span>Music</span></h3></a>`,
+        "[Music](/t \"Music\")\n\n### [News from Music](/t \"Music\")"
+      ],
       // The label the writer gives a link whose text is all in blocks, its `aria-label` or title: the heading's own words
       // go, as they would stand twice, and other words stay, a link of their own.
       [`<a href="/t" aria-label="Lanterns at dusk"><h3>Lanterns at dusk</h3></a>`, "### [Lanterns at dusk](/t)"],
+      [
+        `<a href="/t" aria-label="Lanterns at dusk"><h3>Lanterns at dusk</h3><p>By A. Writer</p></a>`,
+        "### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)"
+      ],
+      [
+        `<a href="/t" aria-label="Lanterns at dusk"><h3><em>Lanterns at dusk</em></h3></a>`,
+        "### [*Lanterns at dusk*](/t)"
+      ],
+      [`<a href="/t" aria-label="Kites [new]"><h3>Kites [new]</h3></a>`, "### [Kites \\[new\\]](/t)"],
       [
         `<a href="/t" aria-label="Read the story"><h3>Lanterns at dusk</h3></a>`,
         "### [Lanterns at dusk](/t)\n\n[Read the story](/t)"
