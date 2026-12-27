@@ -2988,7 +2988,7 @@ describe("Content.render, the cards of a listing's template", () => {
       }
     }))
 
-  it.effect("gives the cards that link to parts of the page itself that the page holds", () =>
+  it.effect("gives the cards that link to parts of the page itself that show their titles, and no other", () =>
     Effect.gen(function*() {
       // Each story's card is the part of the page its link names.
       const html = Pages.storiesInModules().replace(
@@ -2996,11 +2996,20 @@ describe("Content.render, the cards of a listing's template", () => {
         `<li id="story-$2" class="story-card$1"><div class="headline"><a href="#story-$2">`
       )
       assert.strictEqual(occurrences(html, `href="#story-`), Pages.moduleStories.length)
+      // The section's banner links to a box to sign up in, which does not show its title.
+      const signUp = edited(
+        edited(Pages.storiesInModules({ sectionCard: true }), `<a href="/business">`, `<a href="#briefing">`),
+        "</main>",
+        `<section id="briefing"><h2>Morning briefing</h2><p>Sign up to get it by email.</p></section></main>`
+      )
       for (const mode of ["headless", "http"] as const) {
         const { markdown = "" } = yield* render(html, ["markdown"], { mode })
         Pages.moduleStories.forEach((story, index) =>
           assert.include(markdown, `[${story}](${pageUrl}#story-${index + 1})`, `${mode}: ${markdown}`)
         )
+        const { markdown: signUpMarkdown = "" } = yield* render(signUp, ["markdown"], { mode })
+        assert.include(signUpMarkdown, `[${Pages.moduleStories[0]}](https://example.com/stories/1)`, signUpMarkdown)
+        assert.notInclude(signUpMarkdown, `[${Pages.sectionCard}]`, `${mode}: ${signUpMarkdown}`)
       }
     }))
 

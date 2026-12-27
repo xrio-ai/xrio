@@ -1747,7 +1747,8 @@ const listingsIn = (
  * Site most of its listing's items lead to, so that a partner site's
  * promotion drawn as a story is none, but not to the page itself, at
  * `pageUrl`, as a section's banner, other than to a part of it that a
- * fragment names (`pageLinkedBy`); none that holds a field a reader types
+ * fragment names and that shows the link's title, as a story's own section
+ * (`pageLinkedBy`); none that holds a field a reader types
  * into, as a newsletter's sign-up box, where none of the listing's items
  * holds one (`holdsEntryField`); and only where the items and the cards
  * together show more than half of the text of the element that holds them
@@ -1768,15 +1769,27 @@ const cardsOf = (
 ): TemplateCards | undefined => {
   const { lengthOf } = shown
   const templateCardsOf = templateCardsFinder(elements, shown)
-  // The fragments that name a part of the page, as `#story-5` names its element of that id, each as a URL writes it.
-  const named = new Set(
-    elements.flatMap((element) =>
-      [element.id, element.localName === "a" ? element.getAttribute("name") ?? "" : ""].flatMap((name) =>
-        name === "" ? [] : [URL.parse(`#${name}`, base)?.hash ?? []].flat()
-      )
-    )
-  )
-  const thisPage = pageLinkedBy(pageUrl.href, base, named)
+  // The parts of the page fragments name, as `#story-5` its element of that id, by each fragment as a URL writes it.
+  const namedParts = new Map<string, Element>()
+  for (const element of elements) {
+    for (const name of [element.id, element.localName === "a" ? element.getAttribute("name") ?? "" : ""]) {
+      const fragment = name === "" ? undefined : URL.parse(`#${name}`, base)?.hash
+      if (fragment !== undefined && !namedParts.has(fragment)) namedParts.set(fragment, element)
+    }
+  }
+  const thisPage = pageLinkedBy(pageUrl.href, base, () => false)
+  // Whether a card's title link leads to another place than the page itself: to another page, or to a part of the page
+  // that shows the link's title, as a story's own section repeats its headline; not to a part that does not, as a box
+  // to sign up in that a "Newsletter" link leads to.
+  const leadsElsewhere = (card: Element): boolean => {
+    const link = titleLinkOf(card, shown)
+    const title = link === undefined ? "" : withoutSpaces(linkTitleOf(link))
+    const showsTitle = (fragment: string) => {
+      const part = namedParts.get(fragment)
+      return part !== undefined && title !== "" && withoutSpaces(part.textContent ?? "").includes(title)
+    }
+    return pageLinkedBy(link?.getAttribute("href"), base, showsTitle) !== thisPage
+  }
   const sites = new Map<Element, string | undefined>()
   const siteOfTitle = (element: Element): string | undefined => {
     if (!sites.has(element)) {
@@ -1792,7 +1805,7 @@ const cardsOf = (
     if (known !== undefined) return known
     const keeps = !isShortEntry(card, lengthOf(card), lengthOf) && !isFrameOrMenu(card) &&
       !hasAncestor(card, isFrameOrMenu) && !hasAncestor(card, isNavigation) && drawing?.undrawn(card) !== true &&
-      pageLinkedBy(titleLinkOf(card, shown)?.getAttribute("href"), base, named) !== thisPage
+      leadsElsewhere(card)
     kept.set(card, keeps)
     return keeps
   }
@@ -2808,14 +2821,18 @@ const destinationOf = (href: string | null | undefined, base: URL): string | und
 /**
  * The page `href` leads to, read against `base`, without its fragment, as a
  * link to a part of a page leads to that page, but for a fragment that
- * routes a page of its own (`routeFragment`), as `#/stories/5`, and one of
- * `named`, the fragments that name a part of the page, as its stories one
- * after another, each linked by its part (`#story-5`); undefined for none.
+ * routes a page of its own (`routeFragment`), as `#/stories/5`, and one
+ * `keeps` says to keep, as one that names a story's own part of a page of
+ * stories one after another (`#story-5`); undefined for none.
  */
-const pageLinkedBy = (href: string | null | undefined, base: URL, named: ReadonlySet<string>): string | undefined => {
+const pageLinkedBy = (
+  href: string | null | undefined,
+  base: URL,
+  keeps: (fragment: string) => boolean
+): string | undefined => {
   const url = href === null || href === undefined ? null : URL.parse(href.trim(), base)
   if (url === null) return undefined
-  if (!routeFragment.test(url.hash) && !named.has(url.hash)) url.hash = ""
+  if (!routeFragment.test(url.hash) && !keeps(url.hash)) url.hash = ""
   return url.href
 }
 
