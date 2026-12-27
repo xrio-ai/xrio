@@ -844,7 +844,7 @@ const completeReadsOptions: {
 }
 
 /** The value of `completeReadsInAuto` where no setting gives one. */
-const defaultCompleteReads: CompleteReadsSetting = "strict"
+const defaultCompleteReads: CompleteReadsSetting = "off"
 
 /**
  * What `settings`' `completeReadsInAuto` asks of the Engine

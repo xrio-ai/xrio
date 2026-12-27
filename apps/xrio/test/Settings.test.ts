@@ -445,13 +445,15 @@ describe("engineOptions", () => {
       assert.deepStrictEqual(options.completeReadsInAuto, option)
       assert.notProperty(options, "earlyReadMemory")
     }
-    // Strict takes the second look, learning from each Site's earlier pages, as no other level does; and unset is
-    // strict.
+    // Strict takes the second look, learning from each Site's earlier pages, as no other level does.
     const strict = engineOptions({ ...settings, completeReadsInAuto: Option.some("strict") }, browser)
     assert.deepStrictEqual(strict.completeReadsInAuto, { at: "bodyEndAndHalfSecond", level: "strict" })
     assert.isTrue(strict.earlyReadMemory)
-    const unset = engineOptions({ ...settings, completeReadsInAuto: Option.none() }, browser)
-    assert.deepStrictEqual(unset, strict)
+    // Unset is off, its default.
+    assert.deepStrictEqual(
+      engineOptions({ ...settings, completeReadsInAuto: Option.none() }, browser),
+      engineOptions({ ...settings, completeReadsInAuto: Option.some("off") }, browser)
+    )
   })
 
   it("gives the Engine through a Proxy Source the complete reads a setting gives, and none by default", () => {
