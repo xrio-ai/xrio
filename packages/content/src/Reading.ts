@@ -232,19 +232,6 @@ const deepestPageForMainContent = 128
 export const mostElementsForPlaces = 250_000
 
 /**
- * The most elements a page a browser drew may hold for the browser to be
- * asked what it drew of it, for the region around its heading
- * (`RenderedPage.wantsDrawn`); a page of more gives Readability's pick, as
- * before that region was given. Asking, and rendering the page again with
- * the answer, add to a Fetch as the page grows: measured on pages of the
- * rule's shape, a whole Fetch took 0.6 seconds more at the median at 14,000
- * elements, about a second more at 20,000, and 9.2 seconds more at about
- * 160,000. The saved pages the region rule widens hold 837 to 5,035
- * elements.
- */
-export const mostElementsForDrawing = 15_000
-
-/**
  * Whether `root` holds more than `most` elements, counted without recursion
  * and stopped at the first past it.
  */
@@ -845,10 +832,6 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const declared = (wanted.has("markdown") || wanted.has("text")) && !options.fullPage
     ? yield* Effect.try({ try: () => declaredContentOf(document, pageUrl, base), catch: unreadable })
     : nothingDeclared
-  // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
-  // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
-  // its pick is given alone, with no card of a listing's template (`MainContent.cardsLeftOut`).
-  const tooLargeToAsk = drawn === "unknown" && holdsMoreElementsThan(document, mostElementsForDrawing)
   // The text cleaning puts in place of an element the browser drew nothing of is not drawn either.
   const standIn = typeof drawn === "object"
     ? (image: Element, text: Text) => void (drawn.undrawn.has(image) && drawn.standIns.add(text))
@@ -947,7 +930,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       declared,
       scriptsRan,
       lost,
-      mostElements: tooLargeToAsk ? 0 : mostElements,
+      mostElements,
       drawn,
       wanted: { markdown: wantsMarkdown, text: wantsText },
       search: !wantsMainContent

@@ -144,7 +144,13 @@ const secondRenderTimes = 4
  * that wants it only for cards of a listing's template, which it leaves out,
  * gives what a render with no cards to add gives, and makes its check. Each ask
  * is logged, and each page whose region is then not given, with why, so that
- * how often each happens can be read.
+ * how often each happens can be read. A page of any number of elements is
+ * asked about: the time left bounds the ask and the render again, as above;
+ * the Engine bounds what the browser gives by its size; and the search that
+ * reads it reads no page of more elements than its places are kept for
+ * (`mostElementsForPlaces`). Measured on made-up pages whose cards were left
+ * out, asking and rendering again added about 0.25 to 0.45 seconds at 15,000
+ * elements, 0.9 to 1.6 at 50,000 and 2.9 to 4.9 at 150,000.
  */
 const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
   renderWith: (told: DrawnOptions) => Effect.Effect<RenderedPage, ReadFailure>,
