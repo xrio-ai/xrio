@@ -60,7 +60,7 @@ describe("Installation.find", () => {
       assert.strictEqual(launcherOf(installation, "win32"), "xrio")
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 
-  it.effect("tells install.sh's install by its bin/xrio on Linux and macOS, and not by a Windows launcher", () =>
+  it.effect("tells install.sh's install by its bin/xrio on Linux, and not by a Windows launcher on macOS", () =>
     Effect.gen(function*() {
       const sh = scriptFolder(yield* scratch, "linux", ["xrio"])
       const installation = yield* find(sh.tools, "linux")

@@ -2,13 +2,12 @@
 /**
  * How the running `xrio-ai` package was installed, as `xrio update` tells
  * it before it changes anything, and the npm command that updates it: by
- * one of xrio.com's install scripts, into a folder of its own (`~/.xrio`
- * by default for `install.sh`, `%LOCALAPPDATA%\Programs\xrio` for the
- * Windows one), whose npm prefix is that folder's `npm` and whose command
- * in its `bin` runs the package on the Node the script chose; or by
- * `npm install --global`, into npm's global prefix. Any other install, by
- * pnpm, npx or a checkout of the source, is one `xrio update` cannot tell,
- * and it updates nothing there.
+ * an install script, into a folder of its own (`~/.xrio` by default for
+ * xrio.com's `install.sh`), whose npm prefix is that folder's `npm` and
+ * whose command in its `bin` runs the package on the Node the script
+ * chose; or by `npm install --global`, into npm's global prefix. Any other
+ * install, by pnpm, npx or a checkout of the source, is one `xrio update`
+ * cannot tell, and it updates nothing there.
  */
 import { SystemErrors } from "@xrio-ai/engine"
 import { Context, Effect, Schema, Stream } from "effect"
