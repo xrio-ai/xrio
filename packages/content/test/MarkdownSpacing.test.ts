@@ -613,7 +613,8 @@ describe("markdownFromHtml", () => {
         2,
         0,
         6
-      ]
+      ],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><ul><li>Full day</li><li>Coast</li></ul></a>`), 1, 0, 5]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -752,6 +753,12 @@ describe("markdownFromHtml", () => {
       [
         `<a href="/t"><b>Music<h3>Lanterns at dusk</h3></b>By A. Writer</a>`,
         "[**Music**](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)"
+      ],
+      // A list the link holds after the heading, in a list item: on a line of its own at the item's indent, written as
+      // the writer writes a list inside a link.
+      [
+        `<ul><li><a href="/j"><h3>Harbor pilot</h3><ul><li>Full time</li><li>Coast</li></ul></a></li></ul>`,
+        "- ### [Harbor pilot](/j)\n\n  [- Full time  - Coast](/j)"
       ],
       // An empty heading, which shows nothing, goes, and the link reads on as it did.
       [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
