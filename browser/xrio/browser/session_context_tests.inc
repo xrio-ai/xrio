@@ -24,6 +24,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
+#include "base/version.h"
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/storage_partition_impl.h"
