@@ -1356,8 +1356,17 @@ export interface LampsAfterGuideOptions {
   readonly countInFooter?: boolean
   /** Page links stand before the `<main>`, beside it. */
   readonly pageLinksBeforeMain?: boolean
-  /** A bar of sort links, a `<nav>`, stands between `cardsHeading` and the count. */
+  /** A bar of sort links, a `<nav>`, stands between `cardsHeading` and the count; with `sortHeading`, under `Sort by`. */
   readonly sortLinks?: boolean
+  readonly sortHeading?: boolean
+  /** The last four cards follow the first twelve in their list after an entry that holds `Also in stock`. */
+  readonly groupHeading?: boolean
+  /** A side panel, `Recommended reading` over a guide's link, stands between the `<main>` and the cards. */
+  readonly asideBefore?: boolean
+  /** Beside the cards, a `<footer>` in a wrapper of its own says `12 products on clearance`. */
+  readonly countInWrappedFooter?: boolean
+  /** Beside the cards, a panel whose class names a footer says `12 products on clearance` and the copyright. */
+  readonly countInFooterPanel?: boolean
 }
 
 /** The four lamps `lampsAfterGuide` recommends after its cards (`LampsAfterGuideOptions.recommendedAfter`). */
@@ -1383,11 +1392,24 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
     : ""
   const classes = ["results", ...(options.inNamedFooter === true ? ["site-footer"] : [])].join(" ")
   const sort = options.sortLinks === true
-    ? `<nav class="sort"><a href="?sort=price">Price</a> <a href="?sort=rating">Rating</a></nav>`
+    ? `<nav class="sort">${
+      options.sortHeading === true ? "<h3>Sort by</h3>" : ""
+    }<a href="?sort=price">Price</a> <a href="?sort=rating">Rating</a></nav>`
+    : ""
+  const listed = options.groupHeading === true
+    ? [...after.slice(0, 12), `<li class="divider"><h3>Also in stock</h3></li>`, ...after.slice(12)]
+    : after
+  const besidePanel = options.countInWrappedFooter === true
+    ? `<div class="layout"><footer><p>12 products on clearance</p></footer></div>`
+    : options.countInFooterPanel === true
+    ? `<div class="site-footer"><p>12 products on clearance</p><p>Copyright Harbor Furniture.</p></div>`
+    : ""
+  const aside = options.asideBefore === true
+    ? `<aside><h2>Recommended reading</h2><a href="/guides/lighting">Lighting a reading corner</a></aside>`
     : ""
   const panel = `<div class="${classes}">${
     options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
-  }${sort}${count}<ul class="lamps">${after.join("")}</ul>${pageLinks}</div>`
+  }${sort}${count}<ul class="lamps">${listed.join("")}</ul>${pageLinks}</div>`
   const recommended = options.recommendedAfter === true
     ? `<div class="results more"><h2>Recommended products</h2><ul class="lamps">${
       recommendedLamps.map((lamp, index) => lampCardOf(lamp, 16 + index)).join("")
@@ -1403,7 +1425,7 @@ export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
 <div class="page">${linksBefore}<main><h1>Lamps</h1><h2>How to choose a lamp</h2><div class="guide-body">${guideParagraphs}</div>${
     inMain.length === 0 ? "" : `<ul class="lamps">${inMain.join("")}</ul>`
   }</main>
-${options.inDialog === true ? `<dialog open>${panel}</dialog>` : panel}${recommended}</div>
+${aside}${options.inDialog === true ? `<dialog open>${panel}</dialog>` : panel}${recommended}${besidePanel}</div>
 <footer>${options.countInFooter === true ? "<p>12 products on clearance</p>" : ""}Copyright Harbor Furniture.</footer>
 </body></html>`
 }

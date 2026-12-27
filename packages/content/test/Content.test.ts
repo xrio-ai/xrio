@@ -1517,6 +1517,13 @@ describe("Content.render, a listing's page", () => {
           { cardsHeading: "Recommended products", sortLinks: true },
           guideUrl
         ],
+        [
+          "recommended cards past a bar of sort links under its own heading",
+          { cardsHeading: "Recommended products", sortLinks: true, sortHeading: true },
+          guideUrl
+        ],
+        ["a count in a footer in a wrapper beside the cards", { beside: "none", countInWrappedFooter: true }, guideUrl],
+        ["a count in a panel named a footer beside the cards", { beside: "none", countInFooterPanel: true }, guideUrl],
         ["cards in an open dialog", { inDialog: true }, guideUrl]
       ]
       const givingCards: Array<string> = []
@@ -1532,15 +1539,29 @@ describe("Content.render, a listing's page", () => {
 
   it.effect("gives none of a recommended row of the same design that follows the cards after a main region holding the page's heading", () =>
     Effect.gen(function*() {
-      // A panel of four lamps under `Recommended products` follows the counted cards, their items joined into one
-      // listing: the cards up to that heading are the listing's, each once, and none of the four.
-      for (const mode of ["http", "headless", "headed"] as const) {
-        const { markdown = "" } = yield* render(Pages.lampsAfterGuide({ recommendedAfter: true }), ["markdown"], {
-          mode,
-          url: guideUrl
-        })
-        for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${mode}: ${lamp}`)
-        for (const lamp of Pages.recommendedLamps) assert.notInclude(markdown, lamp, `${mode}: ${markdown}`)
+      // Four lamps under `Recommended products` follow the counted cards in a panel of their own, their items joined
+      // into one listing: the cards up to that heading are the listing's, each once, and none of the four.
+      for (const options of [{ recommendedAfter: true }]) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url: guideUrl })
+          for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}`)
+          for (const lamp of Pages.recommendedLamps) assert.notInclude(markdown, lamp, `${label}: ${markdown}`)
+        }
+      }
+    }))
+
+  it.effect("gives the cards after a main region that holds the page's heading whole, past a heading of their own or a side panel's", () =>
+    Effect.gen(function*() {
+      // The last four of the counted cards follow an entry that holds `Also in stock`, a heading of the results' own;
+      // or a side panel headed `Recommended reading` stands between the `<main>` and the cards, its heading its own:
+      // each card is given once.
+      for (const options of [{ groupHeading: true }, { asideBefore: true }]) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const label = `${JSON.stringify(options)}, ${mode}`
+          const { markdown = "" } = yield* render(Pages.lampsAfterGuide(options), ["markdown"], { mode, url: guideUrl })
+          for (const lamp of Pages.guideLamps) assert.strictEqual(occurrences(markdown, lamp), 1, `${label}: ${lamp}`)
+        }
       }
     }))
 

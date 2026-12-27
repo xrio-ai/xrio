@@ -897,9 +897,12 @@ interface UnderHeading {
    * recommendations or a section of its own would, however far from them
    * and however its cards are wrapped or joined to the heading's. A heading
    * among the items of one batch, as a block of topics between the cards of
-   * one stack, ends nothing. After the main regions (`afterMain`), the
-   * first batch is the listing's whatever heading stands above it, which
-   * the signs of the page's own listing read, as a related box's.
+   * one stack, ends nothing. After the main regions (`afterMain`), only a
+   * heading of the listing's part of the page that names its items related
+   * or recommended counts: the last before the first item keeps the
+   * listing out, and one between two items ends it there, so that results
+   * under a heading of their own, or in groups each under one, are read
+   * whole.
    */
   readonly ownItems: (items: ReadonlyArray<Element>) => ReadonlyArray<Element>
   /**
@@ -973,18 +976,44 @@ const underHeadingOf = (
     const end = endOfMainRegions(mains, order, drawing, -1)
     if (end < 0) return underNoHeading
     const others = headingsBetween(end, Number.POSITIVE_INFINITY)
+    const namesThemRelated = (each: { readonly other: Element }) =>
+      namesRelated(shownTextOf(each.other, undrawn, dataOf))
     return {
       holds: (element) => {
         const at = order.get(element)
         return at !== undefined && at > end
       },
       ownItems: (items) => {
-        const own = ownBatchesOf(items, order, others, end, false)
-        // The last heading a reader sees before the first item, whatever stands between them, as a bar of sort links,
-        // keeps the listing out where it names it related or recommended.
-        const first = own.reduce((least, item) => Math.min(least, order.get(item) ?? least), Number.POSITIVE_INFINITY)
-        const above = others.findLast((each) => each.at < first)
-        return above !== undefined && namesRelated(shownTextOf(above.other, undrawn, dataOf)) ? [] : own
+        // Only the headings of the listing's part of the page speak of it: not one in a part apart from it, as a
+        // side panel's or a bar of sort links'.
+        const holder = innermostHolderOf(items)
+        const ofListing = holder === undefined ?
+          [] :
+          others.filter(({ other }) => !hasAncestor(other, (around) => isSection(around) && !around.contains(holder)))
+        const placed = items
+          .flatMap((item) => {
+            const at = order.get(item)
+            return at === undefined ? [] : [{ item, at }]
+          })
+          .toSorted((one, another) => one.at - another.at)
+        const inItem = (other: Element) => placed.some(({ item }) => item.contains(other))
+        // The last such heading before the first item, whatever stands between them, keeps the listing out where it
+        // names it related or recommended; between two items, one that does ends it there, as a recommended row of
+        // the same design after the results.
+        const [first] = placed
+        const above = first === undefined ? undefined : ofListing.findLast((each) => each.at < first.at)
+        if (above !== undefined && namesThemRelated(above)) return []
+        const own: Array<Element> = []
+        for (const [index, { item, at }] of placed.entries()) {
+          const previous = placed[index - 1]
+          const ends = previous !== undefined &&
+            ofListing.some((each) =>
+              each.at > previous.at && each.at < at && !inItem(each.other) && namesThemRelated(each)
+            )
+          if (ends) break
+          own.push(item)
+        }
+        return own
       },
       afterMain: true
     }
@@ -997,7 +1026,7 @@ const underHeadingOf = (
       const at = order.get(element)
       return at !== undefined && at > from && at < end
     },
-    ownItems: (items) => ownBatchesOf(items, order, others, from, true)
+    ownItems: (items) => ownBatchesOf(items, order, others, from)
   }
 }
 
@@ -1005,15 +1034,13 @@ const underHeadingOf = (
  * Of `items`, in the page's `order`, those up to the first batch, a batch
  * being the items of one parent, that one of `others`, the headings a reader
  * sees, stands before, inside no item, between the previous batch's last
- * item, or `from` for the first, and its own first item (`UnderHeading.ownItems`);
- * the first batch is read so only where `cutsFirst` says.
+ * item, or `from` for the first, and its own first item (`UnderHeading.ownItems`).
  */
 const ownBatchesOf = (
   items: ReadonlyArray<Element>,
   order: ReadonlyMap<Element, number>,
   others: ReadonlyArray<{ readonly other: Element; readonly at: number }>,
-  from: number,
-  cutsFirst: boolean
+  from: number
 ): ReadonlyArray<Element> => {
   const placed = items
     .flatMap((item) => {
@@ -1026,7 +1053,7 @@ const ownBatchesOf = (
   for (const [index, { item, at }] of placed.entries()) {
     const previous = placed[index - 1]
     const after = previous?.at ?? from
-    const opensBatch = previous === undefined ? cutsFirst : previous.item.parentElement !== item.parentElement
+    const opensBatch = previous === undefined || previous.item.parentElement !== item.parentElement
     if (opensBatch && others.some((each) => each.at > after && each.at < at && !inItem(each.other))) break
     own.push(item)
   }
@@ -1764,11 +1791,14 @@ const listingsIn = (
   // A listing read under the page's heading outside its main regions is the page's only as one of its own, and comes
   // after the page's own listings inside them; it is none of the others.
   const outside = new Set(found.filter(isOutsideMain))
-  // Where a sign beside a listing after the main regions may stand: after them too, outside the page's footer and its
-  // dialogs, though in navigation, as page links are.
+  // Where a sign beside a listing after the main regions may stand: after them too, neither in nor around the page's
+  // footer, by its tag, its role, or its class or id where it is a footer's size (`footerTextMark`), nor a dialog,
+  // though in navigation, as page links are.
+  const apart =
+    `footer, [role~="contentinfo" i], [${footerTextMark}], dialog, [role~="dialog" i], [role~="alertdialog" i]`
   const isAfterMain = (element: Element) =>
     element.closest(`[${outsideMainMark}]`) !== null && page.underHeading.holds(element) &&
-    element.closest(`footer, [role~="contentinfo" i]`) === null && !hasAncestor(element, isDialog)
+    element.closest(apart) === null && element.querySelector(apart) === null && !hasAncestor(element, isDialog)
   const longEnough = found.filter((listing) =>
     !outside.has(listing) && listing.items.reduce((sum, item) => sum + lengthOf(item), 0) > leastPickLength
   )
