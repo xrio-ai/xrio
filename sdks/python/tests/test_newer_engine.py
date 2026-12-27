@@ -257,8 +257,14 @@ async def test_reads_a_search_answered_by_a_backend_it_does_not_know_as_its_text
 
 async def test_reads_the_corrected_spelling_a_search_answered_and_none_when_it_answered_the_query_asked() -> None:
     page = {"status": 200, "verdict": "ok", "mode": "http", "session": {"id": "s", "os": "windows"}, "attempts": 1}
-    meta = {"requestId": "r", "backend": "bing", "pages": [page], "timingsMs": {"total": 1.0}, "cost": {"bytes": 1, "browserMs": 0}}
-    data = {"results": [], "peopleAlsoAsk": [], "relatedSearches": []}
+    meta = {
+        "requestId": "r",
+        "backend": "bing",
+        "pages": [page],
+        "timingsMs": {"total": 1.0},
+        "cost": {"bytes": 1, "browserMs": 0},
+    }
+    data: dict[str, Any] = {"results": [], "peopleAlsoAsk": [], "relatedSearches": []}
     corrected = await searched(json_answer(200, {"data": {**data, "correctedQuery": "night trains"}, "meta": meta}))
     assert [answer.data.corrected_query for answer in corrected] == ["night trains", "night trains"]
     asked = await searched(json_answer(200, {"data": data, "meta": meta}))
