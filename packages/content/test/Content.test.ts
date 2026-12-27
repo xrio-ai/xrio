@@ -338,6 +338,38 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("writes a heading inside a link as a heading holding the link, in every Mode, and its text as before", () =>
+    Effect.gen(function*() {
+      // Story cards whose whole block is one link: in a list, a picture, a desk's label, the headline and a byline; and
+      // outside a list, the headline alone and with a byline.
+      const cards =
+        `<ul><li><a href="/stories/1"><img src="/pictures/1.jpg" alt="The quay at dawn"><span>Harbor</span>` +
+        `<h3>Ferries run late again</h3><span>By Dana Reed</span></a></li>` +
+        `<li><a href="/stories/2"><h3>Nets dry on the quay</h3></a></li></ul>` +
+        `<a href="/stories/3"><h3>A new lighthouse keeper</h3></a>` +
+        `<a href="/stories/4"><h3>The tide tables</h3><p>By Kim Sato</p></a>`
+      const page = Pages.articleWith("Field notes", cards)
+      const markdownCards =
+        "- [![The quay at dawn](https://example.com/pictures/1.jpg)Harbor](https://example.com/stories/1)" +
+        "\n\n  ### [Ferries run late again](https://example.com/stories/1)\n\n" +
+        "  [By Dana Reed](https://example.com/stories/1)\n" +
+        "- ### [Nets dry on the quay](https://example.com/stories/2)\n\n" +
+        "### [A new lighthouse keeper](https://example.com/stories/3)\n\n" +
+        "### [The tide tables](https://example.com/stories/4)\n\n[By Kim Sato](https://example.com/stories/4)"
+      const textCards = [
+        "Harbor\n\nFerries run late again\n\nBy Dana Reed",
+        "Nets dry on the quay",
+        "A new lighthouse keeper",
+        "The tide tables\n\nBy Kim Sato"
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        assert.include(markdown, markdownCards, `${mode}: ${markdown}`)
+        assert.notMatch(markdown, /<h\d>/, `${mode}: ${markdown}`)
+        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."
