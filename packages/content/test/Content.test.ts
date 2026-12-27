@@ -370,48 +370,56 @@ describe("Content.render, the main content", () => {
       }
     }))
 
-  it.effect("writes what a heading's link holds that its text cannot, and what follows the link, apart, in every Mode", () =>
+  it.effect("writes what stands beside a heading's link apart, and keeps its label and title, in every Mode", () =>
     Effect.gen(function*() {
-      // Cards whose whole block is one link, holding a command beside the headline as code, a code block, and a rule
-      // before a second headline; an address after a card; the outer item's text after an inner list's card; a card
-      // whose label repeats its headline; and a card holding a quotation, before another link.
+      // Cards whose whole block is one link: one holding a command beside the headline as code; one before an address
+      // and a link, and one ending with an empty icon before them; an inner list's card before its outer item's text,
+      // and one before its outer item's address and link; cards whose label repeats its headline or differs from it by
+      // an underscore; and a card whose last text is its title.
       const cards = `<a href="/tools/1"><h3>Install the timetable</h3><code>tide add</code></a>` +
-        `<a href="/tools/2"><h3>Build from source</h3><pre>tide build</pre></a>` +
-        `<a href="/stories/5"><h3>Harbor news</h3><hr><h4>Quay works</h4></a>` +
         `<a href="/stories/6"><h3>The night ferry</h3></a><address>By Dana Reed</address>` +
         `<a href="/stories/7">More stories</a>` +
+        `<a href="/stories/18"><h3>Harbor lights</h3><i class="icon"></i></a><address>By Lea Park</address>` +
+        `<a href="/stories/19">Older lights</a>` +
         `<ul><li>Coast<ul><li><a href="/stories/8"><h3>Gulls at noon</h3></a></li></ul>More from the coast</li></ul>` +
         `<a href="/stories/9" aria-label="Quay lights"><h3>Quay lights</h3><p>By Kim Sato</p></a>` +
-        `<a href="/stories/10"><h3>Tide notes</h3><blockquote>Calm seas</blockquote></a><a href="/stories/11">Older notes</a>`
+        `<a href="/stories/12" aria-label="Tide_tables"><h3>Tidetables</h3></a>` +
+        `<a href="/stories/15" title="Moorings"><h3>Moorings</h3><p>Read about <span>Moorings</span></p></a>` +
+        `<ul><li>Bay<ul><li><a href="/stories/16"><h3>Seal count</h3></a></li></ul>` +
+        `<address>By Ana Ruiz</address><a href="/stories/17">More counts</a></li></ul>`
       const page = Pages.articleWith("Field notes", cards)
       const markdownCards = [
         "### [Install the timetable](https://example.com/tools/1)\n\n[`tide add`](https://example.com/tools/1)",
-        "### [Build from source](https://example.com/tools/2)\n\n```\ntide build\n```",
-        "### [Harbor news](https://example.com/stories/5)\n\n---\n\n#### [Quay works](https://example.com/stories/5)",
         "### [The night ferry](https://example.com/stories/6)\n\n<address>By Dana Reed</address>\n\n" +
         "[More stories](https://example.com/stories/7)",
+        "### [Harbor lights](https://example.com/stories/18)\n\n<address>By Lea Park</address>\n\n" +
+        "[Older lights](https://example.com/stories/19)",
         "- Coast\n  - ### [Gulls at noon](https://example.com/stories/8)\n\n  More from the coast",
         "### [Quay lights](https://example.com/stories/9)\n\n[By Kim Sato](https://example.com/stories/9)\n\n",
-        "### [Tide notes](https://example.com/stories/10)\n\n> [Calm seas](https://example.com/stories/10)\n\n" +
-        "[Older notes](https://example.com/stories/11)"
+        "### [Tidetables](https://example.com/stories/12)\n\n[Tide\\_tables](https://example.com/stories/12)",
+        "### [Moorings](https://example.com/stories/15 \"Moorings\")\n\n" +
+        "[Read about Moorings](https://example.com/stories/15 \"Moorings\")",
+        "- Bay\n  - ### [Seal count](https://example.com/stories/16)\n\n  <address>By Ana Ruiz</address>\n\n" +
+        "  [More counts](https://example.com/stories/17)"
       ]
       const textCards = [
         "Install the timetable",
         "tide add",
-        "Build from source",
-        "tide build",
-        "Harbor news",
-        "Quay works",
         "The night ferry",
         "By Dana Reed",
         "More stories",
+        "Harbor lights",
+        "By Lea Park",
+        "Older lights",
         "Gulls at noon",
         "More from the coast",
         "Quay lights",
         "By Kim Sato",
-        "Tide notes",
-        "Calm seas",
-        "Older notes"
+        "Tidetables",
+        "Read about Moorings",
+        "Seal count",
+        "By Ana Ruiz",
+        "More counts"
       ]
       for (const mode of ["http", "headless", "headed"] as const) {
         const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
@@ -421,49 +429,24 @@ describe("Content.render, the main content", () => {
       }
     }))
 
-  it.effect("keeps a heading link's label, title and the address after it readable, in every Mode", () =>
+  it.effect("leaves a link that holds a block as the writer gives it, in every Mode", () =>
     Effect.gen(function*() {
-      // A card whose label differs from its headline by an underscore; a card in a list holding a code block, then an
-      // address and a link; a card holding a quotation, then an address; a card whose last text is its title; and an
-      // inner list's card, then the outer item's address and link.
-      const cards = `<a href="/stories/12" aria-label="Tide_tables"><h3>Tidetables</h3></a>` +
-        `<ul><li><a href="/tools/3"><h3>Chart the bay</h3><pre>chart add</pre></a><address>By Dana Reed</address>` +
-        `<a href="/stories/13">Older charts</a></li></ul>` +
-        `<a href="/stories/14"><h3>Gale warning</h3><blockquote>Strong winds</blockquote></a>` +
-        `<address>By Kim Sato</address>` +
-        `<a href="/stories/15" title="Moorings"><h3>Moorings</h3><p>Read about <span>Moorings</span></p></a>` +
-        `<ul><li>Coast<ul><li><a href="/stories/16"><h3>Seal count</h3></a></li></ul>` +
-        `<address>By Ana Ruiz</address><a href="/stories/17">More counts</a></li></ul>`
+      // Cards whose link holds a code block, a rule, a quotation, or, in a list item, paragraphs, which a link's text
+      // cannot hold as Markdown: each written as before, with the heading's tag in the link's text.
+      const cards = `<a href="/tools/2"><h3>Build from source</h3><pre>tide build</pre></a>` +
+        `<a href="/stories/5"><h3>Harbor news</h3><hr><h4>Quay works</h4></a>` +
+        `<a href="/stories/10"><h3>Tide notes</h3><blockquote>Calm seas</blockquote></a>` +
+        `<ul><li><a href="/stories/20"><h3>Net mending</h3><p>By Ana Ruiz</p><p>Two days ago</p></a></li></ul>`
       const page = Pages.articleWith("Field notes", cards)
       const markdownCards = [
-        "### [Tidetables](https://example.com/stories/12)\n\n[Tide\\_tables](https://example.com/stories/12)",
-        "- ### [Chart the bay](https://example.com/tools/3)\n\n  ```\n  chart add\n  ```\n\n" +
-        "  <address>By Dana Reed</address>\n\n  [Older charts](https://example.com/stories/13)",
-        "### [Gale warning](https://example.com/stories/14)\n\n> [Strong winds](https://example.com/stories/14)\n\n" +
-        "<address>By Kim Sato</address>",
-        "### [Moorings](https://example.com/stories/15 \"Moorings\")\n\n" +
-        "[Read about Moorings](https://example.com/stories/15 \"Moorings\")",
-        "- Coast\n  - ### [Seal count](https://example.com/stories/16)\n\n  <address>By Ana Ruiz</address>\n\n" +
-        "  [More counts](https://example.com/stories/17)"
-      ]
-      const textCards = [
-        "Tidetables",
-        "Chart the bay",
-        "chart add",
-        "By Dana Reed",
-        "Older charts",
-        "Gale warning",
-        "Strong winds",
-        "By Kim Sato",
-        "Read about Moorings",
-        "Seal count",
-        "By Ana Ruiz",
-        "More counts"
+        "[<h3>Build from source</h3>```\ntide build\n```](https://example.com/tools/2) " +
+        "[<h3>Harbor news</h3>---<h4>Quay works</h4>](https://example.com/stories/5) " +
+        "[<h3>Tide notes</h3>> Calm seas](https://example.com/stories/10)",
+        "- [<h3>Net mending</h3>\n\n  By Ana Ruiz\n\n  Two days ago](https://example.com/stories/20)"
       ]
       for (const mode of ["http", "headless", "headed"] as const) {
-        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode })
         for (const card of markdownCards) assert.include(markdown, card, `${mode}: ${markdown}`)
-        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
       }
     }))
 
