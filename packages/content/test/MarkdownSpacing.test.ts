@@ -614,7 +614,15 @@ describe("markdownFromHtml", () => {
         0,
         6
       ],
-      [inItem(`<a href="/card"><h3>Cape walk</h3><ul><li>Full day</li><li>Coast</li></ul></a>`), 1, 0, 5]
+      [inItem(`<a href="/card"><h3>Cape walk</h3><ul><li>Full day</li><li>Coast</li></ul></a>`), 1, 0, 5],
+      [
+        inItem(
+          `Trails<div><ul><li><a href="/card">${picture} <h3>Cape walk</h3> </a></li></ul></div><div><div>By Dana</div></div>`
+        ),
+        1,
+        1,
+        5
+      ]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -759,6 +767,13 @@ describe("markdownFromHtml", () => {
       [
         `<ul><li><a href="/j"><h3>Harbor pilot</h3><ul><li>Full time</li><li>Coast</li></ul></a></li></ul>`,
         "- ### [Harbor pilot](/j)\n\n  [- Full time  - Coast](/j)"
+      ],
+      // A link that ends with its heading, last in an inner list, with the outer item's text after that list: the
+      // space the writer would put after the link's end stays, where it writes that text on the same line.
+      [
+        `<ul><li>Case<div><ul><li><a href="/t"><img src="/a.jpg" alt=""> <h3>Lanterns at dusk</h3> </a></li></ul></div>` +
+        `<div><div>Music</div></div></li></ul>`,
+        "- Case\n  - [![](/a.jpg)](/t)\n\n    ### [Lanterns at dusk](/t) Music"
       ],
       // An empty heading, which shows nothing, goes, and the link reads on as it did.
       [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
