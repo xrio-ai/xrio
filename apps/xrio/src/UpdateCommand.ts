@@ -67,37 +67,72 @@ export const quoted = (word: string) => /^[\w./:@=+-]+$/u.test(word) ? word : `'
 /**
  * The shell a person pastes a command `xrio update` prints into: a POSIX
  * shell off Windows; on Windows, PowerShell for an install script's
- * install, which the script's PowerShell line made, and Command Prompt for
- * any other, where npm's own commands run, since Windows' default execution
- * policy refuses npm's PowerShell scripts.
+ * install whose command is `xrio.exe`, which the script's PowerShell line
+ * made, and Command Prompt for any other, a script's `xrio.cmd` among
+ * them, since PowerShell passes a batch file a word with no space
+ * unquoted, and cmd.exe would read an `&` in it as the command's end; and
+ * npm's own commands run there, since Windows' default execution policy
+ * refuses npm's PowerShell scripts.
  */
 export type Shell = "posix" | "powershell" | "cmd"
 
-/** The shell for the commands printed for an install of `tag`, as `Installation.find` names it, on `platform`. */
-export const shellFor = (tag: string | undefined, platform: NodeJS.Platform = process.platform): Shell =>
-  platform !== "win32" ? "posix" : tag === "Script" ? "powershell" : "cmd"
+/**
+ * The shell for the commands printed for `installation`, as
+ * `Installation.find` gives it, or none where it is not known, on
+ * `platform`.
+ */
+export const shellFor = (
+  installation: { readonly _tag: string; readonly launcher?: string } | undefined,
+  platform: NodeJS.Platform = process.platform
+): Shell =>
+  platform !== "win32"
+    ? "posix"
+    : installation?._tag === "Script" && installation.launcher?.toLowerCase().endsWith(".exe") === true
+    ? "powershell"
+    : "cmd"
 
 /**
  * `word` written for a Windows shell so that it reaches the program as it
  * is once the line a failed step's message holds has been through
  * `Output.printableLine`, which doubles a backslash before another one or
  * a `u`, so that its escapes read back whole:
- * - A network share's two leading backslashes, the word's own or after an
- *   `=`, are written as slashes, which Windows reads as the same share,
- *   since three backslashes there would name a folder on the current drive.
- *   A device or extended path, `\\.\` or `\\?\`, is left as it is: Windows
- *   reads those only with backslashes.
- * - Where it goes `inQuotes`, the backslashes it ends with are dropped: Windows'
- *   own reading of a command line, which Node's follows, takes `\"` for a
- *   quote in the word, and the doubling that would escape it is tripled by
- *   the renderer. A folder or a file is named alike with or without them,
- *   and a drive's root, `D:\`, never needs quotes.
+ * - A network share's two leading backslashes, the word's own or its
+ *   value's after `--<flag>=`, are written as slashes, which Windows reads
+ *   as the same share, since three backslashes there would name a folder
+ *   on the current drive. A device or extended path, `\\.\` or `\\?\`, is
+ *   left as it is: Windows reads those only with backslashes.
+ * - Where it goes `inQuotes`, the backslashes it ends with are not left
+ *   before the closing quote: Windows' own reading of a command line, which
+ *   Node's follows, takes `\"` for a quote in the word, and the doubling
+ *   that would escape it is tripled by the renderer. A URL's are written as
+ *   slashes where the URL parser reads it the same so (`urlWithSlashes`);
+ *   any other value's are dropped. A folder is named alike with or without
+ *   them, a file's name that ends in one is refused either way, and a
+ *   drive's root, `D:\`, never needs quotes.
  * A backslash before a `u` inside a path is doubled by the renderer, and
  * Windows reads the doubled separator as one, so it is left to it.
  */
 const windowsWord = (word: string, inQuotes: boolean) => {
-  const shares = word.replace(/(^|=)\\\\(?![.?]\\)/u, "$1//")
-  return inQuotes ? shares.replace(/\\+$/u, "") : shares
+  const flag = /^(--[^=]+=)(.*)$/su.exec(word)
+  const head = flag?.[1] ?? ""
+  const value = (flag?.[2] ?? word).replace(/^\\\\(?![.?]\\)/u, "//")
+  return head + (inQuotes ? urlWithSlashes(value) ?? value.replace(/\\+$/u, "") : value)
+}
+
+/**
+ * `value`, where it is a URL, a scheme of two letters or more and what the
+ * URL parser reads, with the backslashes it ends with written as slashes,
+ * where the parser reads it as the same URL so, as it reads a backslash in
+ * an http or https URL's path; or as it is, where it would read another
+ * URL, as for a backslash that ends a query or a fragment, which then
+ * stays before the closing quote (a stated limit: no URL a setting of
+ * Xrio's takes has a reason to end so). None where it is no URL, as a
+ * drive's path, whose one letter is no scheme.
+ */
+const urlWithSlashes = (value: string) => {
+  if (!/^[A-Za-z][A-Za-z0-9+.-]+:/u.test(value) || !URL.canParse(value)) return undefined
+  const slashes = value.replace(/\\+$/u, (run) => "/".repeat(run.length))
+  return URL.canParse(slashes) && new URL(slashes).href === new URL(value).href ? slashes : value
 }
 
 /**
@@ -349,7 +384,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   if (input.browserOnly) {
     // The install's own command where an install script made it, read from its folders alone, with no npm asked.
     const script = yield* Installation.scriptOf(given.packageRoot)
-    const shell = shellFor(script?._tag)
+    const shell = shellFor(script)
     const again = xrioCommand(shell, "browser install", settingsWords, script?.launcher)
     yield* runOrEnd(own.entry, ["browser", "install", ...settingsWords], "", again, shell)
     return yield* finish({ latest: null, updated: false, pins: null, skillFiles: [] }, undefined)
@@ -405,7 +440,7 @@ const runUpdate = Effect.fn("xrio.update")(function*(input: UpdateInput) {
   }
   const tools = yield* Installation.withNpm(given)
   const installation = yield* Installation.find(tools)
-  const shell = shellFor(installation._tag)
+  const shell = shellFor(installation)
   // The steps it says where it changed nothing start with the Engine's stop on the same state directory, so that no
   // Engine of this release keeps serving it once the new one is installed.
   if (installation._tag === "Npx") {

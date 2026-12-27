@@ -1091,6 +1091,23 @@ describe("UpdateCommand.commandLine", () => {
     )
   })
 
+  it("writes a quoted URL's trailing backslashes as slashes on Windows, where the URL parser reads it the same", () => {
+    // The parser reads a backslash in an http URL's path as a slash, so the request is the same, and no \" is left.
+    assert.strictEqual(
+      printableLine(commandLine("cmd", ["xrio", "--release-list", "https://mirror.example.org/R&D\\"])),
+      "xrio --release-list \"https://mirror.example.org/R&D/\""
+    )
+    assert.strictEqual(
+      printableLine(commandLine("powershell", ["xrio", "--release-list=https://mirror.example.org/R&D\\\\"])),
+      "xrio '--release-list=https://mirror.example.org/R&D//'"
+    )
+    // A backslash ending a query is the query's own, which a slash would change: the word is left as it is.
+    assert.strictEqual(
+      commandLine("cmd", ["xrio", "--release-list", "https://mirror.example.org/list?a=1&b=2\\"]),
+      "xrio --release-list \"https://mirror.example.org/list?a=1&b=2\\\""
+    )
+  })
+
   it("names the shell a command is written for on Windows, and none elsewhere", () => {
     assert.strictEqual(runInShell("powershell"), "run in PowerShell")
     assert.strictEqual(runInShell("cmd"), "run in Command Prompt")
@@ -1098,10 +1115,29 @@ describe("UpdateCommand.commandLine", () => {
   })
 
   it("takes PowerShell for an install script's install on Windows, Command Prompt for any other, POSIX elsewhere", () => {
-    assert.strictEqual(shellFor("Script", "win32"), "powershell")
-    assert.strictEqual(shellFor("Global", "win32"), "cmd")
+    const exe = { _tag: "Script", launcher: "C:\\Xrio\\bin\\xrio.exe" }
+    const cmd = { _tag: "Script", launcher: "C:\\Xrio\\bin\\xrio.cmd" }
+    assert.strictEqual(shellFor(exe, "win32"), "powershell")
+    assert.strictEqual(shellFor({ _tag: "Script", launcher: "C:\\Xrio\\bin\\XRIO.EXE" }, "win32"), "powershell")
+    assert.strictEqual(shellFor(cmd, "win32"), "cmd")
+    assert.strictEqual(shellFor({ _tag: "Global" }, "win32"), "cmd")
     assert.strictEqual(shellFor(undefined, "win32"), "cmd")
-    assert.strictEqual(shellFor("Script", "linux"), "posix")
-    assert.strictEqual(shellFor("Global", "darwin"), "posix")
+    assert.strictEqual(shellFor(exe, "linux"), "posix")
+    assert.strictEqual(shellFor({ _tag: "Global" }, "darwin"), "posix")
+  })
+
+  it("writes a script install's xrio.cmd retry for Command Prompt, where an & in a word stays in it", () => {
+    // PowerShell would pass a word with no space to the batch file unquoted, and cmd.exe would split it at the &.
+    const cmd = { _tag: "Script", launcher: "C:\\Xrio\\bin\\xrio.cmd" }
+    const shell = shellFor(cmd, "win32")
+    assert.strictEqual(
+      printableLine(
+        `saying why above: ${runInShell(shell)} ${
+          commandLine(shell, [cmd.launcher, "browser", "install", "--browser-directory", "D:\\R&D"])
+        } once that is fixed`
+      ),
+      "saying why above: run in Command Prompt C:\\Xrio\\bin\\xrio.cmd browser install --browser-directory \"D:\\R&D\" "
+        + "once that is fixed"
+    )
   })
 })
