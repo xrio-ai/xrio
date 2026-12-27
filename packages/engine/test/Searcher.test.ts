@@ -5268,13 +5268,20 @@ describe("A Search that names no backend, asking the Engine's other backend besi
   it.effect("chooses between backends by each page's own notice, not by the held page's spelling its answer names", () =>
     Effect.gen(function*() {
       // A misspelled query. The first backend's page as sent holds three results and a notice naming the query's
-      // spelling; the page a browser builds in its place holds ten results about the spelling and no notice. The
-      // other backend's page, three seconds in, names the spelling too. The browser's page is chosen by its own
-      // notice, as before its answer named the held page's spelling: judged against the query asked, its results do
-      // not hold the query's words, and the other backend answers.
+      // spelling; the page a browser builds in its place, six seconds in, after the other backend is asked in full,
+      // holds ten results about the spelling and no notice. The other backend's page, two seconds after it is asked,
+      // names the spelling too. The browser's page is chosen by its own notice, as before its answer named the held
+      // page's spelling: judged against the query asked, its results do not hold the query's words, and the other
+      // backend answers.
       const misspelled = "nigth trains"
       const correction = { to: "night trains", offered: misspelled }
-      const held = { results: aboutTrains(3), next: true, relatedSearches: ["sleeper trains"], echo: misspelled, correction }
+      const held = {
+        results: aboutTrains(3),
+        next: true,
+        relatedSearches: ["sleeper trains"],
+        echo: misspelled,
+        correction
+      }
       assert.deepStrictEqual([first, next], ["bing", "duckduckgo"])
       const fetched: Array<FetchRequest> = []
       const searcher = searcherOver((request) =>
@@ -5282,12 +5289,16 @@ describe("A Search that names no backend, asking the Engine's other backend besi
           fetched.push(request)
           if (backendOf(request) === next) {
             return Effect.andThen(
-              Effect.sleep("3 seconds"),
+              Effect.sleep("2 seconds"),
               Effect.succeed(answered(request, duckDuckGoPage({ results: aboutTrains(10, 201), correction })))
             )
           }
-          const page = request.mode === "http" ? held : { results: aboutTrains(10, 101), echo: misspelled }
-          return Effect.succeed(answered(request, bingPage(page)))
+          return request.mode === "http"
+            ? Effect.succeed(answered(request, bingPage(held)))
+            : Effect.andThen(
+              Effect.sleep("6 seconds"),
+              Effect.succeed(answered(request, bingPage({ results: aboutTrains(10, 101), echo: misspelled })))
+            )
         })
       )
       const searching = yield* Effect.forkChild(
@@ -5298,6 +5309,54 @@ describe("A Search that names no backend, asking the Engine's other backend besi
       const { data, meta } = yield* Fiber.join(searching)
       assert.strictEqual(meta.backend, next)
       assert.strictEqual(data.correctedQuery, "night trains")
+    }))
+
+  it.effect("keeps the first backend's page in place of a held page naming another query, over the other's page off its topic", () =>
+    Effect.gen(function*() {
+      // A Search of ten results. The first backend's page as sent holds six results and a notice naming another
+      // query, and is held. The page a browser builds in its place, six seconds in, after the other backend is asked
+      // in full, is the search engine's full page of three results about the query asked, with a next page and
+      // related searches, and no notice; its next page adds none. The other backend's page, two seconds after it is
+      // asked, is about garden chairs. The held page's notice does not make the browser's page one the search engine
+      // rewrote, which a page of three results would answer only as its full page: about the query asked, it answers.
+      const held = {
+        results: aboutTrains(6),
+        next: true,
+        relatedSearches: ["sleeper trains"],
+        echo: "night trains",
+        correction: { to: "night trains berlin", offered: "night trains" }
+      }
+      const inPlace = {
+        results: aboutTrains(3, 101),
+        next: true,
+        relatedSearches: ["sleeper trains"],
+        echo: "night trains"
+      }
+      assert.deepStrictEqual([first, next], ["bing", "duckduckgo"])
+      const fetched: Array<FetchRequest> = []
+      const builtOnFirst = () => fetched.filter((each) => backendOf(each) === first && each.mode !== "http").length
+      const searcher = searcherOver((request) =>
+        Effect.suspend(() => {
+          fetched.push(request)
+          if (backendOf(request) === next) {
+            return Effect.andThen(
+              Effect.sleep("2 seconds"),
+              Effect.succeed(answered(request, duckDuckGoPage({ results: aboutGardens(10, 201) })))
+            )
+          }
+          if (request.mode === "http") return Effect.succeed(answered(request, bingPage(held)))
+          return builtOnFirst() === 1
+            ? Effect.andThen(Effect.sleep("6 seconds"), Effect.succeed(answered(request, bingPage(inPlace))))
+            : Effect.succeed(answered(request, bingPage({ results: inPlace.results, echo: "night trains" })))
+        })
+      )
+      const searching = yield* Effect.forkChild(searcher.search(searchNamingNone({ limit: 10, timeoutMs: 10_000 })))
+      yield* firstPageAsked(fetched)
+      yield* TestClock.adjust("10 seconds")
+      const { data, meta } = yield* Fiber.join(searching)
+      assert.strictEqual(meta.backend, first)
+      assert.deepStrictEqual(titlesOf(data), titlesOf(inPlace))
+      assert.strictEqual(data.correctedQuery, undefined)
     }))
 
   it.effect("ends with the Engine's own error from the other backend asked in full at once, while the first's page still loads", () =>

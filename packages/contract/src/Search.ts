@@ -380,12 +380,17 @@ export const SearchData = Schema.Struct({
   /**
    * The query the results are for, when the search engine's first results
    * page said it shows results for a corrected spelling of the query asked,
-   * as it does for a typing slip, and the Search returned that page's
-   * results. It is the spelling the page names, with each word the page did
-   * not correct written as the query wrote it, or all in lowercase when the
-   * query was written with no lowercase letter. It never names a different
-   * query: where a page names one, not a spelling of the one asked, this is
-   * absent. Absent too when the results are for the query as asked.
+   * as it does for a typing slip. The results are that page's, or, when the
+   * Search set that page aside for holding fewer results than it wants, those
+   * of the page a browser built in its place, which were judged against that
+   * spelling whether or not the browser's page names it too. It is the
+   * spelling the page names, in Unicode's NFKC form, which writes a
+   * full-width letter as its plain one, with each word the page did not
+   * correct written as the query wrote it, in that form, or all in lowercase
+   * when the query was written with no lowercase letter. It never names a
+   * different query: where a page names one, not a spelling of the one
+   * asked, this is absent. Absent too when the results are for the query as
+   * asked.
    */
   correctedQuery: Schema.optionalKey(
     described(

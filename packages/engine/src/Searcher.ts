@@ -361,6 +361,10 @@ interface BackendAnswer {
   readonly data: SearchData
   readonly pages: SearchResponse["meta"]["pages"]
   readonly signs: Topic.PageSigns
+  /**
+   * The query the first page's own notice named, which alone the choice
+   * between backends reads (`aboutQuery`).
+   */
   readonly correctedQuery?: string
   /**
    * The query the answer names as the one its results are for: the first
@@ -1926,7 +1930,12 @@ export const make = Effect.fn("Searcher.make")(function*(
         data = dataWith(results, reading.extras)
         if (reading._tag === "Results") {
           correctedQuery = reading.correctedQuery
-          reportedQuery = correctedQuery ?? ("heldSpelling" in read ? read.heldSpelling : undefined)
+          // The held page's spelling, for the page a browser built in its
+          // place that names none itself (`readPage`).
+          const heldSpelling = "heldSpelling" in read && typeof read.heldSpelling === "string"
+            ? read.heldSpelling
+            : undefined
+          reportedQuery = correctedQuery ?? heldSpelling
           signs = signsOf(request.query, reading)
         }
         if ("inPlaceOfBuilt" in read) heldAnswered = Topic.queryAnswered(request.query, correctedQuery)
