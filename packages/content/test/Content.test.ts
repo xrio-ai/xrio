@@ -2741,6 +2741,51 @@ describe("Content.render, the cards of a listing's template", () => {
       assert.include(markdown, `[${Pages.moduleStories[1]}](https://example.com/stories/2)`, markdown)
     }))
 
+  it.effect("searches once more, with places, to render again with what the browser drew", () =>
+    Effect.gen(function*() {
+      // On each path that asks what the browser drew, the first render searches without places, and the render made
+      // again with its answer searches only with places, whose result it gives: what the browser drew is added, and
+      // what it drew nothing of is left out.
+      const cases: ReadonlyArray<
+        readonly [string, string, string, string | undefined, ReadonlyArray<string>, ReadonlyArray<string>]
+      > = [
+        ["the region around the page's heading", eventWithHeldNotice, pageUrl, ".held-notice", [
+          "12 Pier Street, Fernvale"
+        ], ["Sold out"]],
+        ["a listing read under the page's heading", Pages.lampsAboveGuide("outside"), lampsUrl, undefined, [
+          Pages.guideLamps[0] ?? ""
+        ], []],
+        ["cards of a listing's template", Pages.storiesInModules(), pageUrl, ".cluster-list > li:first-child", [
+          `[${Pages.moduleStories[1]}](https://example.com/stories/2)`
+        ], [Pages.moduleStories[0] ?? ""]]
+      ]
+      for (const [label, html, url, undrawn, given, leftOut] of cases) {
+        const drawn = drawnAs(html, undrawn === undefined ? {} : { undrawn })
+        const { spans, value } = yield* spansOf(inspectedAs(html, browserGiving(drawn), url))
+        const searches = (name: string) => spans.filter((span) => span.name === name).length
+        assert.strictEqual(searches("Content.searchWithoutPlaces"), 1, label)
+        assert.strictEqual(searches("Content.searchWithPlaces"), 1, label)
+        const markdown = value.markdown ?? ""
+        for (const text of given) assert.include(markdown, text, `${label}: ${markdown}`)
+        for (const text of leftOut) assert.notInclude(markdown, text, `${label}: ${markdown}`)
+      }
+    }))
+
+  it.effect("searches as a first render does where it is told what the browser drew but is not the render made again", () =>
+    Effect.gen(function*() {
+      // Told what the browser drew directly, not as the render made again for one that wanted it, the render makes the
+      // search without places and gives what it gives, as it did: here Readability's pick, the notice's card, which no
+      // rule reads the drawing for, where a search with places would have left that card out.
+      const html = Pages.continueNoticeAmongHelpCards
+      const { spans, value } = yield* spansOf(
+        render(html, ["markdown"], { drawn: drawnAs(html, { undrawn: ".card:first-child" }) })
+      )
+      const searches = (name: string) => spans.filter((span) => span.name === name).length
+      assert.strictEqual(searches("Content.searchWithoutPlaces"), 1)
+      assert.strictEqual(searches("Content.searchWithPlaces"), 0)
+      assert.include(value.markdown, "Order 1042 is ready")
+    }))
+
   it.effect("takes no link that stands on a line of its own in a summary for a card's title", () =>
     Effect.gen(function*() {
       // A paragraph of story 13's card that holds only a link to story 5, and story 14's summary, which a link to story

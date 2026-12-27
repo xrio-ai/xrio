@@ -27,11 +27,10 @@ import type {
   MarkInputsAsked,
   MarkInputsRead
 } from "./CompleteReadText.ts"
-import type { Drawn } from "./Drawn.ts"
 import { PageTooLarge, type ReadFailure, UnreadableContent, UnreadablePdf } from "./Errors.ts"
 import { workerScript } from "./Files.ts"
 import { budgetPassed } from "./MemoryBudget.ts"
-import type { FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
+import type { DrawnOptions, FormatOptions, RenderedPage, RenderOptions, Source } from "./Reading.ts"
 import { ContentRpcs } from "./Rpcs.ts"
 import type { PageSignals } from "./Signals.ts"
 
@@ -77,8 +76,8 @@ export interface WorkersOptions {
 /** A page a worker inspected, which renders from the parse that worker holds. */
 interface WorkerInspected {
   readonly signals: PageSignals
-  /** Renders the page, told what the browser drew of it, where it is given (`RenderOptions.drawn`). */
-  readonly render: (options: FormatOptions, drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>
+  /** Renders the page, told what the browser drew of it, where it is given (`DrawnOptions`). */
+  readonly render: (options: FormatOptions, told: DrawnOptions) => Effect.Effect<RenderedPage, ReadFailure>
 }
 
 /** Pages read in worker processes, as `Reading.ts` reads them in the calling one, and PDFs as `PdfReading.ts` reads them. */
@@ -797,14 +796,14 @@ export const make = Effect.fn("Content.workers")(function*(options: WorkersOptio
         const { signals } = yield* read(worker, inspection, { holds: (answer) => answer.held ? page : undefined })
         const inspected: WorkerInspected = {
           signals,
-          render: (formats, drawn) =>
+          render: (formats, told) =>
             callOn(() => slot, (owner) =>
               read(
                 owner,
                 owner.client.Render({
                   page,
                   source,
-                  options: { ...formats, mode, scriptsRan, ...(drawn === undefined ? {} : { drawn }) }
+                  options: { ...formats, mode, scriptsRan, ...told }
                 }),
                 { own: page }
               ).pipe(

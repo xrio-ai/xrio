@@ -20,9 +20,10 @@ import {
   type MarkInputsRead,
   markInputsRead
 } from "./CompleteReadText.ts"
-import type { Drawing, Drawn } from "./Drawn.ts"
+import type { Drawing } from "./Drawn.ts"
 import { FormatsTooLong, type ReadFailure, type UnreadableContent, type UnreadablePdf } from "./Errors.ts"
 import {
+  type DrawnOptions,
   type FormatOptions,
   inspectPage,
   type MainContentOutcome,
@@ -119,10 +120,11 @@ export interface Formatted {
 /**
  * How many times what a page's first render took must be left before the
  * time for asking the browser ends for the render again to start: that
- * render searches for the region around the page's heading too, and took 1.6
- * times the first on a page of the content corpus and 3.1 times it on a page
- * of about 160,000 elements, and a render on the Engine's own thread, with
- * no worker, cannot be stopped once it starts.
+ * render makes the search that reads what the browser drew, and took 1.2
+ * times the first at the median on the saved pages a browser read that take
+ * it, and 0.7 to 1.2 times it on made-up pages of 15,000 to 150,000
+ * elements, and a render on the Engine's own thread, with no worker, cannot
+ * be stopped once it starts.
  */
 const secondRenderTimes = 4
 
@@ -145,12 +147,12 @@ const secondRenderTimes = 4
  * how often each happens can be read.
  */
 const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
-  renderWith: (drawn: Drawn | undefined) => Effect.Effect<RenderedPage, ReadFailure>,
+  renderWith: (told: DrawnOptions) => Effect.Effect<RenderedPage, ReadFailure>,
   drawing: Drawing
 ) {
-  if (drawing._tag === "NoBrowser") return yield* renderWith(undefined)
+  if (drawing._tag === "NoBrowser") return yield* renderWith({})
   const startedAt = yield* Clock.currentTimeMillis
-  const first = yield* renderWith("unknown")
+  const first = yield* renderWith({ drawn: "unknown" })
   if (first.wantsDrawn !== true) return first
   const firstMs = (yield* Clock.currentTimeMillis) - startedAt
   yield* Effect.logInfo("The browser is asked what it drew, for the region around the page's heading")
@@ -165,7 +167,7 @@ const renderedAsDrawn = Effect.fn("Content.renderedAsDrawn")(function*(
       return yield* notGiven("Too little time is left to render the page again with what the browser drew")
     }
     // A render with the region that fails, as one whose Formats are then too long, gives the first in its place.
-    const second = yield* renderWith(drawn).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    const second = yield* renderWith({ drawn, madeAgain: true }).pipe(Effect.catch(() => Effect.succeed(undefined)))
     if (second === undefined) return yield* notGiven("The render with what the browser drew failed")
     if (second.wantsDrawn !== true) return second
     return yield* notGiven("What the browser drew is not of the page's HTML as parsed")
@@ -380,11 +382,11 @@ const heldInThisProcess = (
   let held = parsed
   return {
     signals,
-    render: (formats: FormatOptions, drawn: Drawn | undefined) =>
+    render: (formats: FormatOptions, told: DrawnOptions) =>
       around(Effect.suspend(() => {
         const document = held
         held = undefined
-        return renderPage(source, { ...formats, mode, scriptsRan, ...(drawn === undefined ? {} : { drawn }) }, document)
+        return renderPage(source, { ...formats, mode, scriptsRan, ...told }, document)
       }))
   }
 }
@@ -418,7 +420,7 @@ const inTheCallingProcess = {
         const held = heldInThisProcess(source, { mode, scriptsRan }, inspected)
         return {
           signals: held.signals,
-          render: (formats, drawing) => formattedBy(renderedAsDrawn((drawn) => held.render(formats, drawn), drawing))
+          render: (formats, drawing) => formattedBy(renderedAsDrawn((told) => held.render(formats, told), drawing))
         }
       }),
       Effect.withSpan("Content.inspect")
@@ -585,7 +587,7 @@ export const layerWorkers = (options: WorkersLayerOptions) =>
         ).pipe(
           Effect.map(({ signals, render }): Inspected => ({
             signals,
-            render: (formats, drawing) => formattedBy(renderedAsDrawn((drawn) => render(formats, drawn), drawing))
+            render: (formats, drawing) => formattedBy(renderedAsDrawn((told) => render(formats, told), drawing))
           })),
           Effect.withSpan("Content.inspect")
         )
