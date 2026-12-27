@@ -52,7 +52,7 @@ Give your agent this prompt.
 Set up Xrio for yourself: read https://xrio.com/agents.md and follow it.
 ```
 
-Or install Xrio and its browser yourself on Linux x64 or macOS with Apple silicon.
+Or install Xrio and its browser yourself on Linux x64 or macOS with Apple silicon. On Windows x64, [install it with npm](https://xrio.com/docs/install#windows).
 
 ```sh
 curl -fsSL https://xrio.com/install.sh | bash
@@ -89,7 +89,7 @@ Building an app? Use the [TypeScript SDK](https://xrio.com/docs/typescript-sdk) 
 
 ## Install options
 
-- **npm** requires Node `^24.22.1 || >=26.12.1`, the range supported on Linux. On macOS use 26.12.1 or later. Run `npm install -g xrio-ai`, then `xrio browser install`.
+- **npm** requires Node `^24.22.1 || >=26.12.1`, the range supported on Linux. On macOS and Windows use 26.12.1 or later. Run `npm install -g xrio-ai`, then `xrio browser install`.
 - **Linux** needs `xz`, `libatomic.so.1` and [the browser's shared libraries](https://xrio.com/docs/install#requirements).
 - **Docker** includes the browser and its libraries. [Run the image](https://xrio.com/docs/install#docker) with a server key and the supplied seccomp profile.
 
