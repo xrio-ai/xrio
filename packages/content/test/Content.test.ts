@@ -276,6 +276,39 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("keeps a list item's heading, and the links and pictures around it, readable where the item holds more", () =>
+    Effect.gen(function*() {
+      const map = `<a href="/map"><img src="/pictures/map.jpg" alt="The trail map"></a>`
+      const lists = [
+        // A quotation with a label, a headline and a byline, and a paragraph after it in the item.
+        `<ul><li>Harbor<blockquote><div>From the log</div><h3>Ferries run late again</h3><div>By Dana Reed</div>` +
+        `</blockquote><p><a href="/stories/1">Read the log</a></p></li></ul>`,
+        // A nested list numbered from 10, right after its parent item's text.
+        `<ul><li>Evening<ol start="10"><li>Coast<h3>Nets dry on the quay</h3>${map}</li></ol></li></ul>`,
+        // A line break after the headline, after a disclosure.
+        `<ul><li>Outer<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Coast</div>` +
+        `<h3>A new lighthouse keeper</h3><br>${map}</li></ul></li></ul>`,
+        // A headline inside a strikethrough with text around it, and an empty heading before an address.
+        `<ul><li><del>Harbor<h3>The old pier</h3>By Kim Sato</del></li>` +
+        `<li><h3><br></h3><address>By Ola Brandt</address><a href="/stories/2">Reviews</a></li></ul>`
+      ]
+      const page = Pages.articleWith("Field notes", lists.join("<p>Between the lists.</p>"))
+      const expected = [
+        "- Harbor\n  > From the log\n  >\n  > ### Ferries run late again\n  >\n  > By Dana Reed\n\n" +
+        "  [Read the log](https://example.com/stories/1)",
+        "- Evening\n\n  10. Coast\n\n      ### Nets dry on the quay\n\n" +
+        "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "Coast\n\n### A new lighthouse keeper\n\n[![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "- ~~Harbor ### The old pier By Kim Sato~~\n" +
+        "- ### <br><address>By Ola Brandt</address>[Reviews](https://example.com/stories/2)"
+      ]
+      // The whole page, whose empty heading the main content's reading takes out.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode, fullPage: true })
+        for (const list of expected) assert.include(markdown, list, `${mode}: ${markdown}`)
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."

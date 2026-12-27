@@ -258,20 +258,6 @@ describe("markdownFromHtml", () => {
         "<ul><li><div>Music</div><h3><a href=\"/s\"></a></h3><span>Lanterns at dusk</span></li></ul>",
         "- Music\n\n  ### [](/s)\n\n  Lanterns at dusk"
       ],
-      // A byline in an address, which the writer gives as written, bare or in an element of its own: a blank line before
-      // the address and after it, so that what follows reads as Markdown again, and not as the address block's HTML.
-      [
-        "<ul><li><h3>Lanterns at dusk</h3><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
-        "- ### Lanterns at dusk\n\n  <address>A. Writer</address>\n\n  [Reviews](/r)"
-      ],
-      [
-        "<ul><li>Music<h3>Lanterns at dusk</h3><x-byline><address>A. Writer</address></x-byline><a href=\"/r\">Reviews</a></li></ul>",
-        "- Music\n\n  ### Lanterns at dusk\n\n  <address>A. Writer</address>\n\n  [Reviews](/r)"
-      ],
-      [
-        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><address><a href=\"/w\">A. Writer</a></address>Today</li></ul>",
-        "- Music\n\n  ### Lanterns at dusk\n\n  <address><a href=\"/w\">A. Writer</a></address>\n\n  Today"
-      ],
       // After a disclosure the writer writes at the start of a line, outside the list: what stands before and after the
       // heading, and a second heading, stand where the line before does, not indented into code.
       [
@@ -286,6 +272,19 @@ describe("markdownFromHtml", () => {
         "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
         "#### Kites\n\n[![A map](/a.jpg)](/map)"
       ],
+      // There, a line break before the heading or after it is made a blank line with the same indent.
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><br>" +
+        "<h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
+        "[![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div>" +
+        "<h3>Lanterns at dusk</h3><br><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
+        "[![A map](/a.jpg)](/map)"
+      ],
       // An ordered item after one the writer wrote out of the list reads as text: where it holds a heading, a blank line
       // before its marker makes it an item again.
       [
@@ -293,6 +292,27 @@ describe("markdownFromHtml", () => {
         "<li>Music<h3>Lanterns at dusk</h3><a href=\"/m\">Map</a></li></ol>",
         "8. Story<details><summary>Weather</summary>\n\nWind</details>\n\n[Comments](/c)\n\n9. Music\n\n   ### Lanterns at dusk\n\n" +
         "   [Map](/m)"
+      ],
+      // So does a nested ordered list's first item, numbered other than 1, right after its parent item's text.
+      [
+        "<ul><li>Evening<ol start=\"10\"><li>Music<h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a>" +
+        "</li></ol></li></ul>",
+        "- Evening\n\n  10. Music\n\n      ### Lanterns at dusk\n\n      [![A map](/a.jpg)](/map)"
+      ],
+      // A quotation inside the item: the heading first in it, between its blocks, or last, with what follows the
+      // quotation in the item apart from it.
+      [
+        "<ul><li>Music<blockquote><h3>Lanterns at dusk</h3></blockquote><p><a href=\"/r\">Reviews</a></p></li></ul>",
+        "- Music\n  > ### Lanterns at dusk\n\n  [Reviews](/r)"
+      ],
+      [
+        "<ul><li>Music<blockquote><div>Field notes</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></blockquote>" +
+        "<p>Kites</p></li></ul>",
+        "- Music\n  > Field notes\n  >\n  > ### Lanterns at dusk\n  >\n  > By A. Writer\n\n  Kites"
+      ],
+      [
+        "<ul><li>Music<blockquote><div>Field notes</div><h3>Lanterns at dusk</h3></blockquote><a href=\"/r\">Reviews</a></li></ul>",
+        "- Music\n  > Field notes\n  >\n  > ### Lanterns at dusk\n\n  [Reviews](/r)"
       ],
       // A list in a quotation.
       [
@@ -316,13 +336,35 @@ describe("markdownFromHtml", () => {
         "<ul><li><figure><figcaption><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></figcaption></figure></li></ul>",
         "- *Music ### Lanterns at dusk By A. Writer*"
       ],
-      // In a quotation inside the item, whose lines the writer prefixes once it ends.
-      [
-        "<ul><li>Music<blockquote><h3>Lanterns at dusk</h3></blockquote><p><a href=\"/r\">Reviews</a></p></li></ul>",
-        "- Music\n  > ### Lanterns at dusk\n\n  [Reviews](/r)"
-      ],
-      // After nothing but what opens emphasis.
+      // Inside emphasis or a strikethrough, whose markers a blank line would leave unpaired, alone or with text around it.
       ["<ul><li><b><h3>Lanterns at dusk</h3></b></li></ul>", "- **### Lanterns at dusk**"],
+      [
+        "<ul><li><del>Music<h3>Lanterns at dusk</h3>By A. Writer</del></li></ul>",
+        "- ~~Music ### Lanterns at dusk By A. Writer~~"
+      ],
+      [
+        "<ul><li>Music<b><h3>Lanterns at dusk</h3></b>By A. Writer</li></ul>",
+        "- Music**### Lanterns at dusk** By A. Writer"
+      ],
+      // HTML the writer gives as written on the heading's line after it, as an address or a description list: a line
+      // that starts with it reads as HTML, and the Markdown in it or after it, as a link, as text.
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
+        "- ### Lanterns at dusk<address>A. Writer</address>[Reviews](/r)"
+      ],
+      [
+        "<ul><li>Music<h3>Lanterns at dusk</h3><x-byline><address>A. Writer</address></x-byline><a href=\"/r\">Reviews</a></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk<address>A. Writer</address>[Reviews](/r)"
+      ],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><dl><dt>Map</dt><dd><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></dd></dl></li></ul>",
+        "- ### Lanterns at dusk<dl><dt>Map</dt><dd><a href=\"/map\">![A map](/a.jpg)</a></dd></dl>"
+      ],
+      // An empty heading before such HTML, which would otherwise start the item's line.
+      [
+        "<ul><li><h3><br></h3><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
+        "- ### <br><address>A. Writer</address>[Reviews](/r)"
+      ],
       // First in a figure's caption, after what opens the caption's emphasis.
       [
         "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"><figcaption><h3>Lanterns at dusk</h3>" +
