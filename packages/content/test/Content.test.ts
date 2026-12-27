@@ -373,13 +373,16 @@ describe("Content.render, the main content", () => {
   it.effect("writes what a heading's link holds that its text cannot, and what follows the link, apart, in every Mode", () =>
     Effect.gen(function*() {
       // Cards whose whole block is one link, holding a command beside the headline as code, a code block, and a rule
-      // before a second headline; an address after a card; and the outer item's text after an inner list's card.
+      // before a second headline; an address after a card; the outer item's text after an inner list's card; a card
+      // whose label repeats its headline; and a card holding a quotation, before another link.
       const cards = `<a href="/tools/1"><h3>Install the timetable</h3><code>tide add</code></a>` +
         `<a href="/tools/2"><h3>Build from source</h3><pre>tide build</pre></a>` +
         `<a href="/stories/5"><h3>Harbor news</h3><hr><h4>Quay works</h4></a>` +
         `<a href="/stories/6"><h3>The night ferry</h3></a><address>By Dana Reed</address>` +
         `<a href="/stories/7">More stories</a>` +
-        `<ul><li>Coast<ul><li><a href="/stories/8"><h3>Gulls at noon</h3></a></li></ul>More from the coast</li></ul>`
+        `<ul><li>Coast<ul><li><a href="/stories/8"><h3>Gulls at noon</h3></a></li></ul>More from the coast</li></ul>` +
+        `<a href="/stories/9" aria-label="Quay lights"><h3>Quay lights</h3><p>By Kim Sato</p></a>` +
+        `<a href="/stories/10"><h3>Tide notes</h3><blockquote>Calm seas</blockquote></a><a href="/stories/11">Older notes</a>`
       const page = Pages.articleWith("Field notes", cards)
       const markdownCards = [
         "### [Install the timetable](https://example.com/tools/1)\n\n[`tide add`](https://example.com/tools/1)",
@@ -387,7 +390,10 @@ describe("Content.render, the main content", () => {
         "### [Harbor news](https://example.com/stories/5)\n\n---\n\n#### [Quay works](https://example.com/stories/5)",
         "### [The night ferry](https://example.com/stories/6)\n\n<address>By Dana Reed</address>\n\n" +
         "[More stories](https://example.com/stories/7)",
-        "- Coast\n  - ### [Gulls at noon](https://example.com/stories/8)\n\n  More from the coast"
+        "- Coast\n  - ### [Gulls at noon](https://example.com/stories/8)\n\n  More from the coast",
+        "### [Quay lights](https://example.com/stories/9)\n\n[By Kim Sato](https://example.com/stories/9)\n\n",
+        "### [Tide notes](https://example.com/stories/10)\n\n> [Calm seas](https://example.com/stories/10)\n\n" +
+        "[Older notes](https://example.com/stories/11)"
       ]
       const textCards = [
         "Install the timetable",
@@ -400,7 +406,12 @@ describe("Content.render, the main content", () => {
         "By Dana Reed",
         "More stories",
         "Gulls at noon",
-        "More from the coast"
+        "More from the coast",
+        "Quay lights",
+        "By Kim Sato",
+        "Tide notes",
+        "Calm seas",
+        "Older notes"
       ]
       for (const mode of ["http", "headless", "headed"] as const) {
         const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
