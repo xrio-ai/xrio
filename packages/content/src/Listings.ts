@@ -531,6 +531,105 @@ export const templateCardsFinder = (
   }
 }
 
+// A listing's items lead to pages of one kind (`pageKindOf`) where at least
+// this share of the items whose title link leads to a page leads to one of
+// that kind, and at least `leastListingItems` of them do: a measured choice,
+// as for a board's address shape.
+const leastKindShare = 0.75
+
+// A card's title shows at least this many characters: shorter ones, as a
+// comment count or an edit link's word, name nothing.
+const leastCardTitleLength = 3
+
+/**
+ * The kind of page an address, `href`, leads to: its host, its number of
+ * path segments and its first segment up to the first digit, as
+ * `/products/` for `/products/41`, or `Item_Review-g` for
+ * `/Item_Review-g10-d41-Pine_Hollow.html`, since a site can name each
+ * item's page by one segment that opens with its kind and goes on with its
+ * numbers and name. Undefined for an address that is not a web page's, has
+ * no path, or names a part of a page by its fragment, as a heading's
+ * permalink does, which names no card.
+ */
+const pageKindOf = (href: string | null): string | undefined => {
+  const url = href === null ? null : URL.parse(href.trim())
+  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:") || url.hash !== "") return undefined
+  const segments = url.pathname.split("/").filter((segment) => segment !== "")
+  const [first] = segments
+  return first === undefined ? undefined : `${url.host}/${segments.length}/${first.replace(/\d.*$/, "")}`
+}
+
+/** An address without its fragment, as the page it leads to. */
+const pageOf = (href: string): string => href.trim().split("#")[0] ?? ""
+
+/**
+ * A finder of the cards of other designs that stand among a listing's items,
+ * as a box of reservation cards between a ranked list's entries, each
+ * listing's in the page's order: inside the listing's container, among
+ * `elements`, as `shown` shows the page, none of its items, inside none and
+ * holding none, each outermost element whose title link (`titleLinkOf`)
+ * shows at least `leastCardTitleLength` characters and leads to the kind of
+ * page most of the items lead to (`pageKindOf`, `leastKindShare`), whose
+ * links of that kind all lead to that one page, which shows text beside its
+ * links, as a menu's entry, a table of contents' entry or a caption's link
+ * does not, and whose headings, where it holds any, hold that title link, as
+ * a section with an edit link beside its heading does not. Such cards are
+ * too few, or show too little, to be a listing of their own, and Readability
+ * leaves them out as mostly links; the cards of the listing's own template
+ * are `templateCardsFinder`'s.
+ */
+export const kinCardsFinder = (
+  elements: ReadonlyArray<Element>,
+  shown: Shown
+): (listing: Listing) => ReadonlyArray<Element> => {
+  const among: ReadonlySet<Element> = new Set(elements)
+  return (listing) => {
+    const counts = new Map<string, number>()
+    let linked = 0
+    for (const item of listing.items) {
+      const kind = pageKindOf(titleLinkOf(item, shown)?.getAttribute("href") ?? null)
+      if (kind === undefined) continue
+      linked++
+      counts.set(kind, (counts.get(kind) ?? 0) + 1)
+    }
+    const [kind, count] = [...counts].reduce<readonly [string, number]>(
+      (most, each) => each[1] > most[1] ? each : most,
+      ["", 0]
+    )
+    if (linked < leastListingItems || count < linked * leastKindShare) return []
+    const items: ReadonlySet<Element> = new Set(listing.items)
+    const inItem = (element: Element): boolean => {
+      for (let node: Element | null = element; node !== null; node = node.parentElement) {
+        if (items.has(node)) return true
+      }
+      return false
+    }
+    const isCard = (element: Element): boolean => {
+      if (!among.has(element) || inItem(element) || listing.items.some((item) => element.contains(item))) return false
+      const link = titleLinkOf(element, shown)
+      if (link === undefined || pageKindOf(link.getAttribute("href")) !== kind) return false
+      if (collapseWhiteSpace(link.textContent ?? "").trim().length < leastCardTitleLength) return false
+      const links = [element, ...element.querySelectorAll("a[href]")]
+        .filter((each) => each.matches("a[href]") && each.parentElement?.closest("a[href]") === null)
+      const pages = new Set(links.flatMap((each) => {
+        const href = each.getAttribute("href") ?? ""
+        return pageKindOf(pageOf(href)) === kind ? [pageOf(href)] : []
+      }))
+      if (pages.size !== 1) return false
+      if (links.reduce((sum, each) => sum + shown.lengthOf(each), 0) >= shown.lengthOf(element)) return false
+      const headings = [...element.querySelectorAll("h1, h2, h3, h4, h5, h6")]
+        .filter((heading) => shown.lengthOf(heading) > 0)
+      return headings.length === 0 || headings.some((heading) => heading.contains(link))
+    }
+    const cards = [...listing.container.querySelectorAll("*")].filter(isCard)
+    const found: ReadonlySet<Element> = new Set(cards)
+    return cards.filter((card) => {
+      for (let node = card.parentElement; node !== null; node = node.parentElement) if (found.has(node)) return false
+      return true
+    })
+  }
+}
+
 // Marks each element of each listed item with the item's key, `<listing>.<item>`,
 // a key for each listing it is in, so that the main content Readability
 // returns shows which of its text came from which item. Readability scores
