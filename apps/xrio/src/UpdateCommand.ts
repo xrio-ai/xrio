@@ -192,7 +192,7 @@ const reported = (report: Report, requestId: string) => writeOutput(jsonLine({ d
  * the npx command for the new release; where it cannot tell, or npm would write in a
  * folder this user may not (`Installation.unwritable`), it changes nothing:
  * it says the commands to run, the Engine's stop first, each `xrio` command
- * by the install script's own `bin/xrio` where it installed it
+ * by the install script's own command in its `bin` where it installed it
  * (`Installation.launcherOf`), and ends with `packageNotUpdated`. Then it
  * stops the Engine on the state directory the settings name, as `xrio stop`
  * does (`EngineCommands.stopOn`), and says so, ending with `xrio stop`'s

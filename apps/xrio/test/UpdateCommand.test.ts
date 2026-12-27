@@ -27,6 +27,9 @@ import { quoted } from "../src/UpdateCommand.ts"
 import { engineAnswer, standIn } from "./HeldEngine.ts"
 import { xrio } from "./Xrio.ts"
 
+/** The command an install script puts in its folder's `bin` on this system: the Windows launcher, or `install.sh`'s. */
+const scriptCommand = process.platform === "win32" ? "xrio.exe" : "xrio"
+
 /** The folders below an npm prefix that hold its packages, as npm places them on this system. */
 const packagesBelow = process.platform === "win32" ? ["node_modules"] : ["lib", "node_modules"]
 
@@ -209,8 +212,9 @@ type Layout = "script" | "global" | "checkout" | "npx"
 
 /**
  * An install of `xrio-ai` 0.2.0, pinning Xrio Browser 159.0.8154.59, in
- * `folder`, as `layout` makes it: by the install script, into `xrio-home`,
- * with its npm prefix `xrio-home/npm` and its command `xrio-home/bin/xrio`;
+ * `folder`, as `layout` makes it: by an install script, into `xrio-home`,
+ * with its npm prefix `xrio-home/npm` and its command in `xrio-home/bin`
+ * (`scriptCommand`);
  * by npm's global install, into the prefix `global`; as a checkout of the
  * source; or by npx, in its cache. With the stand-ins of npm, its cache,
  * where `npm.cache` names none `npm-cache`, made, and the releases' commands,
@@ -243,7 +247,7 @@ const installed = (
   writeFileSync(join(packageRoot, "dist", "main.js"), xrioStandIn(log, "0.2.0"))
   if (layout === "script") {
     mkdirSync(join(scriptFolder, "bin"), { recursive: true })
-    writeFileSync(join(scriptFolder, "bin", "xrio"), "#!/bin/sh\n")
+    writeFileSync(join(scriptFolder, "bin", scriptCommand), "#!/bin/sh\n")
   }
   const cache = npm.cache ?? join(folder, "npm-cache")
   if (npm.cache === undefined) mkdirSync(join(cache, "_cacache"), { recursive: true })
@@ -333,8 +337,8 @@ const spaced = Effect.map(scratch, (folder) => join(folder, "a\\u folder"))
 const globalLauncher = (prefix: string) =>
   process.platform === "win32" ? join(prefix, "xrio.cmd") : join(prefix, "bin", "xrio")
 
-/** The install script's `bin/xrio` in `folder`, as `installed` makes it, as a command names it. */
-const scriptLauncher = (folder: string) => quoted(join(realpathSync.native(folder), "xrio-home", "bin", "xrio"))
+/** The install script's command in `folder`, as `installed` makes it, as a command names it. */
+const scriptLauncher = (folder: string) => quoted(join(realpathSync.native(folder), "xrio-home", "bin", scriptCommand))
 
 /**
  * Skill files' calls as `xrio skill install` makes them, but for the file at
