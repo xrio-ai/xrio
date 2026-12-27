@@ -36,6 +36,15 @@ import {
 
 const spec = OpenApi.fromApi(RestApi)
 
+/**
+ * What a request's `persona.os` says of a Session without one, written out
+ * here, so that a change to the served text fails the test.
+ */
+const sentenceOnTheDefault = "Without one, a Session presents the machine's own system, except in Xrio Browser on "
+  + "Linux, where it presents Windows if the machine fits a Windows device of the browser's Persona library, and Linux "
+  + "if it fits only a Linux one. A system the request names is never swapped for another: where the Session cannot "
+  + "present it, the fetch fails."
+
 /** The operation at `method` and `path` in the document. */
 const operation = (method: "get" | "post" | "delete", path: string) => {
   const found = spec.paths[path]?.[method]
@@ -1229,6 +1238,19 @@ describe("RestApi's document, field by field", () => {
     assert.strictEqual(asSchema(properties?.["correctedQuery"])?.["type"], "string")
     const required: unknown = data["required"]
     assert.isTrue(Array.isArray(required) && required.includes("results") && !required.includes("correctedQuery"))
+  })
+
+  it("says in each request's persona.os what a Session presents without one, and that a system named is never swapped", () => {
+    for (
+      const name of ["FetchRequestEncoded", "FetchUrlsRequestEncoded", "BatchRequestEncoded", "CrawlRequestEncoded"]
+    ) {
+      const persona = resolved(asSchema(asSchema(component(name)["properties"])?.["persona"]) ?? {})
+      assert.strictEqual(
+        describedAs(asSchema(persona["properties"]), "os"),
+        "The operating system the Session presents: windows, macos or linux. " + sentenceOnTheDefault,
+        name
+      )
+    }
   })
 
   it("describes each parameter of every operation", () => {
