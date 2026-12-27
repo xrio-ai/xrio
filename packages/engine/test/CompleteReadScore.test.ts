@@ -426,14 +426,14 @@ describe("CompleteReadScore with a Site's memory", () => {
   it.effect("reads the Engine's own memory models, at strict alone, after the score's inputs and the memory's", () =>
     Effect.gen(function*() {
       const shipped = yield* readScore(completeReadScoreFile)
-      const memory = shipped.memory!
-      assert.strictEqual(memory.bodyEnd.trees.length, 200)
-      assert.strictEqual(memory.secondLook?.trees.length, 200)
-      assert.deepStrictEqual(memory.bodyEnd.levels, { strict: 3.7054256221592587 })
-      assert.deepStrictEqual(memory.secondLook?.levels, { strict: 3.3373844188711197 })
-      assert.strictEqual(new Set(memory.inputs).size, memory.inputs.length)
-      const memoryAt = memory.inputs.indexOf(memoryInputNames[0])
-      assert.deepStrictEqual(memory.inputs.slice(memoryAt, memoryAt + 6), [...memoryInputNames, "doc_score"])
+      const shippedMemory = shipped.memory!
+      assert.strictEqual(shippedMemory.bodyEnd.trees.length, 200)
+      assert.strictEqual(shippedMemory.secondLook?.trees.length, 200)
+      assert.deepStrictEqual(shippedMemory.bodyEnd.levels, { strict: 3.7054256221592587 })
+      assert.deepStrictEqual(shippedMemory.secondLook?.levels, { strict: 3.3373844188711197 })
+      assert.strictEqual(new Set(shippedMemory.inputs).size, shippedMemory.inputs.length)
+      const memoryAt = shippedMemory.inputs.indexOf(memoryInputNames[0])
+      assert.deepStrictEqual(shippedMemory.inputs.slice(memoryAt, memoryAt + 6), [...memoryInputNames, "doc_score"])
     }).pipe(Effect.provide(NodeServices.layer)))
 
   it.effect("gives the trainer's scores with memory, the second look reading the body end's as the document's", () =>
@@ -445,12 +445,12 @@ describe("CompleteReadScore with a Site's memory", () => {
         for (const name of Object.keys(testCase.inputs)) assert.isTrue(names.has(name), name)
         const bodyEnd = memoryScoreOf(shipped, "bodyEnd", testCase.inputs)!
         assert.isAtMost(Math.abs(bodyEnd - testCase.bodyEnd), 1e-9, `${index} bodyEnd`)
-        const looked = { ...testCase.inputs, doc_score: bodyEnd }
-        const secondLook = memoryScoreOf(shipped, "secondLook", looked)!
+        const withDocument = { ...testCase.inputs, doc_score: bodyEnd }
+        const secondLook = memoryScoreOf(shipped, "secondLook", withDocument)!
         assert.isAtMost(Math.abs(secondLook - testCase.secondLook), 1e-9, `${index} secondLook`)
         const returns = {
           bodyEnd: returnsWithMemoryAt(shipped, "bodyEnd", "strict", testCase.inputs),
-          secondLook: returnsWithMemoryAt(shipped, "secondLook", "strict", looked)
+          secondLook: returnsWithMemoryAt(shipped, "secondLook", "strict", withDocument)
         }
         assert.strictEqual(returns.bodyEnd, bodyEnd >= shipped.memory!.bodyEnd.levels.strict!, `${index}`)
         assert.strictEqual(returns.secondLook, secondLook >= shipped.memory!.secondLook!.levels.strict!, `${index}`)

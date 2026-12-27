@@ -234,8 +234,14 @@ describe("comparable's Search Backend", () => {
 describe("comparable's complete reads in auto", () => {
   it.effect("names completeReadsInAuto where a running Engine's value differs, off included, and no value", () =>
     Effect.gen(function*() {
-      const off = yield* backendOf([])
+      const off = yield* backendOf(["--complete-reads-in-auto", "off"])
       const high = yield* backendOf(["--complete-reads-in-auto", "high"])
+      // Unset is strict, its default.
+      assert.deepStrictEqual(
+        differingSettings(yield* backendOf([]), yield* backendOf([], { XRIO_COMPLETE_READS_IN_AUTO: "strict" })),
+        []
+      )
+      assert.deepStrictEqual(differingSettings(yield* backendOf([]), off), ["completeReadsInAuto"])
       const highAtBodyEnd = yield* backendOf([], { XRIO_COMPLETE_READS_IN_AUTO: "high-body-end" })
       assert.isTrue(isDigest(high.values["completeReadsInAuto"]))
       for (const [ours, theirs] of [[off, high], [high, off], [high, highAtBodyEnd]] as const) {

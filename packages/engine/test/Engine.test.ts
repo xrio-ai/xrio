@@ -314,6 +314,15 @@ describe("Engine.layer", () => {
       assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
     }))
 
+  it.effect("takes a second look at strict with memory by its own score, which leaves the state directory as what stops it", () =>
+    Effect.gen(function*() {
+      const others = {
+        completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "strict" },
+        earlyReadMemory: true
+      } as const
+      assert.strictEqual((yield* startWith({}, {}, undefined, undefined, others))._tag, "StorageUnavailable")
+    }))
+
   it.effect("refuses a switch of memory that is no boolean, before it reads a score", () =>
     Effect.gen(function*() {
       for (const earlyReadMemory of ["false", 1, null]) {

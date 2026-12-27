@@ -822,23 +822,26 @@ type CompleteReadsSetting = typeof CompleteReadsSetting.Type
 
 /**
  * What each value of `completeReadsInAuto` asks of the Engine
- * (`EngineOptions.completeReadsInAuto`): `off`, nothing; a level alone, that
- * level with the second look where the level has one, which `strict` has
- * not; and a level followed by `-body-end`, that level at the body's end
- * alone. One word for each, so that the running Engine's comparison of
- * settings, which compares the word, never takes one setting for two.
+ * (`EngineOptions.completeReadsInAuto` and `earlyReadMemory`): `off`,
+ * nothing; `strict`, that level with the second look, learning from each
+ * Site's earlier pages, the one level whose second look does; another level
+ * alone, that level with the second look; and a level followed by
+ * `-body-end`, that level at the body's end alone. One word for each, so
+ * that the running Engine's comparison of settings, which compares the word,
+ * never takes one setting for two.
  */
-const completeReadsOptions: { readonly [Value in CompleteReadsSetting]: Engine.EngineOptions["completeReadsInAuto"] } =
-  {
-    off: undefined,
-    strict: { at: "bodyEnd", level: "strict" },
-    high: { at: "bodyEndAndHalfSecond", level: "high" },
-    balanced: { at: "bodyEndAndHalfSecond", level: "balanced" },
-    eager: { at: "bodyEndAndHalfSecond", level: "eager" },
-    "high-body-end": { at: "bodyEnd", level: "high" },
-    "balanced-body-end": { at: "bodyEnd", level: "balanced" },
-    "eager-body-end": { at: "bodyEnd", level: "eager" }
-  }
+const completeReadsOptions: {
+  readonly [Value in CompleteReadsSetting]: Pick<Engine.EngineOptions, "completeReadsInAuto" | "earlyReadMemory">
+} = {
+  off: {},
+  strict: { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "strict" }, earlyReadMemory: true },
+  high: { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "high" } },
+  balanced: { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "balanced" } },
+  eager: { completeReadsInAuto: { at: "bodyEndAndHalfSecond", level: "eager" } },
+  "high-body-end": { completeReadsInAuto: { at: "bodyEnd", level: "high" } },
+  "balanced-body-end": { completeReadsInAuto: { at: "bodyEnd", level: "balanced" } },
+  "eager-body-end": { completeReadsInAuto: { at: "bodyEnd", level: "eager" } }
+}
 
 /**
  * The settings of the Engine that `xrio` runs that have a flag, each also
@@ -1280,7 +1283,7 @@ const flaggedSettings = {
       + "(95.98% to 96.69%); high 50.20% (49.23% to 51.17%) and 97.64% (97.19% to 98.02%); balanced 65.13% (64.20% "
       + "to 66.05%) and 96.27% (95.79% to 96.70%); eager 78.11% (77.30% to 78.90%) and 94.27% (93.74% to 94.76%). "
       + "Nothing is returned so through a Proxy Source. Each value keeps its cached results apart"
-  }, Effect.succeed("off" as const)),
+  }, Effect.succeed("strict" as const)),
   jobLeaseMs: withDefault({
     key: ["jobs", "leaseMs"],
     flag: "job-lease-ms",
@@ -2325,11 +2328,10 @@ export const engineOptions = (settings: Settings, executablePath: string): Engin
     forgetAfterMs: settings.playbookForgetAfterMs,
     probeShare: settings.playbookProbeShare
   },
-  // Left out while off, so that the Engine reads no score and keys its cache as it did before there was a setting.
-  ...Option.match(Option.fromNullishOr(completeReadsOptions[settings.completeReadsInAuto]), {
-    onNone: () => ({}),
-    onSome: (completeReadsInAuto) => ({ completeReadsInAuto })
-  }),
+  // Left out while off, so that the Engine reads no score and keys its cache as it did before there was a setting; and
+  // through a Proxy Source, through which no page is returned early, so that the Engine warns of no setting there
+  // that the user may not have chosen.
+  ...(Option.isSome(proxySourceOf(settings)) ? {} : completeReadsOptions[settings.completeReadsInAuto]),
   ...Option.match(settings.searchBackend, { onNone: () => ({}), onSome: (backend) => ({ search: { backend } }) }),
   jobs: {
     // A command that answers one Fetch leaves jobs to an Engine that serves them.
