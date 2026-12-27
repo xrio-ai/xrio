@@ -138,7 +138,9 @@ const secondRenderTimes = 4
  * stops the ask and a render in a worker. A first render that wants what the
  * browser drew makes no check for what its Formats warn of, so that the
  * check spends none of that time: the render with what the browser drew
- * makes it, and a first render given in its place warns of nothing. Each ask
+ * makes it, and a first render given in its place warns of nothing; but one
+ * that wants it only for cards of a listing's template, which it leaves out,
+ * gives what a render with no cards to add gives, and makes its check. Each ask
  * is logged, and each page whose region is then not given, with why, so that
  * how often each happens can be read.
  */

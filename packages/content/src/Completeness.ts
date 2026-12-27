@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Effect, Schema } from "effect"
-import { getDomain } from "tldts"
 import { maxFormatsLength, PageMetadata } from "xrio-contract"
 import { notContentNames } from "./Cleaning.ts"
 import { FormatsTooLong, UnreadableContent } from "./Errors.ts"
@@ -16,7 +15,8 @@ import {
   isElement,
   isText,
   isWebUrl,
-  parseDocument
+  parseDocument,
+  siteOf
 } from "./Parsing.ts"
 import { escapeMarkdown, Rendered, type Source } from "./Reading.ts"
 import { flattenShadowRoots } from "./ShadowRoots.ts"
@@ -448,9 +448,6 @@ const staticFile = /\.(?:js|mjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|m
 
 // A class that names a stand-in for content still to come.
 const placeholderClass = /(?:^|[-_\s])(?:skeleton|shimmer|placeholder)(?:$|[-_\s])/i
-
-/** The registrable domain of a host, such as `example.co.uk`, or the host itself, as for an IP address. */
-const siteOf = (hostname: string): string => getDomain(hostname, { allowPrivateDomains: true }) ?? hostname
 
 /** A URL's path, without the slashes it ends with, so that `/a/` and `/a` are one page, and its query. */
 const pageOf = (url: URL): string => `${url.pathname.replace(/\/+$/, "")}${url.search}`
