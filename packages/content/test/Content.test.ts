@@ -2983,13 +2983,17 @@ describe("Content.render, the cards of a listing's template", () => {
   it.effect("gives no card of another design from a box whose label names its cards recommended", () =>
     Effect.gen(function*() {
       // The box's label, a plain text beside its `See all` link, alone or with another action beside it, or beside
-      // actions whose text is longer than its own, names its cards recommended: they are beside the page's content, not
-      // of it, as under a heading that says so, and none of the six is given, in any Mode.
+      // actions whose text is longer than its own, or itself a link, alone or in a heading of the cards' titles' rank,
+      // or over a subtitle, names its cards recommended: they are beside the page's content, not of it, as under a
+      // heading that says so, and none of the six is given, in any Mode.
       const shapes: ReadonlyArray<Pages.CampsitesOptions> = [
         { moreActions: 0 },
         { moreActions: 1 },
         { actions: ["See all", "Manage recommendations"] },
-        { actions: ["Browse all recommendations"] }
+        { actions: ["Browse all recommendations"] },
+        { labelLinked: "link" },
+        { labelLinked: "heading" },
+        { subtitle: "Based on the campsites you saved for this trip." }
       ]
       for (const options of shapes) {
         for (const mode of ["http", "headless", "headed"] as const) {
@@ -2999,7 +3003,8 @@ describe("Content.render, the cards of a listing's template", () => {
           Pages.bookableCampsites.forEach((name, index) => {
             assert.notInclude(markdown, Pages.campsitePageOf(2001 + index, name), `${label}: ${markdown}`)
           })
-          assert.notInclude(markdown, "Recommended for you", label)
+          // Over a subtitle, the box's head reads as the page's text, which stays; no heading is made of it.
+          assert.notInclude(markdown, options.subtitle === undefined ? "Recommended for you" : "# Recommended", label)
           for (const name of Pages.rankedCampsites) assert.strictEqual(occurrences(markdown, `[${name}]`), 1, label)
         }
       }
@@ -3008,9 +3013,15 @@ describe("Content.render, the cards of a listing's template", () => {
   it.effect("gives the cards of another design whose links lead to their one page by other addresses or hold one the page does not draw", () =>
     Effect.gen(function*() {
       // Each `Reserve` link carries a tracking query, or each title link and `Reserve` link a tracking query of its
-      // own value, or both carry one query with a space in a value and the `Reserve` link a tracking key after it: they
-      // still lead to the campsite's own page, in every Mode.
-      for (const options of [{ trackedReserve: true }, { trackedBoth: true }, { areaQuery: true }]) {
+      // own value, or both carry one query with a space in a value and the `Reserve` link a tracking key after it, the
+      // query's keys in one order or in two: they still lead to the campsite's own page, in every Mode.
+      const shapes: ReadonlyArray<Pages.CampsitesOptions> = [
+        { trackedReserve: true },
+        { trackedBoth: true },
+        { areaQuery: true },
+        { areaQuery: "reordered" }
+      ]
+      for (const options of shapes) {
         for (const mode of ["http", "headless", "headed"] as const) {
           const { markdown = "" } = yield* render(Pages.campsitesWithBoxes(options), ["markdown"], { mode })
           Pages.bookableCampsites.forEach((name, index) => {
@@ -3077,24 +3088,28 @@ describe("Content.render, the cards of a listing's template", () => {
 
   it.effect("gives the cards of another design in a box right before the listing's wrapper, under their box's label", () =>
     Effect.gen(function*() {
-      // The box stands before the ranked list's wrapper in the same `<main>`: its six cards come before the first
-      // entry, under its label, each once, in every Mode.
-      for (const mode of ["http", "headless", "headed"] as const) {
-        const { markdown = "" } = yield* render(Pages.campsitesWithBoxes({ boxBefore: true }), ["markdown"], { mode })
-        Pages.bookableCampsites.forEach((name, index) => {
-          assert.include(markdown, `[${name}](${Pages.campsitePageOf(2001 + index, name)})`, `${mode}: ${markdown}`)
-          assert.strictEqual(occurrences(markdown, `[${name}]`), 1, `${mode}: ${name}`)
-        })
-        for (const name of Pages.rankedCampsites) assert.strictEqual(occurrences(markdown, `[${name}]`), 1, mode)
-        const label = markdown.indexOf("## Book a pitch\n")
-        assert.isAtLeast(label, 0, `${mode}: ${markdown}`)
-        assert.isBelow(label, markdown.indexOf(`[${Pages.bookableCampsites[0] ?? ""}]`), mode)
-        assert.isBelow(
-          markdown.indexOf(`[${Pages.bookableCampsites[5] ?? ""}]`),
-          markdown.indexOf(`[${Pages.rankedCampsites[0] ?? ""}]`),
-          mode
-        )
-        assert.notInclude(markdown, "See all", mode)
+      // The box stands before the ranked list's wrapper in the same `<main>`, its `See all` a link or a button: its six
+      // cards come before the first entry, under its label alone, each once, in every Mode.
+      for (const actionButton of [false, true]) {
+        for (const mode of ["http", "headless", "headed"] as const) {
+          const at = `${actionButton ? "button" : "link"}, ${mode}`
+          const page = Pages.campsitesWithBoxes({ boxBefore: true, actionButton })
+          const { markdown = "" } = yield* render(page, ["markdown"], { mode })
+          Pages.bookableCampsites.forEach((name, index) => {
+            assert.include(markdown, `[${name}](${Pages.campsitePageOf(2001 + index, name)})`, `${at}: ${markdown}`)
+            assert.strictEqual(occurrences(markdown, `[${name}]`), 1, `${at}: ${name}`)
+          })
+          for (const name of Pages.rankedCampsites) assert.strictEqual(occurrences(markdown, `[${name}]`), 1, at)
+          const label = markdown.indexOf("## Book a pitch\n")
+          assert.isAtLeast(label, 0, `${at}: ${markdown}`)
+          assert.isBelow(label, markdown.indexOf(`[${Pages.bookableCampsites[0] ?? ""}]`), at)
+          assert.isBelow(
+            markdown.indexOf(`[${Pages.bookableCampsites[5] ?? ""}]`),
+            markdown.indexOf(`[${Pages.rankedCampsites[0] ?? ""}]`),
+            at
+          )
+          assert.notInclude(markdown, "See all", at)
+        }
       }
     }))
 

@@ -4434,9 +4434,19 @@ export interface CampsitesOptions {
   readonly byIds?: boolean | "ref"
   /**
    * Each card's links carry one query, `?id=2001&area=East%20Bay`, and its `Reserve` link a tracking key after it,
-   * `&utm_source=reserve`.
+   * `&utm_source=reserve` (`true`), or the same keys in another order, `?area=East%20Bay&id=2001&utm_source=reserve`
+   * (`"reordered"`).
    */
-  readonly areaQuery?: boolean
+  readonly areaQuery?: boolean | "reordered"
+  /**
+   * The box's label is a link, `/recommendations` (`"link"`), or a link inside an `<h2>`, with each card's title link
+   * inside an `<h2>` too (`"heading"`).
+   */
+  readonly labelLinked?: "link" | "heading"
+  /** The box's label stands in a `<div>` of its own, and this line in a second one after it, before `See all`. */
+  readonly subtitle?: string
+  /** The box's `See all` is a `<button>`, not a link. */
+  readonly actionButton?: boolean
   /** The box holds its first card alone. */
   readonly oneCard?: boolean
   /** The box opens with a short paragraph, `These pitches open next month.`, beside `See all`. */
@@ -4506,17 +4516,24 @@ export const campsitesWithBoxes = (options: CampsitesOptions = {}) => {
       : options.leadLink === "fragment"
       ? `<a class="lead" href="${page}#availability">Check availability</a> `
       : ""
-    const query = options.areaQuery === true ? `?id=${2001 + index}&area=East%20Bay` : ""
+    const query = options.areaQuery === undefined || options.areaQuery === false
+      ? ""
+      : `?id=${2001 + index}&area=East%20Bay`
     const title = options.trackedBoth === true ? `${page}?utm_source=list` : `${page}${query}`
     const reserve = options.trackedReserve === true || options.trackedBoth === true
       ? `${page}?utm_source=reservation`
+      : options.areaQuery === "reordered"
+      ? `${page}?area=East%20Bay&id=${2001 + index}&utm_source=reserve`
       : options.areaQuery === true
       ? `${page}${query}&utm_source=reserve`
       : page
     const other = options.otherLink === true
       ? ` <a class="elsewhere" href="${campsitePageOf(2101 + index, `${name} North`)}">${name} North</a>`
       : ""
-    return `<div class="mini">${lead}<a href="${title}">${name}</a><span>4.${8 - index}</span>` +
+    const titleLink = options.labelLinked === "heading"
+      ? `<h2><a href="${title}">${name}</a></h2>`
+      : `<a href="${title}">${name}</a>`
+    return `<div class="mini">${lead}${titleLink}<span>4.${8 - index}</span>` +
       ` <a href="${page}${query}#reviews">(${60 + index} reviews)</a><span>Lakeside, open all year, ${
         18 + index
       } dollars a night</span>` +
@@ -4536,7 +4553,9 @@ export const campsitesWithBoxes = (options: CampsitesOptions = {}) => {
     ? "Book<br>able pitches"
     : undefined
   const label = options.label ?? "Book a pitch"
-  const actions = options.actions === undefined
+  const actions = options.actionButton === true
+    ? "<button>See all</button>"
+    : options.actions === undefined
     ? `<a href="https://example.com/book">See all</a>${
       Array.from(
         { length: options.moreActions ?? 0 },
@@ -4554,6 +4573,12 @@ export const campsitesWithBoxes = (options: CampsitesOptions = {}) => {
       `each with water close by and room for a tent and a car; book ahead in the summer months.</p></div>`
     : options.labelBare === true
     ? `<div class="box-head">${label}${actions}</div>`
+    : options.labelLinked === "link"
+    ? `<div class="box-head"><a href="https://example.com/recommendations">${label}</a>${actions}</div>`
+    : options.labelLinked === "heading"
+    ? `<div class="box-head"><h2><a href="https://example.com/recommendations">${label}</a></h2>${actions}</div>`
+    : options.subtitle !== undefined
+    ? `<div class="box-head"><div>${label}</div><div>${options.subtitle}</div>${actions}</div>`
     : `<div class="box-head"><span>${label}</span>${actions}</div>`
   const box = `<div class="box">${head}<div class="box-cards"><div class="box-row">${
     (options.oneCard === true ? bookable.slice(0, 1) : bookable).join("")
