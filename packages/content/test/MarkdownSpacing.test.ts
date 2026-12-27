@@ -225,7 +225,7 @@ describe("markdownFromHtml", () => {
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
   })
 
-  it("leaves a heading in a list item as the writer gives it where nothing stands beside it", () => {
+  it("leaves a heading in a list item as the writer gives it where nothing stands beside it, or it writes nothing", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       // The item's only child, last in its item after nothing written, and before a nested list.
       ["<ul><li><h3>Lanterns at dusk</h3></li></ul>", "- ### Lanterns at dusk"],
@@ -234,6 +234,12 @@ describe("markdownFromHtml", () => {
         "- ### Lanterns at dusk"
       ],
       ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n  - Music"],
+      // After nothing but what opens emphasis.
+      ["<ul><li><b><h3>Lanterns at dusk</h3></b></li></ul>", "- **### Lanterns at dusk**"],
+      // An empty heading, which writes its marker alone, after a label or first in its item.
+      ["<ul><li><div>Evening</div><h4></h4><div>Music</div></li></ul>", "- Evening \\#### Music"],
+      ["<ul><li><span>Evening </span><h4><span></span></h4><span>Music</span></li></ul>", "- Evening \\#### Music"],
+      ["<ul><li><h4></h4><div>Music</div></li></ul>", "- \\#### Music"],
       // A heading outside a list.
       [
         "<div><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></div>",

@@ -159,9 +159,9 @@ const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
 
 /**
- * Whether the line the writer is on holds more than its indent and a list
- * item's marker, so that a block written next would run on after what it
- * holds.
+ * Whether the line the writer is on holds more than its indent, a list
+ * item's marker and what opens emphasis, as `**`, so that a block written
+ * next would run on after what it holds.
  */
 const lineHoldsText = (parts: ReadonlyArray<string | undefined>): boolean => {
   let line = ""
@@ -171,7 +171,7 @@ const lineHoldsText = (parts: ReadonlyArray<string | undefined>): boolean => {
     line = part.slice(start + 1) + line
     if (start >= 0) break
   }
-  return !/^\s*(?:[-*+]|\d+[.)])?\s*$/.test(line)
+  return !/^\s*(?:[-*+]|\d+[.)])?\s*[*_~]*$/.test(line)
 }
 
 /** An inline element the writer has opened, as the hook reads it. */
@@ -223,7 +223,9 @@ interface Opened {
  * a nested list, a blank line and the item's indent stand, as the writer
  * puts before a paragraph inside a list item; a text after that starts with
  * no space. Where nothing the item writes after the heading stands, as an
- * empty icon's marker the writer takes back, nothing is added after it.
+ * empty icon's marker the writer takes back, nothing is added after it. A
+ * heading that writes nothing but its marker, as an empty one, is left as
+ * the writer gives it.
  *
  * An element the page hides (`isHidden`), and a block inside it, part
  * nothing where nothing inside it is written; where the writer writes the
@@ -270,6 +272,16 @@ const piecesApart = (): TransformPlugin => {
   // Where the parts written after a heading that ended in a list item begin among the writer's: what is written next in
   // the item goes on a line of its own, unless the writer has started one.
   let afterHeading: number | undefined
+  // The heading open in a list item, where its parts begin among the writer's, and, where a line break was written
+  // before it, the part before that as it stood, which comes back should the heading write nothing.
+  let heading:
+    | {
+      readonly element: ElementNode
+      readonly at: number
+      readonly broken: boolean
+      readonly before: string | undefined
+    }
+    | undefined
   return {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
@@ -335,11 +347,25 @@ const piecesApart = (): TransformPlugin => {
           items += entering ? 1 : -1
           afterHeading = undefined
         }
-        if (headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 && preDepth === 0) {
+        if (
+          entering && heading === undefined && headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 &&
+          preDepth === 0
+        ) {
           // A heading's marker reads as one only at the start of a line, and the heading ends only with its line.
-          if (entering) {
-            afterHeading = undefined
-            if (lineHoldsText(buffer)) lineBreak()
+          afterHeading = undefined
+          const before = buffer.at(-1)
+          const broken = lineHoldsText(buffer)
+          if (broken) lineBreak()
+          heading = { element: node, at: buffer.length, broken, before }
+        } else if (!entering && heading?.element === node) {
+          const { at, broken, before } = heading
+          heading = undefined
+          if (/^\s*#{1,6}\s*$/.test(buffer.slice(at).join(""))) {
+            // A heading that writes nothing but its marker, as an empty one, is left as the writer gives it.
+            if (broken) {
+              buffer[at - 2] = before ?? ""
+              buffer[at - 1] = /\s$/.test(before ?? "") ? "" : " "
+            }
           } else {
             afterHeading = buffer.length
           }
