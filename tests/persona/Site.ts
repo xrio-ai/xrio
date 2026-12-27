@@ -88,10 +88,12 @@ const ScopeReport = Schema.Struct({
     wow64: Schema.Boolean
   })),
   /**
-   * The full version the scope's `navigator.userAgentData` gives, apart from
-   * the values above so that their cases keep comparing them whole.
+   * The versions the scope's `navigator.userAgentData` gives: its brands, of
+   * the major version, and its full version, apart from the values above so
+   * that their cases keep comparing them whole.
    */
-  fullVersion: Schema.NullOr(Schema.Struct({
+  versions: Schema.NullOr(Schema.Struct({
+    brands: Schema.Array(Schema.Struct({ brand: Schema.String, version: Schema.String })),
     uaFullVersion: Schema.String,
     fullVersionList: Schema.Array(Schema.Struct({ brand: Schema.String, version: Schema.String }))
   })),
@@ -1011,7 +1013,8 @@ async function readScope() {
       bitness: highEntropy.bitness,
       wow64: highEntropy.wow64
     } : null,
-    fullVersion: fullVersion ? {
+    versions: fullVersion ? {
+      brands: data.brands.map(({ brand, version }) => ({ brand, version })),
       uaFullVersion: fullVersion.uaFullVersion,
       fullVersionList: fullVersion.fullVersionList.map(({ brand, version }) => ({ brand, version }))
     } : null,
@@ -1458,6 +1461,9 @@ addEventListener("load", async () => {
   while (outerWidth === 0 && performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
+  // A request from the frame's own document, which carries the Client Hints
+  // the page delegates to it.
+  await fetch("/hints" + location.search)
   parent.postMessage(await readScope(), "*")
 })
 </script>`

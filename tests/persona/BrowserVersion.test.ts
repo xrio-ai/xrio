@@ -48,10 +48,11 @@ interface Brand {
 }
 
 /**
- * The full version list a Session of `version` gives: Google Chrome and
- * Chromium of that version, and the GREASE brand the running browser gives
- * beside them, in the running browser's order, as `reference`, the list of a
- * Session of the running version, has them.
+ * A brand list of `version`: Google Chrome and Chromium of that version, and
+ * the GREASE brand the running browser gives beside them, in the running
+ * browser's order, as `reference`, the same list of a Session of the running
+ * version, has them. The brands are of the major version, the full version
+ * list of the full one.
  */
 const expectedList = (reference: ReadonlyArray<Brand>, version: string): ReadonlyArray<Brand> => {
   const names = reference.map(({ brand }) => brand)
@@ -64,15 +65,16 @@ const expectedList = (reference: ReadonlyArray<Brand>, version: string): Readonl
   }))
 }
 
-/** A brand list as a `Sec-CH-UA-Full-Version-List` header gives it. */
+/** A brand list as the `Sec-CH-UA` and `Sec-CH-UA-Full-Version-List` headers give it. */
 const listHeader = (list: ReadonlyArray<Brand>) =>
   list.map(({ brand, version }) => `"${brand}";v="${version}"`).join(", ")
 
 /**
  * Checks that each Session gives its Persona's version as its full version in
  * every scope's `navigator.userAgentData` and in the requests that carry the
- * full-version hints, its cross-site frame's included, with the brands and the
- * major version a Session of the running version gives.
+ * full-version hints, its cross-site frame's and the frame's own fetch
+ * included, and the running browser's major version alone in its brands and
+ * its user agent, in script and in every one of those requests.
  */
 const assertEachGivesItsVersion = (
   sessionsRead: { readonly site: Site; readonly version: string; readonly results: ReadonlyArray<SessionRead> },
@@ -83,23 +85,27 @@ const assertEachGivesItsVersion = (
   assert.strictEqual(reference.persona.browserVersion, sessionsRead.version, "the reference names the running version")
   const referenceRead = results.find(({ session }) => session === reference)
   assert.isDefined(referenceRead)
-  const referenceList = referenceRead.report.page.fullVersion?.fullVersionList
-  assert.isDefined(referenceList, "the reference Session's page reads a full version list")
+  const referenceVersions = referenceRead.report.page.versions
+  assert.isNotNull(referenceVersions, "the reference Session's page reads its versions")
+  const brands = expectedList(referenceVersions.brands, String(major))
   for (const { session, report } of results) {
     const version = session.persona.browserVersion
-    const list = expectedList(referenceList, version)
+    const list = expectedList(referenceVersions.fullVersionList, version)
     for (const scope of scopes) {
       const where = `${session.persona.id} ${scope}`
-      assert.deepStrictEqual(report[scope].fullVersion, { uaFullVersion: version, fullVersionList: list }, where)
-      assert.include(report[scope].userAgent, `Chrome/${major}.0.0.0`, where)
+      assert.deepStrictEqual(report[scope].versions, { brands, uaFullVersion: version, fullVersionList: list }, where)
+      assert.strictEqual(report[scope].userAgent.match(/Chrome\/(\S+)/)?.[1], `${major}.0.0.0`, where)
     }
     const requests = [
       ...hintedRequests.map((path) => ({ request: path as string, headers: requestHeaders(site, session, path) })),
-      { request: "the cross-site frame", headers: frameRequestHeaders(site, session) }
+      { request: "the cross-site frame", headers: frameRequestHeaders(site, session) },
+      { request: "the cross-site frame's fetch", headers: frameRequestHeaders(site, session, "/hints") }
     ]
     for (const { request, headers } of requests) {
       const where = `${session.persona.id} ${request}`
       assert.isDefined(headers, `${where}: the server received it`)
+      assert.strictEqual(headerValue(headers, "user-agent")?.match(/Chrome\/(\S+)/)?.[1], `${major}.0.0.0`, where)
+      assert.strictEqual(headerValue(headers, "sec-ch-ua"), listHeader(brands), where)
       assert.strictEqual(headerValue(headers, "sec-ch-ua-full-version"), `"${version}"`, where)
       assert.strictEqual(headerValue(headers, "sec-ch-ua-full-version-list"), listHeader(list), where)
     }

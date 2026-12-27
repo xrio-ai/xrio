@@ -144,11 +144,12 @@ export const requestHeaders = (site: Site, session: BrowserContext.SessionSettin
 }
 
 /**
- * The headers of the navigation of a Session's probe page's cross-site frame,
- * on localhost, which carries the Client Hints the page delegates to it.
+ * The headers of a Session's request for `path` on its probe page's
+ * cross-site frame's host, localhost: the frame itself, `/frame`, and its
+ * fetch of `/hints`, which carry the Client Hints the page delegates to it.
  */
-export const frameRequestHeaders = (site: Site, session: BrowserContext.SessionSettings) => {
-  const url = new URL(pageUrl(site, session, "/frame"))
+export const frameRequestHeaders = (site: Site, session: BrowserContext.SessionSettings, path = "/frame") => {
+  const url = new URL(pageUrl(site, session, path))
   return site.headers.get(`localhost:${url.port}${url.pathname}${url.search}`)
 }
 
