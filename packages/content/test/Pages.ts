@@ -1211,6 +1211,17 @@ export interface LampsPageOptions {
   readonly hiddenMenuLinks?: number
 }
 
+/**
+ * The card of `lamp`, the `index`th of `guideLamps`: a heading with its
+ * name's link, `description` below it, a rating, six short features and a
+ * price, none of them a paragraph Readability scores.
+ */
+const lampCardOf = (lamp: string, index: number, description = "") =>
+  `<li class="lamp-card"><h3><a href="/lamps/${index + 1}">${lamp}</a></h3>${description}` +
+  `<div class="rating">Rated 4.${index % 10} by ${100 + index * 7} buyers</div>` +
+  `<ul class="features"><li>Linen shade</li><li>Brass stem</li><li>Two-meter cord</li><li>Warm bulb</li>` +
+  `<li>Dimmer switch</li><li>Felt base</li></ul><span class="price">$${40 + index * 5}</span></li>`
+
 /** A list of the cards `lampsAboveGuide` draws, in a stack of its own. */
 const lampListOf = (cards: ReadonlyArray<string>) => `<div class="stack"><ul class="lamps">${cards.join("")}</ul></div>`
 
@@ -1242,13 +1253,13 @@ export const lampsAboveGuide = (
     ? `<nav class="departments">${headingElement}<a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav>`
     : headingElement
   const cards = guideLamps.map((lamp, index) =>
-    `<li class="lamp-card"><h3><a href="/lamps/${index + 1}">${lamp}</a></h3>` +
-    (index === 0 && options.longFirstCard === true
-      ? Array.from({ length: 8 }, (_, at) => `<p>${lampCardParagraph(at)}</p>`).join("")
-      : "") +
-    `<div class="rating">Rated 4.${index % 10} by ${100 + index * 7} buyers</div>` +
-    `<ul class="features"><li>Linen shade</li><li>Brass stem</li><li>Two-meter cord</li><li>Warm bulb</li>` +
-    `<li>Dimmer switch</li><li>Felt base</li></ul><span class="price">$${40 + index * 5}</span></li>`
+    lampCardOf(
+      lamp,
+      index,
+      index === 0 && options.longFirstCard === true
+        ? Array.from({ length: 8 }, (_, at) => `<p>${lampCardParagraph(at)}</p>`).join("")
+        : ""
+    )
   )
   const guideParagraphs = Array.from(
     { length: options.longFirstCard === true ? 2 : 4 },
@@ -1321,6 +1332,56 @@ export const lampsAboveGuide = (
       options.cardsAroundGuide === true ? cards.slice(8).join("") : heading === "cardsAfter" ? results : ""
     }${narrowMain}${dialogMain}</div>
 </div>
+<footer>Copyright Harbor Furniture.</footer>
+</body></html>`
+}
+
+/** How `lampsAfterGuide` draws its cards after the `<main>`, each a shape the rule after a main region must read right. */
+export interface LampsAfterGuideOptions {
+  /** What stands beside the cards in their panel: a count of results above them, page links below them, or neither. */
+  readonly beside?: "count" | "pageLinks" | "none"
+  /** The panel carries the class `site-footer`, a footer named by its class, and holds the first six cards only. */
+  readonly inNamedFooter?: boolean
+  /** A heading above the cards, as `Recommended products`. */
+  readonly cardsHeading?: string
+  /** The panel carries the class `results`, which a stylesheet hides. */
+  readonly resultsHidden?: boolean
+  /** The panel stands in an open dialog. */
+  readonly inDialog?: boolean
+  /** The `<main>` holds the first fifteen cards after its guide, and only the last, alone in a panel, stands after it. */
+  readonly lastCardAfter?: boolean
+}
+
+/**
+ * A store's page of lamps whose `<main>` holds the page's heading, which
+ * names it by its title, and its buying guide, four paragraphs Readability
+ * takes for the main content (`lampGuideParagraph`), while the cards of the
+ * lamps (`guideLamps`, `lampCardOf`), as `lampsAboveGuide` draws them, stand after
+ * the `<main>`, in a panel of their own, with a count of results above them
+ * unless `options` says otherwise (`LampsAfterGuideOptions`).
+ */
+export const lampsAfterGuide = (options: LampsAfterGuideOptions = {}) => {
+  const cards = guideLamps.map((lamp, index) => lampCardOf(lamp, index))
+  const [inMain, after] = options.lastCardAfter === true
+    ? [cards.slice(0, 15), cards.slice(15)]
+    : [[], options.inNamedFooter === true ? cards.slice(0, 6) : cards]
+  const beside = options.beside ?? "count"
+  const count = beside === "count" ? `<p class="count">${after.length} results</p>` : ""
+  const pageLinks = beside === "pageLinks"
+    ? `<nav class="pagination"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=3">3</a></nav>`
+    : ""
+  const classes = ["results", ...(options.inNamedFooter === true ? ["site-footer"] : [])].join(" ")
+  const panel = `<div class="${classes}">${
+    options.cardsHeading === undefined ? "" : `<h2>${options.cardsHeading}</h2>`
+  }${count}<ul class="lamps">${after.join("")}</ul>${pageLinks}</div>`
+  const style = options.resultsHidden === true ? "<style>.results { display: none }</style>" : ""
+  const guideParagraphs = Array.from({ length: 4 }, (_, index) => `<p>${lampGuideParagraph(index)}</p>`).join("")
+  return `<!DOCTYPE html><html><head><title>Lamps | Harbor Furniture</title>${style}</head><body>
+<header><nav><a href="/">Home</a> <a href="/lamps">Lamps</a> <a href="/chairs">Chairs</a></nav></header>
+<div class="page"><main><h1>Lamps</h1><h2>How to choose a lamp</h2><div class="guide-body">${guideParagraphs}</div>${
+    inMain.length === 0 ? "" : `<ul class="lamps">${inMain.join("")}</ul>`
+  }</main>
+${options.inDialog === true ? `<dialog open>${panel}</dialog>` : panel}</div>
 <footer>Copyright Harbor Furniture.</footer>
 </body></html>`
 }
@@ -2572,6 +2633,7 @@ const guideEntry = (index: number): string =>
 export interface StoreOptions {
   readonly heading?: string
   readonly productsAfterMain?: boolean
+  readonly withoutSortBar?: boolean
   readonly labelOnly?: boolean
   readonly headingInGrid?: boolean
   readonly gallery?: boolean
@@ -2593,7 +2655,9 @@ export interface StoreOptions {
  * paragraph, so that Readability picks the introduction and leaves out every
  * card. Its heading names the page by its title, or, with `heading`,
  * otherwise; with `productsAfterMain`, the `<main>` ends after the
- * introduction and the cards follow it; with `labelOnly`, each card names
+ * introduction and the cards follow it; with `withoutSortBar`, no bar of
+ * the products' count and a sort link stands above the grid; with
+ * `labelOnly`, each card names
  * its product by its picture link's `aria-label` alone; with
  * `headingInGrid`, the heading opens the grid, above its cards, and none
  * stands above the introduction; with `gallery`, the heading stands above
@@ -2642,8 +2706,9 @@ export const storeListing = (options: StoreOptions = {}) => {
     : `<ul class="product-grid">\n${
       options.headingInGrid === true ? `<li class="grid-heading">${heading}</li>\n` : ""
     }${section === "" ? "" : `<li class="grid-heading">${section}</li>\n`}${cards(0, 60)}\n</ul>`
-  const sorted =
-    `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
+  const sorted = options.withoutSortBar === true
+    ? grids
+    : `<div class="sort-bar"><span>60 products</span> <a href="?sort=price">Sort by price</a></div>\n${grids}`
   const accessories = options.accessories === true
     ? `\n<ul class="accessory-grid">\n${
       Array.from({ length: 20 }, (_, index) => accessoryCard(index)).join("\n")
