@@ -309,8 +309,8 @@ const piecesApart = (): TransformPlugin => {
   // After a heading that ended in a list item: where the parts written after it begin among the writer's, the indent
   // of its line, and how many list items were open. What is written next in its item goes on a line of its own.
   let afterHeading: { readonly at: number; readonly indent: string; readonly items: number } | undefined
-  // The heading open in a list item: where its parts begin among the writer's, how it is set apart from what is before
-  // it (`separationBefore`), and, once it has written a text or a picture, its marker's part.
+  // The heading open in a list item: where its parts begin among the writer's, how `separationBefore` sets the heading
+  // apart from what stands before, and, once the heading has written a text or a picture, its marker's part.
   let heading:
     | {
       readonly element: ElementNode
@@ -405,7 +405,7 @@ const piecesApart = (): TransformPlugin => {
         if (owed === undefined) return undefined
         afterHeading = undefined
         const since = buffer.slice(owed.at)
-        const first = since.findIndex((part) => (part ?? "").trim() !== "" || part?.includes("\n") === true)
+        const first = since.findIndex((part) => (part ?? "").trim() !== "" || part?.includes("\n"))
         const part = since[first] ?? ""
         const lineEnd = part.indexOf("\n")
         if (first < 0) {
