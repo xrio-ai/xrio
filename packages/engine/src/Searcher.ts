@@ -1825,12 +1825,12 @@ export const make = Effect.fn("Searcher.make")(function*(
         )
       )
       if (inPlace._tag === "Read") {
-        // Its results were judged against the query the held page answered,
-        // a spelling the held page's notice named, which the browser's page
-        // need not repeat: that spelling is the one its answer names. It is
-        // kept apart from the page's own notice, which alone tells which
-        // backend's answer a Search takes (`aboutQuery`), as before the answer
-        // named it.
+        // Its results were judged against the query the held page answered:
+        // the spelling its notice named, if that is a spelling of the query
+        // asked, else the query asked. The browser's page need not repeat the
+        // held page's spelling, so it is kept apart from the page's own
+        // notice, which alone tells which backend's answer a Search takes
+        // (`aboutQuery`), as before the answer named it.
         const named = held.reading.correctedQuery
         return inPlace.reading._tag === "Results" && inPlace.reading.correctedQuery === undefined &&
             named !== undefined

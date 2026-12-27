@@ -1224,7 +1224,7 @@ describe("RestApi's document, field by field", () => {
     const properties = asSchema(data["properties"])
     assert.strictEqual(
       describedAs(properties, "correctedQuery"),
-      "The corrected spelling of the query that the results are for, as the search engine's results page named it; absent when the results are for the query as asked"
+      "The corrected spelling of the query that the results are for, taken from the search engine's first results page; absent when the results are for the query as asked"
     )
     assert.strictEqual(asSchema(properties?.["correctedQuery"])?.["type"], "string")
     const required: unknown = data["required"]

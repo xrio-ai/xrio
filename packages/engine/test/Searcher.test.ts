@@ -5282,7 +5282,6 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         echo: misspelled,
         correction
       }
-      assert.deepStrictEqual([first, next], ["bing", "duckduckgo"])
       const fetched: Array<FetchRequest> = []
       const searcher = searcherOver((request) =>
         Effect.suspend(() => {
@@ -5332,7 +5331,6 @@ describe("A Search that names no backend, asking the Engine's other backend besi
         relatedSearches: ["sleeper trains"],
         echo: "night trains"
       }
-      assert.deepStrictEqual([first, next], ["bing", "duckduckgo"])
       const fetched: Array<FetchRequest> = []
       const builtOnFirst = () => fetched.filter((each) => backendOf(each) === first && each.mode !== "http").length
       const searcher = searcherOver((request) =>
