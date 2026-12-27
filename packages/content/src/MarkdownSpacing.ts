@@ -159,19 +159,44 @@ const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
 
 /**
- * Whether the line the writer is on holds more than its indent, a list
- * item's marker and what opens emphasis, as `**`, so that a block written
- * next would run on after what it holds.
+ * How a heading about to be written inside a list item, after the writer's
+ * parts before `end`, is set apart from what stands before it: on a line of
+ * its own after a blank line (`"break"`), where the line holds more than its
+ * indent, a list item's marker and what opens emphasis, as `**`; by making
+ * the line break the writer ended the line before with a blank line
+ * (`"widen"`), where that line holds text, as before a `<br>`'s break; and
+ * not at all (`"none"`), first in its item or after a blank line.
  */
-const lineHoldsText = (parts: ReadonlyArray<string | undefined>): boolean => {
-  let line = ""
-  for (let index = parts.length - 1; index >= 0; index--) {
-    const part = parts[index] ?? ""
-    const start = part.lastIndexOf("\n")
-    line = part.slice(start + 1) + line
-    if (start >= 0) break
+const separationBefore = (parts: ReadonlyArray<string | undefined>, end: number): "break" | "widen" | "none" => {
+  let tail = ""
+  for (let index = end - 1; index >= 0 && (tail.match(/\n/g) ?? []).length < 2; index--) {
+    tail = (parts[index] ?? "") + tail
   }
-  return !/^\s*(?:[-*+]|\d+[.)])?\s*[*_~]*$/.test(line)
+  const lines = tail.split("\n")
+  const line = lines.at(-1) ?? ""
+  if (!/^\s*(?:[-*+]|\d+[.)])?\s*[*_~]*$/.test(line)) return "break"
+  return lines.length < 2 || /^\s*(?:[-*+]|\d+[.)])/.test(line) || (lines.at(-2) ?? "").trim() === "" ? "none" : "widen"
+}
+
+/**
+ * Makes the line break at `at` in the writer's part `index` a blank line,
+ * with the line before it ending in no space, as a `<br>`'s does.
+ */
+const widenBreak = (parts: Array<string | undefined>, index: number, at: number): void => {
+  const part = parts[index] ?? ""
+  parts[index] = `${part.slice(0, at).replace(/[ \t]+$/, "")}\n${part.slice(at)}`
+}
+
+/**
+ * The indent of the line the writer's part `marker`, a heading's marker,
+ * starts on, as the columns before its text: its own indent and a list
+ * item's marker, given as spaces.
+ */
+const indentOf = (parts: ReadonlyArray<string | undefined>, marker: number): string => {
+  let line = (parts[marker] ?? "").replace(/#[^]*$/, "")
+  for (let index = marker - 1; index >= 0 && !line.includes("\n"); index--) line = (parts[index] ?? "") + line
+  const prefix = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/.exec(line.slice(line.lastIndexOf("\n") + 1))?.[0] ?? ""
+  return " ".repeat(prefix.length)
 }
 
 /** An inline element the writer has opened, as the hook reads it. */
@@ -179,8 +204,11 @@ interface Opened {
   readonly element: ElementNode
   /** Where the parts the element writes begin among the writer's. */
   readonly at: number
-  /** A line break was written as a part of its own just before them, after a heading in its list item (`afterHeading`). */
-  readonly broken: boolean
+  /**
+   * A line break was written as a part of its own just before them, after a
+   * heading in its list item (`afterHeading`): the indent it gave the line.
+   */
+  readonly broken: string | undefined
   /** A space was written as a part of its own just before them; taken back when what comes first takes none. */
   spaced: boolean
   /** A text has been written inside it. */
@@ -213,22 +241,28 @@ interface Opened {
  * `[`, a code span's backtick or a code fence.
  *
  * A heading inside a list item, which the writer writes in Markdown unless
- * it is inside a link or a table's cell, and not inside a figure's caption,
- * which it writes as one emphasized line, gets more than a space: its marker
+ * it is inside a link or a table's cell, gets more than a space: its marker
  * reads as a heading's only at the start of a line, and the heading runs on
  * to its line's end, so that a card's label before its headline, or the
  * byline after it, would make it read as no heading, or as a heading that
- * holds the byline. Before its marker, where the line it starts on holds
- * more than the item's marker and what opens emphasis (`lineHoldsText`),
- * and before what is written next in the item unless the writer starts a
- * line of its own for it, as for a paragraph or a nested list, a blank line
- * and the item's indent stand, as the writer puts before a paragraph inside
- * a list item, in place of the space the writer put there; a text after the
- * heading starts with no space. Both wait for the heading to write a text
- * or a picture, so that one that writes nothing but its marker, as an empty
- * one, is left as the writer gives it; and where nothing the item writes
- * after the heading stands, as an empty icon's marker the writer takes
- * back, nothing is added after it.
+ * holds the byline. So a blank line stands on each side of it, unless it is
+ * first or last in its item, as the writer puts one before a paragraph
+ * inside a list item. Before its marker, in place of the space the writer
+ * put there, where its line holds what is before it in the item, the blank
+ * line and the item's indent; where the writer ended the line before with a
+ * single line break, as a `<br>`'s, that break is made a blank line
+ * (`separationBefore`). After it, before what is written next in the item:
+ * the blank line and the indent of the heading's own line, which a text
+ * after it starts with no space; or, where the writer started a line of its
+ * own for it, as for a nested list, that line break made a blank line; or,
+ * where the writer put something on the heading's line after it, as an
+ * `<address>` tag it gives as written, the blank line and indent before
+ * that. The break before the marker waits for the heading to write a text
+ * or a picture: a heading that writes nothing, as an empty one, shows
+ * nothing, so its marker and the space before it are taken out, and a
+ * break owed to what follows the heading before it is still owed. Where
+ * nothing the item writes after the heading stands, as an empty icon's
+ * marker the writer takes back, nothing is added after it.
  *
  * An element the page hides (`isHidden`), and a block inside it, part
  * nothing where nothing inside it is written; where the writer writes the
@@ -267,19 +301,23 @@ const piecesApart = (): TransformPlugin => {
   }> = []
   // The boxes drawn inline open (`isInlineBox`), each with where the parts it writes begin among the writer's.
   const boxes: Array<{ readonly element: ElementNode; readonly at: number }> = []
-  // The list items, links, table cells and figures' captions open: the writer writes a heading in Markdown inside an
-  // item, as an HTML tag inside a link or a cell, and on a caption's one emphasized line inside a caption.
+  // The list items, links and table cells open: the writer writes a heading in Markdown inside an item, and as an HTML
+  // tag inside a link or a cell.
   let items = 0
   let links = 0
   let cells = 0
-  let captions = 0
-  // Where the parts written after a heading that ended in a list item begin among the writer's: what is written next in
-  // the item goes on a line of its own, unless the writer has started one.
-  let afterHeading: number | undefined
-  // The heading open in a list item: where its parts begin among the writer's, whether its line holds what is before it
-  // in the item, and whether it has written a text or a picture yet.
+  // After a heading that ended in a list item: where the parts written after it begin among the writer's, the indent
+  // of its line, and how many list items were open. What is written next in its item goes on a line of its own.
+  let afterHeading: { readonly at: number; readonly indent: string; readonly items: number } | undefined
+  // The heading open in a list item: where its parts begin among the writer's, how it is set apart from what is before
+  // it (`separationBefore`), and, once it has written a text or a picture, its marker's part.
   let heading:
-    | { readonly element: ElementNode; readonly at: number; readonly broken: boolean; wrote: boolean }
+    | {
+      readonly element: ElementNode
+      readonly at: number
+      readonly separation: "break" | "widen" | "none"
+      marker: number | undefined
+    }
     | undefined
   return {
     beforeNodeProcess: (event, state) => {
@@ -301,7 +339,7 @@ const piecesApart = (): TransformPlugin => {
             buffer.length = ended.at - 1
             state.lastContentCache = buffer.at(-1) ?? ""
           }
-          if (ended.broken) afterHeading = buffer.length
+          if (ended.broken !== undefined) afterHeading = { at: buffer.length, indent: ended.broken, items }
           if (ended.spaced) apart = true
           afterText = ended.afterTextBefore
         }
@@ -316,41 +354,76 @@ const piecesApart = (): TransformPlugin => {
         buffer.push(" ")
         state.lastContentCache = " "
       }
-      // A blank line, then the item's indent, as the writer puts before a paragraph inside a list item, with the line
-      // before it ending in no space, as the writer ends a line before its own line breaks.
-      const lineBreak = (): void => {
-        const last = buffer.length - 1
-        const before = buffer[last]
-        if (before !== undefined) buffer[last] = before.replace(/[ \t]+$/, "")
-        const indented = `\n\n${state.listIndent ?? ""}`
-        buffer.push(indented)
-        state.lastContentCache = indented
-        apart = false
+      // The parts from `from` up to `to` that show nothing, emptied, and the one before them ending in no space, as the
+      // writer ends a line before its own line breaks.
+      const trimBefore = (to: number, from: number): void => {
+        let index = to - 1
+        for (; index >= from && (buffer[index] ?? "").trim() === ""; index--) buffer[index] = ""
+        const before = buffer[index]
+        if (before !== undefined) buffer[index] = before.replace(/[ \t]+$/, "")
       }
-      // The first text or picture of a heading in its list item, about to be written: where the line its marker is on
-      // holds what is before it in the item, the marker goes on a line of its own, without the space the writer put
-      // before it. A heading that writes nothing but its marker, as an empty one, is left as the writer gives it.
+      // Where the heading's marker is among the writer's parts: the first marker from where its parts begin.
+      const markerOf = (from: number): number => {
+        for (let index = from; index < buffer.length; index++) if (/^#{1,6} $/.test(buffer[index] ?? "")) return index
+        return -1
+      }
+      // The first text or picture of a heading in its list item, about to be written: the heading is set apart from
+      // what is before it, as `separationBefore` read it when it opened.
       const startsHeading = (): void => {
-        if (heading === undefined || heading.wrote) return
-        heading.wrote = true
-        if (!heading.broken) return
-        const marker = buffer.findIndex((part, index) => index >= heading!.at && /^#{1,6} $/.test(part ?? ""))
+        if (heading === undefined || heading.marker !== undefined) return
+        const marker = markerOf(heading.at)
+        heading.marker = marker
+        // What follows a heading before this one is set apart by this one's break, or, where this one starts a line of
+        // its own, as a nested list's first item, as anything after that heading is.
+        const current = heading
+        heading = undefined
+        if (current.separation === "none") breaksAfterHeading()
+        heading = current
+        afterHeading = undefined
+        if (marker < 0 || heading.separation === "none") return
         // Only the writer's space may stand between: what else it wrote there, as what opens emphasis, stays with it.
-        if (marker < 0 || buffer.slice(heading.at, marker).some((part) => (part ?? "").trim() !== "")) return
-        for (let index = heading.at; index < marker; index++) buffer[index] = ""
-        const before = buffer[heading.at - 1]
-        if (before !== undefined) buffer[heading.at - 1] = before.replace(/[ \t]+$/, "")
+        if (buffer.slice(heading.at, marker).some((part) => (part ?? "").trim() !== "")) return
+        if (heading.separation === "widen") {
+          for (let index = heading.at - 1; index >= 0; index--) {
+            const at = (buffer[index] ?? "").lastIndexOf("\n")
+            if (at >= 0) {
+              widenBreak(buffer, index, at)
+              break
+            }
+          }
+          return
+        }
+        trimBefore(marker, heading.at)
         buffer[marker] = `\n\n${state.listIndent ?? ""}${buffer[marker]}`
         if (marker === buffer.length - 1) state.lastContentCache = buffer[marker]
       }
-      // What follows a heading in its list item, about to be written, goes on a line of its own, unless the writer
-      // started one since the heading.
-      const breaksAfterHeading = (): boolean => {
-        const from = afterHeading
+      // What follows a heading in its list item, about to be written, is set apart from it by a blank line. Where it
+      // is written after a line break of its own, the indent the break gave the line.
+      const breaksAfterHeading = (): string | undefined => {
+        // Inside a heading, it waits for the heading's first text or picture (`startsHeading`).
+        const owed = heading === undefined ? afterHeading : undefined
+        if (owed === undefined) return undefined
         afterHeading = undefined
-        if (from === undefined || buffer.slice(from).some((part) => part?.includes("\n"))) return false
-        lineBreak()
-        return true
+        const since = buffer.slice(owed.at)
+        const first = since.findIndex((part) => (part ?? "").trim() !== "" || part?.includes("\n") === true)
+        const part = since[first] ?? ""
+        const lineEnd = part.indexOf("\n")
+        if (first < 0) {
+          trimBefore(buffer.length, owed.at)
+          const indented = `\n\n${owed.indent}`
+          buffer.push(indented)
+          state.lastContentCache = indented
+          apart = false
+          return owed.indent
+        }
+        if (lineEnd < 0 || part.slice(0, lineEnd).trim() !== "") {
+          // The writer put something on the heading's line after it, as an HTML tag it gives as written.
+          trimBefore(owed.at + first, owed.at)
+          buffer[owed.at + first] = `\n\n${owed.indent}${part.trimStart()}`
+        } else if (!/^\n[ \t]*\n/.test(since.slice(first).join("").slice(lineEnd))) {
+          widenBreak(buffer, owed.at + first, lineEnd)
+        }
+        return undefined
       }
       const { node } = event
       const entering = event.type === NodeEventEnter
@@ -358,22 +431,41 @@ const piecesApart = (): TransformPlugin => {
         if (node.name === "pre") preDepth += entering ? 1 : -1
         if (node.name === "a") links += entering ? 1 : -1
         if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
-        if (node.name === "figcaption") captions += entering ? 1 : -1
         if (node.name === "li") {
           items += entering ? 1 : -1
-          afterHeading = undefined
+          // What follows a heading is owed a line break only inside its own item.
+          if (afterHeading !== undefined && items < afterHeading.items) afterHeading = undefined
         }
         if (
           entering && heading === undefined && headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 &&
-          captions === 0 &&
           preDepth === 0
         ) {
           // A heading's marker reads as one only at the start of a line, and the heading ends only with its line.
-          afterHeading = undefined
-          heading = { element: node, at: buffer.length, broken: lineHoldsText(buffer), wrote: false }
+          heading = {
+            element: node,
+            at: buffer.length,
+            separation: separationBefore(buffer, buffer.length),
+            marker: undefined
+          }
         } else if (!entering && heading?.element === node) {
-          if (heading.wrote) afterHeading = buffer.length
+          const { at, marker } = heading
           heading = undefined
+          if (marker !== undefined) {
+            afterHeading = {
+              at: buffer.length,
+              indent: marker < 0 ? state.listIndent ?? "" : indentOf(buffer, marker),
+              items
+            }
+          } else {
+            // A heading that wrote nothing shows nothing: its marker, and the writer's space before it, go.
+            const emptied = markerOf(at)
+            if (emptied >= 0) {
+              for (let index = emptied; index >= at; index--) {
+                if (index === emptied || (buffer[index] ?? "").trim() === "") buffer.splice(index, 1)
+              }
+              state.lastContentCache = buffer.at(-1) ?? ""
+            }
+          }
         }
         const closeInline = (): void => {
           const index = open.findLastIndex((each) => each.element === node)
@@ -421,7 +513,7 @@ const piecesApart = (): TransformPlugin => {
       if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
       // A text that starts a line starts with no space, which would indent it beyond its item's indent.
       startsHeading()
-      if (breaksAfterHeading()) node.value = node.value.trimStart()
+      if (breaksAfterHeading() !== undefined) node.value = node.value.trimStart()
       const { value } = node
       const spacedFor = open.findLast((each) => each.spaced)
       if (

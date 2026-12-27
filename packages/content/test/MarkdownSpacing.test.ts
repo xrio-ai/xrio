@@ -221,6 +221,51 @@ describe("markdownFromHtml", () => {
         "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
       ],
       ["<ul><li><p>Music</p><h3>Lanterns at dusk</h3></li></ul>", "- Music\n\n  ### Lanterns at dusk"],
+      // A line break before it or after it, and a quotation, a nested list or a nested list's heading after it, which the
+      // writer starts on a line of their own.
+      [
+        "<ul><li>Music<br><h3>Lanterns at dusk</h3><br>By A. Writer</li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      [
+        "<ul><li>Music<br><h3>Lanterns at dusk</h3><blockquote>Kites</blockquote></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  > Kites"
+      ],
+      ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n\n  - Music"],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><ul><li><h4>Kites</h4></li></ul></li></ul>",
+        "- ### Lanterns at dusk\n\n  - #### Kites"
+      ],
+      // A byline in an address, which the writer gives as written, after a heading first in its item or after a label.
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><address>A. Writer</address></li></ul>",
+        "- ### Lanterns at dusk\n\n  <address>A. Writer</address>"
+      ],
+      [
+        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><address>A. Writer</address></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  <address>A. Writer</address>"
+      ],
+      // An empty heading shows nothing, after a label, first in its item, or between a headline and its byline.
+      ["<ul><li><div>Evening</div><h4></h4><div>Music</div></li></ul>", "- Evening Music"],
+      ["<ul><li><span>Evening </span><h4><span></span></h4><span>Music</span></li></ul>", "- Evening Music"],
+      ["<ul><li><h4></h4><div>Music</div></li></ul>", "- Music"],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><h4><span></span></h4><div>By A. Writer</div></li></ul>",
+        "- ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      // A heading in a figure's caption after a label, which the writer's lines for a caption's paragraphs part too.
+      [
+        "<ul><li><figure><figcaption><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></figcaption></figure></li></ul>",
+        "- *Music\n\n  ### Lanterns at dusk\n\n  By A. Writer*"
+      ],
+      // After a disclosure the writer writes at the start of a line, outside the list: what follows the heading stands
+      // where the heading does, not indented into code.
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><h3>Lanterns at dusk</h3>" +
+        "<a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\n### Lanterns at dusk\n\n" +
+        "[![A map](/a.jpg)](/map)"
+      ],
       // A list in a quotation.
       [
         "<blockquote><ul><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul></blockquote>",
@@ -230,27 +275,22 @@ describe("markdownFromHtml", () => {
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
   })
 
-  it("leaves a heading in a list item as the writer gives it where nothing stands beside it, or it writes nothing", () => {
+  it("leaves a heading in a list item as the writer gives it where nothing stands beside it", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
-      // The item's only child, last in its item after nothing written, and before a nested list.
+      // The item's only child, and last in its item after nothing written.
       ["<ul><li><h3>Lanterns at dusk</h3></li></ul>", "- ### Lanterns at dusk"],
       [
         "<ul><li><h3>Lanterns at dusk</h3><span hidden></span><i class=\"icon\"></i></li></ul>",
         "- ### Lanterns at dusk"
       ],
-      ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n  - Music"],
       // After nothing but what opens emphasis.
       ["<ul><li><b><h3>Lanterns at dusk</h3></b></li></ul>", "- **### Lanterns at dusk**"],
-      // A heading in a figure's caption, which the writer writes as one emphasized line.
+      // First in a figure's caption, after what opens the caption's emphasis.
       [
         "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"><figcaption><h3>Lanterns at dusk</h3>" +
         "<p>By A. Writer</p><div>Today</div></figcaption></figure></li></ul>",
         "- ![A lantern](/a.jpg)\n\n  *### Lanterns at dusk\n\n  By A. Writer Today*"
       ],
-      // An empty heading, which writes its marker alone, after a label or first in its item.
-      ["<ul><li><div>Evening</div><h4></h4><div>Music</div></li></ul>", "- Evening \\#### Music"],
-      ["<ul><li><span>Evening </span><h4><span></span></h4><span>Music</span></li></ul>", "- Evening \\#### Music"],
-      ["<ul><li><h4></h4><div>Music</div></li></ul>", "- \\#### Music"],
       // A heading outside a list.
       [
         "<div><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></div>",
