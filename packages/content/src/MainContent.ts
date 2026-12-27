@@ -1473,7 +1473,7 @@ const isNavigationListing = (listing: Listing, lengthOf: (element: Element) => n
  * each with a small menu of its topics, is not. So a larger menu beside a
  * listing is passed over for that listing, and nothing of a menu is given
  * (`LargestListing`). Where what the browser drew is
- * known (`drawing`), every length is of what it drew (`drawnLengthOf`), so
+ * known (`drawing`), every length is of what it drew (`drawnLengthsOf`), so
  * that a copy for narrow screens that a stylesheet hides is passed over, a
  * listing of which it hides a part, whole items or text inside them, counts
  * for what it shows, and an entry that shows only its links is short though
@@ -1485,14 +1485,7 @@ const rankedOf = (
   shownLengthOf: (element: Element) => number,
   drawing: CopyDrawing | undefined
 ): ReadonlyArray<Omit<LargestListing, "headingsOutside">> => {
-  const drawnLengths = new Map<Element, number>()
-  const lengthOf = drawing === undefined ? shownLengthOf : (element: Element): number => {
-    const known = drawnLengths.get(element)
-    if (known !== undefined) return known
-    const length = drawnLengthOf(element, shownLengthOf, drawing)
-    drawnLengths.set(element, length)
-    return length
-  }
+  const lengthOf = drawing === undefined ? shownLengthOf : drawnLengthsOf(shownLengthOf, drawing)
   const navigation = new Set(found.filter((listing) => isNavigationListing(listing, lengthOf)))
   const navigationItems = new Set([...navigation].flatMap((listing) => listing.items))
   const inNavigation = (element: Element): boolean =>
@@ -1536,21 +1529,32 @@ export interface CopyDrawing {
 }
 
 /**
- * The text `element` shows, by `lengthOf`, but for what the browser drew
- * nothing of, as `drawing` says: the elements it drew nothing of, `element`
- * itself or any inside it, as a description a stylesheet hides inside a card
- * it draws, and the runs of text it left undrawn inside an element it drew.
+ * The text each element shows, by `lengthOf`, but for what the browser drew
+ * nothing of, as `drawing` says: the elements it drew nothing of, the
+ * element itself or any inside it, as a description a stylesheet hides
+ * inside a card it draws, and the runs of text it left undrawn inside an
+ * element it drew. What it left out of an element is read once, from what
+ * it left out of each element inside it, so that the lengths of a listing,
+ * its items and the elements around them take one walk of each, not one
+ * for each element asked about: on a search page of 15,000 elements, that
+ * walk again and again took about a tenth of the search. The page must not
+ * change while it is read, as for `lengthOf`.
  */
-const drawnLengthOf = (
-  element: Element,
+const drawnLengthsOf = (
   lengthOf: (element: Element) => number,
   drawing: CopyDrawing
-): number => {
-  if (drawing.undrawn(element)) return 0
-  const hiddenIn = (root: Element): number =>
-    (drawing.runsOf(root) ?? []).reduce((sum, run) => run.drawn ? sum : sum + run.text.trim().length, 0) +
-    [...root.children].reduce((sum, child) => sum + (drawing.undrawn(child) ? lengthOf(child) : hiddenIn(child)), 0)
-  return Math.max(0, lengthOf(element) - hiddenIn(element))
+): (element: Element) => number => {
+  const hidden = new Map<Element, number>()
+  const hiddenIn = (root: Element): number => {
+    const known = hidden.get(root)
+    if (known !== undefined) return known
+    const length =
+      (drawing.runsOf(root) ?? []).reduce((sum, run) => run.drawn ? sum : sum + run.text.trim().length, 0) +
+      [...root.children].reduce((sum, child) => sum + (drawing.undrawn(child) ? lengthOf(child) : hiddenIn(child)), 0)
+    hidden.set(root, length)
+    return length
+  }
+  return (element) => drawing.undrawn(element) ? 0 : Math.max(0, lengthOf(element) - hiddenIn(element))
 }
 
 /**
@@ -1662,7 +1666,7 @@ const listingsIn = (
     lengthOf,
     isShown: (element: Element) => lengths.has(element),
     ...(drawing === undefined ? {} : {
-      drawnLengthOf: (element: Element) => drawnLengthOf(element, lengthOf, drawing),
+      drawnLengthOf: drawnLengthsOf(lengthOf, drawing),
       isDrawn: (element: Element) => !drawing.undrawn(element)
     })
   }

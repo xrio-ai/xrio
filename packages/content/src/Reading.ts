@@ -119,12 +119,20 @@ export const RenderOptions = Schema.Struct({
    * (`findMainContent`). A render told what the browser drew without it
    * searches as a first render does.
    */
-  madeAgain: Schema.optionalKey(Schema.Literal(true))
+  madeAgain: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Whether this render, told that what the browser drew is `unknown`, is
+   * the one given in place of the render with what it drew, which cannot be
+   * had as the browser gave no answer: it makes the check for what its
+   * Formats warn of, which a render that wants what the browser drew does not
+   * make, so that its time is not spent before the ask (`renderedAsDrawn`).
+   */
+  givenInPlace: Schema.optionalKey(Schema.Literal(true))
 })
 export type RenderOptions = typeof RenderOptions.Type
 
 /** What a render is told of what the browser drew of its page (`RenderOptions.drawn`, `RenderOptions.madeAgain`). */
-export type DrawnOptions = Pick<RenderOptions, "drawn" | "madeAgain">
+export type DrawnOptions = Pick<RenderOptions, "drawn" | "madeAgain" | "givenInPlace">
 
 /** A page in the requested Formats: the contract's FetchData without the URL. */
 export const Rendered = FetchData.mapFields(Struct.omit(["url"]))
@@ -230,19 +238,6 @@ const deepestPageForMainContent = 128
 // the rule is for hold far fewer: of the saved pages it reads again, the
 // largest holds 5,035.
 export const mostElementsForPlaces = 250_000
-
-/**
- * The most elements a page a browser drew may hold for the browser to be
- * asked what it drew of it, for the region around its heading
- * (`RenderedPage.wantsDrawn`); a page of more gives Readability's pick, as
- * before that region was given. Asking, and rendering the page again with
- * the answer, add to a Fetch as the page grows: measured on pages of the
- * rule's shape, a whole Fetch took 0.6 seconds more at the median at 14,000
- * elements, about a second more at 20,000, and 9.2 seconds more at about
- * 160,000. The saved pages the region rule widens hold 837 to 5,035
- * elements.
- */
-export const mostElementsForDrawing = 15_000
 
 /**
  * Whether `root` holds more than `most` elements, counted without recursion
@@ -726,8 +721,12 @@ const searchedWithoutPlaces = (
   if (drawn !== "unknown") return undefined
   // Wanted for the cards alone, the render gives what a render with no cards to add gives.
   const forCardsAlone = !mayTakeRegion && main.underHeading !== true
+  // Given in place of the render with what the browser drew where that cannot be had, a pick a listing read under the
+  // page's heading follows is given without that listing (`MainContent.pick`): no main region vouches for its items,
+  // which a stylesheet may hide.
+  const given = main.underHeading === true ? { ...main, element: main.pick } : main
   return {
-    ...coverOf(main, page, [], base, undefined),
+    ...coverOf(given, page, [], base, undefined),
     wantsDrawn: true as const,
     ...(forCardsAlone ? { forCardsAlone } : {})
   }
@@ -845,10 +844,6 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   const declared = (wanted.has("markdown") || wanted.has("text")) && !options.fullPage
     ? yield* Effect.try({ try: () => declaredContentOf(document, pageUrl, base), catch: unreadable })
     : nothingDeclared
-  // A page a browser drew is asked about only up to `mostElementsForDrawing` elements, counted as the browser walks
-  // it, before cleaning takes its scripts and styles out; a larger one is not searched again for the region, so that
-  // its pick is given alone, with no card of a listing's template (`MainContent.cardsLeftOut`).
-  const tooLargeToAsk = drawn === "unknown" && holdsMoreElementsThan(document, mostElementsForDrawing)
   // The text cleaning puts in place of an element the browser drew nothing of is not drawn either.
   const standIn = typeof drawn === "object"
     ? (image: Element, text: Text) => void (drawn.undrawn.has(image) && drawn.standIns.add(text))
@@ -947,7 +942,7 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
       declared,
       scriptsRan,
       lost,
-      mostElements: tooLargeToAsk ? 0 : mostElements,
+      mostElements,
       drawn,
       wanted: { markdown: wantsMarkdown, text: wantsText },
       search: !wantsMainContent
@@ -965,7 +960,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // Not in a render that wants what the browser drew, which a render with it is to replace: the check is made in the
   // render given, after the time for asking the browser, so that it spends none of that time. But for one that wants
   // it only for cards of a listing's template, which it leaves out: it gives what a render with none to add gives, and
-  // makes the check such a render makes, which it gives where the browser cannot say what it drew.
+  // makes the check such a render makes, which it gives where the browser cannot say what it drew; and for the render
+  // given in place of the one with what it drew, where the browser gave no answer (`RenderOptions.givenInPlace`).
   const warnedOf = options.warningsFor?.includes("markdown") === true
     ? "markdown"
     : options.warningsFor?.includes("text") === true
@@ -973,7 +969,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
     : undefined
   const given = warnedOf === undefined ? undefined : rendered[warnedOf]
   const checked =
-    (!wantsDrawn || forCardsAlone) && given !== undefined && warnedOf !== undefined && outcome._tag === "Outcome" &&
+    (!wantsDrawn || forCardsAlone || options.givenInPlace === true) && given !== undefined && warnedOf !== undefined &&
+      outcome._tag === "Outcome" &&
       outcome.outcome === "found"
       ? yield* Effect.timed(warningsOf(
         { format: warnedOf, made: given },

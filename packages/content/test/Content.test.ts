@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, type Layer, Schema, Tracer } from "effect"
+import { Effect, Layer, Logger, References, Schema, Tracer } from "effect"
 import { parseHTML } from "linkedom"
 import { vi } from "vitest"
 import { type Format, maxFormatsLength, maxPageDepth, maxPageElements, type ResolvedMode } from "xrio-contract"
 import * as Content from "../src/Content.ts"
 import type { DrawnPage } from "../src/Drawn.ts"
 import { mainContentOf } from "../src/MainContent.ts"
-import { mostElementsForDrawing, renderPage } from "../src/Reading.ts"
+import { renderPage } from "../src/Reading.ts"
 import { drawnAs } from "./DrawnPages.ts"
 import * as Pages from "./Pages.ts"
 import { spansOf } from "./Spans.ts"
@@ -987,6 +987,10 @@ const assertArticleKept = (text: string, stories: number, label: string) => {
 /** Where the made-up lamps pages are read: a collection's address, a sign that a listing of the page's is its own. */
 const lampsUrl = "https://example.com/category/lamps"
 
+/** `Pages.lampsAboveGuide` with a menu of 20,000 links its stylesheet hides, its panel of cards hidden too or not. */
+const largeLamps = (resultsHidden: boolean) =>
+  Pages.lampsAboveGuide("outside", { resultsHidden, hiddenMenuLinks: 20_000 })
+
 describe("Content.render, a listing's page", () => {
   it.effect("gives every item of a listing whose longest item Readability picks, each as its title's link", () =>
     Effect.gen(function*() {
@@ -1284,16 +1288,13 @@ describe("Content.render, a listing's page", () => {
     () =>
       Effect.gen(function*() {
         // A stylesheet hides the panel of cards: the browser is asked, says it drew nothing of them, and they stay out,
-        // as before. Drawn, they are given after it is asked; a page with no such listing asks nothing; and on a page of
-        // more elements than the browser is asked of, which no ask can check, the cards stay out, as before.
-        const pastBound = Pages.lampsAboveGuide("outside", {
-          resultsHidden: true,
-          hiddenMenuLinks: mostElementsForDrawing
-        })
+        // as before. Drawn, they are given after it is asked, on a page of 20,000 elements too, whose menu of links a
+        // stylesheet hides; and a page with no such listing asks nothing.
         const cases: ReadonlyArray<readonly [string, string, string | undefined, number, boolean]> = [
           ["hidden cards", Pages.lampsAboveGuide("outside", { resultsHidden: true }), ".results", 1, false],
-          ["hidden cards past the bound", pastBound, ".results", 0, false],
+          ["hidden cards on a large page", largeLamps(true), ".results, .desktop-menu", 1, false],
           ["drawn cards", Pages.lampsAboveGuide("outside"), undefined, 1, true],
+          ["drawn cards on a large page", largeLamps(false), ".desktop-menu", 1, true],
           ["no heading of the page's own", Pages.lampsAboveGuide("other"), undefined, 0, false]
         ]
         for (const [label, html, undrawn, asks, givesCards] of cases) {
@@ -1312,6 +1313,37 @@ describe("Content.render, a listing's page", () => {
           for (const lamp of Pages.guideLamps) {
             assert.strictEqual(markdown.includes(lamp), givesCards, `${label}: ${lamp}`)
           }
+        }
+      }),
+    60_000
+  )
+
+  it.effect(
+    "gives the pick without the listing read under the page's heading where the browser cannot say what it drew",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the panel of cards and the browser cannot say what it drew, on a page of 20,000 elements
+        // too: the render given in place of the one with what it drew holds the guide, and none of the cards, which no
+        // main region vouches for.
+        for (
+          const [label, html] of [["a page", Pages.lampsAboveGuide("outside", { resultsHidden: true })], [
+            "a large page",
+            largeLamps(true)
+          ]] as const
+        ) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return undefined
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing, lampsUrl)
+          assert.strictEqual(asked, 1, label)
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, `${label}: ${lamp}`)
         }
       }),
     60_000
@@ -2971,21 +3003,9 @@ describe("Content.render, the cards of a listing's template", () => {
     "adds no card where a browser drew the page and what it drew cannot be had",
     () =>
       Effect.gen(function*() {
-        // A stylesheet hides the lead card. The browser cannot say what it drew; and on a page of more elements than
-        // the browser is asked of, it is not asked. Either way no card is added, as with no cards to add, and the feed
-        // is given.
-        const hidden = edited(
-          Pages.storiesInModules(),
-          "</title></head>",
-          "</title><style>.cluster-list > li:first-child { display: none }</style></head>"
-        )
-        const pastBound = edited(
-          hidden,
-          "</footer>",
-          `</footer><div hidden>${"<i></i>".repeat(mostElementsForDrawing)}</div>`
-        )
-        const cases = [["no answer", hidden, 1], ["past the bound", pastBound, 0]] as const
-        for (const [label, html, asks] of cases) {
+        // A stylesheet hides the lead card, and the browser cannot say what it drew, on a page of 20,000 elements too: no
+        // card is added, as with no cards to add, and the feed is given.
+        for (const [label, html] of [["a page", hiddenLeadCard], ["a large page", largeWithHiddenLeadCard]] as const) {
           let asked = 0
           const drawing: Content.Drawing = {
             _tag: "Browser",
@@ -2996,12 +3016,38 @@ describe("Content.render, the cards of a listing's template", () => {
             msLeft: Effect.succeed(600_000)
           }
           const { markdown = "" } = yield* inspectedAs(html, drawing)
-          assert.strictEqual(asked, asks, label)
+          assert.strictEqual(asked, 1, label)
           assert.notInclude(markdown, Pages.moduleStories[0] ?? "", `${label}: ${markdown}`)
+          assert.notInclude(
+            markdown,
+            `[${Pages.moduleStories[1]}](https://example.com/stories/2)`,
+            `${label}: ${markdown}`
+          )
           for (const [index, story] of Pages.moduleStories.entries()) {
             if (index >= 12) assert.include(markdown, `[${story}](https://example.com/stories/${index + 1})`, label)
           }
         }
+      }),
+    60_000
+  )
+
+  it.effect(
+    "adds the cards the browser drew on a large page, and leaves out the one it drew nothing of",
+    () =>
+      Effect.gen(function*() {
+        let asked = 0
+        const drawing: Content.Drawing = {
+          _tag: "Browser",
+          drawn: Effect.sync(() => {
+            asked++
+            return drawnAs(largeWithHiddenLeadCard, { undrawn: ".cluster-list > li:first-child, [hidden]" })
+          }),
+          msLeft: Effect.succeed(600_000)
+        }
+        const { markdown = "" } = yield* inspectedAs(largeWithHiddenLeadCard, drawing)
+        assert.strictEqual(asked, 1)
+        assert.notInclude(markdown, Pages.moduleStories[0] ?? "", markdown)
+        assert.include(markdown, `[${Pages.moduleStories[1]}](https://example.com/stories/2)`, markdown)
       }),
     60_000
   )
@@ -3937,6 +3983,20 @@ const edited = (html: string, from: string, to: string): string => {
   return html.replace(from, to)
 }
 
+/** `Pages.storiesInModules`, its lead card hidden by a class its stylesheet hides. */
+const hiddenLeadCard = edited(
+  Pages.storiesInModules(),
+  "</title></head>",
+  "</title><style>.cluster-list > li:first-child { display: none }</style></head>"
+)
+
+/** `hiddenLeadCard` made up to more than 20,000 elements by empty ones its `hidden` attribute hides. */
+const largeWithHiddenLeadCard = edited(
+  hiddenLeadCard,
+  "</footer>",
+  `</footer><div hidden>${"<i></i>".repeat(20_000)}</div>`
+)
+
 /** How often `text` is in `within`. */
 const occurrences = (within: string, text: string) => within.split(text).length - 1
 
@@ -4376,6 +4436,43 @@ describe("Content.render, the region of the page's own heading", () => {
       )
     }))
 
+  it.effect("warns of what the pick leaves out where the browser gives no answer, on a page of any size", () =>
+    Effect.gen(function*() {
+      // The render given in place of the one with what the browser drew, where it gives no answer, makes the check for
+      // what its Formats warn of, as a render that asks nothing does: the pick leaves out what stands under the
+      // page's heading, on the page and on one made up past 20,000 elements. Why the region is not given is logged all
+      // the same.
+      for (
+        const [label, html] of [["a page", eventWithHeldNotice], [
+          "a large page",
+          eventWithHeldNoticeOf(20_000)
+        ]] as const
+      ) {
+        const logged: Array<string> = []
+        const logger = Logger.make((options) => void logged.push(String(options.message)))
+        const { rendered, warnings } = yield* Effect.gen(function*() {
+          const content = yield* Content.Content
+          const inspected = yield* content.inspect({ html, url: pageUrl }, { mode: "headless" })
+          return yield* inspected.render(
+            { formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] },
+            browserGiving(undefined)
+          )
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.mergeAll(Content.layer, Logger.layer([logger]))),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.deepStrictEqual(warnings, ["headingContentLeftOut"], label)
+        assert.notInclude(rendered.markdown, "12 Pier Street, Fernvale", label)
+        assert.include(
+          logged,
+          "The browser was not asked, as too little time was left, or could not say what it drew, so the region around " +
+            "the page's heading is not given",
+          label
+        )
+      }
+    }))
+
   it.effect("asks the browser what it drew only of a page whose region around its heading may be given", () =>
     Effect.gen(function*() {
       let asked = 0
@@ -4394,12 +4491,10 @@ describe("Content.render, the region of the page's own heading", () => {
     }))
 
   it.effect(
-    "asks the browser what it drew only of a page of no more elements than the bound on that",
+    "asks the browser what it drew of a page of any number of elements",
     () =>
       Effect.gen(function*() {
-        for (
-          const [elements, asks] of [[mostElementsForDrawing - 100, 1], [mostElementsForDrawing + 100, 0]] as const
-        ) {
+        for (const elements of [1_000, 20_000, 60_000]) {
           const html = eventWithHeldNoticeOf(elements)
           let asked = 0
           const drawing: Content.Drawing = {
@@ -4411,37 +4506,13 @@ describe("Content.render, the region of the page's own heading", () => {
             msLeft: Effect.succeed(600_000)
           }
           const rendered = yield* inspectedAs(html, drawing)
-          assert.strictEqual(asked, asks, String(elements))
-          // The region, without what the browser did not draw, where it was asked; the pick alone where it was not.
-          assert.strictEqual(rendered.text?.includes("12 Pier Street, Fernvale"), asks === 1, String(elements))
+          assert.strictEqual(asked, 1, String(elements))
+          // The region, without what the browser did not draw.
+          assert.include(rendered.text, "12 Pier Street, Fernvale", String(elements))
           assert.notInclude(rendered.text, "Sold out", String(elements))
         }
       }),
-    60_000
-  )
-
-  it.effect(
-    "counts a page's elements as the browser walks them, before cleaning takes its scripts out",
-    () =>
-      Effect.gen(function*() {
-        // Under the bound once its scripts are taken out, over it as the browser walks it.
-        const html = eventWithHeldNoticeOf(mostElementsForDrawing - 100).replace(
-          "</body>",
-          `${"<script></script>".repeat(200)}</body>`
-        )
-        let asked = 0
-        const drawing: Content.Drawing = {
-          _tag: "Browser",
-          drawn: Effect.sync(() => {
-            asked++
-            return drawnAs(html, { undrawn: ".held-notice" })
-          }),
-          msLeft: Effect.succeed(600_000)
-        }
-        yield* inspectedAs(html, drawing)
-        assert.strictEqual(asked, 0)
-      }),
-    60_000
+    120_000
   )
 
   it.effect(
@@ -5996,7 +6067,7 @@ describe("Content.render, a main content that holds a small share of the page", 
       }
     }))
 
-  it.effect("spends no time before the browser is asked what it drew, so a first render given in the drawn one's place warns of nothing", () =>
+  it.effect("spends no time before the browser is asked what it drew, and warns as a render that asks nothing where no answer comes", () =>
     Effect.gen(function*() {
       // The event's page with a shorter seat map note, so that the block taken holds under 30% of what the page shows,
       // and is still not too little to be taken.
@@ -6017,16 +6088,16 @@ describe("Content.render, a main content that holds a small share of the page", 
           const inspected = yield* content.inspect({ html: page, url: pageUrl }, { mode: "headless" })
           return yield* inspected.render({ formats: ["markdown"], fullPage: false, warningsFor: ["markdown"] }, drawing)
         }).pipe(Effect.scoped, Effect.provide(Content.layer))
-      // The first render wants what the browser drew; a browser that cannot say gives that first render, which carries
-      // no warning, as for a left-out heading's content, though it holds under 30% of the page.
+      // The first render wants what the browser drew; a browser that gives no answer gives that first render's Markdown,
+      // made again to check what it warns of: a left-out heading's content, and a small share of the page.
       const first = yield* formattedAs(browserGiving(undefined))
       assert.notInclude(first.rendered.markdown, "12 Pier Street, Fernvale")
       assert.strictEqual(first.rendered.markdown, unknown.rendered.markdown)
-      assert.deepStrictEqual(first.warnings, [])
-      // Read in http Mode, which asks the browser nothing, the same Markdown carries both.
+      assert.deepStrictEqual(first.warnings, ["headingContentLeftOut", "smallShareOfPage"])
+      // Read in http Mode, which asks the browser nothing, the same Markdown carries the same.
       const read = yield* inspectThenRender(page, ["markdown"], { mode: "http" })
       assert.strictEqual(read.rendered.markdown, first.rendered.markdown)
-      assert.deepStrictEqual(read.warnings, ["headingContentLeftOut", "smallShareOfPage"])
+      assert.deepStrictEqual(read.warnings, first.warnings)
     }))
 
   it.effect("does not warn where the Markdown is the whole page, or a main content that holds most of the page", () =>

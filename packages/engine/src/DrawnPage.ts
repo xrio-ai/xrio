@@ -140,8 +140,10 @@ export const drawnPageOf = (
 }
 
 // How long the browser may take to give what it drew, at most: the snapshot
-// of a page of 240,000 elements took 1.6 seconds in Chromium 159, and a page
-// it is asked of holds no more than 15,000 (`Content`'s bound on that).
+// of a page of 240,000 elements took 1.6 seconds in Chromium 159, and of
+// made-up pages of 150,000 0.1 to 0.4 seconds. A page is asked of up to the
+// elements Content's search that reads the answer keeps places for, 250,000,
+// and a snapshot larger than `maxDrawnBytes` is set aside.
 const drawnWithinMs = 5_000
 
 /**
