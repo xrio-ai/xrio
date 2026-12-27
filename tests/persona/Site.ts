@@ -87,6 +87,16 @@ const ScopeReport = Schema.Struct({
     bitness: Schema.String,
     wow64: Schema.Boolean
   })),
+  /**
+   * The versions the scope's `navigator.userAgentData` gives: its brands, of
+   * the major version, and its full version, apart from the values above so
+   * that their cases keep comparing them whole.
+   */
+  versions: Schema.NullOr(Schema.Struct({
+    brands: Schema.Array(Schema.Struct({ brand: Schema.String, version: Schema.String })),
+    uaFullVersion: Schema.String,
+    fullVersionList: Schema.Array(Schema.Struct({ brand: Schema.String, version: Schema.String }))
+  })),
   language: Schema.String,
   languages: Schema.Array(Schema.String),
   timeZone: Schema.String,
@@ -944,6 +954,7 @@ async function readScope() {
   const highEntropy = data
     ? await data.getHighEntropyValues(["platformVersion", "architecture", "bitness", "wow64"])
     : null
+  const fullVersion = data ? await data.getHighEntropyValues(["uaFullVersion", "fullVersionList"]) : null
   const battery = typeof window === "undefined" ? null : await navigator.getBattery()
   const finite = (value) => value === Infinity ? "Infinity" : value
   const view = typeof window === "undefined" ? null : {
@@ -1002,6 +1013,11 @@ async function readScope() {
       bitness: highEntropy.bitness,
       wow64: highEntropy.wow64
     } : null,
+    versions: fullVersion ? {
+      brands: data.brands.map(({ brand, version }) => ({ brand, version })),
+      uaFullVersion: fullVersion.uaFullVersion,
+      fullVersionList: fullVersion.fullVersionList.map(({ brand, version }) => ({ brand, version }))
+    } : null,
     language: navigator.language,
     languages: [...navigator.languages],
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -1039,6 +1055,9 @@ window.report = (async () => {
   const registration = await navigator.serviceWorker.ready
   registration.active.postMessage("read")
   const frame = document.createElement("iframe")
+  // The full-version Client Hints, delegated to the cross-site frame, as the
+  // page's Permissions-Policy allows, so that its own request carries them.
+  frame.allow = "ch-ua-full-version; ch-ua-full-version-list"
   document.body.append(frame)
   // Resolve the owner's inherited color scheme before the child navigates.
   // Otherwise the frame can read Chrome's initial light frame default: it
@@ -1442,6 +1461,9 @@ addEventListener("load", async () => {
   while (outerWidth === 0 && performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
+  // A request from the frame's own document, which carries the Client Hints
+  // the page delegates to it.
+  await fetch("/hints" + location.search)
   parent.postMessage(await readScope(), "*")
 })
 </script>`
@@ -1470,6 +1492,8 @@ const acceptClientHints = [
   "Sec-CH-UA-Arch",
   "Sec-CH-UA-Bitness",
   "Sec-CH-UA-WoW64",
+  "Sec-CH-UA-Full-Version",
+  "Sec-CH-UA-Full-Version-List",
   "Sec-CH-Prefers-Color-Scheme",
   "Sec-CH-Prefers-Reduced-Motion",
   "Sec-CH-Prefers-Reduced-Transparency",
@@ -1477,6 +1501,9 @@ const acceptClientHints = [
   "Sec-CH-Viewport-Width",
   "Sec-CH-Viewport-Height"
 ].join(", ")
+
+/** The Client Hints the probe page delegates to its cross-site frame. */
+const delegatedClientHints = "ch-ua-full-version=*, ch-ua-full-version-list=*"
 
 /**
  * Serves the probe site on a free loopback port while the scope is open. The
@@ -1502,7 +1529,7 @@ export const serve = Effect.fn("Site.serve")(function*() {
       // measured on pages served as UTF-8.
       "content-type": `${file.type}; charset=utf-8`,
       "cache-control": "no-store",
-      ...(pathname === "/" ? { "accept-ch": acceptClientHints } : {})
+      ...(pathname === "/" ? { "accept-ch": acceptClientHints, "permissions-policy": delegatedClientHints } : {})
     }).end(file.body)
   }
   const server = yield* Effect.acquireRelease(
