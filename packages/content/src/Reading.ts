@@ -874,7 +874,8 @@ export const renderPage = Effect.fn("Content.renderPage")(function*(
   // The render made again with what the browser drew makes only the search with places (`findMainContent`), in a copy
   // made as the first would have been (`copyWith`), so it takes no first copy, which, never searched, would only add
   // to what it holds. A page of more elements than that search reads is searched without places, as before, and gives
-  // its pick; so is any page in a render told what the browser drew that is not the one made again.
+  // its pick. A render told what the browser drew that is not the one made again searches as before too: without
+  // places first, then with them where that first search hands over to it.
   const withPlacesAlone = options.madeAgain === true && typeof drawn === "object" &&
     !holdsMoreElementsThan(document, mostElements)
   const takeCopy = wantsMainContent && !tooDeep && !withPlacesAlone
