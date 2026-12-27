@@ -288,9 +288,11 @@ describe("Content.render, the main content", () => {
         // A line break after the headline, after a disclosure.
         `<ul><li>Outer<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Coast</div>` +
         `<h3>A new lighthouse keeper</h3><br>${map}</li></ul></li></ul>`,
-        // A headline inside a strikethrough with text around it, and an empty heading before an address.
+        // A headline inside a strikethrough with text around it, an empty heading before an address, and a headline
+        // after a bold number closed inside the element that holds both.
         `<ul><li><del>Harbor<h3>The old pier</h3>By Kim Sato</del></li>` +
-        `<li><h3><br></h3><address>By Ola Brandt</address><a href="/stories/2">Reviews</a></li></ul>`
+        `<li><h3><br></h3><address>By Ola Brandt</address><a href="/stories/2">Reviews</a></li>` +
+        `<li><button><div><b>01/</b></div><h3>The ferry timetable</h3></button><div>By Ola Brandt</div></li></ul>`
       ]
       const page = Pages.articleWith("Field notes", lists.join("<p>Between the lists.</p>"))
       const expected = [
@@ -300,7 +302,8 @@ describe("Content.render, the main content", () => {
         "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
         "Coast\n\n### A new lighthouse keeper\n\n[![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
         "- ~~Harbor ### The old pier By Kim Sato~~\n" +
-        "- ### <br><address>By Ola Brandt</address>[Reviews](https://example.com/stories/2)"
+        "- ### <br><address>By Ola Brandt</address>[Reviews](https://example.com/stories/2)\n" +
+        "- **01/**\n\n  ### The ferry timetable\n\n  By Ola Brandt"
       ]
       // The whole page, whose empty heading the main content's reading takes out.
       for (const mode of ["http", "headless", "headed"] as const) {

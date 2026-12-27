@@ -210,6 +210,11 @@ describe("markdownFromHtml", () => {
         "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><div><i class=\"icon\"></i><span>By A. Writer</span></div></li></ul>",
         "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
       ],
+      // A bold number before it, closed, inside the element that holds both.
+      [
+        "<ul><li><button><div><b>01/</b></div><h3>Lanterns at dusk</h3></button><div>By A. Writer</div></li></ul>",
+        "- **01/**\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
       // Two cards, each its own item.
       [
         "<ul><li><div>Music</div><h3>Lanterns at dusk</h3></li><li><div>Art</div><h3>Kites</h3></li></ul>",

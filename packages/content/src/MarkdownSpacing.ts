@@ -150,7 +150,7 @@ const writerSpaces = (text: string, last: string | undefined, afterInline: boole
 const isEmphasisMarker = (part: string | undefined): boolean => part === undefined || /^[*_~]*$/.test(part)
 
 /**
- * Whether `part`, the first the writer wrote for an inline element, opens
+ * Whether `part`, what the writer wrote on opening an inline element, opens
  * emphasis or a strikethrough, as `**` or `~~`, which the same marker closes
  * only within one paragraph.
  */
@@ -284,6 +284,8 @@ interface Opened {
   texted: boolean
   /** Whether the last part written ended with text when it opened. */
   readonly afterTextBefore: boolean
+  /** What it wrote on opening opens emphasis or a strikethrough (`isEmphasisOpening`), as `<b>`'s `**`. */
+  opensEmphasis: boolean
 }
 
 /**
@@ -465,6 +467,7 @@ const piecesApart = (): TransformPlugin => {
       }
       if (entered !== undefined) {
         // What the element wrote on opening: a whole picture, or what opens it, as `**`.
+        entered.opensEmphasis = isEmphasisOpening(buffer.slice(entered.at).join(""))
         if (showAnything(buffer, entered.at)) {
           const whole = voidNames.has(entered.element.name)
           if (whole) apart = false
@@ -605,7 +608,7 @@ const piecesApart = (): TransformPlugin => {
         const item = itemsAt.at(-1)
         if (
           entering && heading === undefined && headingNames.has(node.name) && item !== undefined && links === 0 &&
-          cells === 0 && captions === 0 && preDepth === 0 && !open.some((each) => isEmphasisOpening(buffer[each.at]))
+          cells === 0 && captions === 0 && preDepth === 0 && !open.some((each) => each.opensEmphasis)
         ) {
           // An item the writer's line before it leaves reading as text is made an item again, where a heading in it is
           // written on lines of its own.
@@ -677,7 +680,15 @@ const piecesApart = (): TransformPlugin => {
         const broken = breaksAfterHeading()
         const spaced = owes()
         if (spaced) space()
-        const opened = { element: node, at: buffer.length, broken, spaced, texted: false, afterTextBefore: afterText }
+        const opened = {
+          element: node,
+          at: buffer.length,
+          broken,
+          spaced,
+          texted: false,
+          afterTextBefore: afterText,
+          opensEmphasis: false
+        }
         if (spaced) apart = false
         open.push(opened)
         entered = opened
