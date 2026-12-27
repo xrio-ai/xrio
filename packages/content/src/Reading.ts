@@ -713,8 +713,12 @@ const searchedWithoutPlaces = (
   if (drawn !== "unknown") return undefined
   // Wanted for the cards alone, the render gives what a render with no cards to add gives.
   const forCardsAlone = !mayTakeRegion && main.underHeading !== true
+  // Given in place of the render with what the browser drew where that cannot be had, a pick a listing read under the
+  // page's heading follows is given without that listing (`MainContent.pick`): no main region vouches for its items,
+  // which a stylesheet may hide.
+  const given = main.underHeading === true ? { ...main, element: main.pick } : main
   return {
-    ...coverOf(main, page, [], base, undefined),
+    ...coverOf(given, page, [], base, undefined),
     wantsDrawn: true as const,
     ...(forCardsAlone ? { forCardsAlone } : {})
   }

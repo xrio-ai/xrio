@@ -1318,6 +1318,37 @@ describe("Content.render, a listing's page", () => {
     60_000
   )
 
+  it.effect(
+    "gives the pick without the listing read under the page's heading where the browser cannot say what it drew",
+    () =>
+      Effect.gen(function*() {
+        // A stylesheet hides the panel of cards and the browser cannot say what it drew, on a page of 20,000 elements
+        // too: the render given in place of the one with what it drew holds the guide, and none of the cards, which no
+        // main region vouches for.
+        for (
+          const [label, html] of [["a page", Pages.lampsAboveGuide("outside", { resultsHidden: true })], [
+            "a large page",
+            largeLamps(true)
+          ]] as const
+        ) {
+          let asked = 0
+          const drawing: Content.Drawing = {
+            _tag: "Browser",
+            drawn: Effect.sync(() => {
+              asked++
+              return undefined
+            }),
+            msLeft: Effect.succeed(600_000)
+          }
+          const { markdown = "" } = yield* inspectedAs(html, drawing, lampsUrl)
+          assert.strictEqual(asked, 1, label)
+          assert.include(markdown, Pages.lampGuideParagraph(1), `${label}: ${markdown}`)
+          for (const lamp of Pages.guideLamps) assert.notInclude(markdown, lamp, `${label}: ${lamp}`)
+        }
+      }),
+    60_000
+  )
+
   it.effect("gives only the cards the page's heading leads, before the main region's end", () =>
     Effect.gen(function*() {
       // A second panel under a heading of its own, as recommendations, is not the page heading's, though its cards
