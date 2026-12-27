@@ -35,7 +35,8 @@ const wordsRead = (markdown: string): number =>
 // writer writes out of its list, a linked picture, and a page holding a list item, or an inner list item after a
 // disclosure.
 const details = "<details><summary>Conditions</summary>Wind after dawn</details>"
-const pic = `<a href="/map"><img src="/cape.png" alt="Trail map"></a>`
+const picture = `<img src="/cape.png" alt="Trail map">`
+const pic = `<a href="/map">${picture}</a>`
 const inItem = (body: string) => `<ul><li>${body}</li></ul>`
 const afterDisclosure = (body: string) => `<ul><li>Outer<ul><li>${details}${body}</li></ul></li></ul>`
 
@@ -559,7 +560,60 @@ describe("markdownFromHtml", () => {
       [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <div>Trails</div>`), 0, 0, 2],
       [inItem(`<div> <span>Back</span> </div> <div> <h4></h4> </div> <span>Trails</span>`), 0, 0, 2],
       [`<dl><dd>${inItem(`<h5>Become a guide</h5> <a href="/guides">Learn more</a>`)}</dd></dl>`, 0, 0, 5],
-      [`<dl><dd>${inItem(`<h5>Trail maps for walkers.</h5><a href="/maps">Read more</a>`)}</dd></dl>`, 0, 0, 6]
+      [`<dl><dd>${inItem(`<h5>Trail maps for walkers.</h5><a href="/maps">Read more</a>`)}</dd></dl>`, 0, 0, 6],
+      // A heading inside a link: alone, with text, a picture or both beside it, several in one link, the link's text over
+      // lines, inside emphasis, beside HTML written as is, icons or an empty element, and empty itself; outside a list,
+      // in a list item, and in one after a disclosure; and in a table's cell and quotations.
+      [`<a href="/card"><h3>Cape walk</h3></a>`, 1, 0, 2],
+      [inItem(`<a href="/card"><h3>Cape walk</h3></a>`), 1, 0, 2],
+      [`<a href="/card"><div>Trails</div><h3>Cape walk</h3><div>By Dana</div></a>`, 1, 0, 5],
+      [inItem(`<a href="/card"><div>Trails</div><h3>Cape walk</h3><div>By Dana</div></a>`), 1, 0, 5],
+      [afterDisclosure(`<a href="/card"><div>Trails</div><h3>Cape walk</h3><div>By Dana</div></a>`), 1, 0, 10],
+      [`<a href="/card">${picture}<h3>Cape walk</h3></a>`, 1, 1, 2],
+      [inItem(`<a href="/card">${picture}<h3>Cape walk</h3></a>`), 1, 1, 2],
+      [afterDisclosure(`<a href="/card">${picture}<h3>Cape walk</h3></a>`), 1, 1, 7],
+      [`<a href="/card">${picture}<div>Trails</div><h3>Cape walk</h3><p>By Dana</p></a>`, 1, 1, 5],
+      [inItem(`<a href="/card">${picture}<div>Trails</div><h3>Cape walk</h3><p>By Dana</p></a>`), 0, 1, 5],
+      [`<a href="/card"><h2>Trail notes</h2><h3>Cape walk</h3>By Dana</a>`, 1, 0, 6],
+      [inItem(`<a href="/card"><h2>Trail notes</h2><h3>Cape walk</h3>By Dana</a>`), 1, 0, 6],
+      [`<a href="/card">Trails<br>Today<h3>Cape walk</h3>By Dana<br>Two days ago</a>`, 1, 0, 9],
+      [inItem(`<a href="/card">Trails<br>Today<h3>Cape walk</h3>By Dana<br>Two days ago</a>`), 1, 0, 9],
+      [inItem(`<a href="/card"><b>Trails<h3>Cape walk</h3></b>By Dana</a>`), 1, 0, 5],
+      [`<a href="/card"><i>Trails<h3>Cape walk</h3>By <b>Dana</b></i>${picture}</a>`, 1, 1, 5],
+      [
+        inItem(
+          `<a href="/card"><i class="icon"></i><i><h3>Cape walk</h3><i class="icon"><svg></svg></i></i>By Dana</a>`
+        ),
+        1,
+        0,
+        4
+      ],
+      [`<b><a href="/card">Trails<h3>Cape walk</h3></a></b>`, 1, 0, 3],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><b><h4>Subtitle</h4></b>${picture}</a>`), 1, 1, 3],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><address>By Dana</address></a><a href="/r">Reviews</a>`), 2, 0, 5],
+      [
+        inItem(
+          `<a href="/card"><i class="icon"><svg></svg></i><h3>Cape walk</h3><i class="icon"><svg></svg></i></a>By Dana`
+        ),
+        1,
+        0,
+        4
+      ],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><span></span></a>${pic}`), 2, 1, 2],
+      [`<a href="/card"><h3><br></h3>By Dana</a>`, 1, 0, 2],
+      [inItem(`Trails<a href="/card"><h3><br></h3>${picture}</a>`), 1, 1, 1],
+      [`<a href="/card">${picture} <dl><dt><h3>Cape walk</h3></dt><dd>By Dana</dd></dl>Trails</a>`, 1, 1, 5],
+      [inItem(`<a href="/card"><h3>Cape walk</h3><dl><dt><h4>Subtitle</h4></dt><dd>By Dana</dd></dl></a>`), 1, 0, 5],
+      [`<table><tr><td><a href="/card">Trails<h3>Cape walk</h3></a></td></tr></table>`, 1, 0, 3],
+      [`<blockquote><a href="/card">Trails<h3>Cape walk</h3>By Dana</a></blockquote>`, 1, 0, 5],
+      [
+        inItem(
+          `Trails<blockquote><a href="/card"><h3>Cape walk</h3>By Dana</a></blockquote><p><a href="/r">Reviews</a></p>`
+        ),
+        2,
+        0,
+        6
+      ]
     ]
     for (const [html, links, pictures, words] of cases) {
       const markdown = markdownFromHtml(html)
@@ -593,6 +647,150 @@ describe("markdownFromHtml", () => {
   it("leaves a list item's heading as the writer gives it where the page's pieces are written as written", () => {
     const html = "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul>"
     assert.strictEqual(markdownFromHtml(html, "asWritten"), "- Music ### Lanterns at dusk By A. Writer")
+  })
+
+  it("writes a heading inside a link as a heading that holds the link, and what stands beside it as links of their own", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // The heading alone in the link.
+      [`<a href="/t"><h3>Lanterns at dusk</h3></a>`, "### [Lanterns at dusk](/t)"],
+      // A card's label before it and its byline after it, each in a block of its own, or bare text with white space.
+      [
+        `<a href="/t"><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></a>`,
+        "[Music](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)"
+      ],
+      [
+        `<p>Field notes</p><a href="/t">Music <h3>Lanterns at dusk</h3> By A. Writer</a><p>More notes</p>`,
+        "Field notes\n\n[Music](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)\n\nMore notes"
+      ],
+      // A picture before it, and a picture and a label before it with a byline after it.
+      [
+        `<a href="/t"><img src="/a.jpg" alt="A lantern"><h3>Lanterns at dusk</h3></a>`,
+        "[![A lantern](/a.jpg)](/t)\n\n### [Lanterns at dusk](/t)"
+      ],
+      [
+        `<a href="/t"><img src="/a.jpg" alt="A lantern"><div>Music</div><h3>Lanterns at dusk</h3><p><b>By</b> A. Writer</p></a>`,
+        "[![A lantern](/a.jpg) Music](/t)\n\n### [Lanterns at dusk](/t)\n\n[**By** A. Writer](/t)"
+      ],
+      // Several headings in one link, and two links that each hold one.
+      [
+        `<a href="/t"><h2>Field notes</h2><h3>Lanterns at dusk</h3>By A. Writer</a>`,
+        "## [Field notes](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)"
+      ],
+      [
+        `<a href="/t"><h3>Lanterns at dusk</h3></a><a href="/k"><h3>Kites</h3></a>`,
+        "### [Lanterns at dusk](/t)\n\n### [Kites](/k)"
+      ],
+      // The link's text over lines on either side of the heading.
+      [
+        `<a href="/t">Music<br>Today<h3>Lanterns at dusk</h3>By A. Writer<br>Two days ago</a>`,
+        "[Music  \nToday](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer  \nTwo days ago](/t)"
+      ],
+      // In list items: the heading on a line of its own at its item's indent, alone in its item or not.
+      [
+        `<ul><li><a href="/t"><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></a></li>` +
+        `<li><a href="/k"><h3>Kites</h3></a></li></ul>`,
+        "- [Music](/t)\n\n  ### [Lanterns at dusk](/t)\n\n  [By A. Writer](/t)\n- ### [Kites](/k)"
+      ],
+      [
+        `<ul><li><a href="/t">Music<br>Today<h3>Lanterns at dusk</h3>By A. Writer<br>Two days ago</a></li></ul>`,
+        "- [Music  \n  Today](/t)\n\n  ### [Lanterns at dusk](/t)\n\n  [By A. Writer  \n  Two days ago](/t)"
+      ],
+      [
+        `<ol><li><a href="/t"><img src="/a.jpg" alt="A lantern"><h3>Lanterns at dusk</h3><span class="arrow"></span></a>` +
+        `Two days ago</li></ol>`,
+        "1. [![A lantern](/a.jpg)](/t)\n\n   ### [Lanterns at dusk](/t)\n\n   Two days ago"
+      ],
+      // In a quotation, and in a quotation inside a list item.
+      [
+        `<blockquote><a href="/t">Music<h3>Lanterns at dusk</h3>By A. Writer</a></blockquote>`,
+        "> [Music](/t)\n>\n> ### [Lanterns at dusk](/t)\n>\n> [By A. Writer](/t)"
+      ],
+      [
+        `<ul><li>Music<blockquote><a href="/t"><h3>Lanterns at dusk</h3>By A. Writer</a></blockquote></li></ul>`,
+        "- Music\n  > ### [Lanterns at dusk](/t)\n  >\n  > [By A. Writer](/t)"
+      ],
+      // Each link keeps the address and the title, written as the writer writes them for any link.
+      [
+        `<a href="/lanterns at dusk" title="Read &quot;the story&quot;"><h3>Lanterns at dusk</h3>By A. Writer</a>`,
+        "### [Lanterns at dusk](</lanterns at dusk> \"Read \\\"the story\\\"\")\n\n" +
+        "[By A. Writer](</lanterns at dusk> \"Read \\\"the story\\\"\")"
+      ],
+      // Icons beside it that show nothing, which the writer writes as an empty emphasis, make no link of their own.
+      [
+        `<a href="/t"><i class="icon"><svg></svg></i><h3>Lanterns at dusk</h3><i class="icon"><svg></svg></i></a>`,
+        "### [Lanterns at dusk](/t)"
+      ],
+      // A link after text in its list item.
+      [
+        `<ul><li>Music<a href="/t"><img src="/a.jpg" alt="A lantern"><h3>Lanterns at dusk</h3></a></li></ul>`,
+        "- Music [![A lantern](/a.jpg)](/t)\n\n  ### [Lanterns at dusk](/t)"
+      ],
+      // Emphasis opened in the link around the heading closes before it and opens again after it, nested or not, in a list
+      // item, and around a second heading.
+      [
+        `<a href="/t"><img src="/a.jpg" alt="A lantern">Read the story <i><h3>Lanterns at dusk</h3>By A. Writer</i></a>`,
+        "[![A lantern](/a.jpg)Read the story](/t)\n\n### [Lanterns at dusk](/t)\n\n[*By A. Writer*](/t)"
+      ],
+      [
+        `<a href="/t"><b>Music <i>Field<h3>Lanterns at dusk</h3>notes</i> today</b></a>`,
+        "[**Music *Field***](/t)\n\n### [Lanterns at dusk](/t)\n\n[***notes* today**](/t)"
+      ],
+      [
+        `<ul><li><a href="/t"><i><h3>Lanterns at dusk</h3>By A. Writer</i></a></li></ul>`,
+        "- ### [Lanterns at dusk](/t)\n\n  [*By A. Writer*](/t)"
+      ],
+      [
+        `<a href="/t"><i><h3>Lanterns at dusk</h3><b>By</b> A. Writer<h4>Kites</h4>Today</i></a>`,
+        "### [Lanterns at dusk](/t)\n\n[***By** A. Writer*](/t)\n\n#### [Kites](/t)\n\n[*Today*](/t)"
+      ],
+      // Bold that closes right after the heading, in a list item and outside one: its end, written after the heading,
+      // stands on no line of its own, and what follows is set apart.
+      [
+        `<ul><li><a href="/t"><b>Music<h3>Lanterns at dusk</h3></b>By A. Writer</a></li></ul>`,
+        "- [**Music**](/t)\n\n  ### [Lanterns at dusk](/t)\n\n  [By A. Writer](/t)"
+      ],
+      [
+        `<a href="/t"><b>Music<h3>Lanterns at dusk</h3></b>By A. Writer</a>`,
+        "[**Music**](/t)\n\n### [Lanterns at dusk](/t)\n\n[By A. Writer](/t)"
+      ],
+      // An empty heading, which shows nothing, goes, and the link reads on as it did.
+      [`<a href="/t">Music<h3><br></h3>By A. Writer</a>`, "[Music By A. Writer](/t)"],
+      [
+        `<a href="/t"><h2>Field notes</h2><h3><i></i></h3>By A. Writer</a>`,
+        "## [Field notes](/t)\n\n[By A. Writer](/t)"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("leaves a heading inside a link as the writer gives it in a table's cell, inside emphasis around the link, and as written", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // A table's cell, which holds no heading in Markdown.
+      [
+        `<table><tr><td><a href="/t">Music<h3>Lanterns at dusk</h3></a></td></tr></table>`,
+        "| [Music<h3>Lanterns at dusk</h3>](/t) |\n| --- |"
+      ],
+      // Inside emphasis opened outside the link, whose markers a blank line would leave unpaired.
+      [`<b><a href="/t">Music<h3>Lanterns at dusk</h3></a></b>`, "**[Music<h3>Lanterns at dusk</h3>](/t)**"],
+      // Inside a description list, which the writer writes as HTML, with any link inside it.
+      [
+        `<a href="/t"><img src="/a.jpg" alt="A lantern"> <dl><dt><h3>Lanterns at dusk</h3></dt><dd>By A. Writer</dd></dl></a>`,
+        "[![A lantern](/a.jpg) <dl><dt><h3>Lanterns at dusk</h3></dt><dd>By A. Writer</dd></dl>](/t)"
+      ],
+      // In a list item that holds a line the writer wrote out of its list, where a blank line would make the lines the
+      // writer indents after it read as code.
+      [
+        `<ul><li>Outer<ul><li><details><summary>Weather</summary>Wind after dawn</details>` +
+        `<a href="/t">Music<h3>Lanterns at dusk</h3></a></li></ul></li></ul>`,
+        "- Outer\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\n" +
+        "[Music<h3>Lanterns at dusk</h3>](/t)"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+    assert.strictEqual(
+      markdownFromHtml(`<a href="/t">Music<h3>Lanterns at dusk</h3>By A. Writer</a>`, "asWritten"),
+      "[Music<h3>Lanterns at dusk</h3>By A. Writer](/t)"
+    )
   })
 
   it("leaves joined what a page shows joined, and the rest as the writer gives it", () => {
