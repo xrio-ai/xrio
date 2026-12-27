@@ -588,9 +588,10 @@ const piecesApart = (): TransformPlugin => {
       readonly name: string | undefined
     }
     | undefined
-  // An empty heading was taken out of a list item since anything was last written: its marker's space was all that
-  // stood between what is before it and what follows, so what follows is owed a space after the last part that shows,
-  // past the parts the writer emptied, as of white space at a block's end.
+  // An empty heading was taken out of a list item since anything was last written, its marker's space all that stood
+  // between what is before it and what follows, or a link ended with a heading written out of it, for which the writer
+  // writes no end of its own: what follows is owed a space after the last part that shows, past the parts the writer
+  // emptied, as of white space at a block's end.
   let removedSpace = false
   // A quotation that ended with a heading in a list item, which the writer has rewritten as one part since, and how
   // many list items were open: what is written after it in its item is set apart from it, as after any heading.
@@ -1055,10 +1056,12 @@ const piecesApart = (): TransformPlugin => {
           link = undefined
           if (after === undefined || opening !== undefined) return
           // Nothing it holds after a heading written out of it shows: what was written there goes, the heading's end is
-          // its end, and the writer writes none.
+          // its end, and the writer writes none. What follows is owed the space the writer's end of the link would have
+          // stood before, past the parts it empties of white space at a block's end.
           if (buffer.length > after.from) buffer.length = after.from
           state.lastContentCache = buffer.at(-1) ?? ""
           if (after.owed !== undefined) afterHeading = after.owed
+          removedSpace = true
           return { skip: true }
         }
         if (node.name === "img") startsHeading()
