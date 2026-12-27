@@ -28,11 +28,6 @@ describe("markdownFromHtml", () => {
         "<ul><li><div>Seed tray</div><div><img src=\"a.png\" alt=\"\"><img src=\"b.png\" alt=\"\"></div></li></ul>",
         "- Seed tray ![](a.png)![](b.png)"
       ],
-      // A heading inside a list item, and what follows it.
-      [
-        "<ul><li><h2><a href=\"/tray\">Seed tray</a></h2><span>In stock</span></li></ul>",
-        "- ## [Seed tray](/tray) In stock"
-      ],
       // A table's cell, a heading, and a link that wraps blocks.
       [
         "<table><tr><td><div>Lindwick</div><div><span>3 km</span></div></td></tr></table>",
@@ -139,6 +134,109 @@ describe("markdownFromHtml", () => {
       ["<ul><li><span>Seed tray</span><div><button><span>Save</span></button></div></li></ul>", "- Seed tray Save"]
     ]
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("writes a heading inside a list item on a line of its own, apart from what stands before it and after it", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // A card's label in a block, its headline, and its byline in a block, a span, or bare text.
+      [
+        "<ul><li><div><a href=\"/m\">Music</a></div><h3><a href=\"/t\">Lanterns at dusk</a></h3><div>By A. Writer</div></li></ul>",
+        "- [Music](/m)\n\n  ### [Lanterns at dusk](/t)\n\n  By A. Writer"
+      ],
+      [
+        "<ul><li><span>Music</span><h3>Lanterns at dusk</h3><span>By A. Writer</span></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      ["<ul><li>Music<h3>Lanterns at dusk</h3>By A. Writer</li></ul>", "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"],
+      [
+        "<ul><li>Music <h3>Lanterns at dusk</h3> By A. Writer</li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      // A picture before the headline, bare, linked or in a block of its own.
+      [
+        "<ul><li><img src=\"/a.jpg\" alt=\"A lantern\"><h3>Lanterns at dusk</h3></li></ul>",
+        "- ![A lantern](/a.jpg)\n\n  ### Lanterns at dusk"
+      ],
+      [
+        "<ul><li><a href=\"/t\"><img src=\"/a.jpg\" alt=\"A lantern\"></a><h3>Lanterns at dusk</h3></li></ul>",
+        "- [![A lantern](/a.jpg)](/t)\n\n  ### Lanterns at dusk"
+      ],
+      [
+        "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"></figure><h3>Lanterns at dusk</h3></li></ul>",
+        "- ![A lantern](/a.jpg)\n\n  ### Lanterns at dusk"
+      ],
+      // Another heading before it.
+      [
+        "<ul><li><h2>Evening</h2><h3>Lanterns at dusk</h3></li></ul>",
+        "- ## Evening\n\n  ### Lanterns at dusk"
+      ],
+      // Ordered and nested lists, each with its own item's indent.
+      [
+        "<ol start=\"9\"><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li><li><div>Art</div><h3>Kites</h3></li></ol>",
+        "9. Music\n\n   ### Lanterns at dusk\n\n   By A. Writer\n10. Art\n\n    ### Kites"
+      ],
+      [
+        "<ul><li><div>Evening</div><ul><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul></li></ul>",
+        "- Evening\n  - Music\n\n    ### Lanterns at dusk\n\n    By A. Writer"
+      ],
+      [
+        "<ul><li><div>Evening</div><ul><li>Music</li></ul><h3>Lanterns at dusk</h3></li></ul>",
+        "- Evening\n  - Music\n\n  ### Lanterns at dusk"
+      ],
+      // First in its item, with a byline, bare text or a link after it.
+      ["<ul><li><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul>", "- ### Lanterns at dusk\n\n  By A. Writer"],
+      ["<ul><li><h3>Lanterns at dusk</h3>By A. Writer</li></ul>", "- ### Lanterns at dusk\n\n  By A. Writer"],
+      [
+        "<ul><li><h2><a href=\"/t\">Lanterns at dusk</a></h2><span>In stock</span></li></ul>",
+        "- ## [Lanterns at dusk](/t)\n\n  In stock"
+      ],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><a href=\"/w\">A. Writer</a></li></ul>",
+        "- ### Lanterns at dusk\n\n  [A. Writer](/w)"
+      ],
+      // A byline the writer would join to the headline, after an icon whose marker it takes back.
+      [
+        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><div><i class=\"icon\"></i><span>By A. Writer</span></div></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      // Two cards, each its own item.
+      [
+        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3></li><li><div>Art</div><h3>Kites</h3></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n- Art\n\n  ### Kites"
+      ],
+      // A paragraph after it, or before it, which the writer already puts apart after a heading.
+      [
+        "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><p>By A. Writer</p></li></ul>",
+        "- Music\n\n  ### Lanterns at dusk\n\n  By A. Writer"
+      ],
+      ["<ul><li><p>Music</p><h3>Lanterns at dusk</h3></li></ul>", "- Music\n\n  ### Lanterns at dusk"],
+      // A list in a quotation.
+      [
+        "<blockquote><ul><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul></blockquote>",
+        "> - Music\n>\n>   ### Lanterns at dusk\n>\n>   By A. Writer"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("leaves a heading in a list item as the writer gives it where nothing stands beside it", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      // The item's only child, last in its item after nothing written, and before a nested list.
+      ["<ul><li><h3>Lanterns at dusk</h3></li></ul>", "- ### Lanterns at dusk"],
+      ["<ul><li><h3>Lanterns at dusk</h3><span hidden></span><i class=\"icon\"></i></li></ul>", "- ### Lanterns at dusk"],
+      ["<ul><li><h3>Lanterns at dusk</h3><ul><li>Music</li></ul></li></ul>", "- ### Lanterns at dusk\n  - Music"],
+      // A heading outside a list.
+      [
+        "<div><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></div>",
+        "Music\n\n### Lanterns at dusk\n\nBy A. Writer"
+      ]
+    ]
+    for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("leaves a list item's heading as the writer gives it where the page's pieces are written as written", () => {
+    const html = "<ul><li><div>Music</div><h3>Lanterns at dusk</h3><div>By A. Writer</div></li></ul>"
+    assert.strictEqual(markdownFromHtml(html, "asWritten"), "- Music ### Lanterns at dusk By A. Writer")
   })
 
   it("leaves joined what a page shows joined, and the rest as the writer gives it", () => {

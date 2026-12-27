@@ -246,6 +246,36 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("writes a heading inside a list item on a line of its own, in every Mode, and its text as before", () =>
+    Effect.gen(function*() {
+      // Story cards in the article: a desk's label, a picture, or nothing before each headline, and a byline after it.
+      const cards = [
+        `<li><div>Harbor</div><h3><a href="/stories/1">Ferries run late again</a></h3>` +
+        `<div>By Dana Reed</div></li>`,
+        `<li><img src="/pictures/2.jpg" alt="The quay at dawn"><h3><a href="/stories/2">Nets dry on the quay</a></h3>` +
+        `<span>By Ola Brandt</span></li>`,
+        `<li><h3><a href="/stories/3">A new lighthouse keeper</a></h3>By Kim Sato</li>`
+      ]
+      const page = Pages.articleWith("Field notes", `<ul>${cards.join("")}</ul>`)
+      const markdownCards = [
+        "- Harbor\n\n  ### [Ferries run late again](https://example.com/stories/1)\n\n" +
+        "  By Dana Reed",
+        "- ![The quay at dawn](https://example.com/pictures/2.jpg)\n\n" +
+        "  ### [Nets dry on the quay](https://example.com/stories/2)\n\n  By Ola Brandt",
+        "- ### [A new lighthouse keeper](https://example.com/stories/3)\n\n  By Kim Sato"
+      ]
+      const textCards = [
+        "Harbor\n\nFerries run late again\n\nBy Dana Reed",
+        "Nets dry on the quay\n\nBy Ola Brandt",
+        "A new lighthouse keeper\n\nBy Kim Sato"
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        assert.include(markdown, markdownCards.join("\n"), `${mode}: ${markdown}`)
+        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."

@@ -156,11 +156,31 @@ const isEmphasisMarker = (part: string | undefined): boolean => part === undefin
  */
 const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^<>]*)?\/?>$/.test(part)
 
+const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
+
+/**
+ * Whether the line the writer is on holds more than its indent and a list
+ * item's marker, so that a block written next would run on after what it
+ * holds.
+ */
+const lineHoldsText = (parts: ReadonlyArray<string | undefined>): boolean => {
+  let line = ""
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const part = parts[index] ?? ""
+    const start = part.lastIndexOf("\n")
+    line = part.slice(start + 1) + line
+    if (start >= 0) break
+  }
+  return !/^\s*(?:[-*+]|\d+[.)])?\s*$/.test(line)
+}
+
 /** An inline element the writer has opened, as the hook reads it. */
 interface Opened {
   readonly element: ElementNode
   /** Where the parts the element writes begin among the writer's. */
   readonly at: number
+  /** A line break was written as a part of its own just before them, after a heading in its list item (`afterHeading`). */
+  readonly broken: boolean
   /** A space was written as a part of its own just before them; taken back when what comes first takes none. */
   spaced: boolean
   /** A text has been written inside it. */
@@ -229,6 +249,14 @@ const piecesApart = (): TransformPlugin => {
   }> = []
   // The boxes drawn inline open (`isInlineBox`), each with where the parts it writes begin among the writer's.
   const boxes: Array<{ readonly element: ElementNode; readonly at: number }> = []
+  // The list items, links and table cells open: the writer writes a heading in Markdown inside an item, and as an HTML
+  // tag inside a link or a cell.
+  let items = 0
+  let links = 0
+  let cells = 0
+  // Where the parts written after a heading that ended in a list item begin among the writer's: what is written next in
+  // the item goes on a line of its own, unless the writer has started one.
+  let afterHeading: number | undefined
   return {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
@@ -243,12 +271,13 @@ const piecesApart = (): TransformPlugin => {
       }
       if (ended !== undefined) {
         if (buffer.length <= ended.at) {
-          // Nothing the element wrote stands: its space is taken back, and still owed to the next piece, as is any
-          // boundary inside it, as a block it held.
-          if (ended.spaced && buffer.length === ended.at && buffer.at(-1) === " ") {
+          // Nothing the element wrote stands: its space or line break is taken back, and still owed to the next piece,
+          // as is any boundary inside it, as a block it held.
+          if ((ended.spaced || ended.broken) && buffer.length === ended.at && /^\s+$/.test(buffer.at(-1) ?? "")) {
             buffer.length = ended.at - 1
             state.lastContentCache = buffer.at(-1) ?? ""
           }
+          if (ended.broken) afterHeading = buffer.length
           if (ended.spaced) apart = true
           afterText = ended.afterTextBefore
         }
@@ -263,10 +292,45 @@ const piecesApart = (): TransformPlugin => {
         buffer.push(" ")
         state.lastContentCache = " "
       }
+      // A blank line, then the item's indent, as the writer puts before a paragraph inside a list item, with the line
+      // before it ending in no space, as the writer ends a line before its own line breaks.
+      const lineBreak = (): void => {
+        const last = buffer.length - 1
+        const before = buffer[last]
+        if (before !== undefined) buffer[last] = before.replace(/[ \t]+$/, "")
+        const indented = `\n\n${state.listIndent ?? ""}`
+        buffer.push(indented)
+        state.lastContentCache = indented
+        apart = false
+      }
+      // What follows a heading in its list item, about to be written, goes on a line of its own, unless the writer
+      // started one since the heading.
+      const breaksAfterHeading = (): boolean => {
+        const from = afterHeading
+        afterHeading = undefined
+        if (from === undefined || buffer.slice(from).some((part) => part?.includes("\n") === true)) return false
+        lineBreak()
+        return true
+      }
       const { node } = event
       const entering = event.type === NodeEventEnter
       if (isElement(node)) {
         if (node.name === "pre") preDepth += entering ? 1 : -1
+        if (node.name === "a") links += entering ? 1 : -1
+        if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
+        if (node.name === "li") {
+          items += entering ? 1 : -1
+          afterHeading = undefined
+        }
+        if (headingNames.has(node.name) && items > 0 && links === 0 && cells === 0 && preDepth === 0) {
+          // A heading's marker reads as one only at the start of a line, and the heading ends only with its line.
+          if (entering) {
+            afterHeading = undefined
+            if (lineHoldsText(buffer)) lineBreak()
+          } else {
+            afterHeading = buffer.length
+          }
+        }
         const closeInline = (): void => {
           const index = open.findLastIndex((each) => each.element === node)
           if (index >= 0) ended = open.splice(index).at(0)
@@ -299,9 +363,10 @@ const piecesApart = (): TransformPlugin => {
           closeInline()
           return
         }
+        const broken = breaksAfterHeading()
         const spaced = owes()
         if (spaced) space()
-        const opened = { element: node, at: buffer.length, spaced, texted: false, afterTextBefore: afterText }
+        const opened = { element: node, at: buffer.length, broken, spaced, texted: false, afterTextBefore: afterText }
         if (spaced) apart = false
         open.push(opened)
         entered = opened
@@ -309,6 +374,8 @@ const piecesApart = (): TransformPlugin => {
         return
       }
       if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
+      // A text that starts a line starts with no space, which would indent it beyond its item's indent.
+      if (breaksAfterHeading()) node.value = node.value.trimStart()
       const { value } = node
       const spacedFor = open.findLast((each) => each.spaced)
       if (
