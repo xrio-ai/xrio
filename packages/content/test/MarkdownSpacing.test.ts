@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { assert, describe, it } from "@effect/vitest"
+import { Parser } from "commonmark"
 import { markdownFromHtml } from "../src/MarkdownSpacing.ts"
+
+/** The links and pictures a CommonMark renderer reads in `markdown`, which reads none in code or in raw HTML. */
+const linksAndPictures = (markdown: string): { readonly links: number; readonly pictures: number } => {
+  const walker = new Parser().parse(markdown).walker()
+  let links = 0
+  let pictures = 0
+  for (let event = walker.next(); event !== null; event = walker.next()) {
+    if (event.entering && event.node.type === "link") links++
+    if (event.entering && event.node.type === "image") pictures++
+  }
+  return { links, pictures }
+}
 
 describe("markdownFromHtml", () => {
   it("writes apart the texts of two blocks inside a list item, a cell or a heading, whatever wraps the second", () => {
@@ -263,33 +276,6 @@ describe("markdownFromHtml", () => {
         "<ul><li><div>Music</div><h3><a href=\"/s\"></a></h3><span>Lanterns at dusk</span></li></ul>",
         "- Music\n\n  ### [](/s)\n\n  Lanterns at dusk"
       ],
-      // After a disclosure the writer writes at the start of a line, outside the list: what stands before and after the
-      // heading, and a second heading, stand where the line before does, not indented into code.
-      [
-        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><h3>Lanterns at dusk</h3>" +
-        "<a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
-        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\n### Lanterns at dusk\n\n" +
-        "[![A map](/a.jpg)](/map)"
-      ],
-      [
-        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div>" +
-        "<h3>Lanterns at dusk</h3><h4>Kites</h4><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
-        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
-        "#### Kites\n\n[![A map](/a.jpg)](/map)"
-      ],
-      // There, a line break before the heading or after it is made a blank line with the same indent.
-      [
-        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><br>" +
-        "<h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
-        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
-        "[![A map](/a.jpg)](/map)"
-      ],
-      [
-        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div>" +
-        "<h3>Lanterns at dusk</h3><br><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
-        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n\n### Lanterns at dusk\n\n" +
-        "[![A map](/a.jpg)](/map)"
-      ],
       // An ordered item after one the writer wrote out of the list reads as text: where it holds a heading, a blank line
       // before its marker makes it an item again.
       [
@@ -303,6 +289,12 @@ describe("markdownFromHtml", () => {
         "<ul><li>Evening<ol start=\"10\"><li>Music<h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a>" +
         "</li></ol></li></ul>",
         "- Evening\n\n  10. Music\n\n      ### Lanterns at dusk\n\n      [![A map](/a.jpg)](/map)"
+      ],
+      // And where the heading is in a later item of that list, whose first item reads as text as well.
+      [
+        "<ul><li>Evening<ol start=\"10\"><li>Music</li><li>Coast<h3>Lanterns at dusk</h3>" +
+        "<a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ol></li></ul>",
+        "- Evening\n\n  10. Music\n  11. Coast\n\n      ### Lanterns at dusk\n\n      [![A map](/a.jpg)](/map)"
       ],
       // A quotation inside the item: the heading first in it, between its blocks, or last, with what follows the
       // quotation in the item apart from it.
@@ -370,11 +362,59 @@ describe("markdownFromHtml", () => {
         "<ul><li><h3><br></h3><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
         "- ### <br><address>A. Writer</address>[Reviews](/r)"
       ],
+      // Both with an empty icon before the HTML, whose marker the writer writes and then takes back.
+      [
+        "<ul><li><h3><br></h3><i class=\"icon\"></i><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul>",
+        "- ### <br><address>A. Writer</address>[Reviews](/r)"
+      ],
+      [
+        "<ul><li><h3>Lanterns at dusk</h3><x-byline><i class=\"icon\"></i><address>A. Writer</address></x-byline>" +
+        "<a href=\"/r\">Reviews</a></li></ul>",
+        "- ### Lanterns at dusk<address>A. Writer</address>[Reviews](/r)"
+      ],
       // First in a figure's caption, after what opens the caption's emphasis.
       [
         "<ul><li><figure><img src=\"/a.jpg\" alt=\"A lantern\"><figcaption><h3>Lanterns at dusk</h3>" +
         "<p>By A. Writer</p><div>Today</div></figcaption></figure></li></ul>",
         "- ![A lantern](/a.jpg)\n\n  *### Lanterns at dusk\n\n  By A. Writer Today*"
+      ],
+      // In an item that holds a line the writer wrote out of its list, as after a disclosure: the lines the writer indents
+      // after it read as the paragraph's text, and would read as code after a blank line.
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\n### Lanterns at dusk [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><h3>Lanterns at dusk</h3><h4>Kites</h4><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic ### Lanterns at dusk #### Kites [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><br><h3>Lanterns at dusk</h3><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic  \n    ### Lanterns at dusk [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><h3>Lanterns at dusk</h3><br><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic ### Lanterns at dusk  \n    [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><h3>Lanterns at dusk</h3><ul><li><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic ### Lanterns at dusk\n    - [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><h3>Lanterns at dusk</h3><blockquote><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></blockquote></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic ### Lanterns at dusk\n    > [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><blockquote><h3>Lanterns at dusk</h3></blockquote><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic\n    > ### Lanterns at dusk [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details>Music<br><h3><br></h3><br><a href=\"/map\"><img src=\"/a.jpg\" alt=\"A map\"></a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic  \n    ### <br>  \n    [![A map](/a.jpg)](/map)"
+      ],
+      [
+        "<ul><li>Evening<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Music</div><h3>Lanterns at dusk</h3><br><address>A. Writer</address><a href=\"/r\">Reviews</a></li></ul></li></ul>",
+        "- Evening\n  - <details><summary>Weather</summary>\n\nWind after dawn</details>\n\nMusic ### Lanterns at dusk  \n    <address>A. Writer</address>[Reviews](/r)"
       ],
       // A heading outside a list.
       [
@@ -383,6 +423,110 @@ describe("markdownFromHtml", () => {
       ]
     ]
     for (const [html, markdown] of cases) assert.strictEqual(markdownFromHtml(html), markdown, html)
+  })
+
+  it("keeps every link and picture readable around a list item's heading, in shapes where setting it apart could hide one", () => {
+    // Each page, with the links and pictures a renderer reads in its Markdown without the heading set apart: set apart,
+    // none of them may read as code or as raw HTML's text instead.
+    const details = "<details><summary>Conditions</summary>Wind after dawn</details>"
+    const pic = `<a href="/map"><img src="/cape.png" alt="Trail map"></a>`
+    const inItem = (body: string) => `<ul><li>${body}</li></ul>`
+    const afterDisclosure = (body: string) => `<ul><li>Outer<ul><li>${details}${body}</li></ul></li></ul>`
+    const cases: ReadonlyArray<readonly [string, number, number]> = [
+      [afterDisclosure(`<h3>Cape walk</h3>${pic}`), 1, 1],
+      [inItem(`<h3>Cape walk</h3><ul><li>Map</li></ul>`), 0, 0],
+      [inItem(`Field notes<br><h3>Cape walk</h3><br>By Dana`), 0, 0],
+      [inItem(`<h3>Cape walk</h3><h4></h4><span>By Dana</span>`), 0, 0],
+      [
+        inItem(
+          `<figure><figcaption><div>From the archive</div><h3>Cape at dawn</h3><div>By Dana</div></figcaption></figure>`
+        ),
+        0,
+        0
+      ],
+      [inItem(`Music<br><h3>Title</h3><blockquote>Quote</blockquote>`), 0, 0],
+      [inItem(`<h3>Title</h3><h4><span></span></h4><div>Byline</div>`), 0, 0],
+      [inItem(`<h3>Title</h3><address>Byline</address>`), 0, 0],
+      [inItem(`<a href="/card"><div>Music</div><h3>Title</h3><div>Byline</div></a>`), 1, 0],
+      [afterDisclosure(`<div>Trail notes</div><h3><a href="/trail">Cape walk</a></h3>${pic}`), 2, 1],
+      [afterDisclosure(`<h3>Cape walk</h3><h4>Subtitle</h4>${pic}`), 1, 1],
+      [inItem(`<h3>Cape walk</h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
+      [inItem(`<h3>Cape walk</h3><h4><br></h4><span>By Dana</span>`), 0, 0],
+      [
+        inItem(
+          `<figure><img src="/cape.png" alt="Trail map"><figcaption><h3>Cape at dawn</h3><p>By Dana</p></figcaption></figure>`
+        ),
+        0,
+        1
+      ],
+      [inItem(`Field notes<blockquote><h3>Cape walk</h3></blockquote><p><a href="/r">Reviews</a></p>`), 1, 0],
+      [
+        `<ol start="8"><li>Story${details}<a href="/c">Reviews</a></li><li>Music<h3>Cape walk</h3><a href="/map">Map</a></li></ol>`,
+        2,
+        0
+      ],
+      [
+        inItem(`Music<h3>Title</h3><x-byline><address>By Dana</address></x-byline><a href="/reviews">Reviews</a>`),
+        1,
+        0
+      ],
+      [inItem(`<h3><br></h3><ul><li><a href="/map"><img src="/map.png" alt="Map"></a></li></ul>`), 1, 1],
+      [
+        inItem(`<div>Music</div><h3>Title</h3><address><a href="/w">Dana</a></address>Today <a href="/c">Comments</a>`),
+        1,
+        0
+      ],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><br>${pic}`), 1, 1],
+      [inItem(`<h3>Cape walk</h3><br><address>By Dana</address><a href="/r">Reviews</a>`), 0, 0],
+      [inItem(`<h3>Cape walk</h3><dl><dt>Map</dt><dd>${pic}</dd></dl>`), 0, 1],
+      [inItem(`<h3><br></h3><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
+      [inItem(`Field notes<blockquote><div>Conditions</div><h3>Cape walk</h3><div>By Dana</div></blockquote>`), 0, 0],
+      [inItem(`<h3>Cape walk</h3><address>By Dana</address><ul><li>${pic}</li></ul>`), 1, 1],
+      [inItem(`<h3>Cape walk</h3><address>${pic}</address>`), 0, 1],
+      [`<ul><li>Evening<ol start="10"><li>Music<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1],
+      [
+        inItem(
+          `Music<blockquote><div>Trail notes</div><h3>Cape walk</h3><div>By Dana</div></blockquote><p>More routes</p>`
+        ),
+        0,
+        0
+      ],
+      [inItem(`<del>Music<h3>Cape walk</h3>By Dana</del>`), 0, 0],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><ul><li>${pic}</li></ul>`), 1, 1],
+      [afterDisclosure(`<div>Trail notes</div><h3>Cape walk</h3><blockquote>${pic}</blockquote>`), 1, 1],
+      [inItem(`<h3><br></h3><i class="icon"></i><address>By Dana</address><a href="/r">Reviews</a>`), 1, 0],
+      [`<ul><li>Evening<ol start="10"><li>Music</li><li>Trails<h3>Cape walk</h3>${pic}</li></ol></li></ul>`, 1, 1],
+      [
+        inItem(
+          `<h3>Cape walk</h3><div style="display:contents"><i class="icon"></i><address>By Dana</address></div><a href="/r">Reviews</a>`
+        ),
+        1,
+        0
+      ],
+      [
+        inItem(
+          `<h3>Cape walk</h3><x-byline><i class="icon"></i><address>${pic}</address></x-byline><a href="/r">Reviews</a>`
+        ),
+        1,
+        1
+      ],
+      [afterDisclosure(`<div>Trail notes</div><blockquote><h3>Cape walk</h3></blockquote>${pic}`), 1, 1],
+      [afterDisclosure(`Trail notes<br><h3><br></h3><br>${pic}`), 1, 1],
+      [
+        afterDisclosure(
+          `<div>Trail notes</div><h3>Cape walk</h3><br><address>By Dana</address><a href="/r">Reviews</a>`
+        ),
+        1,
+        0
+      ],
+      [inItem(`<h3>Cape walk</h3><div>1. Read more</div>`), 0, 0]
+    ]
+    for (const [html, links, pictures] of cases) {
+      const markdown = markdownFromHtml(html)
+      const read = linksAndPictures(markdown)
+      assert.isAtLeast(read.links, links, `${html}\n${markdown}`)
+      assert.isAtLeast(read.pictures, pictures, `${html}\n${markdown}`)
+    }
   })
 
   it("leaves a list item's heading as the writer gives it where the page's pieces are written as written", () => {

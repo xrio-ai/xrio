@@ -31,9 +31,11 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
+    "@types/commonmark": "catalog:",
     "@types/node": "catalog:",
     "@types/whatwg-mimetype": "catalog:",
     "@xrio-ai/driver": "workspace:*",
+    "commonmark": "catalog:",
     "vitest": "catalog:"
   }
 }

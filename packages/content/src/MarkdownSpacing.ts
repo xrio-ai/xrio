@@ -146,6 +146,14 @@ const takesNoSpace = (text: string): boolean => /^[\s.,!?:;)\]]/.test(text)
 const writerSpaces = (text: string, last: string | undefined, afterInline: boolean): boolean =>
   !afterInline && !/[[>]$/.test(last ?? "") && !takesNoSpace(text) && !/^[*_`]/.test(text)
 
+/**
+ * Whether the parts the writer has written from `from` on show more than
+ * emphasis markers, as an empty icon's `*`, which the writer takes back once
+ * the element ends with nothing in it.
+ */
+const showMoreThanMarkers = (parts: ReadonlyArray<string | undefined>, from: number): boolean =>
+  parts.slice(from).some((part) => part !== undefined && part.replace(/[\s*_~]/g, "") !== "")
+
 /** Whether `part`, one the writer wrote, is an emphasis marker, or none, as `**`, which a text after it takes no space from. */
 const isEmphasisMarker = (part: string | undefined): boolean => part === undefined || /^[*_~]*$/.test(part)
 
@@ -233,8 +241,8 @@ const separateItem = (parts: Array<string | undefined>, at: number): void => {
  * Makes the line break at `at` in the writer's part `index` a blank line,
  * with the line before it ending in no space, as a `<br>`'s does. Given an
  * `indent`, the line after the break, where the part indents it further, is
- * indented by it instead: where the writer wrote a line out of its list, as
- * after a disclosure, the item's indent after a blank line would read as code.
+ * indented by it instead, as inside a quotation, whose lines the writer
+ * writes without the item's indent and indents once it ends.
  */
 const widenBreak = (parts: Array<string | undefined>, index: number, at: number, indent?: string): void => {
   const part = parts[index] ?? ""
@@ -267,6 +275,44 @@ const indentAt = (parts: ReadonlyArray<string | undefined>, index: number, at: n
 
 /** The shorter of two indents. */
 const shorter = (one: string, other: string): string => one.length <= other.length ? one : other
+
+/** A list item open outside a table's cell, as the hook reads it. */
+interface Item {
+  /** Where its parts begin among the writer's, its marker the first. */
+  readonly at: number
+  /** Where its parts have been read up to for a line written out of its list, and the line read last, unfinished. */
+  read: number
+  line: string
+  /** No line but its marker's has been read, the line read last perhaps unfinished. */
+  first: boolean
+  /** It holds a line the writer wrote out of its list (`readItem`). */
+  outOfList: boolean
+}
+
+/**
+ * Whether the list item `item` holds, among the writer's parts up to `to`, a
+ * line after its marker's indented less than `indent`, its own lines'
+ * indent: a line the writer wrote out of its list, as it writes a
+ * disclosure, after which the lines it indents read as the paragraph's text
+ * only while nothing puts a blank line before them, and as code after one.
+ * Each part is read once.
+ */
+const readItem = (parts: ReadonlyArray<string | undefined>, item: Item, to: number, indent: number): boolean => {
+  if (item.outOfList || to <= item.read) return item.outOfList
+  const lines = (item.line + parts.slice(item.read, to).join("")).split("\n")
+  item.read = to
+  item.line = lines.pop() ?? ""
+  for (const [index, line] of [...lines, item.line].entries()) {
+    if (line.trim() === "") continue
+    // The marker's line, which the writer can start with a line break of its own.
+    if (item.first) {
+      item.first = index === lines.length
+      continue
+    }
+    if (line.length - line.trimStart().length < indent) item.outOfList = true
+  }
+  return item.outOfList
+}
 
 /** An inline element the writer has opened, as the hook reads it. */
 interface Opened {
@@ -326,8 +372,8 @@ interface Opened {
  *   break, as a `<br>`'s, that break is made a blank line
  *   (`separationBefore`). The indent, of the marker's line and of the line
  *   after a widened break, is the item's, or the line before's where that
- *   is shorter, as where the writer wrote a line out of its list, after
- *   which the item's indent would read as code.
+ *   is shorter, as inside a quotation, whose lines the writer writes without
+ *   the item's indent and indents once it ends.
  * - After it, before what is written next in the item: the blank line and
  *   the indent of the heading's line, and a text there starts with no space;
  *   or, where the writer started a line of its own for it, as for a nested
@@ -355,8 +401,11 @@ interface Opened {
  * line after it; the line this would put after a heading where the writer
  * gives such a tag next; and an empty heading where such a tag follows it.
  * Left as well: a heading in a figure's caption, which the writer writes as
- * emphasis that a blank line would end; and one inside emphasis or a
- * strikethrough, whose markers a blank line would leave unpaired.
+ * emphasis that a blank line would end; one inside emphasis or a
+ * strikethrough, whose markers a blank line would leave unpaired; and one in
+ * a list item that holds a line the writer wrote out of its list
+ * (`readItem`), as after a disclosure, where a blank line would make the
+ * lines the writer indents after it read as code.
  *
  * An element the page hides (`isHidden`), and a block inside it, part
  * nothing where nothing inside it is written; where the writer writes the
@@ -405,8 +454,10 @@ const piecesApart = (): TransformPlugin => {
   // Where each quotation open begins among the writer's parts: the writer rewrites them as one once it ends, prefixing
   // each line, after it takes off the list item's indent.
   const quotesAt: Array<number> = []
-  // Where each list item open outside a table's cell begins among the writer's parts, its marker the first.
-  const itemsAt: Array<number> = []
+  // Each list item open outside a table's cell.
+  const itemsAt: Array<Item> = []
+  // For each list open outside a table's cell, where its first item begins among the writer's parts, once it has one.
+  const firstItemsAt: Array<number | undefined> = []
   // After a heading that ended in a list item: where the parts written after it begin among the writer's, the indent
   // of its line, and how many list items were open. What is written next in its item goes on a line of its own.
   let afterHeading: { readonly at: number; readonly indent: string; readonly items: number } | undefined
@@ -447,7 +498,7 @@ const piecesApart = (): TransformPlugin => {
         quoteEnded = undefined
       }
       if (broke !== undefined && buffer.length <= broke.at) broke = undefined
-      if (broke !== undefined && showAnything(buffer, broke.at + 1)) {
+      if (broke !== undefined && showMoreThanMarkers(buffer, broke.at + 1)) {
         if (/^\s*<[A-Za-z]/.test(buffer.slice(broke.at + 1).join(""))) {
           const { at, from, parts } = broke
           parts.forEach((part, index) => {
@@ -457,7 +508,7 @@ const piecesApart = (): TransformPlugin => {
         }
         broke = undefined
       }
-      if (removed !== undefined && showAnything(buffer, removed.at)) {
+      if (removed !== undefined && showMoreThanMarkers(buffer, removed.at)) {
         if (/^\s*<[A-Za-z]/.test(buffer.slice(removed.at).join(""))) {
           const written = `${removed.written}${buffer[removed.at] ?? ""}`
           buffer[removed.at] = written
@@ -538,8 +589,8 @@ const piecesApart = (): TransformPlugin => {
           }
           return
         }
-        // The item's indent, or the line before's where it is shorter: where the writer wrote a line out of the list,
-        // as after a disclosure, the item's indent would read as code.
+        // The item's indent, or the line before's where it is shorter, as inside a quotation, whose lines the writer
+        // indents once it ends.
         const indent = shorter(state.listIndent ?? "", indentOf(buffer, heading.at))
         trimBefore(marker, heading.at)
         buffer[marker] = `\n\n${indent}${buffer[marker]}`
@@ -582,6 +633,10 @@ const piecesApart = (): TransformPlugin => {
       const entering = event.type === NodeEventEnter
       if (isElement(node)) {
         if (node.name === "pre") preDepth += entering ? 1 : -1
+        if ((node.name === "ol" || node.name === "ul") && cells === 0) {
+          if (entering) firstItemsAt.push(undefined)
+          else firstItemsAt.pop()
+        }
         if (node.name === "a") links += entering ? 1 : -1
         if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
         if (node.name === "blockquote" && entering) quotesAt.push(buffer.length)
@@ -598,8 +653,12 @@ const piecesApart = (): TransformPlugin => {
         if (node.name === "figcaption") captions += entering ? 1 : -1
         if (node.name === "li") {
           items += entering ? 1 : -1
-          if (cells === 0 && entering) itemsAt.push(buffer.length)
-          else if (cells === 0) itemsAt.pop()
+          if (cells === 0 && entering) {
+            itemsAt.push({ at: buffer.length, read: buffer.length, line: "", first: true, outOfList: false })
+          } else if (cells === 0) itemsAt.pop()
+          if (cells === 0 && entering && firstItemsAt.at(-1) === undefined && firstItemsAt.length > 0) {
+            firstItemsAt[firstItemsAt.length - 1] = buffer.length
+          }
           // What follows a heading is owed a line break only inside its own item.
           if (afterHeading !== undefined && items < afterHeading.items) afterHeading = undefined
           if (removed !== undefined && items < removed.items) removed = undefined
@@ -608,15 +667,26 @@ const piecesApart = (): TransformPlugin => {
         const item = itemsAt.at(-1)
         if (
           entering && heading === undefined && headingNames.has(node.name) && item !== undefined && links === 0 &&
-          cells === 0 && captions === 0 && preDepth === 0 && !open.some((each) => each.opensEmphasis)
+          cells === 0 && captions === 0 && preDepth === 0 && !open.some((each) => each.opensEmphasis) &&
+          // A quotation open in the item, whose lines the writer indents once it ends, is read then.
+          !readItem(
+            buffer,
+            item,
+            quotesAt.find((at) => at >= item.at) ?? buffer.length,
+            (state.listIndent ?? "").length
+          )
         ) {
           // An item the writer's line before it leaves reading as text is made an item again, where a heading in it is
-          // written on lines of its own.
-          if (itemReadsAsText(buffer, item)) separateItem(buffer, item)
+          // written on lines of its own: the list's first item, as its others then read as text too, or this item
+          // alone, after a line the writer wrote out of its list.
+          const firstItem = firstItemsAt.at(-1)
+          if (firstItem !== undefined && firstItem !== item.at && itemReadsAsText(buffer, firstItem)) {
+            separateItem(buffer, firstItem)
+          } else if (itemReadsAsText(buffer, item.at)) separateItem(buffer, item.at)
           // A heading's marker reads as one only at the start of a line, and the heading ends only with its line. First
           // in a quotation inside its item, it starts the quotation's first line.
           const quoteAt = quotesAt.at(-1)
-          const firstInQuote = quoteAt !== undefined && quoteAt > item && !showAnything(buffer, quoteAt)
+          const firstInQuote = quoteAt !== undefined && quoteAt > item.at && !showAnything(buffer, quoteAt)
           heading = {
             element: node,
             at: buffer.length,

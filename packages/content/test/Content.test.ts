@@ -283,15 +283,19 @@ describe("Content.render, the main content", () => {
         // A quotation with a label, a headline and a byline, and a paragraph after it in the item.
         `<ul><li>Harbor<blockquote><div>From the log</div><h3>Ferries run late again</h3><div>By Dana Reed</div>` +
         `</blockquote><p><a href="/stories/1">Read the log</a></p></li></ul>`,
-        // A nested list numbered from 10, right after its parent item's text.
+        // A nested list numbered from 10, right after its parent item's text, with the headline in its first item, and in
+        // its second.
         `<ul><li>Evening<ol start="10"><li>Coast<h3>Nets dry on the quay</h3>${map}</li></ol></li></ul>`,
-        // A line break after the headline, after a disclosure.
+        `<ul><li>Morning<ol start="10"><li>Harbor</li><li>Coast<h3>The tide tables</h3>${map}</li></ol></li></ul>`,
+        // After a disclosure, which the writer writes out of the list, a headline with a nested list after it: as the
+        // writer gives it, the lines it indents reading as the paragraph's text.
         `<ul><li>Outer<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Coast</div>` +
-        `<h3>A new lighthouse keeper</h3><br>${map}</li></ul></li></ul>`,
+        `<h3>A new lighthouse keeper</h3><ul><li>${map}</li></ul></li></ul></li></ul>`,
         // A headline inside a strikethrough with text around it, an empty heading before an address, and a headline
         // after a bold number closed inside the element that holds both.
         `<ul><li><del>Harbor<h3>The old pier</h3>By Kim Sato</del></li>` +
         `<li><h3><br></h3><address>By Ola Brandt</address><a href="/stories/2">Reviews</a></li>` +
+        `<li><h3><br></h3><i class="icon"></i><address>By Dana Reed</address><a href="/stories/3">Reviews</a></li>` +
         `<li><button><div><b>01/</b></div><h3>The ferry timetable</h3></button><div>By Ola Brandt</div></li></ul>`
       ]
       const page = Pages.articleWith("Field notes", lists.join("<p>Between the lists.</p>"))
@@ -300,9 +304,13 @@ describe("Content.render, the main content", () => {
         "  [Read the log](https://example.com/stories/1)",
         "- Evening\n\n  10. Coast\n\n      ### Nets dry on the quay\n\n" +
         "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
-        "Coast\n\n### A new lighthouse keeper\n\n[![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "- Morning\n\n  10. Harbor\n  11. Coast\n\n      ### The tide tables\n\n" +
+        "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "Coast ### A new lighthouse keeper\n" +
+        "    - [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
         "- ~~Harbor ### The old pier By Kim Sato~~\n" +
         "- ### <br><address>By Ola Brandt</address>[Reviews](https://example.com/stories/2)\n" +
+        "- ### <br><address>By Dana Reed</address>[Reviews](https://example.com/stories/3)\n" +
         "- **01/**\n\n  ### The ferry timetable\n\n  By Ola Brandt"
       ]
       // The whole page, whose empty heading the main content's reading takes out.
