@@ -173,6 +173,16 @@ const endsWithTag = (part: string): boolean => /(?<!\\)<\/?[A-Za-z][\w-]*(?:\s[^
 
 const headingNames: ReadonlySet<string> = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
 
+/** A page's text as a reader reads it: white space as one space. */
+const asRead = (text: string): string => text.replace(/\s+/g, " ").trim()
+
+// Elements the writer writes as HTML, with whatever they hold, a link among it as an HTML link.
+const htmlBlockNames: ReadonlySet<string> = new Set(["address", "dd", "details", "dl", "dt", "summary"])
+
+// Elements the writer writes as blocks of their own even inside a link, a code block, a rule, a quotation, a list or a
+// table, or as HTML (`htmlBlockNames`): a link that holds one is left as the writer gives it.
+const linkBlockNames: ReadonlySet<string> = new Set([...htmlBlockNames, "blockquote", "hr", "ol", "pre", "table", "ul"])
+
 /**
  * How a heading about to be written inside a list item, after the writer's
  * parts before `end`, is set apart from what stands before it: on a line of
@@ -189,7 +199,8 @@ const separationBefore = (parts: ReadonlyArray<string | undefined>, end: number)
   }
   const lines = tail.split("\n")
   const line = lines.at(-1) ?? ""
-  if (!/^\s*(?:[-*+]|\d+[.)])?\s*[*_~]*$/.test(line)) return "break"
+  // A rule the writer starts a line with in a list item, `***`, is not what opens emphasis.
+  if (!/^\s*(?:[-*+]|\d+[.)])?\s*[*_~]*$/.test(line) || /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\*{3}$/.test(line)) return "break"
   return lines.length < 2 || /^\s*(?:[-*+]|\d+[.)])/.test(line) || (lines.at(-2) ?? "").trim() === "" ? "none" : "widen"
 }
 
@@ -212,8 +223,9 @@ const itemReadsAsText = (parts: ReadonlyArray<string | undefined>, at: number): 
   const lines = tail.replace(/\s+$/, "").split("\n")
   const marker = /^(\s*)(\d+)[.)]/.exec(lines.at(-1) ?? "")
   // The line before, as its indent and an item's marker, and its text: a paragraph's, unless it is a heading's or a
-  // code fence's. The marker is inside what holds that paragraph where it is indented as far as the text.
-  const [, opening = "", text = ""] = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)(.*)$/.exec(lines.at(-2) ?? "") ?? []
+  // code fence's, or none, as an item's marker alone before its nested list. The marker is inside what holds that
+  // paragraph where it is indented as far as the text.
+  const [, opening = "", text = ""] = /^(\s*(?:(?:[-*+]|\d+[.)])(?:\s+|$))?)(.*)$/.exec(lines.at(-2) ?? "") ?? []
   return marker !== null && marker[2] !== "1" && text.trim() !== "" && !/^(?:#|```|~~~)/.test(text) &&
     (marker[1] ?? "").length >= opening.length
 }
@@ -272,6 +284,21 @@ const indentAt = (parts: ReadonlyArray<string | undefined>, index: number, at: n
   const prefix = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?/.exec(line.slice(line.lastIndexOf("\n") + 1))?.[0] ?? ""
   return " ".repeat(prefix.length)
 }
+
+/**
+ * Empties the writer's parts from `from` up to `to` that show nothing, and
+ * ends the one before them in no space, as the writer ends a line before its
+ * own line breaks.
+ */
+const trimPartsBefore = (parts: Array<string | undefined>, to: number, from: number): void => {
+  let index = to - 1
+  for (; index >= from && (parts[index] ?? "").trim() === ""; index--) parts[index] = ""
+  const before = parts[index]
+  if (before !== undefined) parts[index] = before.replace(/[ \t]+$/, "")
+}
+
+/** What the writer holds as it writes, as a hook reads it. */
+type WriterState = Parameters<NonNullable<TransformPlugin["beforeNodeProcess"]>>[1]
 
 /** The shorter of two indents. */
 const shorter = (one: string, other: string): string => one.length <= other.length ? one : other
@@ -332,7 +359,93 @@ interface Opened {
   readonly afterTextBefore: boolean
   /** What it wrote on opening opens emphasis or a strikethrough (`isEmphasisOpening`), as `<b>`'s `**`. */
   opensEmphasis: boolean
+  /** That marker, which also closes it; empty where it opens none. */
+  marker: string
 }
+
+/**
+ * What a heading that ended in a list item owes what is written next in its
+ * item, a line of its own: where the parts written after it begin among the
+ * writer's, the indent of its line, and how many list items were open. Once
+ * the heading's item ends, what the item holding it writes next, as a text
+ * after a nested list, which the writer writes on the heading's line, is owed
+ * a line of its own at that item's indent (`outer`), and another item is not.
+ * After a heading written out of its link, an element the writer writes as
+ * HTML is owed that line as well (`html`), with a blank line after it, as
+ * nothing of the link's own stands on the line to keep the writer's form.
+ */
+interface AfterHeading {
+  readonly at: number
+  readonly indent: string
+  readonly items: number
+  readonly outer?: true
+  readonly html?: true
+}
+
+/** A link a heading inside it may be written out of, as the hook reads it. */
+interface LinkOut {
+  readonly element: ElementNode
+  /** Where the parts it writes begin among the writer's: emphasis opened after it is inside it. */
+  readonly at: number
+  /** The list items open, and the quotations, where it opened: a heading is written out of it only among the same. */
+  readonly items: number
+  readonly quotes: number
+  /**
+   * Where the part of the link written last opens among the writer's parts,
+   * with its `[`; undefined after a heading, until something the link holds
+   * after it shows.
+   */
+  opening: number | undefined
+  /** The heading inside it being written out of it. */
+  heading: ElementNode | undefined
+  /**
+   * The link as it stood before that heading: where the parts written for
+   * it begin, from the part of the link open before it, or from what the
+   * heading before it left, those parts, and where the link stood. An empty
+   * heading goes, and the link reads on as it did before it.
+   */
+  before:
+    | {
+      readonly from: number
+      readonly parts: ReadonlyArray<string>
+      readonly opening: number | undefined
+      readonly after: LinkOut["after"]
+    }
+    | undefined
+  /**
+   * Where the writer wrote the tag it gives for that heading's end, which
+   * goes at the next event, and, for a heading that did not go, whether it
+   * stood outside a list item, and what it owes what follows it in one
+   * (`afterHeading`): the blank line that ends a heading takes the tag's
+   * place, inside a list item with the indent of the heading's line.
+   */
+  endTag:
+    | {
+      readonly at: number
+      readonly ended: { readonly block: boolean; readonly owed: AfterHeading | undefined } | undefined
+    }
+    | undefined
+  /**
+   * After a heading: where the parts written after it begin, past the blank
+   * line that sets it apart, and where what was written after it goes back
+   * to where nothing the link holds after it shows: outside a list item past
+   * that blank line, inside one before it, owing the blank line again to
+   * what the item writes next (`owed`).
+   */
+  after:
+    | { readonly at: number; readonly from: number; readonly owed: AfterHeading | undefined }
+    | undefined
+  /** The text of the heading being written out of it as the page gives it, and of the last one, as read (`asRead`). */
+  pageText: string
+  headingText: string | undefined
+}
+
+/**
+ * The links of a page, each by its place among the page's links, that hold
+ * a heading and nothing the writer writes as a block of its own
+ * (`linkBlockNames`), nor a blank line: the links a heading is written out of.
+ */
+type Cards = ReadonlySet<number>
 
 /**
  * A hook for the Markdown writer that keeps apart the pieces of text a page
@@ -378,7 +491,9 @@ interface Opened {
  *   the indent of the heading's line, and a text there starts with no space;
  *   or, where the writer started a line of its own for it, as for a nested
  *   list or a `<br>`, that line break made a blank line, with the same
- *   indent.
+ *   indent. Once the heading's item ends, what the item holding it writes
+ *   next, as a text after a nested list, which the writer writes on the
+ *   heading's line, gets the blank line and that item's indent.
  * - An ordered item that reads as text (`itemReadsAsText`) is made an item
  *   again by a blank line before its marker, where a heading in it is
  *   written apart.
@@ -400,7 +515,7 @@ interface Opened {
  * writer gives as written, as an `<address>` byline's or a description
  * list's, reads as HTML up to a blank line, and the Markdown in it or after
  * it, as a link or a picture, as text: what the writer puts on the heading's
- * line after it; the line this would put after a heading where the writer
+ * line after it; the line this would put after a heading in no link where the writer
  * gives such a tag next, in whose place stands the space the writer puts
  * before an inline element after a heading, where the tag is that element's
  * own, as a link it writes as HTML; and an empty heading where such a tag follows it.
@@ -410,6 +525,46 @@ interface Opened {
  * a list item that holds a line the writer wrote out of its list
  * (`readItem`), as after a disclosure, where a blank line would make the
  * lines the writer indents after it read as code.
+ *
+ * A heading inside a card, a link that holds a heading with text, inline
+ * elements and pictures beside it and nothing the writer writes as a block
+ * of its own (`Cards`), which the writer writes as an HTML tag in the link's
+ * text, is written as a heading that holds the link instead, as Markdown has
+ * no heading inside a link. The link is ended before the heading, as the
+ * writer ends a link (its own `exit`), and opened again after it, under the
+ * same address and title, once something it holds after the heading shows: a
+ * card's label, picture or byline beside its headline is a link of its own,
+ * and nothing is written twice. A part that shows nothing but what opens and
+ * closes emphasis, as an empty icon's, makes no link, and an empty heading
+ * goes, the link reading on as before it. Emphasis opened in the link around
+ * the heading closes before it and opens again after it, as its markers
+ * cannot span the blank lines; the heading is written without it. Outside a
+ * list item, a blank line stands on each side of the heading, as the writer
+ * writes a heading there; inside one, the heading is set apart as any
+ * heading in a list item is. A code span after it is linked as any text is.
+ * The part of the link after the heading keeps its title, as the writer gives
+ * it the whole link. The label the writer gives a link with no text of its
+ * own outside its blocks, its title or `aria-label`, goes where it is the
+ * heading's text as the page gives it, a line break in the heading read as a
+ * space, which would stand twice.
+ *
+ * An element the writer writes as HTML right after such a heading reads as
+ * HTML up to a blank line, so it gets one after it, as does each such element
+ * right after it, so that what follows reads as Markdown; in a list item,
+ * where the writer puts it on the heading's line, it starts a line of its own
+ * after a blank line, at the indent of the item it is in, as where the
+ * heading ends an inner list's item and the element is the outer item's; but
+ * a disclosure, whose body the writer writes out of the list, is left as the
+ * writer gives it.
+ *
+ * Left as the writer gives it, with the tag in the link's text: a link that
+ * holds a code block, a rule, a quotation, a list, a table or an element the
+ * writer writes as HTML (`linkBlockNames`), or that the writer writes with a
+ * blank line in its text, as between a list item's paragraphs, each of which
+ * Markdown's link text cannot hold; and a heading in a table's cell, a
+ * figure's caption or a `<pre>`, inside emphasis opened outside the link or
+ * inside another heading, in a link inside another, and in a list item that
+ * holds a line the writer wrote out of its list.
  *
  * An element the page hides (`isHidden`), and a block inside it, part
  * nothing where nothing inside it is written; where the writer writes the
@@ -428,7 +583,14 @@ interface Opened {
  * model number and its suffix letter, meet no element drawn apart between
  * them and stay joined.
  */
-const piecesApart = (): TransformPlugin => {
+const piecesApart = (
+  cards: { readonly convert: Cards } | { readonly found: Set<number> }
+): TransformPlugin => {
+  // The links opened so far, which numbers each by its place among the page's links, alike in either pass.
+  let linksSeen = 0
+  // While finding the cards, the link open with no other around it: its place, where its parts begin among the
+  // writer's, and whether it holds a heading and a block of its own.
+  let scouted: { readonly place: number; readonly at: number; heading: boolean; block: boolean } | undefined
   // An element drawn apart has opened or ended since the last piece written.
   let apart = false
   // What was written last ends with text or a picture, not with what opens an inline element, as a link's `[`.
@@ -462,9 +624,8 @@ const piecesApart = (): TransformPlugin => {
   const itemsAt: Array<Item> = []
   // For each list open outside a table's cell, where its first item begins among the writer's parts, once it has one.
   const firstItemsAt: Array<number | undefined> = []
-  // After a heading that ended in a list item: where the parts written after it begin among the writer's, the indent
-  // of its line, and how many list items were open. What is written next in its item goes on a line of its own.
-  let afterHeading: { readonly at: number; readonly indent: string; readonly items: number } | undefined
+  // After a heading that ended in a list item, what it owes what is written next in its item.
+  let afterHeading: AfterHeading | undefined
   // An empty heading taken out of a list item: where it began among the writer's parts, what it wrote, and how many
   // list items were open. Where the writer gives an HTML tag next in its place, it is written back.
   let removed: { readonly at: number; readonly written: string; readonly items: number } | undefined
@@ -481,9 +642,10 @@ const piecesApart = (): TransformPlugin => {
       readonly name: string | undefined
     }
     | undefined
-  // An empty heading was taken out of a list item since anything was last written: its marker's space was all that
-  // stood between what is before it and what follows, so what follows is owed a space after the last part that shows,
-  // past the parts the writer emptied, as of white space at a block's end.
+  // An empty heading was taken out of a list item since anything was last written, its marker's space all that stood
+  // between what is before it and what follows, or a link ended with a heading written out of it, for which the writer
+  // writes no end of its own: what follows is owed a space after the last part that shows, past the parts the writer
+  // emptied, as of white space at a block's end.
   let removedSpace = false
   // A quotation that ended with a heading in a list item, which the writer has rewritten as one part since, and how
   // many list items were open: what is written after it in its item is set apart from it, as after any heading.
@@ -498,9 +660,129 @@ const piecesApart = (): TransformPlugin => {
       marker: number | undefined
     }
     | undefined
+  // The headings open, whatever holds them, and the elements the writer writes as HTML (`htmlBlockNames`).
+  let headings = 0
+  let htmlBlocks = 0
+  // The link open with no other around it, which a heading inside it may be written out of.
+  let link: LinkOut | undefined
+  // Where the parts after the last heading written out of a link outside a list item begin, past the blank line after
+  // it, while nothing shows there, with the indent of the line there; or the same after an element the writer writes as
+  // HTML that started its line after such a heading.
+  let afterLinkHeading: { readonly at: number; readonly indent: string } | undefined
+  // An element the writer writes as HTML that starts its line after a heading written out of its link, which reads as
+  // HTML up to a blank line, the Markdown after it on its line as text, once it has ended, read at the next event: what
+  // follows it starts after a blank line, at the indent of its line.
+  let blockAfterHeading: { readonly element: ElementNode; readonly indent: string; ended: boolean } | undefined
+  // Whether `each`, an inline element open, opened inside that link: emphasis there closes and opens again around a
+  // heading written out of the link.
+  const insideLink = (each: Opened): boolean => link !== undefined && each.at > link.at
+  // The part of `element`, a link, written last ends as the writer ends a link: its text read as what was written last,
+  // with no white space at its end. Emphasis opened in the link and still open closes with the part, inner first;
+  // where it shows nothing yet, its marker goes, and it opens again with the next part.
+  const endLinkPart = (
+    state: WriterState,
+    element: ElementNode,
+    opening: number,
+    emphasis: ReadonlyArray<Opened> = []
+  ): void => {
+    const { buffer } = state
+    const closing = emphasis.filter((each) =>
+      each.at < opening || (each.marker !== "" && showMoreThanMarkers(buffer, each.at + 1))
+    )
+    for (const each of emphasis) if (each.at > opening && !closing.includes(each)) buffer[each.at] = ""
+    trimPartsBefore(buffer, buffer.length, opening + 1)
+    for (const each of closing.toReversed()) buffer.push(each.marker)
+    // The writer leaves out a title that is the text it wrote last, as a link's whole text: each part keeps the title
+    // the page gave the whole link.
+    delete state.lastContentCache
+    const end = element.tagHandler?.exit?.({ node: element, state })
+    if (typeof end === "string" && end !== "") {
+      buffer.push(end)
+      state.lastContentCache = end
+    }
+    afterText = true
+  }
+  // The link's parts before a heading written out of it: the part open ends, or, showing nothing but what opens and
+  // closes emphasis, as an empty icon's, goes; what a heading before it in the link left after it that shows nothing
+  // goes too.
+  const endLinkBefore = (state: WriterState, out: LinkOut): void => {
+    const { buffer } = state
+    const { opening, after } = out
+    if (opening !== undefined) {
+      const part = buffer[opening] ?? ""
+      const bracket = part.indexOf("[")
+      if (part.slice(bracket + 1).replace(/[\s*_~]/g, "") !== "" || showMoreThanMarkers(buffer, opening + 1)) {
+        endLinkPart(state, out.element, opening, open.filter((each) => each.opensEmphasis && insideLink(each)))
+        return
+      }
+      // What stands before its `[` in its part, as the line breaks after a block, stays.
+      buffer.length = opening
+      if (bracket > 0) buffer.push(part.slice(0, bracket))
+    } else if (after !== undefined && buffer.length > after.at) {
+      buffer.length = after.at
+    } else {
+      return
+    }
+    state.lastContentCache = buffer.at(-1) ?? ""
+  }
+  // A block starts after what was written, apart from it by a blank line, as the writer starts a heading outside a list
+  // item; first in a quotation, or in what is written, it starts there.
+  const startBlock = (state: WriterState): void => {
+    const { buffer } = state
+    const from = quotesAt.at(-1) ?? 0
+    let index = buffer.length - 1
+    let trailing = ""
+    for (; index >= from && (buffer[index] ?? "").trim() === ""; index--) trailing = (buffer[index] ?? "") + trailing
+    if (index < from) return
+    trailing = (/\s*$/.exec(buffer[index] ?? "")?.[0] ?? "") + trailing
+    // A blank line ends what was written already, as after a heading.
+    if ((trailing.match(/\n/g) ?? []).length >= 2) return
+    for (let each = index + 1; each < buffer.length; each++) buffer[each] = ""
+    buffer[index] = (buffer[index] ?? "").replace(/\s+$/, "")
+    buffer.push("\n\n")
+    state.lastContentCache = "\n\n"
+    // What was written last is the blank line, not a text: the writer takes back the white space a text it wrote last
+    // ends with, where a block opens next.
+    delete state.lastTextNode
+    apart = false
+  }
   return {
     beforeNodeProcess: (event, state) => {
       const { buffer } = state
+      if (link?.endTag !== undefined) {
+        // The tag the writer gave for the end of a heading written out of its link, written last: the blank line that
+        // ends a heading stands in its place, as the writer ends one outside a list item, and as a heading in one is set
+        // apart, with its line's indent, there in place of what the heading owes what the item writes next. Where the
+        // heading is in no such list item, as one holding a line written out of its list, the tag goes.
+        const { at, ended: headingEnded } = link.endTag
+        const owed = headingEnded?.owed
+        if (/^<\/h[1-6]>$/.test(buffer[at] ?? "")) {
+          if (headingEnded?.block === true) buffer[at] = "\n\n"
+          else if (owed !== undefined) buffer[at] = `\n\n${owed.indent}`
+          else buffer.splice(at, 1)
+          state.lastContentCache = buffer.at(-1) ?? ""
+        }
+        link.endTag = undefined
+        if (headingEnded !== undefined) {
+          if (owed !== undefined && afterHeading === owed) afterHeading = undefined
+          link.after = { at: buffer.length, from: headingEnded.block ? buffer.length : at, owed }
+          if (headingEnded.block) afterLinkHeading = { at: buffer.length, indent: "" }
+        }
+      }
+      if (
+        afterLinkHeading !== undefined &&
+        (buffer.length < afterLinkHeading.at || showMoreThanMarkers(buffer, afterLinkHeading.at))
+      ) {
+        afterLinkHeading = undefined
+      }
+      if (blockAfterHeading?.ended === true) {
+        // What follows it starts after a blank line, as after a heading in a list item (`breaksAfterHeading`); another
+        // element the writer writes as HTML right after it goes on its line, which reads as HTML still.
+        const { indent } = blockAfterHeading
+        afterHeading = { at: buffer.length, indent, items }
+        afterLinkHeading = { at: buffer.length, indent }
+        blockAfterHeading = undefined
+      }
       // A line that starts with a block's tag reads as HTML up to a blank line, and the Markdown in it, as a link, as
       // text: where the writer starts one in place of the line this put after a heading, or of the heading this took
       // out, the line stays as the writer gave it.
@@ -533,9 +815,58 @@ const piecesApart = (): TransformPlugin => {
         }
         removed = undefined
       }
+      if (link !== undefined && link.after !== undefined && link.opening === undefined) {
+        // After a heading written out of the link, no part of the link open yet.
+        const { at } = link.after
+        // What emphasis opened in the link wrote since the heading goes where it closed showing nothing, as the end of
+        // emphasis closed before the heading, or an empty icon's marks, so that nothing stands on the heading's line;
+        // it stays where it is still open. What is written next starts its line, as a space before it would indent
+        // it: only a line's own indent stays.
+        const since = new Set(open.filter((each) => each.at >= at).map((each) => each.at))
+        let first = at
+        for (; first < buffer.length; first++) {
+          const part = buffer[first] ?? ""
+          if (since.has(first) || part.replace(/[\s*_~]/g, "") !== "") break
+          if (part !== "" && !part.includes("\n")) {
+            buffer[first] = ""
+            if (first === buffer.length - 1) state.lastContentCache = ""
+          }
+        }
+        if (first < buffer.length && showMoreThanMarkers(buffer, at)) {
+          // Something the link holds after the heading shows: a part of the link opens before it, with the emphasis
+          // opened in the link before the heading and still open.
+          const linkAt = link.at
+          const again = open.filter((each) => each.opensEmphasis && each.at > linkAt && each.at < at)
+          const part = buffer[first] ?? ""
+          const text = part.trimStart()
+          const space = part.slice(0, part.length - text.length)
+          const opening = `${space.includes("\n") ? space : ""}[${again.map((each) => each.marker).join("")}`
+          if (open.some((each) => each.at === first && each.element.name === "code") && first > 0) {
+            // A code span's first part, which the writer writes again once the span ends, with its delimiter: the part
+            // opens at the end of the one before it, past the heading, emptied of all but line breaks.
+            buffer[first - 1] = `${buffer[first - 1] ?? ""}${opening}`
+            link.opening = first - 1
+          } else {
+            const written = `${opening}${text}`
+            buffer[first] = written
+            if (first === buffer.length - 1) state.lastContentCache = written
+            link.opening = first
+          }
+        }
+      }
       if (entered !== undefined) {
+        // A link opened alone: a heading inside it may be written out of it once it wrote its `[`, after any space the
+        // writer put before it.
+        if (link?.element === entered.element) {
+          let opening = entered.at
+          while (opening < buffer.length - 1 && (buffer[opening] ?? "").trim() === "") opening++
+          if (buffer[opening] === "[") link.opening = opening
+          else link = undefined
+        }
         // What the element wrote on opening: a whole picture, or what opens it, as `**`.
-        entered.opensEmphasis = isEmphasisOpening(buffer.slice(entered.at).join(""))
+        const opened = buffer.slice(entered.at).join("")
+        entered.opensEmphasis = isEmphasisOpening(opened)
+        entered.marker = entered.opensEmphasis ? opened : ""
         if (showAnything(buffer, entered.at)) {
           const whole = voidNames.has(entered.element.name)
           if (whole) apart = false
@@ -568,12 +899,7 @@ const piecesApart = (): TransformPlugin => {
       }
       // The parts from `from` up to `to` that show nothing, emptied, and the one before them ending in no space, as the
       // writer ends a line before its own line breaks.
-      const trimBefore = (to: number, from: number): void => {
-        let index = to - 1
-        for (; index >= from && (buffer[index] ?? "").trim() === ""; index--) buffer[index] = ""
-        const before = buffer[index]
-        if (before !== undefined) buffer[index] = before.replace(/[ \t]+$/, "")
-      }
+      const trimBefore = (to: number, from: number): void => trimPartsBefore(buffer, to, from)
       // Where the heading's marker is among the writer's parts: the first marker from where its parts begin.
       const markerOf = (from: number): number => {
         for (let index = from; index < buffer.length; index++) if (/^#{1,6} $/.test(buffer[index] ?? "")) return index
@@ -655,6 +981,44 @@ const piecesApart = (): TransformPlugin => {
           else firstItemsAt.pop()
         }
         if (node.name === "a") links += entering ? 1 : -1
+        if (node.name === "a" && entering) linksSeen++
+        // A line break in a heading written out of a link parts its words, as a space in its text as the page gives it.
+        if (node.name === "br" && entering && link?.heading !== undefined) link.pageText += " "
+        if ("found" in cards) {
+          // A link that holds a heading and nothing written as a block of its own, nor a blank line between its
+          // pieces, as the writer puts between a list item's paragraphs, is a card.
+          if (node.name === "a" && entering && links === 1) {
+            scouted = { place: linksSeen, at: buffer.length, heading: false, block: false }
+          } else if (scouted !== undefined && entering) {
+            if (headingNames.has(node.name)) scouted.heading = true
+            if (linkBlockNames.has(node.name)) scouted.block = true
+          } else if (scouted !== undefined && node.name === "a" && links === 0) {
+            const { place, at, heading: holdsHeading, block } = scouted
+            if (holdsHeading && !block && !/\n[ \t]*\n/.test(buffer.slice(at).join(""))) cards.found.add(place)
+            scouted = undefined
+          }
+        }
+        if (htmlBlockNames.has(node.name)) {
+          htmlBlocks += entering ? 1 : -1
+          if (
+            entering && htmlBlocks === 1 && links === 0 && heading === undefined && afterHeading?.html === true &&
+            node.name !== "details" &&
+            !showAnything(buffer, afterHeading.at)
+          ) {
+            // Owed a line of its own after a heading written out of its link: it starts after a blank line, at the
+            // indent of the list item holding it, and what follows it after another. A disclosure, whose body the writer
+            // writes out of the list, is left as the writer gives it.
+            const { at, indent } = afterHeading
+            afterHeading = undefined
+            trimBefore(buffer.length, at)
+            buffer.push(`\n\n${indent}`)
+            state.lastContentCache = `\n\n${indent}`
+            apart = false
+            blockAfterHeading = { element: node, indent, ended: false }
+          } else if (entering && htmlBlocks === 1 && links === 0 && afterLinkHeading !== undefined) {
+            blockAfterHeading = { element: node, indent: afterLinkHeading.indent, ended: false }
+          } else if (!entering && blockAfterHeading?.element === node) blockAfterHeading.ended = true
+        }
         if (node.name === "td" || node.name === "th") cells += entering ? 1 : -1
         if (node.name === "blockquote" && entering) quotesAt.push(buffer.length)
         else if (node.name === "blockquote") {
@@ -676,15 +1040,23 @@ const piecesApart = (): TransformPlugin => {
           if (cells === 0 && entering && firstItemsAt.at(-1) === undefined && firstItemsAt.length > 0) {
             firstItemsAt[firstItemsAt.length - 1] = buffer.length
           }
-          // What follows a heading is owed a line break only inside its own item.
-          if (afterHeading !== undefined && items < afterHeading.items) afterHeading = undefined
+          // What follows a heading is owed a line break only inside its own item, and, once that item ends, inside the
+          // item holding it.
+          if (afterHeading !== undefined && (items < afterHeading.items || (entering && afterHeading.outer === true))) {
+            const holding = itemsAt.at(-1)
+            // What an element the writer writes as HTML is owed (`html`) goes with it.
+            afterHeading = !entering && holding !== undefined
+              ? { ...afterHeading, at: buffer.length, indent: indentOf(buffer, holding.at), items, outer: true }
+              : undefined
+          }
           if (removed !== undefined && items < removed.items) removed = undefined
           if (!entering) broke = undefined
         }
         const item = itemsAt.at(-1)
-        if (
-          entering && heading === undefined && headingNames.has(node.name) && item !== undefined && links === 0 &&
-          cells === 0 && captions === 0 && preDepth === 0 && !open.some((each) => each.opensEmphasis) &&
+        // A heading in a list item that is set apart there, on lines of its own, unless it is inside a link.
+        const apartInItem = entering && heading === undefined && headingNames.has(node.name) && item !== undefined &&
+          cells === 0 && captions === 0 && preDepth === 0 &&
+          !open.some((each) => each.opensEmphasis && !(links === 1 && insideLink(each))) &&
           // A quotation open in the item, whose lines the writer indents once it ends, is read then.
           !readItem(
             buffer,
@@ -692,7 +1064,42 @@ const piecesApart = (): TransformPlugin => {
             quotesAt.find((at) => at >= item.at) ?? buffer.length,
             (state.listIndent ?? "").length
           )
-        ) {
+        // A heading written out of the link it is in, outside a list item or where it is set apart in one: the part of
+        // the link before it ends, or, showing nothing but what opens and closes emphasis, as an empty icon's, goes;
+        // what a heading before it in the link left after it that shows nothing goes too.
+        const outOfLink = entering && headingNames.has(node.name) && link !== undefined && links === 1 &&
+          headings === 0 && htmlBlocks === 0 && cells === 0 && captions === 0 && preDepth === 0 &&
+          items === link.items &&
+          quotesAt.length === link.quotes && !open.some((each) => each.opensEmphasis && !insideLink(each)) &&
+          (item === undefined || apartInItem)
+        if (headingNames.has(node.name)) headings += entering ? 1 : -1
+        if (outOfLink && link !== undefined) {
+          const { opening, after } = link
+          const from = opening ?? after?.at ?? buffer.length
+          link.before = { from, parts: buffer.slice(from), opening, after }
+          endLinkBefore(state, link)
+        }
+        // A heading written out of its link ends its own part of the link.
+        const outOfLinkEnds = !entering && link !== undefined && link.heading === node
+        // One that shows nothing but white space, what opens and closes emphasis, or line breaks goes, with what it
+        // ended of the link before it: the link reads on as it did.
+        const emptied = outOfLinkEnds && link?.before !== undefined &&
+          buffer.slice((link.opening ?? buffer.length) + 1).join("").replace(/<br\s*\/?>|[\s*_~]/gi, "") === ""
+        if (emptied && link?.before !== undefined) {
+          const { from, parts, opening, after } = link.before
+          buffer.length = from
+          buffer.push(...parts)
+          state.lastContentCache = buffer.at(-1) ?? ""
+          link.opening = opening
+          link.after = after
+          link.heading = undefined
+          link.endTag = { at: buffer.length, ended: undefined }
+          if (heading?.element === node) heading = undefined
+        } else if (outOfLinkEnds && link !== undefined) {
+          link.headingText = asRead(link.pageText)
+          endLinkPart(state, link.element, link.opening ?? buffer.length - 1)
+        }
+        if (apartInItem && item !== undefined && (links === 0 || outOfLink)) {
           // An item the writer's line before it leaves reading as text is made an item again, where a heading in it is
           // written on lines of its own: the list's first item, as its others then read as text too, or this item
           // alone, after a line the writer wrote out of its list.
@@ -718,11 +1125,12 @@ const piecesApart = (): TransformPlugin => {
           const { at, marker } = heading
           heading = undefined
           if (marker !== undefined) {
-            afterHeading = {
+            const owed = {
               at: buffer.length,
               indent: shorter(state.listIndent ?? "", indentOf(buffer, marker < 0 ? at : marker)),
               items
             }
+            afterHeading = link?.heading === node ? { ...owed, html: true } : owed
           } else {
             // A heading that wrote its marker alone, or with line breaks, shows nothing: all it wrote goes, its marker,
             // the writer's space before it and the line breaks among them.
@@ -731,6 +1139,32 @@ const piecesApart = (): TransformPlugin => {
             state.lastContentCache = buffer.at(-1) ?? ""
             removedSpace = true
           }
+        }
+        if (outOfLink && link !== undefined) {
+          // The heading starts a block, or, in a list item, is written as the writer writes one there, after a space
+          // that it puts on a line of its own, its own part of the link opening after its marker (`onNodeEnter`).
+          if (item === undefined) startBlock(state)
+          else if (/\S$/.test(buffer.findLast((part) => part !== "") ?? "")) {
+            buffer.push(" ")
+            state.lastContentCache = " "
+          }
+          const marker = `${"#".repeat(Number(node.name.slice(1)))} `
+          buffer.push(marker)
+          state.lastContentCache = marker
+          // The blank line the writer owes what opens after a rule in a list item, which it would write after the
+          // marker, is the heading's own break.
+          delete state.listRulePending
+          afterText = false
+          link.heading = node
+          link.pageText = ""
+          link.opening = buffer.length
+          link.after = undefined
+        } else if (outOfLinkEnds && !emptied && link !== undefined) {
+          // A blank line ends it, in place of the tag the writer gives for its end, at the next event: as the writer ends
+          // a heading outside a list item, and inside one as what it owes what follows it there (`afterHeading`).
+          link.heading = undefined
+          link.opening = undefined
+          link.endTag = { at: buffer.length, ended: { block: item === undefined, owed: afterHeading } }
         }
         const closeInline = (): void => {
           const index = open.findLastIndex((each) => each.element === node)
@@ -742,27 +1176,47 @@ const piecesApart = (): TransformPlugin => {
         if (!entering && hiddens.at(-1)?.element === node) {
           const left = hiddens.pop()
           if (left !== undefined && !showAnything(buffer, left.at)) {
+            if (link?.element === node) link = undefined
             // Nothing inside it is written: neither it nor a block inside it parts what is around it.
             apart = left.apart
             afterText = left.afterText
             closeInline()
-            return
+            return undefined
           }
         }
         const box = boxes.at(-1)
         if (isDrawnApart(node)) {
           // Inside a box drawn inline, a block parts only what the box wrote before it, not what came before the box.
-          if (box !== undefined && !showAnything(buffer, box.at)) return
+          if (box !== undefined && !showAnything(buffer, box.at)) return undefined
           apart = true
           // A rule is written on lines of its own, which the writer adds after it.
           if (node.name === "hr") afterText = false
-          return
+          return undefined
         }
         if (!entering) {
           // A box's blocks part nothing after it either.
           if (closedBox !== undefined && showAnything(buffer, closedBox.at)) apart = false
           closeInline()
-          return
+          if (link?.element !== node) return undefined
+          const { after, opening, before } = link
+          link = undefined
+          // The part open after a heading written out of it, or after an empty heading that went, which the writer
+          // ends, keeps the title as the parts this ends do (`endLinkPart`), where the writer would leave it out as the
+          // text it wrote last.
+          if (
+            before !== undefined && opening !== undefined && state.lastContentCache === node.attributes["title"]
+          ) {
+            delete state.lastContentCache
+          }
+          if (after === undefined || opening !== undefined) return undefined
+          // Nothing it holds after a heading written out of it shows: what was written there goes, the heading's end is
+          // its end, and the writer writes none. What follows is owed the space the writer's end of the link would have
+          // stood before, past the parts it empties of white space at a block's end.
+          if (buffer.length > after.from) buffer.length = after.from
+          state.lastContentCache = buffer.at(-1) ?? ""
+          if (after.owed !== undefined) afterHeading = after.owed
+          removedSpace = true
+          return { skip: true }
         }
         if (node.name === "img") startsHeading()
         const broken = breaksAfterHeading(node.name)
@@ -776,15 +1230,41 @@ const piecesApart = (): TransformPlugin => {
           spaced,
           texted: false,
           afterTextBefore: afterText,
-          opensEmphasis: false
+          opensEmphasis: false,
+          marker: ""
         }
         if (spaced) apart = false
         open.push(opened)
         entered = opened
+        if (node.name === "a" && links === 1 && "convert" in cards && cards.convert.has(linksSeen)) {
+          link = {
+            element: node,
+            at: opened.at,
+            items,
+            quotes: quotesAt.length,
+            opening: undefined,
+            heading: undefined,
+            before: undefined,
+            endTag: undefined,
+            after: undefined,
+            pageText: "",
+            headingText: undefined
+          }
+        }
         if (isInlineBox(node)) boxes.push({ element: node, at: buffer.length })
-        return
+        return undefined
       }
-      if (!isText(node) || !entering || node.excludedFromMarkdown === true || node.value.trim() === "") return
+      if (!isText(node) || !entering || node.excludedFromMarkdown === true) return undefined
+      // The heading written out of a link, its text as the page gives it.
+      if (link?.heading !== undefined) link.pageText += node.value
+      if (node.value.trim() === "") return undefined
+      // The label the writer gives a link with no text of its own outside its blocks, its title or `aria-label`, as
+      // the text first in it once it ends: after a heading written out of it whose text the page gives as the label's,
+      // the same text twice.
+      if (
+        link !== undefined && node.parent === link.element && node.index === 0 && link.headingText !== undefined &&
+        asRead(node.value) === link.headingText
+      ) return { skip: true }
       // A text that starts a line starts with no space, which would indent it beyond its item's indent.
       startsHeading()
       if (breaksAfterHeading() !== undefined) node.value = node.value.trimStart()
@@ -816,7 +1296,11 @@ const piecesApart = (): TransformPlugin => {
       ) space()
       apart = false
       removedSpace = false
+      return undefined
     },
+    // A heading written out of its link opens its own part of the link after its marker, in place of the HTML tag the
+    // writer gives a heading inside a link.
+    onNodeEnter: (node) => node === link?.heading ? "[" : undefined,
     processTextNode: (node) => {
       if (node.excludedFromMarkdown !== true && node.value.trim() !== "") afterText = true
       return undefined
@@ -828,5 +1312,11 @@ const piecesApart = (): TransformPlugin => {
  * The Markdown of `html`, written with the pieces of text it shows apart
  * kept apart (`piecesApart`), or, `asWritten`, as the writer gives them.
  */
-export const markdownFromHtml = (html: string, pieces: "apart" | "asWritten" = "apart"): string =>
-  htmlToMarkdown(html, pieces === "apart" ? { hooks: [piecesApart()] } : {})
+export const markdownFromHtml = (html: string, pieces: "apart" | "asWritten" = "apart"): string => {
+  if (pieces === "asWritten") return htmlToMarkdown(html, {})
+  // Whether a link holds a block is known only once the link ends, after its heading is written: the writing that
+  // finds the cards is the writer's with the pieces kept apart, and is written again only where it finds one.
+  const found = new Set<number>()
+  const asFound = htmlToMarkdown(html, { hooks: [piecesApart({ found })] })
+  return found.size === 0 ? asFound : htmlToMarkdown(html, { hooks: [piecesApart({ convert: found })] })
+}
