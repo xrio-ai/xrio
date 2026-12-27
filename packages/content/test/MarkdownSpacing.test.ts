@@ -15,6 +15,14 @@ const linksAndPictures = (markdown: string): { readonly links: number; readonly 
   return { links, pictures }
 }
 
+// The pieces of the pages the test of links and pictures around a list item's heading reads: a disclosure, which the
+// writer writes out of its list, a linked picture, and a page holding a list item, or an inner list item after a
+// disclosure.
+const details = "<details><summary>Conditions</summary>Wind after dawn</details>"
+const pic = `<a href="/map"><img src="/cape.png" alt="Trail map"></a>`
+const inItem = (body: string) => `<ul><li>${body}</li></ul>`
+const afterDisclosure = (body: string) => `<ul><li>Outer<ul><li>${details}${body}</li></ul></li></ul>`
+
 describe("markdownFromHtml", () => {
   it("writes apart the texts of two blocks inside a list item, a cell or a heading, whatever wraps the second", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
@@ -428,10 +436,6 @@ describe("markdownFromHtml", () => {
   it("keeps every link and picture readable around a list item's heading, in shapes where setting it apart could hide one", () => {
     // Each page, with the links and pictures a renderer reads in its Markdown without the heading set apart: set apart,
     // none of them may read as code or as raw HTML's text instead.
-    const details = "<details><summary>Conditions</summary>Wind after dawn</details>"
-    const pic = `<a href="/map"><img src="/cape.png" alt="Trail map"></a>`
-    const inItem = (body: string) => `<ul><li>${body}</li></ul>`
-    const afterDisclosure = (body: string) => `<ul><li>Outer<ul><li>${details}${body}</li></ul></li></ul>`
     const cases: ReadonlyArray<readonly [string, number, number]> = [
       [afterDisclosure(`<h3>Cape walk</h3>${pic}`), 1, 1],
       [inItem(`<h3>Cape walk</h3><ul><li>Map</li></ul>`), 0, 0],
