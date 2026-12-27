@@ -503,9 +503,15 @@ base::expected<AdmittedPersona, std::string> AdmitPersona(base::Value value) {
   }
   // Chrome's stable channels release one build under another patch number on
   // one system than on another, as 159.0.8154.112 on Linux and 159.0.8154.113
-  // on Windows and macOS. A Persona may name any version of this browser's
-  // build, which its Session then gives as its full version.
+  // on Windows and macOS. A Linux Persona may name any version of this
+  // browser's build, which its Session then gives as its full version; a
+  // Persona of another system names this browser's own version.
   const std::string_view running = version_info::GetVersionNumber();
+  if (decoded->operating_system.name != "linux" &&
+      decoded->browser_version != running) {
+    return base::unexpected(
+        base::StrCat({"browserVersion: must match ", running}));
+  }
   if (BuildOf(decoded->browser_version) != BuildOf(running)) {
     return base::unexpected(base::StrCat(
         {"browserVersion: must be a version of build ", BuildOf(running)}));
