@@ -36,9 +36,14 @@ catalog:
   "@seriousme/openapi-schema-validator": 2.12.0
   # The oldest Node line the manifests' `engines` range takes, so code cannot use newer APIs.
   "@types/node": 24.19.1
+  "@types/commonmark": 0.27.10
   "@types/semver": 7.8.0
   "@types/whatwg-mimetype": 5.0.0
   ajv: 8.20.0
+  # The CommonMark reference reader, for the Content package's tests: reads
+  # the Markdown it writes as a renderer does, to count the links and
+  # pictures that stay links and pictures. BSD-2-Clause.
+  commonmark: 0.31.2
   dprint: 0.59.0
   effect: 4.1.4
   # The HTML standard's table of named character references, as a decoder.

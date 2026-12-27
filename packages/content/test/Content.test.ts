@@ -246,6 +246,98 @@ describe("Content.render, the main content", () => {
       }
     }))
 
+  it.effect("writes a heading inside a list item on a line of its own, in every Mode, and its text as before", () =>
+    Effect.gen(function*() {
+      // Story cards in the article: a desk's label, a picture, or nothing before each headline, and a byline after it.
+      const cards = [
+        `<li><div>Harbor</div><h3><a href="/stories/1">Ferries run late again</a></h3>` +
+        `<div>By Dana Reed</div></li>`,
+        `<li><img src="/pictures/2.jpg" alt="The quay at dawn"><h3><a href="/stories/2">Nets dry on the quay</a></h3>` +
+        `<span>By Ola Brandt</span></li>`,
+        `<li><h3><a href="/stories/3">A new lighthouse keeper</a></h3>By Kim Sato</li>`
+      ]
+      const page = Pages.articleWith("Field notes", `<ul>${cards.join("")}</ul>`)
+      const markdownCards = [
+        "- Harbor\n\n  ### [Ferries run late again](https://example.com/stories/1)\n\n" +
+        "  By Dana Reed",
+        "- ![The quay at dawn](https://example.com/pictures/2.jpg)\n\n" +
+        "  ### [Nets dry on the quay](https://example.com/stories/2)\n\n  By Ola Brandt",
+        "- ### [A new lighthouse keeper](https://example.com/stories/3)\n\n  By Kim Sato"
+      ]
+      const textCards = [
+        "Harbor\n\nFerries run late again\n\nBy Dana Reed",
+        "Nets dry on the quay\n\nBy Ola Brandt",
+        "A new lighthouse keeper\n\nBy Kim Sato"
+      ]
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "", text = "" } = yield* render(page, ["markdown", "text"], { mode })
+        assert.include(markdown, markdownCards.join("\n"), `${mode}: ${markdown}`)
+        for (const card of textCards) assert.include(text, card, `${mode}: ${text}`)
+      }
+    }))
+
+  it.effect("keeps a list item's heading, and the links and pictures around it, readable where the item holds more", () =>
+    Effect.gen(function*() {
+      const map = `<a href="/map"><img src="/pictures/map.jpg" alt="The trail map"></a>`
+      const lists = [
+        // A quotation with a label, a headline and a byline, and a paragraph after it in the item.
+        `<ul><li>Harbor<blockquote><div>From the log</div><h3>Ferries run late again</h3><div>By Dana Reed</div>` +
+        `</blockquote><p><a href="/stories/1">Read the log</a></p></li></ul>`,
+        // A nested list numbered from 10, right after its parent item's text, with the headline in its first item, and in
+        // its second.
+        `<ul><li>Evening<ol start="10"><li>Coast<h3>Nets dry on the quay</h3>${map}</li></ol></li></ul>`,
+        `<ul><li>Morning<ol start="10"><li>Harbor</li><li>Coast<h3>The tide tables</h3>${map}</li></ol></li></ul>`,
+        // After a disclosure, which the writer writes out of the list, a headline with a nested list after it: as the
+        // writer gives it, the lines it indents reading as the paragraph's text.
+        `<ul><li>Outer<ul><li><details><summary>Weather</summary>Wind after dawn</details><div>Coast</div>` +
+        `<h3>A new lighthouse keeper</h3><ul><li>${map}</li></ul></li></ul></li></ul>`,
+        // A headline inside a strikethrough with text around it, an empty heading before an address, and a headline
+        // after a bold number closed inside the element that holds both.
+        `<ul><li><del>Harbor<h3>The old pier</h3>By Kim Sato</del></li>` +
+        `<li><h3><br></h3><address>By Ola Brandt</address><a href="/stories/2">Reviews</a></li>` +
+        `<li><h3><br></h3><i class="icon"></i><address>By Dana Reed</address><a href="/stories/3">Reviews</a></li>` +
+        `<li><button><div><b>01/</b></div><h3>The ferry timetable</h3></button><div>By Ola Brandt</div></li></ul>`
+      ]
+      const page = Pages.articleWith("Field notes", lists.join("<p>Between the lists.</p>"))
+      const expected = [
+        "- Harbor\n  > From the log\n  >\n  > ### Ferries run late again\n  >\n  > By Dana Reed\n\n" +
+        "  [Read the log](https://example.com/stories/1)",
+        "- Evening\n\n  10. Coast\n\n      ### Nets dry on the quay\n\n" +
+        "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "- Morning\n\n  10. Harbor\n  11. Coast\n\n      ### The tide tables\n\n" +
+        "      [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "Coast ### A new lighthouse keeper\n" +
+        "    - [![The trail map](https://example.com/pictures/map.jpg)](https://example.com/map)",
+        "- ~~Harbor ### The old pier By Kim Sato~~\n" +
+        "- ### <br><address>By Ola Brandt</address>[Reviews](https://example.com/stories/2)\n" +
+        "- ### <br><address>By Dana Reed</address>[Reviews](https://example.com/stories/3)\n" +
+        "- **01/**\n\n  ### The ferry timetable\n\n  By Ola Brandt"
+      ]
+      // The whole page, whose empty heading the main content's reading takes out.
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode, fullPage: true })
+        for (const list of expected) assert.include(markdown, list, `${mode}: ${markdown}`)
+      }
+    }))
+
+  it.effect("keeps apart, in every Mode, the words beside an empty heading taken out and before HTML after a heading", () =>
+    Effect.gen(function*() {
+      // A menu's back button, an empty heading in a block of its own, and the next block's title; and a heading before
+      // a link inside a description list, which the writer writes as HTML.
+      const lists = `<ul><li><div> <span>Back</span> </div> <div> <h4></h4> </div> <div>Harbor guides</div></li></ul>` +
+        `<dl><dd><ul><li><h5>Become a guide</h5> <a href="/guides">Learn more</a></li></ul></dd></dl>`
+      const page = Pages.articleWith("Field notes", lists)
+      for (const mode of ["http", "headless", "headed"] as const) {
+        const { markdown = "" } = yield* render(page, ["markdown"], { mode, fullPage: true })
+        assert.include(markdown, "- Back Harbor guides", `${mode}: ${markdown}`)
+        assert.include(
+          markdown,
+          `##### Become a guide <a href="https://example.com/guides">Learn more</a>`,
+          `${mode}: ${markdown}`
+        )
+      }
+    }))
+
   it.effect("reads a lone row of any row group, with a header cell, that Readability turned into a block", () =>
     Effect.gen(function*() {
       const sentence = "Islands, inlets and jetties line the quiet northern coast."
