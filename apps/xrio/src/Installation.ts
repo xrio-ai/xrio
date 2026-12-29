@@ -2,12 +2,12 @@
 /**
  * How the running `xrio-ai` package was installed, as `xrio update` tells
  * it before it changes anything, and the npm command that updates it: by
- * xrio.com's install script, into a folder of its own (`~/.xrio` by
- * default), whose npm prefix is that folder's `npm` and whose command, its
- * `bin/xrio`, runs the package on the Node the script chose; or by
- * `npm install --global`, into npm's global prefix. Any other install, by
- * pnpm, npx or a checkout of the source, is one `xrio update` cannot tell,
- * and it updates nothing there.
+ * an install script, into a folder of its own (`~/.xrio` by default for
+ * xrio.com's `install.sh`), whose npm prefix is that folder's `npm` and
+ * whose command in its `bin` runs the package on the Node the script
+ * chose; or by `npm install --global`, into npm's global prefix. Any other
+ * install, by pnpm, npx or a checkout of the source, is one `xrio update`
+ * cannot tell, and it updates nothing there.
  */
 import { SystemErrors } from "@xrio-ai/engine"
 import { Context, Effect, Schema, Stream } from "effect"
@@ -80,13 +80,13 @@ export const withNpm = Effect.fn("Installation.withNpm")(function*(given: GivenT
 })
 
 /**
- * How the package was installed: by the install script, into `folder`,
- * with its npm prefix `prefix`; by npm's global install, into `prefix`; or
+ * How the package was installed: by an install script, whose command is
+ * `launcher`, with its npm prefix `prefix`; by npm's global install, into `prefix`; or
  * run by npx, from its cache, which a later npx command names the version
  * of; or in a way `xrio update` cannot tell, and why.
  */
 type Installation =
-  | { readonly _tag: "Script"; readonly folder: string; readonly prefix: string }
+  | { readonly _tag: "Script"; readonly launcher: string; readonly prefix: string }
   | { readonly _tag: "Global"; readonly prefix: string }
   | { readonly _tag: "Npx" }
   | { readonly _tag: "Unknown"; readonly why: string }
@@ -99,6 +99,14 @@ const packagesBelow = (platform: NodeJS.Platform) => platform === "win32" ? ["no
 
 /** The folder below an npm prefix that holds its commands: `bin`, or the prefix itself on Windows. */
 const commandsBelow = (platform: NodeJS.Platform) => platform === "win32" ? [] : ["bin"]
+
+/**
+ * The names of the command an install script puts in its folder's `bin`,
+ * the first one found naming the install's: on Windows, the launcher
+ * `xrio.exe`, or a `xrio.cmd`; elsewhere `install.sh`'s `xrio`, a shell
+ * script, which Windows cannot run by itself.
+ */
+const scriptCommands = (platform: NodeJS.Platform) => platform === "win32" ? ["xrio.exe", "xrio.cmd"] : ["xrio"]
 
 /** The root of the package `xrio-ai` installed in the npm prefix `prefix`. */
 export const packageIn = (prefix: string, platform: NodeJS.Platform = process.platform) =>
@@ -138,8 +146,8 @@ export const npmOutput = Effect.fn("Installation.npmOutput")(function*(tools: To
  * How the package at `tools.packageRoot` was installed ({@link Installation}),
  * as its resolved path tells: in the packages folder of an npm prefix, as
  * npm's global install places it, or else unknown. A prefix that is the
- * `npm` folder of a folder whose `bin/xrio` is there is the install
- * script's; one that is the global prefix the npm of `tools` gives is
+ * `npm` folder of a folder whose `bin` holds an install script's command
+ * (`scriptCommands`) is that script's; one that is the global prefix the npm of `tools` gives is
  * npm's global install; any other is unknown, as one npm cannot be asked of.
  */
 export const find = Effect.fn("Installation.find")(function*(
@@ -157,10 +165,8 @@ export const find = Effect.fn("Installation.find")(function*(
       why: "it does not run from an npm prefix's packages, as an install by pnpm, by npx or from a checkout runs"
     } satisfies Installation
   }
-  const folder = dirname(prefix)
-  if (basename(prefix) === "npm" && (yield* exists(join(folder, "bin", "xrio")))) {
-    return { _tag: "Script", folder, prefix } satisfies Installation
-  }
+  const script = yield* scriptIn(prefix, platform)
+  if (script !== undefined) return script
   const asked = yield* npmOutput(tools, ["prefix", "--global"])
   const global = asked.stdout === undefined ? undefined : yield* resolved(asked.stdout.trim())
   return global === prefix
@@ -171,6 +177,36 @@ export const find = Effect.fn("Installation.find")(function*(
         ? "npm could not be asked for its global prefix, to tell whether it installed it"
         : "it runs from an npm prefix that is not npm's global one"
     } satisfies Installation
+})
+
+/**
+ * The install script's install whose npm prefix is `prefix`, where it is
+ * one: a prefix named `npm` whose folder's `bin` holds a script's command
+ * (`scriptCommands`), the first found; otherwise none.
+ */
+const scriptIn = Effect.fn("Installation.scriptIn")(function*(prefix: string, platform: NodeJS.Platform) {
+  if (basename(prefix) !== "npm") return undefined
+  for (const name of scriptCommands(platform)) {
+    const launcher = join(dirname(prefix), "bin", name)
+    if (yield* exists(launcher)) return { _tag: "Script", launcher, prefix } satisfies Installation
+  }
+  return undefined
+})
+
+/**
+ * The install script's install the package at `packageRoot` runs from,
+ * its links followed, as `find` tells it, but read from the folders alone,
+ * with no npm asked: for a command that needs only the install's own
+ * command, as `xrio update --browser-only` does; otherwise none.
+ */
+export const scriptOf = Effect.fn("Installation.scriptOf")(function*(
+  packageRoot: string,
+  platform: NodeJS.Platform = process.platform
+) {
+  const root = yield* resolved(packageRoot)
+  if (root === undefined) return undefined
+  const prefix = dirnameTimes(root, packagesBelow(platform).length + 1)
+  return packageIn(prefix, platform) === root ? yield* scriptIn(prefix, platform) : undefined
 })
 
 /** `path`'s folder `times` folders up. */
@@ -204,15 +240,15 @@ export const installArguments = (
 /**
  * The command that runs the `xrio` of `installation`, as a person types it,
  * by its path, so that another `xrio` the shell finds first, as one of
- * another install, is not run in its place: the install script's
- * `bin/xrio`; for npm's global install, the command npm puts in its
+ * another install, is not run in its place: the install script's command
+ * found in its `bin`; for npm's global install, the command npm puts in its
  * prefix's commands folder, `bin/xrio`, or `xrio.cmd` in the prefix on
  * Windows; otherwise `xrio`, as the shell finds it, for an install `xrio
  * update` cannot tell.
  */
 export const launcherOf = (installation: Installation, platform: NodeJS.Platform = process.platform) =>
   installation._tag === "Script"
-    ? join(installation.folder, "bin", "xrio")
+    ? installation.launcher
     : installation._tag === "Global"
     ? join(installation.prefix, ...commandsBelow(platform), platform === "win32" ? "xrio.cmd" : "xrio")
     : "xrio"
