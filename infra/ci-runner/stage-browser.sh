@@ -26,7 +26,9 @@
 # browser/unit_tests.txt, a test binary and its GoogleTest filter, runs
 # against the unstripped output directory, and a failure, a filter with no
 # passing test, or a pattern of a filter that matched no test, refuses the
-# build. Runtime skips are counted separately. It is
+# build. Runtime skips are counted separately. Each line runs under the
+# listener watch (watch-listeners.sh): a socket of its tests off loopback,
+# or a watch that fails, refuses the build too. It is
 # staged in <ci-dir>/builds/<hash>, the hash of what the variant is made from
 # (browser-inputs.sh), which CI looks for, with the variant, the native
 # tests' results and the archive's build identifier in its STAGED.txt.
@@ -84,6 +86,13 @@ esac
 out=$(cd "${2:?$usage}" && pwd)
 ci=${3:-$HOME/xrio/ci}
 here=$(cd "$(dirname "$0")" && pwd)
+# Whole, since steps below make their temporary files from other folders,
+# the inputs' hash from the browser folder and the native tests from the
+# output folder, where a relative TMPDIR names another place.
+if [[ -n ${TMPDIR:-} ]]; then
+  TMPDIR=$(cd "$TMPDIR" && pwd) || die "TMPDIR, $TMPDIR, is no folder"
+  export TMPDIR
+fi
 
 src=$(chromium_src "$out/../..")
 version=$(pinned_version)
@@ -297,17 +306,42 @@ trap 'rm -rf "$next"' EXIT
 tests=$next/.native-tests.txt
 : >"$tests"
 summary=$next/.summary.json
+# Each entry runs under the listener watch (watch-listeners.sh), since the
+# tests run on the machine's own network: a socket of theirs off loopback
+# stops them and the staging, and so does a watch that fails. Its records are
+# kept, outside the stage, for whoever stages to read; another process's new
+# socket off loopback, as a host shared with other work has, is printed and
+# counted on the staging's last line, and stops nothing.
+watch_records=''
+other_sockets=0
+if [[ -n $entries ]]; then
+  watch_records=$(mktemp -d "${TMPDIR:-/tmp}/stage-browser-watch.XXXXXX")
+fi
+entry=0
 while read -r binary filter; do
   [[ -n $binary ]] || continue
   [[ -x $out/$binary ]] || die "$out has no executable $binary, which browser/unit_tests.txt lists: build it"
   # Each run writes its own summary, never read from an earlier run.
   rm -f "$summary"
+  entry=$((entry + 1))
+  watch_record=$watch_records/$entry-$binary.txt
   started=$(date +%s)
-  if ! (cd "$out" && timeout 30m bash "$browser_dir/tools/run-native-tests.sh" "./$binary" "$filter" "$summary") \
+  if ! (cd "$out" && bash "$here/watch-listeners.sh" "$watch_record" \
+    timeout 30m bash "$browser_dir/tools/run-native-tests.sh" "./$binary" "$filter" "$summary") \
     >"$next/.native-test.log" 2>&1; then
     tail -n 40 "$next/.native-test.log" >&2
+    grep -e "^the command's socket off loopback" -e '^the watch failed:' "$watch_record" >&2 || true
+    grep -q "^the command's socket off loopback" "$watch_record" &&
+      die "the native tests of $binary opened a socket off loopback, which stopped them: the build is not staged (the watch's record: $watch_record)"
+    grep -q '^watched: ' "$watch_record" ||
+      die "the listener watch of $binary's native tests did not run whole: the build is not staged (its record: $watch_record)"
     die "$binary did not pass for the filter $filter: the build is not staged"
   fi
+  # A watch that passed without its last line has not run whole.
+  grep -q '^watched: ' "$watch_record" ||
+    die "the listener watch of $binary's native tests did not run whole: the build is not staged (its record: $watch_record)"
+  grep "^another process's socket off loopback" "$watch_record" || true
+  other_sockets=$((other_sockets + $(grep -c "^another process's socket off loopback" "$watch_record" || true)))
   counts=$(python3 -B - "$summary" "$next/.native-test.log" "$browser_dir/tools" "$filter" <<'PY'
 import json
 import sys
@@ -446,3 +480,8 @@ if [[ -f $ci/main-inputs.txt ]]; then main_inputs=$(<"$ci/main-inputs.txt"); fi
   fi
 ) 9>"$fonts_lock"
 cat "$builds/$inputs/STAGED.txt"
+# Last, for whoever stages to read: another process's sockets the watch saw
+# stopped nothing, and each is printed above.
+if [[ -n $watch_records ]]; then
+  echo "listener watch: no socket of the native tests off loopback; $other_sockets of other processes, printed above; its records: $watch_records"
+fi

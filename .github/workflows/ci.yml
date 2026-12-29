@@ -133,6 +133,7 @@ jobs:
         run: bash infra/ci-runner/cleanup-tmp.sh
       - run: pnpm install --frozen-lockfile
       - run: bash infra/ci-runner/test-stage-browser.sh
+      - run: bash infra/ci-runner/test-watch-listeners.sh
       - run: bash infra/ci-runner/test-check-main-inputs.sh
       - run: bash infra/ci-runner/test-deploy.sh
       - run: node infra/ci-runner/test-public-text-workflow.mjs
