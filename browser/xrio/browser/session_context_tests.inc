@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,10 +18,13 @@
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
+#include "base/version.h"
 #include "build/build_config.h"
 #include "components/version_info/version_info.h"
 #include "content/browser/storage_partition_impl.h"
@@ -815,9 +819,11 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
   EXPECT_FALSE(xrio::SessionSettings::GetKeyboardLayoutMap(*context));
   blink::UserAgentMetadata metadata;
   metadata.platform = "Chrome's";
-  EXPECT_EQ(
-      xrio::SessionSettings::GetUserAgentMetadata(*context, metadata).platform,
-      "Chrome's");
+  metadata.full_version = std::string(version_info::GetVersionNumber());
+  const auto given =
+      xrio::SessionSettings::GetUserAgentMetadata(*context, metadata);
+  EXPECT_EQ(given.platform, "Chrome's");
+  EXPECT_EQ(given.full_version, version_info::GetVersionNumber());
   blink::web_pref::WebPreferences web_preferences;
   const blink::web_pref::WebPreferences chrome_web;
   xrio::SessionSettings::ApplyWebPreferences(*context, web_preferences);
@@ -873,6 +879,139 @@ TEST_F(SessionContextTest, MakesASessionWithoutAPersona) {
     EXPECT_EQ(*message, expected);
   }
   EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+}
+
+// Google Chrome and Chromium are each in `list` once, at `version`.
+void ExpectBrowserBrandsAt(const blink::UserAgentBrandList& list,
+                           std::string_view version) {
+  for (const std::string_view name : {"Google Chrome", "Chromium"}) {
+    const auto found = std::ranges::count_if(
+        list, [&](const auto& brand) { return brand.brand == name; });
+    EXPECT_EQ(found, 1) << name;
+    for (const auto& brand : list) {
+      if (brand.brand == name) {
+        EXPECT_EQ(brand.version, version) << name;
+      }
+    }
+  }
+}
+
+// The version `patch` away from this browser's own, in its build: the patch
+// before for -1, the patch after for 1.
+std::string OtherPatch(int patch) {
+  const auto& running = version_info::GetVersion().components();
+  return base::StrCat({base::NumberToString(running[0]), ".",
+                       base::NumberToString(running[1]), ".",
+                       base::NumberToString(running[2]), ".",
+                       base::NumberToString(int64_t{running[3]} + patch)});
+}
+
+// Chrome's stable channels release one build under another patch number on
+// one system than on another, as 159.0.8154.112 on Linux and 159.0.8154.113
+// on Windows and macOS. A Windows Persona still names this browser's own
+// version: another patch of its build is refused as another build or
+// milestone is, before any context is made, and its own version is admitted.
+TEST_F(SessionContextTest, AdmitsAWindowsPersonaOfItsOwnVersionAlone) {
+  base::test::ScopedCommandLine command_line;
+  AppendHeadlessLaunch(command_line);
+  base::test::ScopedFeatureList unload_deprecation;
+  unload_deprecation.InitWithFeatures(
+      {network::features::kDeprecateUnload,
+       network::features::kDeprecateUnloadByBucket},
+      {});
+  const auto locale_directory =
+      base::PathService::CheckedGet(base::DIR_ASSETS).AppendASCII("locales");
+  ASSERT_TRUE(base::PathExists(locale_directory.AppendASCII("de.pak")))
+      << "Build chrome in the same output directory for its locale packs";
+  const base::ScopedPathOverride locales(ui::DIR_LOCALES, locale_directory);
+  auto persona =
+      base::JSONReader::ReadDict(kSessionPersona, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(persona);
+  SessionContextProtocolClient client;
+  client.AttachToBrowserTarget();
+  base::ScopedClosureRunner detach_client(
+      base::BindOnce(&TestDevToolsProtocolClient::DetachProtocolClient,
+                     base::Unretained(&client)));
+  auto* delegate = DevToolsManager::GetInstance()->delegate();
+
+  const auto& running = version_info::GetVersion().components();
+  ASSERT_EQ(running.size(), 4u);
+  std::vector<std::string> refused = {
+      OtherPatch(1),
+      base::StrCat({base::NumberToString(running[0]), ".",
+                    base::NumberToString(running[1]), ".",
+                    base::NumberToString(running[2] + 1), ".",
+                    base::NumberToString(running[3])}),
+      base::StrCat({base::NumberToString(running[0] + 1), ".",
+                    base::NumberToString(running[1]), ".",
+                    base::NumberToString(running[2]), ".",
+                    base::NumberToString(running[3])})};
+  if (running[3] > 0) {
+    refused.push_back(OtherPatch(-1));
+  }
+  for (const auto& browser_version : refused) {
+    SCOPED_TRACE(browser_version);
+    persona->Set("browserVersion", browser_version);
+    EXPECT_FALSE(client.SendCommandSync(
+        "Xrio.createSessionContext",
+        base::DictValue().Set("persona", persona->Clone())));
+    const auto* message =
+        client.error() ? client.error()->FindString("message") : nullptr;
+    ASSERT_TRUE(message);
+    EXPECT_EQ(*message, base::StrCat({"browserVersion: must match ",
+                                      version_info::GetVersionNumber()}));
+    EXPECT_TRUE(delegate->GetBrowserContexts().empty());
+  }
+
+  persona->Set("browserVersion", version_info::GetVersionNumber());
+  const auto* result = client.SendCommandSync(
+      "Xrio.createSessionContext",
+      base::DictValue().Set("persona", persona->Clone()));
+  ASSERT_TRUE(result) << (client.error() ? client.error()->DebugString()
+                                         : "Missing protocol response");
+  auto* context =
+      delegate->GetBrowserContext(*result->FindString("browserContextId"));
+  ASSERT_TRUE(context);
+  EXPECT_EQ(xrio::SessionSettings::GetUserAgentMetadata(
+                *context, blink::UserAgentMetadata())
+                .full_version,
+            version_info::GetVersionNumber());
+}
+
+// A Linux Persona may name another version of this browser's build, as
+// Chrome on Linux may serve another patch of it than Windows and macOS do. Its
+// Session gives that version as its full version, with this browser's own
+// major version in its brands.
+TEST_F(SessionContextTest, PresentsALinuxPersonasVersionOfItsBuild) {
+  std::vector<std::string> versions = {OtherPatch(1)};
+  if (version_info::GetVersion().components()[3] > 0) {
+    versions.push_back(OtherPatch(-1));
+  }
+  for (const auto& browser_version : versions) {
+    SCOPED_TRACE(browser_version);
+    xrio::Persona persona;
+    persona.browser_version = browser_version;
+    persona.operating_system.name = "linux";
+    persona.linux_desktop = xrio::PersonaLinuxDesktop{
+        .display_server = "wayland",
+        .font_set = "ubuntu-26.04",
+        .system_ui_family = "Ubuntu Sans",
+        .frame = {.width = 24, .height = 112},
+        .selection = {.background = "#f9ccbc", .foreground = "#000000"},
+        .keyboard_layout = "us"};
+    TestBrowserContext context;
+    xrio::SessionSettings::Attach(
+        context, std::make_unique<xrio::SessionSettings>(
+                     xrio::AdmittedPersona{std::move(persona),
+                                           xrio::SessionWindowGeometry()},
+                     std::nullopt, std::vector<std::string>{"en-US"}));
+    const auto metadata = xrio::SessionSettings::GetUserAgentMetadata(
+        context, blink::UserAgentMetadata());
+    EXPECT_EQ(metadata.full_version, browser_version);
+    ExpectBrowserBrandsAt(metadata.brand_full_version_list, browser_version);
+    ExpectBrowserBrandsAt(metadata.brand_version_list,
+                          version_info::GetMajorVersionNumber());
+  }
 }
 
 // Settings attached to a context whose network context already exists give

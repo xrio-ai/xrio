@@ -76,11 +76,14 @@ std::string UserAgent(const PersonaOperatingSystem& operating_system) {
       os_info, version_info::GetProductNameAndVersionForReducedUserAgent());
 }
 
-blink::UserAgentMetadata UserAgentMetadata(
-    const PersonaOperatingSystem& operating_system) {
+// The full version is the Persona's: a version of this browser's own build,
+// which the admission holds it to, so its major version, the one the brands
+// and the GREASE seed take, is this browser's.
+blink::UserAgentMetadata UserAgentMetadata(const Persona& persona) {
+  const auto& operating_system = persona.operating_system;
   blink::UserAgentMetadata metadata;
   const auto major = version_info::GetMajorVersionNumber();
-  const auto full = std::string(version_info::GetVersionNumber());
+  const auto& full = persona.browser_version;
   const int seed = version_info::GetMajorVersionNumberAsInt();
   // Chromium omits the Chrome brand in builds without Chrome's branding, as
   // ours are, official or not. Assigned Sessions use the headed Chrome target
@@ -194,7 +197,7 @@ SessionSettings::PresentedPersona::PresentedPersona(
       navigator_platform_(NavigatorPlatform(persona.operating_system)),
       graphics_(Graphics(persona)),
       user_agent_(UserAgent(persona.operating_system)),
-      user_agent_metadata_(UserAgentMetadata(persona.operating_system)),
+      user_agent_metadata_(UserAgentMetadata(persona)),
       fonts_(SessionFonts::Create(persona, BrowserLocale(languages))) {}
 
 SessionSettings::PresentedPersona::~PresentedPersona() = default;

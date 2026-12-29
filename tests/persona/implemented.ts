@@ -172,5 +172,6 @@ export const implemented: ReadonlySet<Surface> = new Set<Surface>([
   "windowsMathLog2f",
   "windowsMathExp2f",
   "windowsMathPowf",
-  "windowsMathAcosf"
+  "windowsMathAcosf",
+  "browserVersion"
 ])
